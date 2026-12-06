@@ -1,0 +1,223 @@
+<script setup lang="ts">
+import { computed, reactive, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import {
+  claimExpiryFrom,
+  claimLandingLocation,
+  claimEffectiveStatus,
+  dateInTimeZone,
+  MOCK_CLAIMS,
+  matchArrivalScan,
+  validateClaimInput,
+  type ArrivalMatch,
+  type ClaimRecord,
+} from '@fleex/shared'
+import { session } from '../session'
+
+/**
+ * 到仓扫描工作站（第 3 波 #18）：
+ * 扫码枪与手工录入走同一匹配（双通道同规则）；匹配顺序 跟踪号→入库单号→箱唛→退件跟踪号。
+ * 全部未命中 → 识别为无预报包裹，给出认领单创建入口（一期做识别与提示，无预报认领生成留三期全量）。
+ */
+const warehouse = computed(() =>
+  session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode),
+)
+const warehouseTz = computed(() => warehouse.value?.timeZone ?? 'UTC')
+
+const scanCode = ref('')
+const lastChannel = ref<'扫码枪' | '手工录入' | ''>('')
+const match = ref<ArrivalMatch | null>(null)
+
+function doScan(channel: '扫码枪' | '手工录入') {
+  lastChannel.value = channel
+  match.value = matchArrivalScan(scanCode.value)
+  if (match.value.kind === 'none' && match.value.canCreateClaim) {
+    ElMessage.warning('未匹配到任何单据：疑似无预报包裹，可创建认领单')
+  } else if (match.value.kind !== 'none') {
+    ElMessage.success(`已匹配${kindLabel(match.value.kind)} ${match.value.refCode}`)
+  }
+}
+
+function kindLabel(kind: ArrivalMatch['kind']): string {
+  return { inbound: '入库单', return: '退件单', transshipment: '转运单', none: '无' }[kind]
+}
+
+// --- 认领单创建（未命中入口） ---------------------------------------------------
+const claims = ref<ClaimRecord[]>(MOCK_CLAIMS.map((c) => ({ ...c })))
+const claimDialog = ref(false)
+const claimForm = reactive({
+  trackingNo: '',
+  opType: '直接创建' as ClaimRecord['opType'],
+  customerCode: '',
+  stagingLocationCode: 'MUSEKW01',
+  remark: '',
+  imageCount: 0,
+})
+const todayWarehouse = computed(() => dateInTimeZone(new Date().toISOString(), warehouseTz.value))
+const defaultExpiry = computed(() => claimExpiryFrom(todayWarehouse.value))
+
+function openClaim() {
+  claimForm.trackingNo = scanCode.value.trim()
+  claimDialog.value = true
+}
+
+function submitClaim() {
+  const errors = validateClaimInput(claimForm)
+  if (errors.length) return ElMessage.error(errors.join('；'))
+  claims.value.unshift({
+    code: `IC${Date.now().toString().slice(-8)}`,
+    trackingNo: claimForm.trackingNo.trim(),
+    opType: claimForm.opType,
+    customerCode: claimForm.customerCode || null,
+    expiryDate: defaultExpiry.value,
+    stagingLocationCode: claimForm.stagingLocationCode,
+    status: 'pending',
+    createdDate: todayWarehouse.value,
+    remark: claimForm.remark,
+    imageCount: claimForm.imageCount,
+    warehouseCode: session.currentWarehouseCode,
+  })
+  claimDialog.value = false
+  ElMessage.success('认领单已创建（认领本身不收费）；失效日期为建单日 +30 天，单字段三端同显')
+}
+
+function effectiveStatus(c: ClaimRecord) {
+  return claimEffectiveStatus(c, new Date().toISOString(), warehouseTz.value)
+}
+function landing(c: ClaimRecord) {
+  return claimLandingLocation(c, effectiveStatus(c))
+}
+</script>
+
+<template>
+  <div>
+    <h2 class="page-title">到仓扫描（{{ session.currentWarehouseCode }}）</h2>
+    <el-form inline>
+      <el-form-item label="扫描/录入">
+        <el-input
+          v-model="scanCode"
+          placeholder="跟踪号 / 入库单号 / 箱唛 / 退件跟踪号"
+          style="width: 320px"
+          @keyup.enter="doScan('扫码枪')"
+        />
+      </el-form-item>
+      <el-form-item>
+        <el-button type="primary" @click="doScan('扫码枪')">扫码枪通道</el-button>
+        <el-button @click="doScan('手工录入')">手工录入通道</el-button>
+      </el-form-item>
+    </el-form>
+    <p class="note">
+      双通道同规则：扫码枪与手工录入触发同一匹配（顺序：跟踪号 → 入库单号 → 箱唛 →
+      退件跟踪号）。<span v-if="lastChannel">上次通道：{{ lastChannel }}</span>
+    </p>
+
+    <el-alert
+      v-if="match && match.kind !== 'none'"
+      type="success"
+      :closable="false"
+      :title="`匹配到${kindLabel(match.kind)}：${match.refCode}，请前往对应作业页处理`"
+    />
+    <div v-else-if="match && match.canCreateClaim" class="claim-entry">
+      <el-alert
+        type="warning"
+        :closable="false"
+        title="全部未命中：该包裹无预报记录。可创建认领单留置（暂存库位落点），等待客户认领"
+      />
+      <el-button type="primary" class="claim-btn" @click="openClaim">创建认领单</el-button>
+    </div>
+
+    <h3 class="section-title">本仓认领单</h3>
+    <el-table :data="claims" border>
+      <el-table-column prop="code" label="认领单号" width="150" />
+      <el-table-column prop="trackingNo" label="跟踪号" min-width="170" />
+      <el-table-column prop="opType" label="操作类型" width="100" />
+      <el-table-column label="指定客户" width="110">
+        <template #default="{ row }">{{ row.customerCode ?? '未指定' }}</template>
+      </el-table-column>
+      <el-table-column prop="expiryDate" label="失效日期" width="110" />
+      <el-table-column label="落点" min-width="170">
+        <template #default="{ row }">{{ landing(row) }}</template>
+      </el-table-column>
+      <el-table-column label="状态" width="100">
+        <template #default="{ row }">
+          <el-tag
+            :type="
+              effectiveStatus(row) === 'expired'
+                ? 'danger'
+                : effectiveStatus(row) === 'pending'
+                  ? 'warning'
+                  : 'success'
+            "
+          >
+            {{
+              { pending: '待认领', claimed: '已认领', converted: '已转单', expired: '已到期' }[
+                effectiveStatus(row)
+              ]
+            }}
+          </el-tag>
+        </template>
+      </el-table-column>
+    </el-table>
+    <p class="note">
+      失效日期 = 建单日（仓库时区）+30 天，单字段存储、三端同显；到期件自动移异常区
+      Virtual_Location，落点永不为空。
+    </p>
+
+    <el-dialog v-model="claimDialog" title="创建认领单" width="520px">
+      <el-form :model="claimForm" label-width="100px">
+        <el-form-item label="跟踪号">
+          <el-input v-model="claimForm.trackingNo" />
+        </el-form-item>
+        <el-form-item label="操作类型">
+          <el-select v-model="claimForm.opType">
+            <el-option label="直接创建" value="直接创建" />
+            <el-option label="拆包清点" value="拆包清点" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="指定客户">
+          <el-input v-model="claimForm.customerCode" placeholder="可空，认领时指定" />
+        </el-form-item>
+        <el-form-item label="失效日期">
+          <el-input :model-value="defaultExpiry" disabled />
+          <span class="note">默认建单日 +30 天</span>
+        </el-form-item>
+        <el-form-item label="暂存库位">
+          <el-select v-model="claimForm.stagingLocationCode">
+            <el-option label="MUSEKW01" value="MUSEKW01" />
+            <el-option label="Virtual_Location（异常区）" value="Virtual_Location" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="图片数量">
+          <el-input-number v-model="claimForm.imageCount" :min="0" :max="10" />
+          <span class="note">最多 10 张</span>
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input v-model="claimForm.remark" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="claimDialog = false">取消</el-button>
+        <el-button type="primary" @click="submitClaim">创建</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped>
+.page-title {
+  margin: 0 0 16px;
+  font-size: 20px;
+}
+.section-title {
+  font-size: 15px;
+  margin: 20px 0 10px;
+}
+.note {
+  color: #8492a6;
+  font-size: 13px;
+  margin-top: 10px;
+}
+.claim-btn {
+  margin-top: 12px;
+}
+</style>

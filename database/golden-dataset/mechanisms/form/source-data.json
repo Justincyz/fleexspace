@@ -1,0 +1,26 @@
+{
+ "_rule": "输入参数文件（机制参数 + 票例输入）。禁止写入任何预期金额（输入与预期分离，AGENTS.md §7.2 第 3 条）；入库后禁止原地改值。",
+ "datasetId": "mechanisms-form",
+ "version": "0.1.0",
+ "entries": [
+  {
+   "id": "GDS-MECH-FORM-001",
+   "title": "纯线性特例：单价 × 计费重 + 每票固定费（云途直邮结构）",
+   "source": "云途 #1b 直邮专线结构；费率与规则出处：旁聊「供应商报价对比」云途新西兰组（特惠普货 ¥87/kg + 挂号费 ¥17/票）+ 供应商档案 #1b。票例为按该公开费率构造的结构算例，非领星实扣",
+   "input": {
+    "caseType": "freightFormula",
+    "planConfig": {
+     "method": "公式型（纯线性特例）",
+     "baseFeePerTicket": "17.00",
+     "unitPricePerKg": "87.00",
+     "minimumCharge": null,
+     "currency": "CNY",
+     "destination": "NZ"
+    },
+    "ticket": {
+     "billingWeightKg": 2
+    }
+   }
+  }
+ ]
+}

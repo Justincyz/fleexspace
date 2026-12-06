@@ -1,0 +1,1494 @@
+/**
+ * 计费地基 Mock 数据层 —— 第 2 波（计费地基 4 页：物流管理 / 运费设置 / 报价设置 / 费用试算）。
+ * 后端计费接口（WP-07/WP-08）就绪后，本层函数签名即接口契约，页面层不感知替换。
+ *
+ * 口径来源：规格第 7 章（计费引擎）——
+ * - §7.1 方案：客户 × 仓库 × 有效期打包、须审核；同客户同仓同时段只一份应收方案（硬约束）；
+ *   应收/应付同表管理、类型区分；方案调整只有 加/减/乘、按件字面执行，
+ *   「乘 1.20%」= ×0.012 是最大误配陷阱，UI 必须明示换算结果（TC-WP07-005 ★）。
+ * - §7.2 操作费：计费变量 1 个 × 条件变量 ≤3（AND、多行命中叠加）；适用渠道必填非空、
+ *   「全部渠道」为显式取值、不得以空数组表示全部（F14 定论，2026-12-06 回填）；
+ *   操作费分档重量必须真正执行体积重取大（领星原行为不生效，复刻修正，TC-WP07-009 ★）；
+ *   条件变量必须与单据可录入字段一一对应，否则是永不触发的死规则（TC-WP07-011 ★）。
+ * - §7.4 物流费：计费方式三选一（段总价 / 公式型 / 首续重，P0001）；模板与物流费是快照关系，
+ *   模板变更不传播、须差异提示 + 一键同步（TC-WP08-009 ★）；分区最具体优先匹配，
+ *   空邮编范围行禁止通配抢先命中（TC-WP08-007 ★）；段表导入整文件原子校验
+ *   （结束重量 ≤3 位小数、段不连续拦截，TC-WP08-010/011）。
+ * - §7.5 附加费：生效日期窗（P0002）、互斥组取大/优先级（P0002）、燃油外挂费率（P0002）、
+ *   税费按附加费类目处理（D0005）；燃油基数「运费（含附加费）」= 基础运费 + 全部其他附加费。
+ * - §7.6 试算：覆盖运费 + 操作费（复刻要求，领星只试运费）；仓租只给估算口径说明；
+ *   公式型/首续重按同一公式逐项列明；试算不显示包材行（F2，TC-WP07-022 ★）。
+ *
+ * 演示数据：领星实测保留的 MUSETEST 对象（QS26112100 总报价方案、QS26112400 鲸达通方案、
+ * 辰狮 USPS 段表、FedEx Ground 燃油 29% 等），金额锚点与实测一致。
+ */
+
+import { formatMoney, microToString, moneyToMicro } from './money'
+import { billableWeightKg, billableWeightLb, volumetricWeightKg, volumetricWeightLb } from './units'
+
+// ---------------------------------------------------------------------------
+// 物流商 / 物流渠道（启动文档第 2 波 #13 物流管理）
+// ---------------------------------------------------------------------------
+
+export interface LogisticsCarrier {
+  code: string
+  name: string
+  /** 自定义物流商为仓方自建；系统物流商为平台预置 */
+  kind: '自定义物流商' | '系统物流商'
+  enabled: boolean
+}
+
+export type ChannelKind = '物流商渠道' | '上传物流面单' | '无需物流服务'
+
+export interface LogisticsChannel {
+  code: string
+  name: string
+  carrierCode: string
+  kind: ChannelKind
+  /** 绑仓：渠道可服务的仓库编码 */
+  warehouseCodes: string[]
+  /** 绑物流费：渠道计价所用的物流费 id（无需物流服务/上传面单可为空） */
+  freightId: string | null
+  enabled: boolean
+}
+
+export const MOCK_CARRIERS: LogisticsCarrier[] = [
+  { code: 'JDT', name: 'MUSETEST-鲸达通', kind: '自定义物流商', enabled: true },
+  { code: 'CHENSHI', name: '辰狮', kind: '自定义物流商', enabled: true },
+  { code: 'YUNTU', name: '云途', kind: '系统物流商', enabled: true },
+]
+
+export const MOCK_CHANNELS: LogisticsChannel[] = [
+  {
+    code: 'ch-jdt-usps',
+    name: 'MUSETEST-JDT-USPS',
+    carrierCode: 'JDT',
+    kind: '物流商渠道',
+    warehouseCodes: ['MUSEZIYING'],
+    freightId: 'fr-jdt-usps',
+    enabled: true,
+  },
+  {
+    code: 'ch-jdt-gofo',
+    name: 'MUSETEST-JDT-GOFO',
+    carrierCode: 'JDT',
+    kind: '物流商渠道',
+    warehouseCodes: ['MUSEZIYING'],
+    freightId: 'fr-jdt-gofo',
+    enabled: true,
+  },
+  {
+    code: 'ch-jdt-fedex',
+    name: 'MUSETEST-JDT-FEDEX',
+    carrierCode: 'JDT',
+    kind: '物流商渠道',
+    warehouseCodes: ['MUSEZIYING'],
+    freightId: 'fr-fedex-ground',
+    enabled: true,
+  },
+  {
+    code: 'ch-jdt-fedex-eco',
+    name: 'MUSETEST-JDT-FEDEXECONOMY',
+    carrierCode: 'JDT',
+    kind: '物流商渠道',
+    warehouseCodes: ['MUSEZIYING'],
+    freightId: null,
+    enabled: true,
+  },
+  {
+    code: 'ch-chenshi-usps',
+    name: 'MUSETEST-辰狮USPS',
+    carrierCode: 'CHENSHI',
+    kind: '物流商渠道',
+    warehouseCodes: ['MUSEZIYING'],
+    freightId: 'fr-chenshi-usps',
+    enabled: true,
+  },
+  {
+    code: 'ch-upload-label',
+    name: '上传物流面单',
+    carrierCode: '',
+    kind: '上传物流面单',
+    warehouseCodes: ['MUSEZIYING'],
+    freightId: null,
+    enabled: true,
+  },
+  {
+    code: 'ch-no-service',
+    name: '无需物流服务',
+    carrierCode: '',
+    kind: '无需物流服务',
+    warehouseCodes: ['MUSEZIYING'],
+    freightId: 'fr-musetest-main',
+    enabled: true,
+  },
+  {
+    code: 'ch-yuntu-line',
+    name: '云途专线',
+    carrierCode: 'YUNTU',
+    kind: '物流商渠道',
+    warehouseCodes: ['MUSEZIYING'],
+    freightId: null,
+    enabled: true,
+  },
+]
+
+export function channelName(code: string): string {
+  return MOCK_CHANNELS.find((c) => c.code === code)?.name ?? code
+}
+
+// ---------------------------------------------------------------------------
+// 分区方案（规格 §7.4）
+// ---------------------------------------------------------------------------
+
+export interface ZoneRow {
+  zone: string
+  country: string
+  /** 邮编段起（null = 无邮编范围，仅国家行） */
+  zipFrom: string | null
+  /** 邮编段止 */
+  zipTo: string | null
+}
+
+export interface ZoneScheme {
+  id: string
+  name: string
+  rows: ZoneRow[]
+}
+
+const SENTINEL = '00000'
+
+function isSentinelRow(row: ZoneRow): boolean {
+  return row.zipFrom === SENTINEL && row.zipTo === SENTINEL
+}
+
+/** 分区行的具体度：有邮编段 > 仅国家行；段越窄越具体（TC-WP08-007 最具体优先） */
+export function zoneRowSpecificity(row: ZoneRow): number {
+  if (row.zipFrom === null || row.zipTo === null || isSentinelRow(row)) return 0
+  const span = Math.abs(Number(row.zipTo) - Number(row.zipFrom))
+  return 1_000_000 - (Number.isFinite(span) ? span : 999_999)
+}
+
+export interface ZoneMatch {
+  row: ZoneRow
+  /** 是否仅靠「无邮编范围行」兜底命中（具体段未命中） */
+  fallbackOnly: boolean
+}
+
+/**
+ * 分区匹配（规格 §7.4 复刻修正）：最具体范围优先——
+ * 有邮编段的行按段宽升序取最窄命中；无邮编范围行只作最后兜底，
+ * 不得按行序抢先通配命中（领星原行为按行序首命中，30301 被空行吞掉误计低价）。
+ * 哨兵段 00000-00000 永不命中（TC-WP08-008）。
+ */
+export function matchZone(scheme: ZoneScheme, country: string, zip: string): ZoneMatch | null {
+  const candidates = scheme.rows.filter((r) => r.country === country || r.country === '')
+  const ranged = candidates
+    .filter((r) => r.zipFrom !== null && r.zipTo !== null && !isSentinelRow(r))
+    .filter((r) => zip >= (r.zipFrom as string) && zip <= (r.zipTo as string))
+    .sort((a, b) => zoneRowSpecificity(b) - zoneRowSpecificity(a))
+  if (ranged.length) return { row: ranged[0], fallbackOnly: false }
+  const fallback = candidates.find((r) => r.zipFrom === null || isSentinelRow(r))
+  // 哨兵行不是兜底：只有真正的无范围行才兜底
+  if (fallback && fallback.zipFrom === null) return { row: fallback, fallbackOnly: true }
+  return null
+}
+
+/** 分区方案保存校验：无邮编范围行会作全国兜底，须报警确认（规格 §7.4） */
+export function validateZoneScheme(scheme: ZoneScheme): string[] {
+  const warnings: string[] = []
+  for (const row of scheme.rows) {
+    if (row.zipFrom === null) {
+      warnings.push(
+        `分区 ${row.zone} 无邮编范围：将作为 ${row.country || '全部国家'} 的兜底行，` +
+          '只在无具体邮编段命中时生效，保存前请确认',
+      )
+    }
+    if (row.zipFrom !== null && row.zipTo !== null && row.zipFrom > row.zipTo) {
+      warnings.push(`分区 ${row.zone} 邮编段起止颠倒（${row.zipFrom} > ${row.zipTo}）`)
+    }
+  }
+  return warnings
+}
+
+// ---------------------------------------------------------------------------
+// 运费模板 / 物流费（规格 §7.4；模板 xlsx 导入式，无手工加行）
+// ---------------------------------------------------------------------------
+
+export interface BandRow {
+  zone: string
+  /** 结束重量（段上限，含） */
+  endWeight: number
+  price: number
+}
+
+export interface FreightTemplate {
+  id: string
+  name: string
+  unit: 'kg' | 'lb'
+  /** 体积重除数：公制 5000 / 英制 166 / FedEx 250 */
+  divisor: number
+  bands: BandRow[]
+  updatedAt: string
+}
+
+export interface BandImportError {
+  /** 1 起的行号（按导入文本行序） */
+  row: number
+  message: string
+}
+
+/** 小数位数（按十进制字符串口径，避免浮点误差） */
+export function decimalPlaces(value: number): number {
+  const text = String(value)
+  const exp = text.split(/[eE]/)
+  if (exp.length === 2) {
+    const mantissa = exp[0].includes('.') ? exp[0].split('.')[1].length : 0
+    return Math.max(0, mantissa - Number(exp[1]))
+  }
+  return text.includes('.') ? text.split('.')[1].length : 0
+}
+
+/**
+ * 段表导入校验（规格 §7.4）：整文件原子导入——任一行不合规全文件失败、一条不落。
+ * 规则：结束重量最多 3 位小数；同分区结束重量不得重复（碰撞即「重量段不连续」，
+ * 如 15.999oz 向上取整与 1.000 撞行，TC-WP08-011）；同分区结束重量须递增。
+ */
+export function validateBandRows(rows: BandRow[]): BandImportError[] {
+  const errors: BandImportError[] = []
+  const seen = new Map<string, number>()
+  rows.forEach((row, idx) => {
+    const line = idx + 1
+    if (decimalPlaces(row.endWeight) > 3) {
+      errors.push({
+        row: line,
+        message: `分区 ${row.zone} 结束重量 ${row.endWeight} 超过 3 位小数，须修正后整文件重导`,
+      })
+    }
+    const key = `${row.zone}|${row.endWeight}`
+    if (seen.has(key)) {
+      errors.push({
+        row: line,
+        message: `分区 ${row.zone} 结束重量 ${row.endWeight} 与第 ${seen.get(key)} 行重复（重量段不连续）`,
+      })
+    } else {
+      seen.set(key, line)
+    }
+    const prev = rows
+      .slice(0, idx)
+      .filter((r) => r.zone === row.zone)
+      .pop()
+    if (prev && row.endWeight < prev.endWeight) {
+      errors.push({
+        row: line,
+        message: `分区 ${row.zone} 结束重量 ${row.endWeight} 小于前段 ${prev.endWeight}，段序须递增`,
+      })
+    }
+  })
+  return errors
+}
+
+/** 解析段表导入文本（每行：分区,结束重量,价格）——定位错误行，绝不静默失败（TC-WP08-028） */
+export function parseBandImport(text: string): { rows: BandRow[]; errors: BandImportError[] } {
+  const rows: BandRow[] = []
+  const errors: BandImportError[] = []
+  text
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0)
+    .forEach((line, idx) => {
+      const parts = line.split(/[,，\t]/).map((p) => p.trim())
+      if (parts.length !== 3) {
+        errors.push({
+          row: idx + 1,
+          message: `列数应为 3（分区,结束重量,价格），实际 ${parts.length}`,
+        })
+        return
+      }
+      const endWeight = Number(parts[1])
+      const price = Number(parts[2])
+      if (!parts[0] || Number.isNaN(endWeight) || Number.isNaN(price)) {
+        errors.push({ row: idx + 1, message: '分区为空或结束重量/价格不是数字' })
+        return
+      }
+      rows.push({ zone: parts[0], endWeight, price })
+    })
+  if (!errors.length) errors.push(...validateBandRows(rows))
+  return { rows, errors }
+}
+
+export type FreightMethod = '段总价' | '公式型' | '首续重'
+
+export interface FormulaParams {
+  /** 基础费（币种/票，可为 0） */
+  baseFee: number
+  /** 计费重单价（币种/单位重） */
+  perUnitPrice: number
+  /** 最低收费（币种/票；null = 不设下限） */
+  minCharge: number | null
+}
+
+export interface FirstContinuedParams {
+  firstWeight: number
+  firstPrice: number
+  continuedPrice: number
+}
+
+export interface FreightZoneParam {
+  zone: string
+  formula?: FormulaParams
+  firstContinued?: FirstContinuedParams
+}
+
+export interface Freight {
+  id: string
+  name: string
+  channelCode: string
+  method: FreightMethod
+  unit: 'kg' | 'lb'
+  divisor: number
+  /** 重量进位二值开关（规格 §7.4） */
+  carry: boolean
+  zoneSchemeId: string
+  templateId: string
+  /** 段表快照（自模板导入时点复制，模板变更不传播） */
+  bands: BandRow[]
+  /** 超段续重单价（段总价方式；null = 不设续重） */
+  overagePerUnit: number | null
+  zoneParams: FreightZoneParam[]
+  fuelRuleId: string | null
+  surchargeIds: string[]
+  /** 快照对应的模板更新时间（与模板 updatedAt 比对判同步状态） */
+  templateSyncedAt: string
+  enabled: boolean
+}
+
+/** 模板/物流费快照同步状态（TC-WP08-009 ★：模板变更必须有未同步提示 + 一键同步入口） */
+export function freightSyncStatus(
+  freight: Freight,
+  template: FreightTemplate,
+): '已同步' | '模板已变更未同步' {
+  return freight.templateSyncedAt >= template.updatedAt ? '已同步' : '模板已变更未同步'
+}
+
+/** 一键同步：把模板段表复制进物流费快照（分区与重量段两页签能力对称） */
+export function syncFreightFromTemplate(freight: Freight, template: FreightTemplate): Freight {
+  return {
+    ...freight,
+    bands: template.bands.map((b) => ({ ...b })),
+    templateSyncedAt: template.updatedAt,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 燃油规则（规格 §7.5）
+// ---------------------------------------------------------------------------
+
+export type FuelBase = '仅运费' | '运费（含附加费）'
+
+export interface FuelRateSegment {
+  from: string
+  to: string
+  /** 费率 %（固定费率 = 常数 %；外挂费率 = 费率表当期值，实际费率再 × 折扣系数） */
+  rate: number
+}
+
+export interface FuelRule {
+  id: string
+  name: string
+  source: '固定费率' | '外挂费率'
+  base: FuelBase
+  segments: FuelRateSegment[]
+  /** 外挂费率的折扣系数（按物流费/渠道配置，如官网费率打八折 = 0.8）；固定费率不用 */
+  discount?: number
+}
+
+/** 按计费日期命中费率段并算实际费率 %（外挂 = 当期值 × 折扣；TC-WP08-038） */
+export function fuelRateOn(rule: FuelRule, date: string): number | null {
+  const seg = rule.segments.find((s) => date >= s.from && date <= s.to)
+  if (!seg) return null
+  return rule.source === '外挂费率' ? seg.rate * (rule.discount ?? 1) : seg.rate
+}
+
+// ---------------------------------------------------------------------------
+// 附加费（规格 §7.5：日期窗 / 互斥组 / 税费类目）
+// ---------------------------------------------------------------------------
+
+export type SurchargeCategory = '附加费' | '税费'
+export type SurchargeCalcType = '固定金额' | '按重量' | '按运费比例' | '百分比' | '百分比+省州'
+export type TaxBase = '运费（含附加费+燃油）' | '基础运费' | '保险金额'
+
+export interface DateWindow {
+  from: string
+  to: string
+}
+
+export interface SurchargeDef {
+  id: string
+  name: string
+  category: SurchargeCategory
+  calcType: SurchargeCalcType
+  /** 固定金额（币种/票） */
+  amount?: number
+  /** 按重量单价（币种/单位重） */
+  perUnit?: number
+  /** 按运费比例 / 百分比（%） */
+  percent?: number
+  /** 税费计费基数（类目 = 税费时） */
+  taxBase?: TaxBase
+  /** 百分比+省州：省州 → 比例 % */
+  stateRates?: Record<string, number>
+  /** 省州表外目的地的缺省比例 %（不得静默按 0，TC-WP08-041） */
+  fallbackPercent?: number
+  /** 触发条件描述（'全部' = 每票必收） */
+  condition: string
+  /** 生效日期窗（空 = 长期生效；多个区间任一命中即生效） */
+  dateWindows: DateWindow[]
+  /** 互斥组名（空 = 不入组、按叠加语义） */
+  mutexGroup?: string
+  mutexMode?: '取大' | '优先级'
+  mutexOrder?: number
+}
+
+/** 附加费在计费日期是否生效（日期窗含首尾；未配窗 = 长期生效；TC-WP08-034/035） */
+export function surchargeInWindow(def: SurchargeDef, date: string): boolean {
+  if (!def.dateWindows.length) return true
+  return def.dateWindows.some((w) => date >= w.from && date <= w.to)
+}
+
+export interface SurchargeContext {
+  /** 计费日期（物流费附加费以出库完成日为准，按仓库时区） */
+  date: string
+  baseFreight: number
+  billableWeight: number
+  /** 目的地省/州（税费百分比+省州用） */
+  state?: string
+  insuredAmount?: number
+  /** 已算定的燃油金额（税费基数「运费（含附加费+燃油）」用） */
+  fuelAmount?: number
+  /** 已算定的其他附加费合计（同上基数用） */
+  otherSurchargesTotal?: number
+}
+
+export interface SurchargeLine {
+  id: string
+  name: string
+  /** 6 位小数规范字符串 */
+  amount: string
+  note?: string
+}
+
+export interface SurchargeResolution {
+  lines: SurchargeLine[]
+  /** 被互斥裁掉的命中项（calc_trace 留痕：项名、金额、裁决原因） */
+  dropped: SurchargeLine[]
+  trace: string[]
+}
+
+function surchargeRawAmount(
+  def: SurchargeDef,
+  ctx: SurchargeContext,
+): { amount: number; note?: string } {
+  switch (def.calcType) {
+    case '固定金额':
+      return { amount: def.amount ?? 0 }
+    case '按重量':
+      return { amount: (def.perUnit ?? 0) * ctx.billableWeight }
+    case '按运费比例':
+      return { amount: (ctx.baseFreight * (def.percent ?? 0)) / 100 }
+    case '百分比': {
+      const base =
+        def.taxBase === '基础运费'
+          ? ctx.baseFreight
+          : def.taxBase === '保险金额'
+            ? (ctx.insuredAmount ?? 0)
+            : ctx.baseFreight + (ctx.otherSurchargesTotal ?? 0) + (ctx.fuelAmount ?? 0)
+      return {
+        amount: (base * (def.percent ?? 0)) / 100,
+        note: `基数=${def.taxBase ?? ''} ${base}`,
+      }
+    }
+    case '百分比+省州': {
+      const rate =
+        ctx.state !== undefined && def.stateRates && ctx.state in def.stateRates
+          ? def.stateRates[ctx.state]
+          : def.fallbackPercent
+      if (rate === undefined) return { amount: 0, note: '省州未命中且无缺省比例' }
+      return {
+        amount: (ctx.baseFreight * rate) / 100,
+        note:
+          ctx.state !== undefined && def.stateRates && ctx.state in def.stateRates
+            ? `省州 ${ctx.state} 比例 ${rate}%`
+            : `省州未命中，按缺省比例 ${rate}%`,
+      }
+    }
+  }
+}
+
+/**
+ * 附加费裁决（规格 §7.5）：日期窗外的项不计费且不生成行；
+ * 互斥组内同票多项命中只收一项（取大 = 金额最高；优先级 = 序号最小），
+ * 被裁项进 dropped 留痕；未入组项按叠加语义照常计费（TC-WP08-036/037）。
+ */
+export function resolveSurcharges(
+  defs: SurchargeDef[],
+  ctx: SurchargeContext,
+): SurchargeResolution {
+  const lines: SurchargeLine[] = []
+  const dropped: SurchargeLine[] = []
+  const trace: string[] = []
+  const hits: { def: SurchargeDef; amount: number; note?: string }[] = []
+  for (const def of defs) {
+    if (!surchargeInWindow(def, ctx.date)) {
+      trace.push(`${def.name}：不在生效窗`)
+      continue
+    }
+    const { amount, note } = surchargeRawAmount(def, ctx)
+    hits.push({ def, amount, note })
+  }
+  const groups = new Map<string, typeof hits>()
+  for (const hit of hits) {
+    if (hit.def.mutexGroup) {
+      const arr = groups.get(hit.def.mutexGroup) ?? []
+      arr.push(hit)
+      groups.set(hit.def.mutexGroup, arr)
+    } else {
+      lines.push({
+        id: hit.def.id,
+        name: hit.def.name,
+        amount: microToString(moneyToMicro(hit.amount)),
+        note: hit.note,
+      })
+    }
+  }
+  for (const [group, members] of groups) {
+    if (members.length === 1) {
+      const m = members[0]
+      lines.push({
+        id: m.def.id,
+        name: m.def.name,
+        amount: microToString(moneyToMicro(m.amount)),
+        note: m.note,
+      })
+      continue
+    }
+    const mode = members[0].def.mutexMode ?? '取大'
+    const winner =
+      mode === '取大'
+        ? members.reduce((a, b) => (b.amount > a.amount ? b : a))
+        : members.reduce((a, b) => ((b.def.mutexOrder ?? 99) < (a.def.mutexOrder ?? 99) ? b : a))
+    for (const m of members) {
+      const line: SurchargeLine = {
+        id: m.def.id,
+        name: m.def.name,
+        amount: microToString(moneyToMicro(m.amount)),
+        note: m.note,
+      }
+      if (m === winner) lines.push(line)
+      else {
+        dropped.push({
+          ...line,
+          note: `互斥组「${group}」${mode}裁决落选（胜出：${winner.def.name}）`,
+        })
+        trace.push(`${m.def.name}：互斥组「${group}」${mode}裁决落选`)
+      }
+    }
+  }
+  return { lines, dropped, trace }
+}
+
+// ---------------------------------------------------------------------------
+// 计费项 / 操作费（规格 §7.2）
+// ---------------------------------------------------------------------------
+
+export type FeeItemCategory = '入库操作费' | '出库操作费' | '增值服务'
+
+/** 「全部渠道」显式取值（F14：不得以空数组表示全部） */
+export const ALL_CHANNELS = 'ALL' as const
+export type ChannelScope = typeof ALL_CHANNELS | string[]
+
+export interface FeeTier {
+  /** 档上限（含；null = 以上） */
+  upTo: number | null
+  price: number
+}
+
+export interface FeeItem {
+  id: string
+  name: string
+  category: FeeItemCategory
+  /** 计费变量（1 个） */
+  billingVariable: '件数' | '票数' | '票总重' | '单SKU重量'
+  /** 条件变量（≤3 个，AND 关系） */
+  conditionVariables: string[]
+  weightUnit: 'kg' | 'lb'
+  /** 分档重量口径；取大必须真正执行（复刻修正） */
+  weightBasis: '实重' | '实重与体积重取大'
+  tiers: FeeTier[]
+  applicableChannels: ChannelScope
+  enabled: boolean
+}
+
+/**
+ * 条件变量 → 单据录入字段登记（TC-WP07-011 ★）：
+ * 条件变量无对应可录入字段 = 永不触发的死规则，保存时必须报警。
+ * 「装柜方式」在领星三端单据均无录入字段（整柜卸货费 8 条规则全灭的根因）。
+ */
+export const CONDITION_FIELD_REGISTRY: Record<string, { field: string; enterable: boolean }> = {
+  到仓方式: { field: '入库单·到仓方式', enterable: true },
+  箱型: { field: '入库单·箱型/柜型', enterable: true },
+  渠道: { field: '出库单·物流渠道', enterable: true },
+  产品: { field: '单据行·产品', enterable: true },
+  仓库: { field: '单据·仓库', enterable: true },
+  装柜方式: { field: '（三端单据均无此录入字段）', enterable: false },
+}
+
+/** 计费项渠道口径校验（F14 定论）：适用渠道必填非空，清空保存必须拦截 */
+export function validateFeeItemChannels(item: Pick<FeeItem, 'applicableChannels'>): string | null {
+  if (Array.isArray(item.applicableChannels) && item.applicableChannels.length === 0) {
+    return '物流渠道不能为空'
+  }
+  return null
+}
+
+export interface FeeItemValidation {
+  errors: string[]
+  warnings: string[]
+}
+
+export function validateFeeItem(item: FeeItem): FeeItemValidation {
+  const errors: string[] = []
+  const warnings: string[] = []
+  if (!item.name.trim()) errors.push('费用项名称不能为空')
+  if (!item.tiers.length) errors.push('至少配置一档价格')
+  const channelError = validateFeeItemChannels(item)
+  if (channelError) errors.push(channelError)
+  if (item.conditionVariables.length > 3) errors.push('条件变量最多 3 个')
+  for (const v of item.conditionVariables) {
+    const reg = CONDITION_FIELD_REGISTRY[v]
+    if (!reg) {
+      warnings.push(`条件变量「${v}」未登记对应单据字段，请确认其有录入入口`)
+    } else if (!reg.enterable) {
+      warnings.push(
+        `条件变量「${v}」在单据上无录入字段（${reg.field}），含此条件的规则将永不触发（死规则）`,
+      )
+    }
+  }
+  return { errors, warnings }
+}
+
+export function feeItemAppliesToChannel(item: FeeItem, channelCode: string): boolean {
+  if (item.applicableChannels === ALL_CHANNELS) return true
+  return item.applicableChannels.includes(channelCode)
+}
+
+/** 新建渠道时提示：尚未绑定到该渠道的费用项清单（规格 §7.2 复刻要求） */
+export function unboundFeeItemsForChannel(items: FeeItem[], channelCode: string): FeeItem[] {
+  return items.filter((i) => i.enabled && !feeItemAppliesToChannel(i, channelCode))
+}
+
+// ---------------------------------------------------------------------------
+// 报价方案（规格 §7.1）
+// ---------------------------------------------------------------------------
+
+export type PlanType = '应收' | '应付'
+export type PlanStatus = '草稿' | '待审核' | '已审核' | '已废弃'
+
+export type AdjustmentType = '加' | '减' | '乘'
+
+export interface PlanAdjustment {
+  feeItemId: string
+  type: AdjustmentType
+  /** 加/减 = 金额（币种/件）；乘 = 百分比数值（如 1.20 表示 1.20%） */
+  value: number
+}
+
+export interface PricingPlan {
+  id: string
+  code: string
+  name: string
+  type: PlanType
+  customerCode: string
+  warehouseCode: string
+  validFrom: string
+  validTo: string
+  status: PlanStatus
+  currency: string
+  feeItemIds: string[]
+  freightIds: string[]
+  /** 方案级燃油 %（与附加费式燃油二选一，避免双重计收） */
+  fuelPercent: number | null
+  adjustments: PlanAdjustment[]
+}
+
+/** 调整字面执行（TC-WP07-004）：加 → 单价 +值/件；减 → 单价 −值/件；乘 → 单价 ×（值/100） */
+export function applyAdjustment(basePrice: number, adj: PlanAdjustment): number {
+  switch (adj.type) {
+    case '加':
+      return basePrice + adj.value
+    case '减':
+      return basePrice - adj.value
+    case '乘':
+      return basePrice * (adj.value / 100)
+  }
+}
+
+/**
+ * 调整换算明示（TC-WP07-005 ★）：「乘 1.20%」实际倍率 ×0.012，
+ * 配置 UI 必须把换算结果摆到明处防误配（领星原行为无提示、静默按 0.012 实扣）。
+ */
+export function adjustmentExplanation(adj: PlanAdjustment, basePrice?: number): string {
+  if (adj.type === '乘') {
+    const multiplier = adj.value / 100
+    const base =
+      basePrice !== undefined
+        ? `，单价 ${formatMoney(basePrice)} 将按 ${formatMoney(applyAdjustment(basePrice, adj))} 计`
+        : ''
+    return `乘 ${adj.value}% → 实际倍率 ×${multiplier}${base}（注意：不是 ×${adj.value}）`
+  }
+  const sign = adj.type === '加' ? '+' : '−'
+  const base =
+    basePrice !== undefined
+      ? `，单价 ${formatMoney(basePrice)} → ${formatMoney(applyAdjustment(basePrice, adj))}`
+      : ''
+  return `${adj.type} ${formatMoney(adj.value)}/件（单价 ${sign}${formatMoney(adj.value)}${base}）`
+}
+
+/** 同客户 × 同仓 × 同时段应收方案唯一（TC-WP07-001 硬拦截；应付方案不占此约束） */
+export function findPlanOverlap(
+  plans: PricingPlan[],
+  candidate: Pick<PricingPlan, 'type' | 'customerCode' | 'warehouseCode' | 'validFrom' | 'validTo'>,
+  excludeId?: string,
+): PricingPlan | null {
+  if (candidate.type !== '应收') return null
+  return (
+    plans.find(
+      (p) =>
+        p.id !== excludeId &&
+        p.type === '应收' &&
+        p.status !== '已废弃' &&
+        p.customerCode === candidate.customerCode &&
+        p.warehouseCode === candidate.warehouseCode &&
+        p.validFrom <= candidate.validTo &&
+        candidate.validFrom <= p.validTo,
+    ) ?? null
+  )
+}
+
+/**
+ * 方案显示状态（TC-WP07-016 ★ 复刻修正）：已审核方案过了有效期止日，
+ * 显示必须转「已过期」，不得出现「状态已审核却计费失效」的分裂（领星原行为缺陷）。
+ */
+export function planEffectiveStatus(
+  plan: PricingPlan,
+  date: string,
+): PlanStatus | '已过期' | '未生效' {
+  if (plan.status === '已审核') {
+    if (date > plan.validTo) return '已过期'
+    if (date < plan.validFrom) return '未生效'
+  }
+  return plan.status
+}
+
+/** 新建方案的客户下拉（TC-WP07-002）：只列无重叠生效应收方案的客户 */
+export function customersEligibleForNewPlan(
+  plans: PricingPlan[],
+  customerCodes: string[],
+  warehouseCode: string,
+  validFrom: string,
+  validTo: string,
+): string[] {
+  return customerCodes.filter(
+    (code) =>
+      !findPlanOverlap(plans, {
+        type: '应收',
+        customerCode: code,
+        warehouseCode,
+        validFrom,
+        validTo,
+      }),
+  )
+}
+
+// ---------------------------------------------------------------------------
+// 费用试算（规格 §7.6：运费 + 操作费同源试算；仓租只给估算说明；无包材行）
+// ---------------------------------------------------------------------------
+
+export const TRIAL_RENT_NOTE =
+  '仓租不在试算金额内：仓租按「库龄分档 × 日历月」矩阵逐日计、T+1 出单，此处仅作口径说明，实扣以仓租单为准。'
+
+export interface TrialInput {
+  freight: Freight
+  scheme: ZoneScheme
+  country: string
+  zip: string
+  /** 实重（与物流费同单位） */
+  actualWeight: number
+  /** 长宽高（公制 cm / 英制 in，随物流费单位） */
+  length: number
+  width: number
+  height: number
+  /** 计费日期（附加费日期窗/燃油费率段判定） */
+  date: string
+  surcharges: SurchargeDef[]
+  fuelRule?: FuelRule | null
+  /** 方案级燃油 %（与燃油规则二选一） */
+  planFuelPercent?: number | null
+  state?: string
+  insuredAmount?: number
+}
+
+export interface TrialLine {
+  label: string
+  /** 6 位小数规范字符串 */
+  amount: string
+  note?: string
+}
+
+export interface TrialResult {
+  matched: boolean
+  zone: string | null
+  volumetricWeight: number
+  billableWeight: number
+  baseFreight: string
+  lines: TrialLine[]
+  /** 被互斥裁掉的命中项（留痕展示） */
+  dropped: SurchargeLine[]
+  /** 逐步计算说明（calc_trace 的前端对应物） */
+  steps: string[]
+  total: string
+  warning: string | null
+}
+
+function toAmount(value: number): string {
+  return microToString(moneyToMicro(value))
+}
+
+function sumAmounts(amounts: string[]): string {
+  let total = 0n
+  for (const a of amounts) total += moneyToMicro(a)
+  return microToString(total)
+}
+
+/** 段总价方式落段：首个结束重量 ≥ 计费重的段；超最大段按续重价（封顶段价 + 超段 × 续重单价） */
+export function bandPriceFor(
+  freight: Freight,
+  zone: string,
+  billableWeight: number,
+): number | null {
+  const bands = freight.bands
+    .filter((b) => b.zone === zone)
+    .sort((a, b) => a.endWeight - b.endWeight)
+  if (!bands.length) return null
+  const hit = bands.find((b) => billableWeight <= b.endWeight)
+  if (hit) return hit.price
+  if (freight.overagePerUnit === null) return null
+  const last = bands[bands.length - 1]
+  return last.price + Math.ceil(billableWeight - last.endWeight) * freight.overagePerUnit
+}
+
+/**
+ * 运费试算（与实扣同源同算法）：计费重 = max(实重, 体积重) 后按进位开关处理；
+ * 基础运费按物流费方式（段总价/公式型/首续重）代入，公式与参数逐项列明（TC-WP08-033）；
+ * 附加费走日期窗 + 互斥裁决；燃油按规则基数或方案级 %。
+ * 未匹配分区：warning 明示、金额 0、不拦截（订单将入异常队列，规格 §7.4）。
+ */
+export function trialFreight(input: TrialInput): TrialResult {
+  const { freight, scheme } = input
+  const steps: string[] = []
+  const volumetric =
+    freight.unit === 'kg'
+      ? volumetricWeightKg(input.length, input.width, input.height, freight.divisor)
+      : volumetricWeightLb(input.length, input.width, input.height, freight.divisor)
+  const rawBillable = Math.max(input.actualWeight, volumetric)
+  const billable =
+    freight.unit === 'kg'
+      ? billableWeightKg(rawBillable, freight.carry)
+      : billableWeightLb(rawBillable, freight.carry)
+  steps.push(
+    `计费重：实重 ${input.actualWeight}${freight.unit}，体积重 ${volumetric.toFixed(4)}${freight.unit}` +
+      `（除数 ${freight.divisor}），取大 ${rawBillable.toFixed(4)}，进位${freight.carry ? '开' : '关'} → ${billable}${freight.unit}`,
+  )
+  const match = matchZone(scheme, input.country, input.zip)
+  if (!match) {
+    return {
+      matched: false,
+      zone: null,
+      volumetricWeight: volumetric,
+      billableWeight: billable,
+      baseFreight: '0.000000',
+      lines: [],
+      dropped: [],
+      steps,
+      total: '0.000000',
+      warning: '未匹配到分区：试算金额为 0；提交不拦截，订单将进入异常队列（分区称重校验）',
+    }
+  }
+  const zone = match.row.zone
+  steps.push(
+    match.fallbackOnly
+      ? `分区命中：${zone}（无邮编范围行兜底）`
+      : `分区命中：${zone}（邮编 ${input.zip}，最具体优先）`,
+  )
+  let base: number | null = null
+  if (freight.method === '段总价') {
+    base = bandPriceFor(freight, zone, billable)
+    steps.push(`方式=段总价：分区 ${zone} 计费重 ${billable}${freight.unit} 落段价 ${base ?? '—'}`)
+  } else if (freight.method === '公式型') {
+    const params = freight.zoneParams.find((p) => p.zone === zone)?.formula
+    if (params) {
+      const formulaValue = params.baseFee + params.perUnitPrice * billable
+      base = params.minCharge !== null ? Math.max(formulaValue, params.minCharge) : formulaValue
+      steps.push(
+        `方式=公式型：max(基础费 ${params.baseFee} + 单价 ${params.perUnitPrice} × 计费重 ${billable}, ` +
+          `最低收费 ${params.minCharge ?? '不设'}) = ${base}`,
+      )
+    }
+  } else {
+    const params = freight.zoneParams.find((p) => p.zone === zone)?.firstContinued
+    if (params) {
+      base = params.firstPrice + params.continuedPrice * Math.max(billable - params.firstWeight, 0)
+      steps.push(
+        `方式=首续重：首重 ${params.firstWeight}${freight.unit} 价 ${params.firstPrice} + ` +
+          `续重单价 ${params.continuedPrice} × max(${billable} − ${params.firstWeight}, 0) = ${base}`,
+      )
+    }
+  }
+  if (base === null) {
+    return {
+      matched: false,
+      zone,
+      volumetricWeight: volumetric,
+      billableWeight: billable,
+      baseFreight: '0.000000',
+      lines: [],
+      dropped: [],
+      steps,
+      total: '0.000000',
+      warning: `分区 ${zone} 无可用价格（段表/参数未配置），试算金额为 0`,
+    }
+  }
+  const lines: TrialLine[] = [{ label: '基础运费', amount: toAmount(base) }]
+  // 附加费（税费基数含燃油时需先算燃油——此处按「附加费（不含税费）→ 燃油 → 税费」序计算）
+  const nonTax = input.surcharges.filter((s) => s.category !== '税费')
+  const taxes = input.surcharges.filter((s) => s.category === '税费')
+  const surRes = resolveSurcharges(nonTax, {
+    date: input.date,
+    baseFreight: base,
+    billableWeight: billable,
+    state: input.state,
+    insuredAmount: input.insuredAmount,
+  })
+  for (const t of surRes.trace) steps.push(`附加费：${t}`)
+  for (const l of surRes.lines) lines.push({ label: l.name, amount: l.amount, note: l.note })
+  const surchargeTotal = sumAmounts(surRes.lines.map((l) => l.amount))
+  // 燃油
+  let fuelAmount = '0.000000'
+  if (input.fuelRule) {
+    const rate = fuelRateOn(input.fuelRule, input.date)
+    if (rate !== null) {
+      const baseAmount =
+        input.fuelRule.base === '运费（含附加费）'
+          ? Number(sumAmounts([toAmount(base), surchargeTotal]))
+          : base
+      fuelAmount = toAmount((baseAmount * rate) / 100)
+      lines.push({
+        label: `燃油附加费（${input.fuelRule.name}）`,
+        amount: fuelAmount,
+        note: `费率 ${rate}% × 基数 ${input.fuelRule.base} ${formatMoney(baseAmount)}`,
+      })
+      steps.push(`燃油：${input.fuelRule.name} 费率 ${rate}%，基数=${input.fuelRule.base}`)
+    }
+  } else if (input.planFuelPercent) {
+    fuelAmount = toAmount((base * input.planFuelPercent) / 100)
+    lines.push({
+      label: '燃油附加费（方案级）',
+      amount: fuelAmount,
+      note: `基础运费 × ${input.planFuelPercent}%`,
+    })
+  }
+  // 税费（基数可含附加费与燃油）
+  if (taxes.length) {
+    const taxRes = resolveSurcharges(taxes, {
+      date: input.date,
+      baseFreight: base,
+      billableWeight: billable,
+      state: input.state,
+      insuredAmount: input.insuredAmount,
+      fuelAmount: Number(fuelAmount),
+      otherSurchargesTotal: Number(surchargeTotal),
+    })
+    for (const l of taxRes.lines) lines.push({ label: l.name, amount: l.amount, note: l.note })
+    surRes.dropped.push(...taxRes.dropped)
+  }
+  const total = sumAmounts(lines.map((l) => l.amount))
+  return {
+    matched: true,
+    zone,
+    volumetricWeight: volumetric,
+    billableWeight: billable,
+    baseFreight: toAmount(base),
+    lines,
+    dropped: surRes.dropped,
+    steps,
+    total,
+    warning: null,
+  }
+}
+
+export interface OperationFeeContext {
+  /** 试算相位：入库试算只算入库操作费、出库试算只算出库操作费（增值服务永不进试算） */
+  category: FeeItemCategory
+  channelCode: string
+  /** 件数（计费变量 = 件数时按件计） */
+  qty: number
+  /** 票总重（与费用项 weightUnit 不同单位时由调用方换算） */
+  ticketWeight: number
+  /** 长宽高（cm；weightBasis = 取大时按除数 5000 换 kg / 166 换 lb 算体积重） */
+  length?: number
+  width?: number
+  height?: number
+}
+
+/**
+ * 操作费试算（规格 §7.2/§7.6）：按适用渠道过滤（未绑渠道不计，TC-WP07-014）；
+ * 分档重量真正执行体积重取大（TC-WP07-009 ★ 复刻修正）；
+ * 计费变量 = 件数 → 档价 × 件数；票总重/单SKU重量 → 档价按票计。
+ */
+export function trialOperationFees(
+  items: FeeItem[],
+  ctx: OperationFeeContext,
+): { lines: TrialLine[]; total: string } {
+  const lines: TrialLine[] = []
+  for (const item of items) {
+    if (!item.enabled) continue
+    if (item.category !== ctx.category) continue // 增值服务在费用单手动调整时勾选，不进试算
+    if (!feeItemAppliesToChannel(item, ctx.channelCode)) continue
+    let tierWeight = ctx.ticketWeight
+    if (item.weightBasis === '实重与体积重取大' && ctx.length && ctx.width && ctx.height) {
+      const vol =
+        item.weightUnit === 'kg'
+          ? volumetricWeightKg(ctx.length, ctx.width, ctx.height)
+          : volumetricWeightLb(ctx.length / 2.54, ctx.width / 2.54, ctx.height / 2.54)
+      tierWeight = Math.max(ctx.ticketWeight, vol)
+    }
+    const tier =
+      item.billingVariable === '件数' || item.billingVariable === '票数'
+        ? item.tiers[item.tiers.length - 1]
+        : (item.tiers.find((t) => t.upTo === null || tierWeight <= t.upTo) ??
+          item.tiers[item.tiers.length - 1])
+    if (!tier) continue
+    const amount = item.billingVariable === '件数' ? tier.price * ctx.qty : tier.price
+    lines.push({
+      label: item.name,
+      amount: toAmount(amount),
+      note:
+        item.billingVariable === '件数'
+          ? `${formatMoney(tier.price)}/件 × ${ctx.qty} 件`
+          : `按${item.billingVariable}分档 ${formatMoney(tier.price)}/票`,
+    })
+  }
+  return { lines, total: sumAmounts(lines.map((l) => l.amount)) }
+}
+
+// ---------------------------------------------------------------------------
+// 演示种子（领星实测 MUSETEST 对象）
+// ---------------------------------------------------------------------------
+
+export const MOCK_ZONE_SCHEMES: ZoneScheme[] = [
+  {
+    id: 'zs-musetest',
+    name: 'MUSETEST分区（QS26112100）',
+    rows: [{ zone: 'Z1', country: 'US', zipFrom: '90000', zipTo: '99999' }],
+  },
+  {
+    id: 'zs-jdt',
+    name: '鲸达通VIP分区',
+    rows: [
+      { zone: 'Z2', country: 'US', zipFrom: '90000', zipTo: '99999' },
+      { zone: 'Z3', country: 'US', zipFrom: '00000', zipTo: '00000' },
+      { zone: 'Z4', country: 'US', zipFrom: '00000', zipTo: '00000' },
+      { zone: 'Z5', country: 'US', zipFrom: '00000', zipTo: '00000' },
+      { zone: 'Z6', country: 'US', zipFrom: '00000', zipTo: '00000' },
+      { zone: 'Z7', country: 'US', zipFrom: '00000', zipTo: '00000' },
+      { zone: 'Z8', country: 'US', zipFrom: '10000', zipTo: '21299' },
+    ],
+  },
+  {
+    id: 'zs-chenshi',
+    name: 'MUSETEST-辰狮USPS美西分区',
+    rows: [
+      { zone: 'Z2', country: 'US', zipFrom: '90000', zipTo: '99999' },
+      { zone: 'Z7', country: 'US', zipFrom: '60601', zipTo: '60626' },
+      { zone: 'Z8', country: 'US', zipFrom: '10000', zipTo: '34299' },
+    ],
+  },
+]
+
+export const MOCK_FREIGHT_TEMPLATES: FreightTemplate[] = [
+  {
+    id: 'tpl-musetest',
+    name: 'MUSETEST物流费模板',
+    unit: 'kg',
+    divisor: 5000,
+    bands: [
+      { zone: 'Z1', endWeight: 1, price: 5 },
+      { zone: 'Z1', endWeight: 5, price: 8 },
+      { zone: 'Z1', endWeight: 10, price: 12 },
+      { zone: 'Z1', endWeight: 30, price: 20 },
+    ],
+    updatedAt: '2026-11-21',
+  },
+  {
+    id: 'tpl-chenshi-usps',
+    name: 'MUSETEST-辰狮USPS小件模板',
+    unit: 'lb',
+    divisor: 166,
+    bands: [
+      { zone: 'Z2', endWeight: 0.5, price: 4.1745 },
+      { zone: 'Z2', endWeight: 1, price: 5.9455 },
+      { zone: 'Z2', endWeight: 2, price: 6.1295 },
+      { zone: 'Z8', endWeight: 4, price: 14.1335 },
+    ],
+    updatedAt: '2026-11-26',
+  },
+]
+
+export const MOCK_FUEL_RULES: FuelRule[] = [
+  {
+    id: 'fuel-fedex-ground',
+    name: 'JDT-FedEx燃油附加费',
+    source: '固定费率',
+    base: '运费（含附加费）',
+    segments: [{ from: '2026-01-01', to: '2026-12-31', rate: 29 }],
+  },
+  {
+    id: 'fuel-fedex-eco',
+    name: 'JDT-FedExEconomy燃油（外挂）',
+    source: '外挂费率',
+    base: '仅运费',
+    segments: [{ from: '2026-01-01', to: '2026-12-31', rate: 29 }],
+    discount: 0.8,
+  },
+]
+
+export const MOCK_SURCHARGES: SurchargeDef[] = [
+  {
+    id: 'sur-gofo-area',
+    name: 'JDT-派件区域附加费',
+    category: '附加费',
+    calcType: '固定金额',
+    amount: 0.5,
+    condition: '全部',
+    dateWindows: [],
+  },
+  {
+    id: 'sur-fedex-residential',
+    name: 'JDT-FedEx住宅派送费',
+    category: '附加费',
+    calcType: '固定金额',
+    amount: 2.4931,
+    condition: '全部',
+    dateWindows: [],
+  },
+  {
+    id: 'sur-peak',
+    name: '旺季附加费（示例）',
+    category: '附加费',
+    calcType: '固定金额',
+    amount: 0.5,
+    condition: '全部',
+    dateWindows: [{ from: '2026-11-15', to: '2027-01-15' }],
+  },
+  {
+    id: 'sur-tax-demo',
+    name: '州税（示例）',
+    category: '税费',
+    calcType: '百分比',
+    percent: 10,
+    taxBase: '基础运费',
+    condition: '全部',
+    dateWindows: [],
+  },
+]
+
+export const MOCK_FREIGHTS: Freight[] = [
+  {
+    id: 'fr-musetest-main',
+    name: 'MUSETEST-总方案物流费',
+    channelCode: 'ch-no-service',
+    method: '段总价',
+    unit: 'kg',
+    divisor: 5000,
+    carry: false,
+    zoneSchemeId: 'zs-musetest',
+    templateId: 'tpl-musetest',
+    bands: MOCK_FREIGHT_TEMPLATES[0].bands.map((b) => ({ ...b })),
+    overagePerUnit: 2,
+    zoneParams: [],
+    fuelRuleId: null,
+    surchargeIds: [],
+    templateSyncedAt: '2026-11-21',
+    enabled: true,
+  },
+  {
+    id: 'fr-jdt-usps',
+    name: 'MUSETEST-JDT-USPS物流费',
+    channelCode: 'ch-jdt-usps',
+    method: '段总价',
+    unit: 'lb',
+    divisor: 166,
+    carry: false,
+    zoneSchemeId: 'zs-jdt',
+    templateId: 'tpl-chenshi-usps',
+    bands: [
+      { zone: 'Z2', endWeight: 1, price: 5.7031 },
+      { zone: 'Z8', endWeight: 1, price: 8.988 },
+    ],
+    overagePerUnit: null,
+    zoneParams: [],
+    fuelRuleId: null,
+    surchargeIds: [],
+    templateSyncedAt: '2026-11-24',
+    enabled: true,
+  },
+  {
+    id: 'fr-jdt-gofo',
+    name: 'MUSETEST-JDT-GOFO物流费',
+    channelCode: 'ch-jdt-gofo',
+    method: '段总价',
+    unit: 'lb',
+    divisor: 166,
+    carry: false,
+    zoneSchemeId: 'zs-jdt',
+    templateId: 'tpl-chenshi-usps',
+    bands: [
+      { zone: 'Z2', endWeight: 1, price: 5.995 },
+      { zone: 'Z8', endWeight: 1, price: 5.7459 },
+    ],
+    overagePerUnit: null,
+    zoneParams: [],
+    fuelRuleId: null,
+    surchargeIds: ['sur-gofo-area'],
+    templateSyncedAt: '2026-11-24',
+    enabled: true,
+  },
+  {
+    id: 'fr-fedex-ground',
+    name: 'MUSETEST-JDT-FEDEX物流费',
+    channelCode: 'ch-jdt-fedex',
+    method: '段总价',
+    unit: 'lb',
+    divisor: 250,
+    carry: false,
+    zoneSchemeId: 'zs-jdt',
+    templateId: 'tpl-chenshi-usps',
+    bands: [
+      { zone: 'Z2', endWeight: 20, price: 7.3188 },
+      { zone: 'Z8', endWeight: 1, price: 7.6719 },
+      { zone: 'Z8', endWeight: 20, price: 10.6572 },
+    ],
+    overagePerUnit: null,
+    zoneParams: [],
+    fuelRuleId: 'fuel-fedex-ground',
+    surchargeIds: ['sur-fedex-residential'],
+    templateSyncedAt: '2026-11-24',
+    enabled: true,
+  },
+  {
+    id: 'fr-chenshi-usps',
+    name: 'MUSETEST-辰狮USPS小件',
+    channelCode: 'ch-chenshi-usps',
+    method: '段总价',
+    unit: 'lb',
+    divisor: 166,
+    carry: false,
+    zoneSchemeId: 'zs-chenshi',
+    templateId: 'tpl-chenshi-usps',
+    bands: MOCK_FREIGHT_TEMPLATES[1].bands.map((b) => ({ ...b })),
+    overagePerUnit: null,
+    zoneParams: [],
+    fuelRuleId: null,
+    surchargeIds: [],
+    templateSyncedAt: '2026-11-26',
+    enabled: true,
+  },
+  {
+    id: 'fr-formula-demo',
+    name: '公式型示例（基础费+单价）',
+    channelCode: 'ch-yuntu-line',
+    method: '公式型',
+    unit: 'kg',
+    divisor: 5000,
+    carry: false,
+    zoneSchemeId: 'zs-musetest',
+    templateId: 'tpl-musetest',
+    bands: [],
+    overagePerUnit: null,
+    zoneParams: [{ zone: 'Z1', formula: { baseFee: 2, perUnitPrice: 3, minCharge: 5 } }],
+    fuelRuleId: null,
+    surchargeIds: [],
+    templateSyncedAt: '2026-11-21',
+    enabled: true,
+  },
+  {
+    id: 'fr-first-demo',
+    name: '首续重示例',
+    channelCode: 'ch-yuntu-line',
+    method: '首续重',
+    unit: 'kg',
+    divisor: 5000,
+    carry: false,
+    zoneSchemeId: 'zs-musetest',
+    templateId: 'tpl-musetest',
+    bands: [],
+    overagePerUnit: null,
+    zoneParams: [
+      { zone: 'Z1', firstContinued: { firstWeight: 1, firstPrice: 5, continuedPrice: 2 } },
+    ],
+    fuelRuleId: null,
+    surchargeIds: [],
+    templateSyncedAt: '2026-11-21',
+    enabled: true,
+  },
+]
+
+export const MOCK_FEE_ITEMS: FeeItem[] = [
+  {
+    id: 'fi-in-handling',
+    name: '入库操作费',
+    category: '入库操作费',
+    billingVariable: '件数',
+    conditionVariables: [],
+    weightUnit: 'kg',
+    weightBasis: '实重',
+    tiers: [{ upTo: null, price: 0.5 }],
+    applicableChannels: ALL_CHANNELS,
+    enabled: true,
+  },
+  {
+    id: 'fi-out-handling',
+    name: '出库操作费',
+    category: '出库操作费',
+    billingVariable: '件数',
+    conditionVariables: [],
+    weightUnit: 'kg',
+    weightBasis: '实重',
+    tiers: [{ upTo: null, price: 1 }],
+    applicableChannels: ALL_CHANNELS,
+    enabled: true,
+  },
+  {
+    id: 'fi-out-processing',
+    name: '出库处理费（鲸达通口径）',
+    category: '出库操作费',
+    billingVariable: '票总重',
+    conditionVariables: [],
+    weightUnit: 'lb',
+    weightBasis: '实重与体积重取大',
+    tiers: [
+      { upTo: 1, price: 0.5 },
+      { upTo: 4, price: 0.65 },
+      { upTo: 10, price: 0.8 },
+      { upTo: 30, price: 2.5 },
+      { upTo: 60, price: 3 },
+      { upTo: 120, price: 5 },
+    ],
+    applicableChannels: ALL_CHANNELS,
+    enabled: true,
+  },
+  {
+    id: 'fi-jdt-order',
+    name: 'JDT-订单处理费',
+    category: '出库操作费',
+    billingVariable: '票数',
+    conditionVariables: [],
+    weightUnit: 'kg',
+    weightBasis: '实重',
+    tiers: [{ upTo: null, price: 0.5 }],
+    applicableChannels: [
+      'ch-upload-label',
+      'ch-no-service',
+      'ch-jdt-usps',
+      'ch-jdt-gofo',
+      'ch-jdt-fedex',
+      'ch-jdt-fedex-eco',
+    ],
+    enabled: true,
+  },
+  {
+    id: 'fi-fcl-unload',
+    name: '整柜卸货费（示例·含死规则条件）',
+    category: '入库操作费',
+    billingVariable: '票数',
+    conditionVariables: ['到仓方式', '装柜方式'],
+    weightUnit: 'kg',
+    weightBasis: '实重',
+    tiers: [{ upTo: null, price: 150 }],
+    applicableChannels: ALL_CHANNELS,
+    enabled: true,
+  },
+  {
+    id: 'fi-vas-relabel',
+    name: '转运贴换标费',
+    category: '增值服务',
+    billingVariable: '件数',
+    conditionVariables: [],
+    weightUnit: 'kg',
+    weightBasis: '实重',
+    tiers: [{ upTo: null, price: 0.5 }],
+    applicableChannels: ALL_CHANNELS,
+    enabled: true,
+  },
+]
+
+export const MOCK_PRICING_PLANS: PricingPlan[] = [
+  {
+    id: 'plan-qs26112100',
+    code: 'QS26112100',
+    name: 'MUSETEST总报价方案',
+    type: '应收',
+    customerCode: '5PAE001',
+    warehouseCode: 'MUSEZIYING',
+    validFrom: '2026-11-21',
+    validTo: '2026-12-31',
+    status: '已审核',
+    currency: 'USD',
+    feeItemIds: ['fi-in-handling', 'fi-out-handling'],
+    freightIds: ['fr-musetest-main'],
+    fuelPercent: 10,
+    adjustments: [],
+  },
+  {
+    id: 'plan-qs26112400',
+    code: 'QS26112400',
+    name: '鲸达通海外仓报价方案',
+    type: '应收',
+    customerCode: '5PAE003',
+    warehouseCode: 'MUSEZIYING',
+    validFrom: '2026-11-24',
+    validTo: '2027-12-31',
+    status: '已审核',
+    currency: 'USD',
+    feeItemIds: ['fi-out-processing', 'fi-jdt-order'],
+    freightIds: ['fr-jdt-usps', 'fr-jdt-gofo', 'fr-fedex-ground'],
+    fuelPercent: null,
+    adjustments: [],
+  },
+  {
+    id: 'plan-qs26112101-cost',
+    code: 'QS26112101',
+    name: 'MUSETEST成本方案（应付）',
+    type: '应付',
+    customerCode: '5PAE001',
+    warehouseCode: 'MUSEZIYING',
+    validFrom: '2026-11-21',
+    validTo: '2026-12-31',
+    status: '已审核',
+    currency: 'USD',
+    feeItemIds: ['fi-in-handling', 'fi-out-handling'],
+    freightIds: ['fr-musetest-main'],
+    fuelPercent: null,
+    adjustments: [],
+  },
+]

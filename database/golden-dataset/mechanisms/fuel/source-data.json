@@ -1,0 +1,45 @@
+{
+ "_rule": "输入参数文件（机制参数 + 票例输入）。禁止写入任何预期金额（输入与预期分离，AGENTS.md §7.2 第 3 条）；入库后禁止原地改值。",
+ "datasetId": "mechanisms-fuel",
+ "version": "0.1.0",
+ "entries": [
+  {
+   "id": "GDS-MECH-FUEL-001",
+   "title": "固定费率 + 基数=仅运费（方案级燃油 10%）",
+   "source": "领星实测（自建方案 QS26112100）；批次E §E5，费用单 TR#20261122001020",
+   "input": {
+    "caseType": "fuelSurcharge",
+    "planConfig": {
+     "rateSource": "固定费率",
+     "ratePercent": 10,
+     "base": "仅运费",
+     "level": "方案级"
+    },
+    "ticket": {
+     "baseFreight": "5.0000",
+     "otherSurcharges": "0"
+    }
+   }
+  },
+  {
+   "id": "GDS-MECH-FUEL-002",
+   "title": "基数=运费（含附加费）：燃油按（基础运费+全部附加费）计",
+   "source": "鲸达通 #16 FedEx Ground 线；领星实扣 批次V §四票复验 ①（订单 OBS0032612010RY）",
+   "input": {
+    "caseType": "fuelSurcharge",
+    "planConfig": {
+     "rateSource": "固定费率",
+     "ratePercent": 29,
+     "base": "运费（含附加费）",
+     "feeType": "运费（含附加费）"
+    },
+    "ticket": {
+     "baseFreight": "7.6719",
+     "otherSurcharges": {
+      "residentialSurcharge": "2.4931"
+     }
+    }
+   }
+  }
+ ]
+}

@@ -101,6 +101,12 @@ public class WarehouseService {
 
     @Transactional
     public Zone createZone(Long tenantId, Long warehouseId, String code, Zone.ZoneType type, String operator) {
+        return createZone(tenantId, warehouseId, code, type, false, operator);
+    }
+
+    @Transactional
+    public Zone createZone(Long tenantId, Long warehouseId, String code, Zone.ZoneType type,
+                           boolean systemVirtual, String operator) {
         getWarehouse(tenantId, warehouseId);
         if (zoneRepository.existsByTenantIdAndWarehouseIdAndCode(tenantId, warehouseId, code)) {
             throw new BizException(ErrorCode.DUPLICATE_CODE, "库区编码在该仓库内已存在: " + code);
@@ -110,8 +116,72 @@ public class WarehouseService {
         zone.setWarehouseId(warehouseId);
         zone.setCode(code);
         zone.setType(type);
+        zone.setSystemVirtual(systemVirtual);
         zone.setCreatedBy(operator);
         return zoneRepository.save(zone);
+    }
+
+    /**
+     * 业务下拉数据源（TC-WP02-001）：仅启用仓——停用仓不得进业务下拉与 OMS 建单页；
+     * 历史单据查全量走 listWarehouses（含停用）。
+     */
+    @Transactional(readOnly = true)
+    public List<Warehouse> listBusinessWarehouses(Long tenantId) {
+        return warehouseRepository.findByTenantId(tenantId).stream()
+                .filter(Warehouse::isEnabled)
+                .toList();
+    }
+
+    /** 删除库区：系统虚拟库区受保护、不可删（TC-WP02-009）。 */
+    @Transactional
+    public void deleteZone(Long tenantId, Long zoneId, String operator) {
+        Zone zone = zoneRepository.findByTenantIdAndId(tenantId, zoneId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "库区不存在: " + zoneId));
+        if (zone.isSystemVirtual()) {
+            throw new BizException(ErrorCode.SYSTEM_OBJECT_PROTECTED,
+                    "系统虚拟库区不可删除: " + zone.getCode());
+        }
+        zoneRepository.delete(zone);
+        auditService.record(tenantId, "EMPLOYEE", operator, "ZONE_DELETED",
+                "Zone", String.valueOf(zoneId), "code=" + zone.getCode());
+    }
+
+    /** 删除库位：系统虚拟库位受保护、不可删（TC-WP02-009）。 */
+    @Transactional
+    public void deleteLocation(Long tenantId, Long locationId, String operator) {
+        Location loc = locationRepository.findByTenantIdAndId(tenantId, locationId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "库位不存在: " + locationId));
+        if (loc.isSystemVirtual()) {
+            throw new BizException(ErrorCode.SYSTEM_OBJECT_PROTECTED,
+                    "系统虚拟库位不可删除: " + loc.getCode());
+        }
+        locationRepository.delete(loc);
+        auditService.record(tenantId, "EMPLOYEE", operator, "LOCATION_DELETED",
+                "Location", String.valueOf(locationId), "code=" + loc.getCode());
+    }
+
+    /**
+     * 业务可选库位：排除系统虚拟库位——虚拟位是异常/暂存落点，只能由系统流程写入，
+     * 不得被业务单据误选（TC-WP02-009）。
+     */
+    @Transactional(readOnly = true)
+    public List<Location> listLocationsForBusiness(Long tenantId, Long zoneId) {
+        return locationRepository.findByTenantIdAndZoneId(tenantId, zoneId).stream()
+                .filter(l -> !l.isSystemVirtual())
+                .toList();
+    }
+
+    /**
+     * 库位的质量映射（TC-WP02-009）：库位质量由所属库区类型决定——
+     * 正品区库位 ↔ 正品、次品区库位 ↔ 次品，次品只能入次品区即由此映射保证。
+     */
+    @Transactional(readOnly = true)
+    public Zone.ZoneType zoneTypeOfLocation(Long tenantId, Long locationId) {
+        Location loc = locationRepository.findByTenantIdAndId(tenantId, locationId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "库位不存在: " + locationId));
+        Zone zone = zoneRepository.findByTenantIdAndId(tenantId, loc.getZoneId())
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "库区不存在: " + loc.getZoneId()));
+        return zone.getType();
     }
 
     @Transactional

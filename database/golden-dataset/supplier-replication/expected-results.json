@@ -1,0 +1,263 @@
+{
+ "_draft": "供应商复刻验证集（原黄金数据集草案 v0.1.0，2026-12-06 降格）：与 source-data.json 靠条目唯一 ID 一一对应；金额一律 4 位小数字符串存储，逐条精确比对（偏差容忍度 0）。本集条目变更仍按 AGENTS.md §7.3 路径（计费锚点预期变更须用户批准）。",
+ "_rule": "预期结果文件（试算/实扣金额）。入库后禁止原地改值；计费锚点的预期结果变更必须经用户本人批准（AGENTS.md §7.3）。",
+ "datasetId": "supplier-replication",
+ "entries": [
+  {
+   "breakdown": {
+    "inboundOperationFee": "0.5000"
+   },
+   "currency": "USD",
+   "id": "GDS-APPXA-0001",
+   "total": "0.5000",
+   "verification": {
+    "feeDocRef": "同费率实扣见 TR#20261123001001（HEAVY×1 入库费）",
+    "type": "实扣费率锚"
+   }
+  },
+  {
+   "breakdown": {
+    "freight": "5.0000",
+    "fuelSurcharge": "0.5000",
+    "operationFeeOutbound": "1.0000",
+    "packagingFee": "0（本版不计费，试算不显示该行）"
+   },
+   "currency": "USD",
+   "id": "GDS-APPXA-0002",
+   "total": "6.5000",
+   "verification": {
+    "feeDocRef": "TR#20261122001020",
+    "type": "试算=实扣，三端一致"
+   }
+  },
+  {
+   "breakdown": {
+    "freight": "30.0000",
+    "freightNote": "总价段封顶 20.0000 + 续重 5kg × 2.0000 = 30.0000",
+    "fuelSurcharge": "3.0000",
+    "operationFeeOutbound": "1.0000"
+   },
+   "currency": "USD",
+   "id": "GDS-APPXA-0003",
+   "total": "34.0000",
+   "verification": {
+    "feeDocRef": "TR#20261123001002",
+    "type": "试算=实扣，三端一致"
+   }
+  },
+  {
+   "breakdown": {
+    "freight": "5.9455"
+   },
+   "currency": "USD",
+   "id": "GDS-APPXA-0004",
+   "total": "5.9455",
+   "verification": {
+    "feeDocRef": "TR#20261126001009",
+    "note": "方案无燃油/操作费，总额即运费",
+    "type": "实扣"
+   }
+  },
+  {
+   "breakdown": {
+    "freight": "14.1335"
+   },
+   "currency": "USD",
+   "id": "GDS-APPXA-0005",
+   "total": "14.1335",
+   "verification": {
+    "feeDocRef": "TR#20261126001010",
+    "note": "方案无燃油/操作费，总额即运费",
+    "type": "实扣"
+   }
+  },
+  {
+   "breakdown": {
+    "freight": "4.1745"
+   },
+   "currency": "USD",
+   "id": "GDS-APPXA-0006",
+   "total": "4.1745",
+   "verification": {
+    "feeDocRef": "TR#20261126001018",
+    "note": "进位开时同输入落 1lb 段 5.9455；本条锚定进位关 + oz 段生效的正确落段",
+    "type": "实扣"
+   }
+  },
+  {
+   "breakdown": {
+    "freight": "6.1295"
+   },
+   "currency": "USD",
+   "id": "GDS-APPXA-0007",
+   "total": "6.1295",
+   "verification": {
+    "note": "与 GDS-APPXA-0004 同重量同目的地，仅段表形态不同，落段随之不同——段界表示回归锚",
+    "type": "实扣"
+   }
+  },
+  {
+   "breakdown": {
+    "freight": "6.3700"
+   },
+   "currency": "USD",
+   "id": "GDS-APPXA-0008",
+   "total": "6.3700",
+   "verification": {
+    "type": "实扣"
+   }
+  },
+  {
+   "breakdown": {
+    "freight": "4.1860"
+   },
+   "currency": "USD",
+   "id": "GDS-APPXA-0009",
+   "total": "4.1860",
+   "verification": {
+    "type": "实扣"
+   }
+  },
+  {
+   "breakdown": {
+    "freight": "8.9880"
+   },
+   "currency": "USD",
+   "id": "GDS-APPXA-0010",
+   "scope": "仅运费分量（批次 T 时点配置）",
+   "total": "8.9880",
+   "verification": {
+    "note": "处理费绑定后的同输入总价见 GDS-APPXA-0014",
+    "type": "实扣"
+   }
+  },
+  {
+   "breakdown": {
+    "freight": "5.7031"
+   },
+   "currency": "USD",
+   "id": "GDS-APPXA-0011",
+   "scope": "仅运费分量（批次 T 时点配置）",
+   "total": "5.7031",
+   "verification": {
+    "type": "实扣"
+   }
+  },
+  {
+   "breakdown": {
+    "freight": "5.7459"
+   },
+   "currency": "USD",
+   "id": "GDS-APPXA-0012",
+   "scope": "仅基础运费分量（批次 T 时点配置）",
+   "total": "5.7459",
+   "verification": {
+    "note": "加区域附加与处理费后的总价见 GDS-APPXA-0015",
+    "type": "实扣"
+   }
+  },
+  {
+   "breakdown": {
+    "freight": "6.9978"
+   },
+   "currency": "USD",
+   "id": "GDS-APPXA-0013",
+   "scope": "仅基础运费分量（批次 T 时点配置）",
+   "total": "6.9978",
+   "verification": {
+    "type": "实扣"
+   }
+  },
+  {
+   "breakdown": {
+    "freight": "8.9880",
+    "handlingFee": "0.5000"
+   },
+   "currency": "USD",
+   "id": "GDS-APPXA-0014",
+   "total": "9.4880",
+   "verification": {
+    "feeDocRef": "TR#20261201001009（订单 OBS0032612010RW）",
+    "type": "实扣"
+   }
+  },
+  {
+   "breakdown": {
+    "freight": "5.7459",
+    "handlingFee": "0.5000",
+    "regionalSurcharge": "0.5000"
+   },
+   "currency": "USD",
+   "id": "GDS-APPXA-0015",
+   "total": "6.7459",
+   "verification": {
+    "feeDocRef": "TR#20261201001008（订单 OBS0032612010RX）",
+    "type": "实扣"
+   }
+  },
+  {
+   "breakdown": {
+    "freight": "7.6719",
+    "fuelNote": "29% ×（基础运费 7.6719 + 住宅费 2.4931）= 2.9479，燃油基数为运费（含附加费）",
+    "fuelSurcharge": "2.9479",
+    "handlingFee": "0.5000",
+    "residentialSurcharge": "2.4931"
+   },
+   "currency": "USD",
+   "id": "GDS-APPXA-0016",
+   "total": "13.6129",
+   "verification": {
+    "feeDocRef": "订单 OBS0032612010RY",
+    "type": "实扣，与原表基准一致"
+   }
+  },
+  {
+   "breakdown": {
+    "freight": "7.6719",
+    "fuelSurcharge": "2.9479",
+    "handlingFee": "0.6500",
+    "handlingNote": "票重 3.99lb 落处理费 2.2–5lb 档 0.6500（与 GDS-APPXA-0016 的差 0.1500 纯为处理费分档差）",
+    "residentialSurcharge": "2.4931"
+   },
+   "currency": "USD",
+   "id": "GDS-APPXA-0017",
+   "total": "13.7629",
+   "verification": {
+    "feeDocRef": "订单 OBS0032612010RZ",
+    "type": "实扣，与原表基准一致"
+   }
+  },
+  {
+   "breakdown": {
+    "freight": "7.7468",
+    "fuelNote": "23.2% × 基础运费 7.7468 = 1.7973（该票无其他附加费，基数即基础运费）",
+    "fuelSurcharge": "1.7973",
+    "handlingFee": "0.5000"
+   },
+   "currency": "USD",
+   "id": "GDS-APPXA-0018",
+   "total": "10.0441",
+   "verification": {
+    "feeDocRef": "订单 OBS0032612010S0",
+    "note": "任务笔算预期 10.0439 系舍入差 0.0002，以实扣 10.0441 为准",
+    "type": "实扣，与原表基准一致"
+   }
+  },
+  {
+   "breakdown": {
+    "freight": "7.7468",
+    "fuelSurcharge": "1.7973",
+    "handlingFee": "0.6500",
+    "handlingNote": "票重 3.99lb 落处理费 2.2–5lb 档 0.6500"
+   },
+   "currency": "USD",
+   "id": "GDS-APPXA-0019",
+   "total": "10.1941",
+   "verification": {
+    "feeDocRef": "订单 OBS0032612010S1",
+    "type": "实扣，与原表基准一致"
+   }
+  }
+ ],
+ "version": "0.1.0"
+}

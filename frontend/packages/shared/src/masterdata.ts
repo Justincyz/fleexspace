@@ -1,0 +1,883 @@
+/**
+ * 主数据 Mock 数据层 —— 第 1 波（主数据 9 页）的数据契约与演示数据。
+ * 后端主数据接口（WP-02）就绪后，本层函数签名即接口契约，页面层不感知替换。
+ *
+ * 口径来源：
+ * - 实体字段：规格 §4.1（组织与主数据）/ §4.2（产品）；★ = 创建后不可改
+ * - 仓库/库区/库位/客户/产品演示数据：领星实测保留的 MUSETEST 测试对象
+ *   （自营仓 MUSEZIYING、库区 MUSEAQ01/02、库位 MUSEKW01/02、客户 5PAE001~003、SKU01 等）
+ * - 员工数据范围三维：规格 §8.2（WMS 可见仓 / OMP 可见仓 / 可见客户，复核 F10）
+ * - OMS 子账号下单随角色走：规格 §8.2（复核 F13 定案 A，用户 2026-12-06 定）
+ * - 凭证不回显明文：规格 §4.5 铁律（API Secret 页面只给脱敏值）
+ */
+
+import type { MenuNode } from './permissions'
+import { volumetricWeightKg } from './units'
+
+// ---------------------------------------------------------------------------
+// 仓库 / 库区 / 库位（规格 §4.1）
+// ---------------------------------------------------------------------------
+
+export interface WarehouseRecord {
+  /** ★ 创建后不可改 */
+  code: string
+  name: string
+  type: '自营仓' | '代理仓'
+  /** ★ 结算币种，创建后不可改 */
+  currency: string
+  timeZone: string
+  address: string
+  enabled: boolean
+}
+
+export interface ZoneRecord {
+  id: string
+  warehouseCode: string
+  code: string
+  name: string
+  type: '正品区' | '次品区'
+  enabled: boolean
+  /** 系统对象（Virtual_Zone），不可删 */
+  system?: boolean
+}
+
+export interface LocationRecord {
+  id: string
+  warehouseCode: string
+  zoneCode: string
+  code: string
+  enabled: boolean
+  /** 系统虚拟库位（异常/暂存），不可删、不可被业务误选（TC-WP02-009） */
+  system?: boolean
+}
+
+export const MOCK_WAREHOUSE_RECORDS: WarehouseRecord[] = [
+  {
+    code: 'MUSEZIYING',
+    name: 'MUSETEST自营仓',
+    type: '自营仓',
+    currency: 'USD',
+    timeZone: 'America/Los_Angeles',
+    address: 'Los Angeles, CA 90001',
+    enabled: true,
+  },
+  {
+    // 保留的实测测试对象；代理仓模式不在一期范围（规格 §1.3），仅作主数据演示
+    code: 'MUSEDAILI',
+    name: 'MUSETEST代理仓',
+    type: '代理仓',
+    currency: 'USD',
+    timeZone: 'America/Los_Angeles',
+    address: 'Los Angeles, CA 90001',
+    enabled: true,
+  },
+  {
+    code: 'MUSEEU01',
+    name: 'MUSETEST欧洲仓',
+    type: '自营仓',
+    currency: 'EUR',
+    timeZone: 'Europe/Berlin',
+    address: 'Berlin, DE 10115',
+    enabled: true,
+  },
+]
+
+export const MOCK_ZONES: ZoneRecord[] = [
+  {
+    id: 'z1',
+    warehouseCode: 'MUSEZIYING',
+    code: 'MUSEAQ01',
+    name: '正品库区',
+    type: '正品区',
+    enabled: true,
+  },
+  {
+    id: 'z2',
+    warehouseCode: 'MUSEZIYING',
+    code: 'MUSEAQ02',
+    name: '次品库区',
+    type: '次品区',
+    enabled: true,
+  },
+  {
+    id: 'z3',
+    warehouseCode: 'MUSEZIYING',
+    code: 'Virtual_Zone',
+    name: '系统虚拟区',
+    type: '正品区',
+    enabled: true,
+    system: true,
+  },
+  {
+    id: 'z4',
+    warehouseCode: 'MUSEEU01',
+    code: 'EUAQ01',
+    name: '正品库区',
+    type: '正品区',
+    enabled: true,
+  },
+]
+
+export const MOCK_LOCATIONS: LocationRecord[] = [
+  { id: 'l1', warehouseCode: 'MUSEZIYING', zoneCode: 'MUSEAQ01', code: 'MUSEKW01', enabled: true },
+  { id: 'l2', warehouseCode: 'MUSEZIYING', zoneCode: 'MUSEAQ02', code: 'MUSEKW02', enabled: true },
+  {
+    id: 'l3',
+    warehouseCode: 'MUSEZIYING',
+    zoneCode: 'Virtual_Zone',
+    code: 'Virtual_Location',
+    enabled: true,
+    system: true,
+  },
+  { id: 'l4', warehouseCode: 'MUSEEU01', zoneCode: 'EUAQ01', code: 'EUKW01', enabled: true },
+]
+
+export function listZones(warehouseCode: string): ZoneRecord[] {
+  return MOCK_ZONES.filter((z) => z.warehouseCode === warehouseCode)
+}
+
+export function listLocations(warehouseCode: string): LocationRecord[] {
+  return MOCK_LOCATIONS.filter((l) => l.warehouseCode === warehouseCode)
+}
+
+/**
+ * 仓库编辑校验（规格 §4.1）：code 与 currency 为 ★ 字段，创建后不可改；
+ * 其余字段可改。返回错误文案数组，空数组 = 通过。
+ */
+export function validateWarehouseEdit(
+  original: WarehouseRecord,
+  patch: Partial<WarehouseRecord>,
+): string[] {
+  const errors: string[] = []
+  if (patch.code !== undefined && patch.code !== original.code) {
+    errors.push('仓库编码创建后不可修改')
+  }
+  if (patch.currency !== undefined && patch.currency !== original.currency) {
+    errors.push('结算币种创建后不可修改')
+  }
+  if (patch.name !== undefined && patch.name.trim() === '') {
+    errors.push('仓库名称不能为空')
+  }
+  return errors
+}
+
+/** 仓库编码唯一性（TC-WP02-001：含已停用仓的编码也不得重复新建） */
+export function isWarehouseCodeTaken(code: string, excludeCode?: string): boolean {
+  return MOCK_WAREHOUSE_RECORDS.some((w) => w.code === code && w.code !== excludeCode)
+}
+
+// ---------------------------------------------------------------------------
+// 客户（规格 §4.1）
+// ---------------------------------------------------------------------------
+
+export type CustomerStatus = '待激活' | '可用' | '停用'
+
+export interface CustomerRecord {
+  /** 系统生成，如 5PAE001 */
+  code: string
+  name: string
+  company: string
+  country: string
+  /** ★ 客户管理员账号，创建后不可改 */
+  adminAccount: string
+  usableWarehouses: string[]
+  /** 产品免审开关：开则该客户产品免 OMP 审核直接已审核 */
+  productReviewExempt: boolean
+  status: CustomerStatus
+  /** 多币种余额，金额字符串（内部 6 位口径，展示走 formatMoney） */
+  balances: Record<string, string>
+  creditLimit: string
+  creditExpiry: string | null
+  warningBalance: string
+  orderLimitAmount: string
+  frozenAmount: string
+}
+
+export const MOCK_CUSTOMERS: CustomerRecord[] = [
+  {
+    code: '5PAE001',
+    name: 'MUSETEST客户',
+    company: 'MUSETEST客户',
+    country: 'CN',
+    adminAccount: 'musetest',
+    usableWarehouses: ['MUSEZIYING'],
+    productReviewExempt: true,
+    status: '可用',
+    balances: { USD: '12.6000' },
+    creditLimit: '0.0000',
+    creditExpiry: null,
+    warningBalance: '0.0000',
+    orderLimitAmount: '0.0000',
+    frozenAmount: '0.0000',
+  },
+  {
+    code: '5PAE002',
+    name: 'MUSETEST-EUR',
+    company: 'MUSETEST-EUR',
+    country: 'DE',
+    adminAccount: 'museteur',
+    usableWarehouses: ['MUSEEU01'],
+    productReviewExempt: false,
+    status: '可用',
+    balances: { USD: '-0.1200' },
+    creditLimit: '0.0000',
+    creditExpiry: null,
+    warningBalance: '0.0000',
+    orderLimitAmount: '0.0000',
+    frozenAmount: '0.0000',
+  },
+  {
+    code: '5PAE003',
+    name: 'MUSETEST-JDT',
+    company: 'MUSETEST-JDT',
+    country: 'CN',
+    adminAccount: 'musetest-jdt',
+    usableWarehouses: ['MUSEZIYING'],
+    productReviewExempt: false,
+    status: '可用',
+    balances: { USD: '270.8175' },
+    creditLimit: '0.0000',
+    creditExpiry: null,
+    warningBalance: '0.0000',
+    orderLimitAmount: '0.0000',
+    frozenAmount: '0.0000',
+  },
+  {
+    code: '5PAE009',
+    name: 'MUSETEST停用客户',
+    company: 'MUSETEST停用客户',
+    country: 'CN',
+    adminAccount: 'disabled01',
+    usableWarehouses: ['MUSEZIYING'],
+    productReviewExempt: false,
+    status: '停用',
+    balances: { USD: '0.0000' },
+    creditLimit: '0.0000',
+    creditExpiry: null,
+    warningBalance: '0.0000',
+    orderLimitAmount: '0.0000',
+    frozenAmount: '0.0000',
+  },
+  {
+    code: '5PAE010',
+    name: 'MUSETEST待激活客户',
+    company: 'MUSETEST待激活客户',
+    country: 'CN',
+    adminAccount: 'pending01',
+    usableWarehouses: ['MUSEZIYING'],
+    productReviewExempt: false,
+    status: '待激活',
+    balances: { USD: '0.0000' },
+    creditLimit: '0.0000',
+    creditExpiry: null,
+    warningBalance: '0.0000',
+    orderLimitAmount: '0.0000',
+    frozenAmount: '0.0000',
+  },
+]
+
+export interface CustomerFilter {
+  keyword?: string
+  status?: CustomerStatus | ''
+  warehouseCode?: string
+}
+
+export function filterCustomers(
+  customers: CustomerRecord[],
+  filter: CustomerFilter,
+): CustomerRecord[] {
+  const keyword = (filter.keyword ?? '').trim().toLowerCase()
+  return customers.filter((c) => {
+    if (
+      keyword &&
+      !c.code.toLowerCase().includes(keyword) &&
+      !c.name.toLowerCase().includes(keyword) &&
+      !c.adminAccount.toLowerCase().includes(keyword)
+    ) {
+      return false
+    }
+    if (filter.status && c.status !== filter.status) return false
+    if (filter.warehouseCode && !c.usableWarehouses.includes(filter.warehouseCode)) return false
+    return true
+  })
+}
+
+/** 客户状态机（实测）：待激活 → 可用 ⇄ 停用；待激活不得直达停用 */
+export const CUSTOMER_STATUS_TRANSITIONS: Record<CustomerStatus, CustomerStatus[]> = {
+  待激活: ['可用'],
+  可用: ['停用'],
+  停用: ['可用'],
+}
+
+export function canCustomerTransition(from: CustomerStatus, to: CustomerStatus): boolean {
+  return CUSTOMER_STATUS_TRANSITIONS[from].includes(to)
+}
+
+/** 生成下一个客户代码（5PAE 序列，TC-WP02-002：全租户唯一） */
+export function generateCustomerCode(existingCodes: string[]): string {
+  let max = 0
+  for (const code of existingCodes) {
+    const match = /^5PAE(\d+)$/.exec(code)
+    if (match) max = Math.max(max, Number(match[1]))
+  }
+  return `5PAE${String(max + 1).padStart(3, '0')}`
+}
+
+// ---------------------------------------------------------------------------
+// 员工与平台角色（规格 §4.1 / §8）
+// ---------------------------------------------------------------------------
+
+export interface EmployeeRecord {
+  account: string
+  name: string
+  roleId: string
+  /** 数据范围三维之一：WMS 端可见仓（按作业仓，§8.2 F10） */
+  visibleWarehousesWms: string[]
+  /** 数据范围三维之二：OMP 端可见仓（按监管范围，与 WMS 独立配置） */
+  visibleWarehousesOmp: string[]
+  /** 数据范围三维之三：可见客户 */
+  visibleCustomers: string[]
+  status: '启用' | '停用'
+}
+
+export interface PlatformRole {
+  id: string
+  name: string
+  ompPermissions: string[]
+  wmsPermissions: string[]
+}
+
+/**
+ * 权限树（渲染骨架）：规格 §8.1 全量节点 OMP 418 / WMS 509 为后端建模范围，
+ * 本层给菜单级 + 每模块代表性按钮节点，供角色管理双树勾选演示与口径对齐。
+ */
+export const OMP_PERMISSION_TREE: MenuNode[] = [
+  { code: 'omp.dashboard', title: '首页看板' },
+  {
+    code: 'omp.customer',
+    title: '客户管理',
+    children: [
+      { code: 'omp.customer.list', title: '客户列表' },
+      { code: 'omp.customer.create', title: '新建客户（按钮）' },
+      { code: 'omp.customer.credit-edit', title: '授信编辑（按钮）' },
+      { code: 'omp.customer.recharge-audit', title: '充值审核' },
+    ],
+  },
+  {
+    code: 'omp.global-orders',
+    title: '全局订单',
+    children: [
+      { code: 'omp.global-orders.arrival', title: '到货通知单' },
+      { code: 'omp.global-orders.outbound', title: '一件代发出库' },
+      { code: 'omp.global-orders.cancel-abnormal', title: '取消异常单（按钮）' },
+    ],
+  },
+  // 仓库列表为独立一级页（无二级）；库区/库位是 WMS 基础数据，不入 OMP 树（S3-4 对齐）
+  { code: 'omp.warehouse', title: '仓库列表' },
+  {
+    code: 'omp.finance',
+    title: '财务结算',
+    children: [
+      { code: 'omp.finance.fee-documents', title: '费用单' },
+      { code: 'omp.finance.bills', title: '应收账单' },
+    ],
+  },
+  { code: 'omp.tools.trial', title: '费用试算' },
+]
+
+export const WMS_PERMISSION_TREE: MenuNode[] = [
+  { code: 'wms.home', title: '首页' },
+  {
+    code: 'wms.inbound',
+    title: '入库',
+    children: [
+      { code: 'wms.inbound.receiving', title: '收货' },
+      { code: 'wms.inbound.putaway', title: '上架' },
+    ],
+  },
+  {
+    code: 'wms.outbound',
+    title: '出库',
+    children: [
+      { code: 'wms.outbound.pending', title: '一件代发待处理' },
+      { code: 'wms.outbound.picking', title: '拣货' },
+      { code: 'wms.outbound.quick', title: '快捷出库' },
+    ],
+  },
+  {
+    code: 'wms.internal',
+    title: '库内',
+    children: [
+      { code: 'wms.internal.stock', title: '库存查询' },
+      { code: 'wms.internal.destroy', title: '销毁' },
+    ],
+  },
+]
+
+export const MOCK_PLATFORM_ROLES: PlatformRole[] = [
+  { id: 'r-admin', name: '超级管理员', ompPermissions: ['*'], wmsPermissions: ['*'] },
+  {
+    id: 'r-ops',
+    name: '运营专员',
+    ompPermissions: [
+      'omp.dashboard',
+      'omp.customer',
+      'omp.customer.list',
+      'omp.global-orders',
+      'omp.global-orders.arrival',
+      'omp.global-orders.outbound',
+      'omp.finance',
+      'omp.finance.fee-documents',
+    ],
+    wmsPermissions: [],
+  },
+  {
+    id: 'r-wms',
+    name: 'MUSETEST角色',
+    ompPermissions: [],
+    wmsPermissions: ['*'],
+  },
+]
+
+export const MOCK_EMPLOYEES: EmployeeRecord[] = [
+  {
+    account: 'admin',
+    name: '平台管理员',
+    roleId: 'r-admin',
+    visibleWarehousesWms: ['MUSEZIYING', 'MUSEDAILI', 'MUSEEU01'],
+    visibleWarehousesOmp: ['MUSEZIYING', 'MUSEDAILI', 'MUSEEU01'],
+    visibleCustomers: ['5PAE001', '5PAE002', '5PAE003'],
+    status: '启用',
+  },
+  {
+    account: 'omp.ops',
+    name: '运营专员',
+    roleId: 'r-ops',
+    visibleWarehousesWms: [],
+    visibleWarehousesOmp: ['MUSEZIYING'],
+    visibleCustomers: ['5PAE001'],
+    status: '启用',
+  },
+  {
+    account: 'musetestwms',
+    name: '仓库员工',
+    roleId: 'r-wms',
+    visibleWarehousesWms: ['MUSEZIYING'],
+    visibleWarehousesOmp: [],
+    visibleCustomers: [],
+    status: '启用',
+  },
+  {
+    account: 'museteststaff',
+    name: '已停用员工',
+    roleId: 'r-ops',
+    visibleWarehousesWms: [],
+    visibleWarehousesOmp: ['MUSEZIYING'],
+    visibleCustomers: ['5PAE001'],
+    status: '停用',
+  },
+]
+
+// ---------------------------------------------------------------------------
+// 产品（规格 §4.2）
+// ---------------------------------------------------------------------------
+
+export type ProductStatus = '待审核' | '已审核'
+
+export interface ProductRecord {
+  id: string
+  customerCode: string
+  sku: string
+  barcode: string
+  name: string
+  lengthCm: number
+  widthCm: number
+  heightCm: number
+  weightKg: number
+  /** 申报价格（金额字符串） */
+  declaredPrice: string
+  origin: string
+  type: string
+  status: ProductStatus
+  /** 首入仓待 WMS 新品维护确认实测尺寸重量，未维护不能收货 */
+  isNewPending: boolean
+  /** 系统自动生成的产品（建客户产物 ceshi），计数口径须显式标注（TC-WP02-002） */
+  systemGenerated?: boolean
+  /** 已被单据引用：删除拦截、仅可停用（TC-WP02-003） */
+  referenced?: boolean
+  /** 审核驳回原因（驳回必填，OMS 可见，TC-WP02-004） */
+  reviewRejectReason?: string
+}
+
+export const MOCK_PRODUCTS: ProductRecord[] = [
+  {
+    id: 'p1',
+    customerCode: '5PAE001',
+    sku: 'MUSETESTSKU01',
+    barcode: 'MUSETEST-FNSKU-001',
+    name: 'MUSETEST产品01',
+    lengthCm: 10,
+    widthCm: 8,
+    heightCm: 5,
+    weightKg: 0.5,
+    declaredPrice: '10.0000',
+    origin: 'CN',
+    type: '普货',
+    status: '已审核',
+    isNewPending: false,
+    referenced: true,
+  },
+  {
+    id: 'p2',
+    customerCode: '5PAE001',
+    sku: 'MUSETESTSKU02-BIG',
+    barcode: 'MUSETEST-FNSKU-002',
+    name: 'MUSETEST大件样品',
+    lengthCm: 100,
+    widthCm: 100,
+    heightCm: 100,
+    weightKg: 5,
+    declaredPrice: '50.0000',
+    origin: 'CN',
+    type: '普货',
+    status: '已审核',
+    isNewPending: false,
+    referenced: true,
+  },
+  {
+    id: 'p3',
+    customerCode: '5PAE001',
+    sku: 'MUSETESTSKU03-LONG',
+    barcode: 'MUSETEST-FNSKU-003',
+    name: 'MUSETEST长条产品',
+    lengthCm: 120,
+    widthCm: 10,
+    heightCm: 10,
+    weightKg: 2,
+    declaredPrice: '20.0000',
+    origin: 'CN',
+    type: '普货',
+    status: '已审核',
+    isNewPending: true,
+  },
+  {
+    id: 'p4',
+    customerCode: '5PAE001',
+    sku: 'MUSETESTSKU04-HEAVY',
+    barcode: 'MUSETEST-FNSKU-004',
+    name: 'MUSETEST重货',
+    lengthCm: 40,
+    widthCm: 30,
+    heightCm: 20,
+    weightKg: 35,
+    declaredPrice: '80.0000',
+    origin: 'CN',
+    type: '普货',
+    status: '已审核',
+    isNewPending: false,
+  },
+  {
+    id: 'p5',
+    customerCode: '5PAE001',
+    sku: 'ceshi',
+    barcode: '',
+    name: '测试（系统生成）',
+    lengthCm: 1,
+    widthCm: 1,
+    heightCm: 1,
+    weightKg: 0.1,
+    declaredPrice: '0.0000',
+    origin: 'CN',
+    type: '普货',
+    status: '已审核',
+    isNewPending: false,
+    systemGenerated: true,
+  },
+  {
+    id: 'p6',
+    customerCode: '5PAE002',
+    sku: 'MUSE-J10-001',
+    barcode: 'MUSE-J10-001',
+    name: 'MUSE J10 产品',
+    lengthCm: 20,
+    widthCm: 15,
+    heightCm: 10,
+    weightKg: 1,
+    declaredPrice: '15.0000',
+    origin: 'DE',
+    type: '普货',
+    status: '已审核',
+    isNewPending: false,
+  },
+  {
+    id: 'p7',
+    customerCode: '5PAE003',
+    sku: 'JDT-PEND-001',
+    barcode: 'JDT-PEND-001',
+    name: 'JDT 待审核产品',
+    lengthCm: 30,
+    widthCm: 20,
+    heightCm: 15,
+    weightKg: 1.5,
+    declaredPrice: '25.0000',
+    origin: 'CN',
+    type: '普货',
+    status: '待审核',
+    isNewPending: false,
+  },
+  {
+    id: 'p8',
+    customerCode: '5PAE003',
+    sku: 'MUSETESTSKU05-NEW',
+    barcode: 'MUSETEST-FNSKU-005',
+    name: 'MUSETEST新品待审',
+    lengthCm: 25,
+    widthCm: 25,
+    heightCm: 10,
+    weightKg: 0.8,
+    declaredPrice: '12.0000',
+    origin: 'CN',
+    type: '普货',
+    status: '待审核',
+    isNewPending: false,
+  },
+]
+
+export interface ProductFilter {
+  customerCode?: string
+  keyword?: string
+  status?: ProductStatus | ''
+}
+
+export function filterProducts(products: ProductRecord[], filter: ProductFilter): ProductRecord[] {
+  const keyword = (filter.keyword ?? '').trim().toLowerCase()
+  return products.filter((p) => {
+    if (filter.customerCode && p.customerCode !== filter.customerCode) return false
+    if (filter.status && p.status !== filter.status) return false
+    if (
+      keyword &&
+      !p.sku.toLowerCase().includes(keyword) &&
+      !p.name.toLowerCase().includes(keyword) &&
+      !p.barcode.toLowerCase().includes(keyword)
+    ) {
+      return false
+    }
+    return true
+  })
+}
+
+/**
+ * SKU 冲突校验（TC-WP02-003 / TC-WP02-004）：SKU 客户内唯一、跨客户可重名
+ * （D0006 裁定：产品为客户所有，规格 §4.2；原用例「跨客户撞码被驳」括注无实测
+ * 证据，已废弃）——只在同一客户名下查同码，返回冲突产品，无冲突返回 null。
+ */
+export function findSkuConflict(
+  products: ProductRecord[],
+  customerCode: string,
+  sku: string,
+  excludeId?: string,
+): ProductRecord | null {
+  return (
+    products.find((p) => p.customerCode === customerCode && p.sku === sku && p.id !== excludeId) ??
+    null
+  )
+}
+
+/** 产品表单校验：SKU/名称必填，长宽高与重量必须为正数（主数据必填口径，TC-WP02-006） */
+export function validateProduct(input: {
+  sku: string
+  name: string
+  lengthCm: number
+  widthCm: number
+  heightCm: number
+  weightKg: number
+}): string[] {
+  const errors: string[] = []
+  if (input.sku.trim() === '') errors.push('SKU 不能为空')
+  if (input.name.trim() === '') errors.push('产品名称不能为空')
+  if (!(input.lengthCm > 0) || !(input.widthCm > 0) || !(input.heightCm > 0)) {
+    errors.push('长宽高必须为正数（入库计费主数据必填）')
+  }
+  if (!(input.weightKg > 0)) errors.push('重量必须为正数')
+  return errors
+}
+
+/** 产品体积重（kg，公制除数 5000，走共享单位口径） */
+export function productVolumetricWeightKg(p: ProductRecord): number {
+  return volumetricWeightKg(p.lengthCm, p.widthCm, p.heightCm)
+}
+
+// ---------------------------------------------------------------------------
+// OMS 角色与子账号（规格 §4.1 / §8.2）
+// ---------------------------------------------------------------------------
+
+export interface OmsRole {
+  id: string
+  name: string
+  /** 菜单 + 按钮级权限码；仓储服务创建权码形如 oms.warehouse-service.outbound.create */
+  permissions: string[]
+}
+
+export interface SubAccountRecord {
+  account: string
+  name: string
+  email: string
+  phone: string
+  roleId: string
+  /** 仓库数据范围：仓库代码清单；空数组以外的收窄只影响数据口径（§8.2） */
+  warehouseScope: string[]
+  status: '启用' | '停用'
+}
+
+export const OMS_PERMISSION_TREE: MenuNode[] = [
+  { code: 'oms.home', title: '首页' },
+  {
+    code: 'oms.warehouse-service',
+    title: '仓储服务',
+    children: [
+      { code: 'oms.warehouse-service.inbound', title: '入库预报' },
+      { code: 'oms.warehouse-service.inbound.create', title: '新建入库单（按钮）' },
+      { code: 'oms.warehouse-service.outbound', title: '一件代发出库' },
+      { code: 'oms.warehouse-service.outbound.create', title: '新建出库单（按钮）' },
+      { code: 'oms.warehouse-service.claims', title: '入库认领' },
+    ],
+  },
+  {
+    code: 'oms.inventory',
+    title: '库存',
+    children: [{ code: 'oms.inventory.products', title: '产品库存' }],
+  },
+  { code: 'oms.products', title: '产品管理' },
+]
+
+export const MOCK_OMS_ROLES: OmsRole[] = [
+  { id: 'or-admin', name: '客户管理员', permissions: ['*'] },
+  {
+    id: 'or-sub',
+    name: 'MUSETEST子账号角色',
+    permissions: [
+      'oms.home',
+      'oms.warehouse-service.inbound',
+      'oms.warehouse-service.outbound',
+      'oms.warehouse-service.claims',
+      'oms.inventory.products',
+      'oms.products',
+    ],
+  },
+  {
+    id: 'or-operator',
+    name: '仓储操作角色',
+    permissions: [
+      'oms.home',
+      'oms.warehouse-service.inbound',
+      'oms.warehouse-service.inbound.create',
+      'oms.warehouse-service.outbound',
+      'oms.warehouse-service.outbound.create',
+      'oms.inventory.products',
+      'oms.products',
+    ],
+  },
+]
+
+export const MOCK_SUB_ACCOUNTS: SubAccountRecord[] = [
+  {
+    account: 'musetestsub01',
+    name: 'MUSETEST子账号01',
+    email: 'sub01@musetest.example',
+    phone: '13900000001',
+    roleId: 'or-sub',
+    warehouseScope: ['MUSEZIYING'],
+    status: '启用',
+  },
+  {
+    account: 'musetestsub02',
+    name: 'MUSETEST子账号02',
+    email: 'sub02@musetest.example',
+    phone: '13900000002',
+    roleId: 'or-operator',
+    warehouseScope: ['MUSEZIYING', 'MUSEEU01'],
+    status: '启用',
+  },
+]
+
+/**
+ * 子账号下单能力随角色走（F13 定案 A）：角色含对应创建权限码即放行，
+ * 未授予则菜单无入口、直链与接口均拦截（批次 G4 实测即未授予情形）。
+ */
+export function omsRoleCanCreate(role: OmsRole, kind: 'inbound' | 'outbound'): boolean {
+  if (role.permissions.includes('*')) return true
+  return role.permissions.includes(`oms.warehouse-service.${kind}.create`)
+}
+
+// ---------------------------------------------------------------------------
+// API 凭证（规格 §4.1 / §4.5）
+// ---------------------------------------------------------------------------
+
+export interface ApiCredential {
+  customerCode: string
+  appKey: string
+  /** 仅 Mock 演示数据持有；页面一律走 maskSecret 脱敏，禁止回显明文（§4.5 铁律） */
+  appSecret: string
+  remark: string
+  createdAt: string
+  createdBy: string
+}
+
+export const MOCK_API_CREDENTIALS: ApiCredential[] = [
+  {
+    customerCode: '5PAE001',
+    appKey: 'AK5PAE001DEMOKEY',
+    appSecret: 'sk-demo-5pae001-9f8e7d6c5b4a',
+    remark: '客户创建时系统自动生成',
+    createdAt: '2026-11-21 10:00:00',
+    createdBy: '系统',
+  },
+]
+
+export function getApiCredential(customerCode: string): ApiCredential | null {
+  return MOCK_API_CREDENTIALS.find((c) => c.customerCode === customerCode) ?? null
+}
+
+/** 凭证脱敏：只留首尾各 2 位，中间以 * 替代；短凭证全遮 */
+export function maskSecret(secret: string): string {
+  if (secret.length <= 8) return '********'
+  return `${secret.slice(0, 2)}${'*'.repeat(secret.length - 4)}${secret.slice(-2)}`
+}
+
+// ---------------------------------------------------------------------------
+// OMP 首页看板聚合（第 1 波基础版）
+// ---------------------------------------------------------------------------
+
+export interface DashboardSummary {
+  warehouseTotal: number
+  warehouseEnabled: number
+  zoneTotal: number
+  locationTotal: number
+  customerTotal: number
+  customerActive: number
+  customerPending: number
+  customerDisabled: number
+  employeeTotal: number
+  /** 待 OMP 审核的产品数（免审客户产品不入此数） */
+  pendingReviewCount: number
+}
+
+export function dashboardSummary(): DashboardSummary {
+  const exemptCodes = new Set(
+    MOCK_CUSTOMERS.filter((c) => c.productReviewExempt).map((c) => c.code),
+  )
+  return {
+    warehouseTotal: MOCK_WAREHOUSE_RECORDS.length,
+    warehouseEnabled: MOCK_WAREHOUSE_RECORDS.filter((w) => w.enabled).length,
+    zoneTotal: MOCK_ZONES.length,
+    locationTotal: MOCK_LOCATIONS.length,
+    customerTotal: MOCK_CUSTOMERS.length,
+    customerActive: MOCK_CUSTOMERS.filter((c) => c.status === '可用').length,
+    customerPending: MOCK_CUSTOMERS.filter((c) => c.status === '待激活').length,
+    customerDisabled: MOCK_CUSTOMERS.filter((c) => c.status === '停用').length,
+    employeeTotal: MOCK_EMPLOYEES.length,
+    pendingReviewCount: MOCK_PRODUCTS.filter(
+      (p) => p.status === '待审核' && !exemptCodes.has(p.customerCode),
+    ).length,
+  }
+}

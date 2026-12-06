@@ -1,0 +1,755 @@
+{
+ "_draft": "供应商复刻验证集（原黄金数据集草案 v0.1.0，2026-12-06 经用户纠正口径降格）：只含鲸达通/辰狮两家供应商的方案参数与单据输入，预期金额一律在 expected-results.json。本集只验证引擎对这两家报价的复现能力，非黄金标准。",
+ "_rule": "输入参数文件。入库后禁止原地改值（AGENTS.md §7.2 第 1 条）；禁止写入任何预期金额（输入与预期分离）。",
+ "datasetId": "supplier-replication",
+ "entries": [
+  {
+   "caseType": "inboundOperationFee",
+   "id": "GDS-APPXA-0001",
+   "input": {
+    "document": "入库预报→收货→上架（SKU01×1）",
+    "product": {
+     "code": "MUSETESTSKU01",
+     "dimsCm": "10×8×5",
+     "qty": 1,
+     "weightKg": 0.5
+    },
+    "warehouse": "MUSEZIYING"
+   },
+   "planRef": "P1-QS26112100",
+   "title": "入库操作费锚：SKU01×1 入库上架"
+  },
+  {
+   "caseType": "outboundTotal",
+   "id": "GDS-APPXA-0002",
+   "input": {
+    "channel": "无需物流服务（No_Shipping_Service）",
+    "destination": {
+     "country": "US",
+     "zip": "90210",
+     "zone": "Z1"
+    },
+    "document": "出库单（试算与实扣各验一次）",
+    "product": {
+     "billingWeightKg": 0.5,
+     "code": "MUSETESTSKU01",
+     "dimsCm": "10×8×5",
+     "qty": 1,
+     "volumetricWeightKg": 0.08,
+     "weightKg": 0.5
+    }
+   },
+   "planRef": "P1-QS26112100",
+   "title": "F-01 出库锚：SKU01×1 → 90210（无需物流服务）"
+  },
+  {
+   "caseType": "outboundTotal",
+   "id": "GDS-APPXA-0003",
+   "input": {
+    "channel": "无需物流服务（No_Shipping_Service）",
+    "destination": {
+     "country": "US",
+     "zip": "90210",
+     "zone": "Z1"
+    },
+    "document": "出库单（试算与实扣各验一次）",
+    "product": {
+     "billingWeightKg": 35,
+     "code": "MUSETESTSKU04-HEAVY",
+     "qty": 1,
+     "volumetricWeightKg": 25,
+     "weightKg": 35
+    }
+   },
+   "planRef": "P1-QS26112100",
+   "title": "F-02 续重锚：HEAVY 35kg×1 → 90210（无需物流服务）"
+  },
+  {
+   "caseType": "outboundTotal",
+   "id": "GDS-APPXA-0004",
+   "input": {
+    "channel": "USPS",
+    "config": {
+     "bandTableForm": "A-20段"
+    },
+    "destination": {
+     "country": "US",
+     "zip": "90210",
+     "zone": "Z2"
+    },
+    "document": "出库单",
+    "product": {
+     "code": "N1SKU-1LB",
+     "qty": 1,
+     "weightKg": 0.454
+    }
+   },
+   "planRef": "P2-CHENSHI-N1",
+   "title": "辰狮 USPS：0.454kg 件 → 90210（段表形态 A）"
+  },
+  {
+   "caseType": "outboundTotal",
+   "id": "GDS-APPXA-0005",
+   "input": {
+    "channel": "USPS",
+    "config": {
+     "bandTableForm": "A-20段"
+    },
+    "destination": {
+     "country": "US",
+     "zip": "10001",
+     "zone": "Z8"
+    },
+    "document": "出库单",
+    "product": {
+     "code": "N1SKU-4LB",
+     "qty": 1,
+     "weightKg": 1.814
+    }
+   },
+   "planRef": "P2-CHENSHI-N1",
+   "title": "辰狮 USPS：1.814kg 件 → 10001（段表形态 A）"
+  },
+  {
+   "caseType": "outboundTotal",
+   "id": "GDS-APPXA-0006",
+   "input": {
+    "channel": "USPS",
+    "config": {
+     "bandTableForm": "B-36段含oz",
+     "hitBandLb": "0.438-0.5",
+     "weightCarry": "不进位"
+    },
+    "destination": {
+     "country": "US",
+     "zip": "90210",
+     "zone": "Z2"
+    },
+    "document": "出库单",
+    "product": {
+     "billingWeightLb": 0.50044,
+     "code": "N1SKU-8OZ",
+     "qty": 1,
+     "weightKg": 0.227
+    }
+   },
+   "planRef": "P2-CHENSHI-N1",
+   "title": "辰狮 USPS：8OZ 件 → 90210（进位关 + 段表形态 B）"
+  },
+  {
+   "caseType": "outboundTotal",
+   "id": "GDS-APPXA-0007",
+   "input": {
+    "channel": "USPS",
+    "config": {
+     "bandTableForm": "B-36段含oz",
+     "hitBandLb": "1-2"
+    },
+    "destination": {
+     "country": "US",
+     "zip": "90210",
+     "zone": "Z2"
+    },
+    "document": "出库单",
+    "product": {
+     "billingWeightLb": 1.0009,
+     "code": "R1SKU-1LB",
+     "qty": 1,
+     "weightKg": 0.454
+    }
+   },
+   "planRef": "P3-QS26112604",
+   "title": "双渠道方案 USPS：0.454kg 件 → 90210（段表形态 B，落 1–2lb 段）"
+  },
+  {
+   "caseType": "outboundTotal",
+   "id": "GDS-APPXA-0008",
+   "input": {
+    "channel": "GOFO",
+    "config": {
+     "hitBandLb": "1-2"
+    },
+    "destination": {
+     "country": "US",
+     "zip": "60601",
+     "zone": "Z7"
+    },
+    "document": "出库单",
+    "product": {
+     "billingWeightLb": 1.0009,
+     "code": "R1SKU-1LB",
+     "qty": 1,
+     "weightKg": 0.454
+    }
+   },
+   "planRef": "P3-QS26112604",
+   "title": "双渠道方案 GOFO：0.454kg 件 → 60601"
+  },
+  {
+   "caseType": "outboundTotal",
+   "id": "GDS-APPXA-0009",
+   "input": {
+    "channel": "GOFO",
+    "config": {
+     "hitBandLb": "1-2"
+    },
+    "destination": {
+     "country": "US",
+     "zip": "94110",
+     "zone": "Z4"
+    },
+    "document": "出库单",
+    "product": {
+     "billingWeightLb": 1.0009,
+     "code": "R1SKU-1LB",
+     "qty": 1,
+     "weightKg": 0.454
+    }
+   },
+   "planRef": "P3-QS26112604",
+   "title": "双渠道方案 GOFO：0.454kg 件 → 94110"
+  },
+  {
+   "caseType": "freightComponent",
+   "id": "GDS-APPXA-0010",
+   "input": {
+    "channel": "MUSETEST-JDT-USPS",
+    "config": {
+     "hitBandLb": "1",
+     "note": "批次 T 时点 JDT-订单处理费未绑定该渠道，本条只锚运费分量"
+    },
+    "destination": {
+     "country": "US",
+     "zip": "10001",
+     "zone": "Z8"
+    },
+    "document": "出库单",
+    "product": {
+     "code": "JDT-VIP-1LB",
+     "qty": 1
+    }
+   },
+   "planRef": "P4-QS26112400",
+   "title": "鲸达通 USPS 运费分量：1LB 件 → 10001（批次 T 时点）"
+  },
+  {
+   "caseType": "freightComponent",
+   "id": "GDS-APPXA-0011",
+   "input": {
+    "channel": "MUSETEST-JDT-USPS",
+    "config": {
+     "hitBandLb": "1",
+     "note": "批次 T 时点 JDT-订单处理费未绑定该渠道，本条只锚运费分量"
+    },
+    "destination": {
+     "country": "US",
+     "zip": "90210",
+     "zone": "Z2"
+    },
+    "document": "出库单",
+    "product": {
+     "code": "JDT-VIP-1LB",
+     "qty": 1
+    }
+   },
+   "planRef": "P4-QS26112400",
+   "title": "鲸达通 USPS 运费分量：1LB 件 → 90210（批次 T 时点）"
+  },
+  {
+   "caseType": "freightComponent",
+   "id": "GDS-APPXA-0012",
+   "input": {
+    "channel": "MUSETEST-JDT-GOFO",
+    "config": {
+     "hitBandLb": "1",
+     "note": "批次 T 时点派件区域附加费尚未建模，本条只锚基础运费分量"
+    },
+    "destination": {
+     "country": "US",
+     "zip": "10001",
+     "zone": "Z8"
+    },
+    "document": "出库单",
+    "product": {
+     "code": "JDT-VIP-1LB",
+     "qty": 1
+    }
+   },
+   "planRef": "P4-QS26112400",
+   "title": "鲸达通 GOFO 运费分量：1LB 件 → 10001（批次 T 时点）"
+  },
+  {
+   "caseType": "freightComponent",
+   "id": "GDS-APPXA-0013",
+   "input": {
+    "channel": "MUSETEST-JDT-GOFO",
+    "config": {
+     "hitBandLb": "4",
+     "note": "批次 T 时点派件区域附加费尚未建模，本条只锚基础运费分量"
+    },
+    "destination": {
+     "country": "US",
+     "zip": "10001",
+     "zone": "Z8"
+    },
+    "document": "出库单",
+    "product": {
+     "code": "JDT-VIP-4LB",
+     "qty": 1
+    }
+   },
+   "planRef": "P4-QS26112400",
+   "title": "鲸达通 GOFO 运费分量：4LB 件 → 10001（批次 T 时点）"
+  },
+  {
+   "caseType": "outboundTotal",
+   "id": "GDS-APPXA-0014",
+   "input": {
+    "channel": "MUSETEST-JDT-USPS",
+    "config": {
+     "hitBandLb": "1"
+    },
+    "destination": {
+     "country": "US",
+     "zip": "10001",
+     "zone": "Z8"
+    },
+    "document": "出库单（订单 OBS0032612010RW）",
+    "product": {
+     "code": "JDT-VIP-1LB",
+     "qty": 1
+    }
+   },
+   "planRef": "P4-QS26112400",
+   "title": "鲸达通 USPS 总价：1LB 件 → 10001（处理费绑定后）"
+  },
+  {
+   "caseType": "outboundTotal",
+   "id": "GDS-APPXA-0015",
+   "input": {
+    "channel": "MUSETEST-JDT-GOFO",
+    "config": {
+     "hitBandLb": "1"
+    },
+    "destination": {
+     "country": "US",
+     "zip": "10001",
+     "zone": "Z8"
+    },
+    "document": "出库单（订单 OBS0032612010RX）",
+    "product": {
+     "code": "JDT-VIP-1LB",
+     "qty": 1
+    }
+   },
+   "planRef": "P4-QS26112400",
+   "title": "鲸达通 GOFO 总价：1LB 件 → 10001（含区域附加与处理费）"
+  },
+  {
+   "caseType": "outboundTotal",
+   "id": "GDS-APPXA-0016",
+   "input": {
+    "channel": "MUSETEST-JDT-FEDEX",
+    "config": {
+     "hitBandLb": "1"
+    },
+    "destination": {
+     "addressType": "住宅口径（附加费不区分地址类型）",
+     "country": "US",
+     "zip": "10001",
+     "zone": "Z8"
+    },
+    "document": "出库单（订单 OBS0032612010RY）",
+    "product": {
+     "code": "JDT-VIP-1LB",
+     "qty": 1
+    }
+   },
+   "planRef": "P4-QS26112400",
+   "title": "鲸达通 FedEx Ground 总价：1LB 件 → 10001"
+  },
+  {
+   "caseType": "outboundTotal",
+   "id": "GDS-APPXA-0017",
+   "input": {
+    "channel": "MUSETEST-JDT-FEDEX",
+    "config": {
+     "handlingFeeBandLb": "2.2-5",
+     "hitBandLb": "1-13 平台价（与 1LB 同价）"
+    },
+    "destination": {
+     "addressType": "住宅口径（附加费不区分地址类型）",
+     "country": "US",
+     "zip": "10001",
+     "zone": "Z8"
+    },
+    "document": "出库单（订单 OBS0032612010RZ）",
+    "product": {
+     "code": "JDT-VIP-4LB",
+     "qty": 1,
+     "ticketWeightLb": 3.99
+    }
+   },
+   "planRef": "P4-QS26112400",
+   "title": "鲸达通 FedEx Ground 总价：4LB 件（票重 3.99lb）→ 10001"
+  },
+  {
+   "caseType": "outboundTotal",
+   "id": "GDS-APPXA-0018",
+   "input": {
+    "channel": "MUSETEST-JDT-FEDEXECONOMY",
+    "config": {
+     "hitBandLb": "1"
+    },
+    "destination": {
+     "country": "US",
+     "zip": "10001",
+     "zone": "Z8"
+    },
+    "document": "出库单（订单 OBS0032612010S0）",
+    "product": {
+     "code": "JDT-VIP-1LB",
+     "qty": 1
+    }
+   },
+   "planRef": "P4-QS26112400",
+   "title": "鲸达通 FedEx Economy 总价：1LB 件 → 10001"
+  },
+  {
+   "caseType": "outboundTotal",
+   "id": "GDS-APPXA-0019",
+   "input": {
+    "channel": "MUSETEST-JDT-FEDEXECONOMY",
+    "config": {
+     "handlingFeeBandLb": "2.2-5",
+     "hitBandLb": "Z2 平台价（与 Z8/1lb 同价）"
+    },
+    "destination": {
+     "country": "US",
+     "zip": "90210",
+     "zone": "Z2"
+    },
+    "document": "出库单（订单 OBS0032612010S1）",
+    "product": {
+     "code": "JDT-VIP-4LB",
+     "qty": 1,
+     "ticketWeightLb": 3.99
+    }
+   },
+   "planRef": "P4-QS26112400",
+   "title": "鲸达通 FedEx Economy 总价：4LB 件（票重 3.99lb）→ 90210"
+  }
+ ],
+ "plans": [
+  {
+   "currency": "USD",
+   "customer": "5PAE001",
+   "freight": {
+    "continuation": {
+     "note": "续重价 = 总价段封顶价 + 超段重量 × 续重单价",
+     "perKg": "2.0000",
+     "rangeKg": "31-70"
+    },
+    "totalPriceBands": [
+     {
+      "price": "5.0000",
+      "upToKg": 1
+     },
+     {
+      "price": "8.0000",
+      "upToKg": 5
+     },
+     {
+      "price": "12.0000",
+      "upToKg": 10
+     },
+     {
+      "price": "20.0000",
+      "upToKg": 30
+     }
+    ],
+    "unitSystem": "kg/CBM",
+    "volumetricDivisor": 5000,
+    "zones": [
+     {
+      "zipRange": "90000-99999",
+      "zone": "Z1"
+     }
+    ]
+   },
+   "fuelSurcharge": {
+    "base": "方案级燃油，按运费计",
+    "ratePercent": 10
+   },
+   "operationFees": [
+    {
+     "item": "入库操作费",
+     "perPiece": "0.5000"
+    },
+    {
+     "item": "出库操作费",
+     "perPiece": "1.0000"
+    }
+   ],
+   "planCode": "QS26112100",
+   "planName": "MUSETEST总报价方案",
+   "planRef": "P1-QS26112100",
+   "rentNote": "仓租按体积计费，费率表仅 1 月有值（缺月为 0）；本数据集锚点不含仓租金额",
+   "validity": "2026-11-21 ~ 2026-12-31",
+   "warehouse": "MUSEZIYING"
+  },
+  {
+   "currency": "USD",
+   "customer": "5PAE006",
+   "freight": {
+    "bandTableForms": [
+     {
+      "form": "A-20段",
+      "keyPrices": {
+       "Z2/1lb": "5.9455",
+       "Z8/4lb": "14.1335"
+      },
+      "note": "批次 N 导入形态：20 段，1lb 段按 0–1 表示"
+     },
+     {
+      "form": "B-36段含oz",
+      "keyPrices": {
+       "Z2/0.5lb": "4.1745",
+       "Z2/1lb": "5.9455"
+      },
+      "note": "批次 Q 重导形态：36 段含 oz 段，1lb 段界变为 0.994–1"
+     }
+    ],
+    "channel": "USPS",
+    "freightName": "MUSETEST-辰狮USPS小件",
+    "unitSystem": "lb/in/CBF",
+    "volumetricDivisor": 166,
+    "zonesObserved": [
+     {
+      "zip": "90210",
+      "zone": "Z2"
+     },
+     {
+      "zip": "10001",
+      "zipRange": "10000-21299",
+      "zone": "Z8"
+     }
+    ]
+   },
+   "fuelSurcharge": {
+    "ratePercent": 0
+   },
+   "note": "方案仅挂该物流费：燃油 0、无操作费、无仓租（批次 N 建置口径）；各票总额即运费",
+   "operationFees": [],
+   "planCode": null,
+   "planName": "MUSETEST-N1辰狮USPS方案",
+   "planRef": "P2-CHENSHI-N1",
+   "warehouse": "MUSEZIYING"
+  },
+  {
+   "currency": "USD",
+   "customer": "5PAE007",
+   "freight": [
+    {
+     "bandTableForm": "B-36段含oz",
+     "channel": "USPS",
+     "freightName": "MUSETEST-辰狮USPS小件（与 P2 共享同一条物流费）",
+     "keyPrices": {
+      "Z2/1-2lb": "6.1295"
+     },
+     "unitSystem": "lb/in/CBF",
+     "volumetricDivisor": 166
+    },
+    {
+     "channel": "GOFO",
+     "freightName": "MUSETEST-辰狮GOFO小件",
+     "keyPrices": {
+      "Z4/1-2lb": "4.1860",
+      "Z7/1-2lb": "6.3700"
+     },
+     "unitSystem": "lb/in/CBF",
+     "volumetricDivisor": 166,
+     "zones": [
+      {
+       "zipRange": "60601-60626",
+       "zone": "Z7"
+      },
+      {
+       "zipRange": "94110-94110",
+       "zone": "Z4"
+      },
+      {
+       "zipRange": "00000-00000（哨兵）",
+       "zone": "其余"
+      }
+     ]
+    }
+   ],
+   "fuelSurcharge": {
+    "ratePercent": 0
+   },
+   "planCode": "QS26112604",
+   "planName": "MUSETEST-R1双渠道方案",
+   "planRef": "P3-QS26112604",
+   "warehouse": "MUSEZIYING"
+  },
+  {
+   "currency": "USD",
+   "customer": "5PAE003",
+   "freight": [
+    {
+     "bands": "36 段",
+     "channel": "MUSETEST-JDT-USPS",
+     "freightName": "MUSETEST-鲸达通USPS物流费",
+     "keyPrices": {
+      "Z2/1lb": "5.7031",
+      "Z8/1lb": "8.9880"
+     },
+     "unitSystem": "lb/in",
+     "volumetricDivisor": 166,
+     "zones": [
+      {
+       "zipRange": "90000-99999",
+       "zone": "Z2"
+      },
+      {
+       "zipRange": "10000-21299",
+       "zone": "Z8"
+      },
+      {
+       "zipRange": "00000-00000（哨兵）",
+       "zone": "其余"
+      }
+     ]
+    },
+    {
+     "bands": "36 段",
+     "channel": "MUSETEST-JDT-GOFO",
+     "freightName": "MUSETEST-鲸达通GOFO物流费",
+     "keyPrices": {
+      "Z8/1lb": "5.7459",
+      "Z8/4lb": "6.9978"
+     },
+     "surcharges": [
+      {
+       "amount": "0.5000",
+       "item": "JDT-派件区域附加费",
+       "type": "固定金额/票"
+      }
+     ],
+     "unitSystem": "lb/in",
+     "volumetricDivisor": 166,
+     "zones": [
+      {
+       "zipRange": "90000-99999",
+       "zone": "Z2"
+      },
+      {
+       "zipRange": "10000-21299",
+       "zone": "Z8"
+      },
+      {
+       "zipRange": "00000-00000（哨兵）",
+       "zone": "其余"
+      }
+     ]
+    },
+    {
+     "bands": "150 段",
+     "channel": "MUSETEST-JDT-FEDEX",
+     "freightName": "MUSETEST-鲸达通FedEx物流费",
+     "keyPrices": {
+      "Z8/1lb": "7.6719"
+     },
+     "surcharges": [
+      {
+       "amount": "2.4931",
+       "item": "JDT-FedEx住宅派送费",
+       "type": "固定金额/票（不区分地址类型）"
+      },
+      {
+       "feeTypeBase": "运费（含附加费）",
+       "item": "JDT-FedEx燃油附加费",
+       "ratePercent": 29,
+       "type": "按比例"
+      }
+     ],
+     "unitSystem": "lb/in",
+     "volumetricDivisor": 250,
+     "zones": [
+      {
+       "zipRange": "90000-99999",
+       "zone": "Z2"
+      },
+      {
+       "zipRange": "10000-21299",
+       "zone": "Z8"
+      },
+      {
+       "zipRange": "00000-00000（哨兵）",
+       "zone": "其余"
+      }
+     ]
+    },
+    {
+     "bands": "70 段",
+     "channel": "MUSETEST-JDT-FEDEXECONOMY",
+     "freightName": "MUSETEST-鲸达通FedExEconomy物流费",
+     "keyPrices": {
+      "Z8/1lb": "7.7468"
+     },
+     "surcharges": [
+      {
+       "feeTypeBase": "运费（含附加费）",
+       "item": "JDT-FedExEconomy燃油附加费",
+       "ratePercent": 23.2,
+       "type": "按比例"
+      }
+     ],
+     "unitSystem": "lb/in",
+     "volumetricDivisor": 250,
+     "zones": [
+      {
+       "zipRange": "90000-99999",
+       "zone": "Z2"
+      },
+      {
+       "zipRange": "10000-21299",
+       "zone": "Z8"
+      },
+      {
+       "zipRange": "00000-00000（哨兵）",
+       "zone": "其余"
+      }
+     ]
+    }
+   ],
+   "operationFees": [
+    {
+     "applicableChannelsNote": "批次 U/V 修复后含鲸达通 USPS/GOFO/FedEx/Economy 四渠道（共 6 个适用渠道）；批次 T 时点未绑定新渠道，处理费为 0",
+     "byTicketWeightLb": [
+      {
+       "amount": "0.5000",
+       "range": "0-2.2lb"
+      },
+      {
+       "amount": "0.6500",
+       "range": "2.2-5lb"
+      },
+      {
+       "amount": "5.0000",
+       "range": "100-150lb"
+      }
+     ],
+     "item": "JDT-订单处理费"
+    }
+   ],
+   "planCode": "QS26112400",
+   "planName": "鲸达通报价方案",
+   "planRef": "P4-QS26112400",
+   "validity": "2026-11-24 ~ 2027-12-31",
+   "warehouse": "MUSEZIYING"
+  }
+ ],
+ "version": "0.1.0"
+}

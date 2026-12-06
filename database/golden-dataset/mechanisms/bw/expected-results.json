@@ -1,0 +1,47 @@
+{
+ "_rule": "预期结果文件。与 source-data.json 靠条目唯一 ID 一一对应，逐条精确比对（金额偏差容忍度 0）；计费锚点预期变更须经用户本人批准（AGENTS.md §7.3）。",
+ "datasetId": "mechanisms-bw",
+ "version": "0.1.0",
+ "entries": [
+  {
+   "id": "GDS-MECH-BW-001",
+   "billingWeightKg": 35,
+   "verification": {
+    "type": "领星实扣",
+    "feeDocRef": "TR#20261123001002"
+   }
+  },
+  {
+   "id": "GDS-MECH-BW-002",
+   "billingWeightKg": 200,
+   "expectedBehavior": "计费重 200kg 超出渠道重量段范围 → 订单入异常（分区称重校验），不按实重 5kg 计费",
+   "verification": {
+    "type": "领星实测行为"
+   }
+  },
+  {
+   "id": "GDS-MECH-BW-003",
+   "breakdown": {
+    "freight": "4.1745"
+   },
+   "currency": "USD",
+   "total": "4.1745",
+   "verification": {
+    "type": "领星实扣",
+    "feeDocRef": "TR#20261126001018"
+   }
+  },
+  {
+   "id": "GDS-MECH-BW-004",
+   "breakdown": {
+    "freight": "5.9455"
+   },
+   "currency": "USD",
+   "total": "5.9455",
+   "verification": {
+    "type": "领星实扣",
+    "note": "与 BW-003 同票对照：进位开关决定落段"
+   }
+  }
+ ]
+}

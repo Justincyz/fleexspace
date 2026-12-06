@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { ElMessage } from 'element-plus'
 import type { MenuNode } from '@fleex/shared'
 import { clearSession, session, updateContext } from '../session'
 
@@ -13,8 +14,25 @@ const customers = computed(() => session.result?.customers ?? [])
 const profile = computed(() => session.result?.profile)
 const activePath = computed(() => route.path)
 
+function findByPath(nodes: MenuNode[], path: string): MenuNode | undefined {
+  for (const node of nodes) {
+    if (node.path === path) return node
+    if (node.children) {
+      const hit = findByPath(node.children, path)
+      if (hit) return hit
+    }
+  }
+  return undefined
+}
+
 function onMenuSelect(path: string) {
-  if (path && path !== route.path) void router.push(path)
+  if (!path) return
+  // 套餐锁定项：菜单可见但不可进入，点击弹升级提示（实测形态，批次 E）
+  if (findByPath(menus.value, path)?.locked) {
+    ElMessage.warning('该功能为套餐锁定项，请升级套餐后使用')
+    return
+  }
+  if (path !== route.path) void router.push(path)
 }
 
 function onCommand(command: string) {
@@ -43,9 +61,13 @@ function onCommand(command: string) {
               :index="child.path ?? ''"
             >
               {{ child.title }}
+              <span v-if="child.locked" class="locked-tag">套餐锁定</span>
             </el-menu-item>
           </el-sub-menu>
-          <el-menu-item v-else :index="node.path ?? ''">{{ node.title }}</el-menu-item>
+          <el-menu-item v-else :index="node.path ?? ''">
+            {{ node.title }}
+            <span v-if="node.locked" class="locked-tag">套餐锁定</span>
+          </el-menu-item>
         </template>
       </el-menu>
     </el-aside>
@@ -114,6 +136,15 @@ function onCommand(command: string) {
 }
 .menu {
   border-right: none;
+}
+.locked-tag {
+  margin-left: 6px;
+  padding: 0 5px;
+  border: 1px solid #e6a23c;
+  border-radius: 3px;
+  color: #e6a23c;
+  font-size: 11px;
+  line-height: 16px;
 }
 .header {
   display: flex;

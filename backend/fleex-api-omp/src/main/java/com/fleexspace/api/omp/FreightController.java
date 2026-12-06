@@ -1,0 +1,376 @@
+package com.fleexspace.api.omp;
+
+import com.fleexspace.billing.freight.domain.Freight;
+import com.fleexspace.billing.freight.domain.FreightBand;
+import com.fleexspace.billing.freight.domain.FreightMethod;
+import com.fleexspace.billing.freight.domain.FreightSurcharge;
+import com.fleexspace.billing.freight.domain.FreightTemplate;
+import com.fleexspace.billing.freight.domain.SurchargeProvinceRate;
+import com.fleexspace.billing.freight.domain.SurchargeWindow;
+import com.fleexspace.billing.freight.domain.WeightUnit;
+import com.fleexspace.billing.freight.domain.ZoneRow;
+import com.fleexspace.billing.freight.service.BandImportService;
+import com.fleexspace.billing.freight.service.FreightFacts;
+import com.fleexspace.billing.freight.service.FreightService;
+import com.fleexspace.billing.freight.service.FreightTemplateService;
+import com.fleexspace.billing.freight.service.FuelRateTableService;
+import com.fleexspace.billing.freight.service.ZoneSchemeService;
+import com.fleexspace.billing.freight.service.BillingTrialService;
+import com.fleexspace.billing.service.FeeFacts;
+import com.fleexspace.common.api.ApiResponse;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * OMP：物流费引擎配置面（WP-08 服务层，WP-10 契约轮次落 REST）——分区方案 / 运费模板 /
+ * 物流费（快照）/ 段表导入 / 附加费 / 外挂燃油费率表 / 费用试算。
+ * 模板→物流费为快照口径：改模板不传播，同步状态与一键同步走 FreightService；
+ * 段表重导入须 overwriteConfirmed（服务层 CONFIRMATION_REQUIRED 拦截未确认覆盖）。
+ */
+@RestController
+@RequestMapping("/api/omp/freight")
+public class FreightController {
+
+    private final ZoneSchemeService zoneSchemeService;
+    private final FreightTemplateService templateService;
+    private final FreightService freightService;
+    private final BandImportService bandImportService;
+    private final FuelRateTableService fuelRateTableService;
+    private final BillingTrialService trialService;
+
+    public FreightController(ZoneSchemeService zoneSchemeService, FreightTemplateService templateService,
+                             FreightService freightService, BandImportService bandImportService,
+                             FuelRateTableService fuelRateTableService, BillingTrialService trialService) {
+        this.zoneSchemeService = zoneSchemeService;
+        this.templateService = templateService;
+        this.freightService = freightService;
+        this.bandImportService = bandImportService;
+        this.fuelRateTableService = fuelRateTableService;
+        this.trialService = trialService;
+    }
+
+    // ---------------------------------------------------------- 分区方案
+
+    public record ZoneRowRequest(String zoneCode, String zipFrom, String zipTo) {
+    }
+
+    public record SaveZoneSchemeRequest(Long schemeId, @NotBlank String name, String country,
+                                        List<ZoneRowRequest> rows) {
+    }
+
+    @PostMapping("/zone-schemes")
+    public ApiResponse<ZoneSchemeService.SaveResult> saveZoneScheme(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                                    @RequestBody SaveZoneSchemeRequest req) {
+        return ApiResponse.ok(zoneSchemeService.saveScheme(tenantId, req.schemeId(), req.name(), req.country(),
+                toRowInputs(req.rows()), "omp-admin"));
+    }
+
+    @PostMapping("/zone-schemes/quick-import")
+    public ApiResponse<ZoneSchemeService.SaveResult> quickImportZoneScheme(
+            @RequestHeader("X-Tenant-Id") Long tenantId, @RequestBody SaveZoneSchemeRequest req) {
+        return ApiResponse.ok(zoneSchemeService.quickImport(tenantId, req.schemeId(), req.name(), req.country(),
+                req.rows() == null ? "" : req.rows().stream()
+                        .map(r -> r.zoneCode() + "," + nz(r.zipFrom()) + "," + nz(r.zipTo()))
+                        .reduce((a, b) -> a + "\n" + b).orElse(""),
+                "omp-admin"));
+    }
+
+    @GetMapping("/zone-schemes/{id}/rows")
+    public ApiResponse<List<ZoneRow>> zoneRows(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id) {
+        return ApiResponse.ok(zoneSchemeService.rows(tenantId, id));
+    }
+
+    // ---------------------------------------------------------- 运费模板
+
+    public record SaveTemplateRequest(Long templateId, @NotBlank String name, FreightMethod method,
+                                      WeightUnit unitSystem, int divisor, boolean weightCarry,
+                                      Long zoneSchemeId, BigDecimal overageUnitPrice,
+                                      BigDecimal overageMaxWeight) {
+    }
+
+    @PostMapping("/templates")
+    public ApiResponse<FreightTemplate> saveTemplate(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                     @RequestBody SaveTemplateRequest req) {
+        FreightTemplateService.TemplateInput input = new FreightTemplateService.TemplateInput(
+                req.name(), req.method(), req.unitSystem(), req.divisor(), req.weightCarry(),
+                req.zoneSchemeId(), req.overageUnitPrice(), req.overageMaxWeight());
+        return ApiResponse.ok(templateService.save(tenantId, req.templateId(), input, "omp-admin"));
+    }
+
+    @GetMapping("/templates/{id}")
+    public ApiResponse<FreightTemplate> getTemplate(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                    @PathVariable Long id) {
+        return ApiResponse.ok(templateService.get(tenantId, id));
+    }
+
+    // ---------------------------------------------------------- 物流费
+
+    public record CreateFromTemplateRequest(@NotNull Long templateId, @NotBlank String name,
+                                            @NotBlank String channelCode) {
+    }
+
+    public record CreateFreightRequest(@NotBlank String name, @NotBlank String channelCode,
+                                       FreightMethod method, WeightUnit unitSystem,
+                                       Integer divisor, Boolean weightCarry, BigDecimal overageUnitPrice,
+                                       BigDecimal overageMaxWeight) {
+    }
+
+    @PostMapping("/freights/from-template")
+    public ApiResponse<Freight> createFromTemplate(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                   @RequestBody CreateFromTemplateRequest req) {
+        return ApiResponse.ok(freightService.createFromTemplate(tenantId, req.templateId(), req.name(),
+                req.channelCode(), "omp-admin"));
+    }
+
+    @PostMapping("/freights")
+    public ApiResponse<Freight> createDirect(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                             @RequestBody CreateFreightRequest req) {
+        Freight freight = new Freight();
+        freight.setName(req.name());
+        freight.setChannelCode(req.channelCode());
+        if (req.method() != null) {
+            freight.setMethod(req.method());
+        }
+        if (req.unitSystem() != null) {
+            freight.setUnitSystem(req.unitSystem());
+        }
+        if (req.divisor() != null) {
+            freight.setDivisor(req.divisor());
+        }
+        if (req.weightCarry() != null) {
+            freight.setWeightCarry(req.weightCarry());
+        }
+        freight.setOverageUnitPrice(req.overageUnitPrice());
+        freight.setOverageMaxWeight(req.overageMaxWeight());
+        return ApiResponse.ok(freightService.createDirect(tenantId, freight, "omp-admin"));
+    }
+
+    @GetMapping("/freights/{id}")
+    public ApiResponse<Freight> getFreight(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id) {
+        return ApiResponse.ok(freightService.get(tenantId, id));
+    }
+
+    @PostMapping("/freights/{id}/zone-rows")
+    public ApiResponse<FreightService.SaveOutcome> replaceZoneRows(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                                   @PathVariable Long id,
+                                                                   @RequestBody List<ZoneRowRequest> rows) {
+        return ApiResponse.ok(freightService.replaceZoneRows(tenantId, id, toRowInputs(rows), "omp-admin"));
+    }
+
+    @GetMapping("/freights/{id}/sync-status")
+    public ApiResponse<FreightService.SyncReport> syncStatus(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                             @PathVariable Long id) {
+        return ApiResponse.ok(freightService.syncStatus(tenantId, id));
+    }
+
+    @PostMapping("/freights/{id}/sync-from-template")
+    public ApiResponse<FreightService.SaveOutcome> syncFromTemplate(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                                    @PathVariable Long id) {
+        return ApiResponse.ok(freightService.syncFromTemplate(tenantId, id, "omp-admin"));
+    }
+
+    @GetMapping("/freights/{id}/bands")
+    public ApiResponse<Map<String, List<FreightBand>>> freightBands(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                                    @PathVariable Long id) {
+        return ApiResponse.ok(freightService.bandsOf(tenantId, FreightBand.OwnerType.FREIGHT, id));
+    }
+
+    // ---------------------------------------------------------- 段表导入
+
+    public record BandRowRequest(int rowNo, @NotNull BigDecimal endWeight, BandImportService.RowUnit unit,
+                                 Map<String, BigDecimal> priceByZone) {
+    }
+
+    public record ImportBandsRequest(@NotNull WeightUnit targetUnit, boolean overwriteConfirmed,
+                                     List<BandRowRequest> rows) {
+    }
+
+    @PostMapping("/freights/{id}/bands/import")
+    public ApiResponse<BandImportService.ImportResult> importFreightBands(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                                          @PathVariable Long id,
+                                                                          @RequestBody ImportBandsRequest req) {
+        return ApiResponse.ok(bandImportService.importBands(tenantId, FreightBand.OwnerType.FREIGHT, id,
+                req.targetUnit(), toImportRows(req), req.overwriteConfirmed(), "omp-admin"));
+    }
+
+    @PostMapping("/templates/{id}/bands/import")
+    public ApiResponse<BandImportService.ImportResult> importTemplateBands(
+            @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+            @RequestBody ImportBandsRequest req) {
+        return ApiResponse.ok(bandImportService.importBands(tenantId, FreightBand.OwnerType.TEMPLATE, id,
+                req.targetUnit(), toImportRows(req), req.overwriteConfirmed(), "omp-admin"));
+    }
+
+    // ---------------------------------------------------------- 附加费
+
+    public record SurchargeWindowRequest(LocalDate fromDate, LocalDate toDate) {
+    }
+
+    public record ProvinceRateRequest(String province, BigDecimal ratePct) {
+    }
+
+    public record SaveSurchargeRequest(@NotNull Long freightId, @NotBlank String name,
+                                       FreightSurcharge.Category category, FreightSurcharge.CalcType calcType,
+                                       BigDecimal amount, BigDecimal ratePct, FreightSurcharge.PercentBase pctBase,
+                                       FreightSurcharge.ConditionType conditionType, BigDecimal residentialAmount,
+                                       BigDecimal commercialAmount, boolean calcFuel, String mutexGroup,
+                                       Integer mutexSeq, FreightSurcharge.MutexMode mutexMode,
+                                       FreightSurcharge.RateSource rateSource, Long rateTableId,
+                                       BigDecimal discountFactor, int sortOrder, Boolean enabled,
+                                       List<SurchargeWindowRequest> windows,
+                                       List<ProvinceRateRequest> provinceRates) {
+    }
+
+    @PostMapping("/surcharges")
+    public ApiResponse<FreightService.SaveOutcome> saveSurcharge(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                                 @RequestBody SaveSurchargeRequest req) {
+        FreightSurcharge surcharge = new FreightSurcharge();
+        surcharge.setFreightId(req.freightId());
+        surcharge.setName(req.name());
+        if (req.category() != null) {
+            surcharge.setCategory(req.category());
+        }
+        if (req.calcType() != null) {
+            surcharge.setCalcType(req.calcType());
+        }
+        surcharge.setAmount(req.amount());
+        surcharge.setRatePct(req.ratePct());
+        surcharge.setPctBase(req.pctBase());
+        if (req.conditionType() != null) {
+            surcharge.setConditionType(req.conditionType());
+        }
+        surcharge.setResidentialAmount(req.residentialAmount());
+        surcharge.setCommercialAmount(req.commercialAmount());
+        surcharge.setCalcFuel(req.calcFuel());
+        surcharge.setMutexGroup(req.mutexGroup());
+        surcharge.setMutexSeq(req.mutexSeq());
+        surcharge.setMutexMode(req.mutexMode());
+        surcharge.setRateSource(req.rateSource());
+        surcharge.setRateTableId(req.rateTableId());
+        surcharge.setDiscountFactor(req.discountFactor());
+        surcharge.setSortOrder(req.sortOrder());
+        if (req.enabled() != null) {
+            surcharge.setEnabled(req.enabled());
+        }
+        List<SurchargeWindow> windows = req.windows() == null ? List.of() : req.windows().stream()
+                .map(w -> {
+                    SurchargeWindow window = new SurchargeWindow();
+                    window.setFromDate(w.fromDate());
+                    window.setToDate(w.toDate());
+                    return window;
+                }).toList();
+        List<SurchargeProvinceRate> rates = req.provinceRates() == null ? List.of() : req.provinceRates().stream()
+                .map(r -> {
+                    SurchargeProvinceRate rate = new SurchargeProvinceRate();
+                    rate.setProvince(r.province());
+                    rate.setRatePct(r.ratePct());
+                    return rate;
+                }).toList();
+        return ApiResponse.ok(freightService.saveSurcharge(tenantId, surcharge, windows, rates, "omp-admin"));
+    }
+
+    // ---------------------------------------------------------- 外挂燃油费率表
+
+    public record CreateFuelTableRequest(@NotBlank String sourceCode, @NotBlank String name) {
+    }
+
+    public record AppendFuelRowRequest(@NotNull LocalDate periodFrom, LocalDate periodTo,
+                                       @NotNull BigDecimal ratePct) {
+    }
+
+    @PostMapping("/fuel-rate-tables")
+    public ApiResponse<com.fleexspace.billing.freight.domain.FuelRateTable> createFuelTable(
+            @RequestHeader("X-Tenant-Id") Long tenantId, @RequestBody CreateFuelTableRequest req) {
+        return ApiResponse.ok(fuelRateTableService.createTable(tenantId, req.sourceCode(), req.name(), "omp-admin"));
+    }
+
+    @PostMapping("/fuel-rate-tables/{id}/rows")
+    public ApiResponse<com.fleexspace.billing.freight.domain.FuelRateRow> appendFuelRow(
+            @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+            @RequestBody AppendFuelRowRequest req) {
+        return ApiResponse.ok(fuelRateTableService.appendRow(tenantId, id, req.periodFrom(), req.periodTo(),
+                req.ratePct(), "omp-admin"));
+    }
+
+    @GetMapping("/fuel-rate-tables/{id}/rows")
+    public ApiResponse<List<com.fleexspace.billing.freight.domain.FuelRateRow>> fuelRows(
+            @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id) {
+        return ApiResponse.ok(fuelRateTableService.rows(tenantId, id));
+    }
+
+    // ---------------------------------------------------------- 费用试算
+
+    /** 试算请求：与实扣同源（BillingTrialService），入参为计费事实的 REST 形态（单包裹口径）。 */
+    public record TrialRequest(@NotNull Long customerId, @NotNull Long warehouseId, @NotBlank String channelCode,
+                               @NotNull LocalDate businessDate, @NotNull BigDecimal actualWeightKg,
+                               BigDecimal lengthCm, BigDecimal widthCm, BigDecimal heightCm,
+                               String recipientZip, String recipientCountry, String recipientState,
+                               FreightFacts.AddressType addressType, int qty, BigDecimal insuredAmount) {
+    }
+
+    @PostMapping("/trial")
+    public ApiResponse<BillingTrialService.TrialResult> trial(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                              @RequestBody TrialRequest req) {
+        BigDecimal volumeCm3 = req.lengthCm() == null || req.widthCm() == null || req.heightCm() == null
+                ? BigDecimal.ZERO
+                : req.lengthCm().multiply(req.widthCm()).multiply(req.heightCm());
+        FeeFacts facts = FeeFacts.builder()
+                .customerId(req.customerId())
+                .warehouseId(req.warehouseId())
+                .channelCode(req.channelCode())
+                .businessDate(req.businessDate())
+                .qty(req.qty())
+                .actualWeightKg(req.actualWeightKg())
+                .totalVolumeCm3(volumeCm3)
+                .build();
+        FreightFacts freightFacts = FreightFacts.builder()
+                .customerId(req.customerId())
+                .warehouseId(req.warehouseId())
+                .channelCode(req.channelCode())
+                .businessDate(req.businessDate())
+                .destinationZip(req.recipientZip())
+                .destinationCountry(req.recipientCountry())
+                .destinationState(req.recipientState())
+                .addressType(req.addressType())
+                .parcels(List.of(new FreightFacts.Parcel(req.actualWeightKg(), volumeCm3)))
+                .insuredAmount(req.insuredAmount())
+                .pieceQty(req.qty())
+                .build();
+        return ApiResponse.ok(trialService.trialOutbound(tenantId, facts, freightFacts));
+    }
+
+    private List<ZoneSchemeService.RowInput> toRowInputs(List<ZoneRowRequest> rows) {
+        if (rows == null) {
+            return List.of();
+        }
+        return rows.stream()
+                .map(r -> new ZoneSchemeService.RowInput(r.zoneCode(), r.zipFrom(), r.zipTo()))
+                .toList();
+    }
+
+    private List<BandImportService.ImportRow> toImportRows(ImportBandsRequest req) {
+        if (req.rows() == null) {
+            return List.of();
+        }
+        return req.rows().stream()
+                .map(r -> new BandImportService.ImportRow(r.rowNo(), r.endWeight(), r.unit(), r.priceByZone()))
+                .toList();
+    }
+
+    private static String nz(String s) {
+        return s == null ? "" : s;
+    }
+}

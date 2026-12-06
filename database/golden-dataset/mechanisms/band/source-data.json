@@ -1,0 +1,138 @@
+{
+ "_rule": "输入参数文件（机制参数 + 票例输入）。禁止写入任何预期金额（输入与预期分离，AGENTS.md §7.2 第 3 条）；入库后禁止原地改值。",
+ "datasetId": "mechanisms-band",
+ "version": "0.1.0",
+ "entries": [
+  {
+   "id": "GDS-MECH-BAND-001",
+   "title": "段总价命中：分区行 × 重量段格（辰狮 USPS 结构）",
+   "source": "辰狮 #8 USPS 线；领星实扣 批次N §N1，费用单 TR#20261126001009",
+   "input": {
+    "caseType": "freightBandTotal",
+    "planConfig": {
+     "method": "段总价",
+     "unitSystem": "lb/in/CBF",
+     "volumetricDivisor": 166,
+     "zoneRow": {
+      "zone": "Z2",
+      "zipRange": "90000-99999"
+     },
+     "bandPrice": {
+      "zone": "Z2",
+      "bandLb": "0-1",
+      "price": "5.9455"
+     }
+    },
+    "ticket": {
+     "channel": "USPS",
+     "destinationZip": "90210",
+     "weightKg": 0.454,
+     "billingWeightLb": 1.0009
+    }
+   }
+  },
+  {
+   "id": "GDS-MECH-BAND-002",
+   "title": "平台段：低重段全区同价（鲸达通 FedEx Economy 结构）",
+   "source": "鲸达通 #16 FedEx Economy 线；领星实扣 批次V §四票复验 ④（订单 OBS0032612010S1）",
+   "input": {
+    "caseType": "freightBandTotal",
+    "planConfig": {
+     "method": "段总价",
+     "unitSystem": "lb/in",
+     "volumetricDivisor": 250,
+     "note": "低重段（1–13lb 平台价）各分区同价 7.7468",
+     "bandPrice": {
+      "zone": "Z2",
+      "bandLb": "1-13",
+      "price": "7.7468"
+     }
+    },
+    "ticket": {
+     "channel": "FedExEconomy",
+     "destinationZip": "90210",
+     "zone": "Z2",
+     "ticketWeightLb": 3.99
+    }
+   }
+  },
+  {
+   "id": "GDS-MECH-BAND-003",
+   "title": "段总价命中：公制 kg 段（自建方案 QS26112100）",
+   "source": "领星实测（自建 MUSETEST 总报价方案，非供应商报价）；批次E §E5，费用单 TR#20261122001020",
+   "input": {
+    "caseType": "freightBandTotal",
+    "planConfig": {
+     "method": "段总价",
+     "unitSystem": "kg/cm/CBM",
+     "volumetricDivisor": 5000,
+     "zoneRow": {
+      "zone": "Z1",
+      "zipRange": "90000-99999"
+     },
+     "bandPrice": {
+      "zone": "Z1",
+      "bandKg": "0-1",
+      "price": "5.0000"
+     }
+    },
+    "ticket": {
+     "channel": "无需物流服务",
+     "destinationZip": "90210",
+     "product": {
+      "code": "MUSETESTSKU01",
+      "weightKg": 0.5,
+      "volumetricWeightKg": 0.08,
+      "billingWeightKg": 0.5
+     }
+    }
+   }
+  },
+  {
+   "id": "GDS-MECH-BAND-004",
+   "title": "段界回归（形态 A）：1lb 段按 0–1 表示 → 落 1lb 段",
+   "source": "辰狮 #8 USPS 段表形态 A（20 段）；领星实扣 批次N §N1，费用单 TR#20261126001009",
+   "input": {
+    "caseType": "freightBandBoundary",
+    "planConfig": {
+     "method": "段总价",
+     "bandTableForm": "A-20段：1lb 段界表示为 0-1",
+     "bandPrice": {
+      "zone": "Z2",
+      "bandLb": "0-1",
+      "price": "5.9455"
+     }
+    },
+    "ticket": {
+     "channel": "USPS",
+     "destinationZip": "90210",
+     "weightKg": 0.454,
+     "billingWeightLb": 1.0009
+    }
+   }
+  },
+  {
+   "id": "GDS-MECH-BAND-005",
+   "title": "段界回归（形态 B）：1lb 段界 0.994–1 → 落 1–2lb 段",
+   "source": "辰狮 #8 USPS 段表形态 B（36 段含 oz）；领星实扣 批次R §R3",
+   "input": {
+    "caseType": "freightBandBoundary",
+    "planConfig": {
+     "method": "段总价",
+     "bandTableForm": "B-36段含oz：1lb 段界表示为 0.994-1，下一段 1-2",
+     "bandPrice": {
+      "zone": "Z2",
+      "bandLb": "1-2",
+      "price": "6.1295"
+     }
+    },
+    "ticket": {
+     "channel": "USPS",
+     "destinationZip": "90210",
+     "weightKg": 0.454,
+     "billingWeightLb": 1.0009
+    }
+   }
+  }
+ ]
+}

@@ -1,0 +1,90 @@
+{
+ "_rule": "输入参数文件（机制参数 + 票例输入）。禁止写入任何预期金额（输入与预期分离，AGENTS.md §7.2 第 3 条）；入库后禁止原地改值。",
+ "datasetId": "mechanisms-fee",
+ "version": "0.1.0",
+ "entries": [
+  {
+   "id": "GDS-MECH-FEE-001",
+   "title": "按件计费：入库操作费 $0.5/件",
+   "source": "领星实测（自建方案 QS26112100）；批次E §E5 / 批次F §F2",
+   "input": {
+    "caseType": "operationFeePerPiece",
+    "planConfig": {
+     "item": "入库操作费",
+     "billingVariable": "件数",
+     "pricePerPiece": "0.5000"
+    },
+    "ticket": {
+     "document": "入库上架",
+     "product": {
+      "code": "MUSETESTSKU01",
+      "qty": 1
+     }
+    }
+   }
+  },
+  {
+   "id": "GDS-MECH-FEE-002",
+   "title": "按计费变量分档：订单处理费按票总重落档（3.99lb → 2.2–5lb 档）",
+   "source": "鲸达通 #16（JDT-订单处理费）；领星实扣 批次V §四票复验 ②",
+   "input": {
+    "caseType": "operationFeeTiered",
+    "planConfig": {
+     "item": "订单处理费",
+     "billingVariable": "票总重",
+     "tiers": [
+      {
+       "rangeLb": "0-2.2",
+       "price": "0.5000"
+      },
+      {
+       "rangeLb": "2.2-5",
+       "price": "0.6500"
+      },
+      {
+       "rangeLb": "100-150",
+       "price": "5.0000"
+      }
+     ]
+    },
+    "ticket": {
+     "ticketWeightLb": 3.99
+    }
+   }
+  },
+  {
+   "id": "GDS-MECH-FEE-003",
+   "title": "渠道适用范围：费用项未绑定该渠道 → 不计此费",
+   "source": "鲸达通 #16（JDT-订单处理费）；领星实测 批次T §T2（绑定修复前时点）",
+   "input": {
+    "caseType": "feeItemChannelScope",
+    "planConfig": {
+     "item": "订单处理费",
+     "applicableChannels": "未含鲸达通 USPS 渠道（批次 T 时点状态）"
+    },
+    "ticket": {
+     "channel": "鲸达通 USPS",
+     "destinationZip": "10001",
+     "ticketWeightLb": 1
+    }
+   }
+  },
+  {
+   "id": "GDS-MECH-FEE-004",
+   "title": "渠道适用范围：绑定后同输入 → 计此费",
+   "source": "鲸达通 #16（JDT-订单处理费）；领星实扣 批次U §U3，费用单 TR#20261201001009",
+   "input": {
+    "caseType": "feeItemChannelScope",
+    "planConfig": {
+     "item": "订单处理费",
+     "applicableChannels": "含鲸达通 USPS 渠道（批次 U 绑定修复后，共 6 个适用渠道）"
+    },
+    "ticket": {
+     "channel": "鲸达通 USPS",
+     "destinationZip": "10001",
+     "ticketWeightLb": 1
+    }
+   }
+  }
+ ]
+}

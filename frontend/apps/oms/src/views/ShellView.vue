@@ -18,6 +18,8 @@ function onMenuSelect(path: string) {
 
 function onCommand(command: string) {
   if (command === 'profile') void router.push('/profile')
+  // API 信息挂头像菜单（规格 §3 OMS 系统设置口径），不在左侧菜单
+  if (command === 'api-info') void router.push('/system/api-info')
   if (command === 'logout') {
     clearSession()
     void router.push('/login')
@@ -73,6 +75,7 @@ function onCommand(command: string) {
           <template #dropdown>
             <el-dropdown-menu>
               <el-dropdown-item command="profile">个人中心</el-dropdown-item>
+              <el-dropdown-item command="api-info">API 信息</el-dropdown-item>
               <el-dropdown-item command="logout">退出登录</el-dropdown-item>
             </el-dropdown-menu>
           </template>

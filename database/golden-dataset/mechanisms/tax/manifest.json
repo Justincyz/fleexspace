@@ -1,0 +1,32 @@
+{
+ "datasetId": "mechanisms-tax",
+ "name": "机制 · 税费类目（附加费家族：百分比 / 百分比+省州）",
+ "mechanism": "税费类目（附加费家族：百分比 / 百分比+省州）",
+ "specRef": "规格 §7.5 税费类目（决策 D0005）；盘点对照 #22",
+ "version": "0.1.0",
+ "generatedDate": "2026-12-06",
+ "status": "FRAMEWORK-待补（框架已建，暂无已验证用例）",
+ "description": "按计费机制组织的黄金数据集分册：用例取自多家供应商结构与领星实测，金额只作机制载体、来源逐条标注；验的是机制行为，不是任何单一供应商的价格标准。",
+ "idConvention": {
+  "pattern": "GDS-MECH-TAX-<NNN>",
+  "description": "ID 一经分配永不复用；source-data 与 expected-results 靠同一 ID 一一对应。"
+ },
+ "files": {
+  "sourceData": "source-data.json",
+  "expectedResults": "expected-results.json",
+  "calculationRules": "calculation-rules.md",
+  "manifest": "manifest.json"
+ },
+ "entryCount": 0,
+ "entries": [],
+ "pending": [
+  "百分比（三基数）算例、百分比+省州算例（缺带具体税率的算例）"
+ ],
+ "changeLog": [
+  {
+   "version": "0.1.0",
+   "date": "2026-12-06",
+   "change": "机制版黄金数据集首建：框架建立，首批已验证用例落数 0 条；证据不足/规格未落的机制只建框架并在 pending 标注，不编造数字。"
+  }
+ ]
+}

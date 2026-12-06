@@ -1,0 +1,261 @@
+package com.fleexspace.billing.service;
+
+import com.fleexspace.billing.domain.PlanRentTable;
+import com.fleexspace.billing.domain.PlanRentTier;
+import com.fleexspace.billing.domain.PlanRentTierRate;
+import com.fleexspace.billing.domain.PricingPlan;
+import com.fleexspace.billing.repo.PlanRentTableRepository;
+import com.fleexspace.billing.repo.PlanRentTierRateRepository;
+import com.fleexspace.billing.repo.PlanRentTierRepository;
+import com.fleexspace.billing.repo.PricingPlanRepository;
+import com.fleexspace.common.error.BizException;
+import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.inbound.domain.FeeDocument;
+import com.fleexspace.inbound.domain.FeeDocumentLine;
+import com.fleexspace.inbound.repo.FeeDocumentRepository;
+import com.fleexspace.inbound.service.InboundDocNoGenerator;
+import com.fleexspace.inventory.domain.Inventory;
+import com.fleexspace.inventory.repo.InventoryRepository;
+import com.fleexspace.masterdata.domain.Product;
+import com.fleexspace.masterdata.repo.ProductRepository;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+
+/**
+ * 仓租（规格 §7.3）：仓租表 = 库龄分档 × 12 个日历月费率矩阵，按库存类型分表挂在方案上。
+ * 复刻修正两条：① 保存时缺月费率必须报警（TC-WP07-018——领星对无费率月份静默 0 元出单）；
+ * ② 出单时缺月批次金额 0 并在 calc_trace 标注「无费率」原因，禁止静默 0。
+ * 日结口径：按实际操作批次计（规格 §7.6 全局值）——逐库存批次行计价：库龄 = 仓租日 − 批次日（上架日）+ 1，
+ * 计费体积 = 在库件数 × 产品单件体积（实测优先），当日费率 = 命中档 × 仓租日所在月费率；
+ * 免费期以「低库龄档费率 = 0」表达（如代发 1–45 天档费率 0），0 元单照常生成（TC-WP07-020）。
+ * 费用单明细行带齐四要素：仓租日期 / 库存类型 / 计算单位（CBM·天）/ 计费体积（TC-WP07-021）。
+ */
+@Service
+public class RentService {
+
+    private final PlanRentTableRepository rentTableRepository;
+    private final PlanRentTierRepository rentTierRepository;
+    private final PlanRentTierRateRepository rentTierRateRepository;
+    private final PricingPlanRepository planRepository;
+    private final InventoryRepository inventoryRepository;
+    private final ProductRepository productRepository;
+    private final FeeDocumentRepository feeDocumentRepository;
+    private final InboundDocNoGenerator docNoGenerator;
+    private final BalanceLedgerService ledgerService;
+
+    public RentService(PlanRentTableRepository rentTableRepository,
+                       PlanRentTierRepository rentTierRepository,
+                       PlanRentTierRateRepository rentTierRateRepository,
+                       PricingPlanRepository planRepository,
+                       InventoryRepository inventoryRepository,
+                       ProductRepository productRepository,
+                       FeeDocumentRepository feeDocumentRepository,
+                       InboundDocNoGenerator docNoGenerator,
+                       BalanceLedgerService ledgerService) {
+        this.rentTableRepository = rentTableRepository;
+        this.rentTierRepository = rentTierRepository;
+        this.rentTierRateRepository = rentTierRateRepository;
+        this.planRepository = planRepository;
+        this.inventoryRepository = inventoryRepository;
+        this.productRepository = productRepository;
+        this.feeDocumentRepository = feeDocumentRepository;
+        this.docNoGenerator = docNoGenerator;
+        this.ledgerService = ledgerService;
+    }
+
+    /** 仓租表的一档定义（保存入参）：库龄区间 + 12 个月费率（month → rate/CBM/天，可缺月）。 */
+    public record TierInput(int fromAgeDays, Integer toAgeDays, Map<Integer, BigDecimal> monthlyRates) {
+    }
+
+    /** 保存结果：仓租表 + 缺月报警清单（缺月不拦截保存，但必须明示——TC-WP07-018）。 */
+    public record RentTableSaveResult(PlanRentTable table, List<String> missingMonthWarnings) {
+    }
+
+    @Transactional
+    public RentTableSaveResult saveRentTable(Long tenantId, Long planId, PlanRentTable.InventoryType inventoryType,
+                                             BigDecimal minBillableVolumeCbm, List<TierInput> tiers, String operator) {
+        PricingPlan plan = planRepository.findByTenantIdAndId(tenantId, planId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "报价方案不存在: " + planId));
+        if (tiers == null || tiers.isEmpty()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "仓租表至少需要一档库龄费率");
+        }
+        PlanRentTable table = rentTableRepository
+                .findByTenantIdAndPlanIdAndInventoryType(tenantId, planId, inventoryType)
+                .orElseGet(PlanRentTable::new);
+        table.setTenantId(tenantId);
+        table.setPlanId(planId);
+        table.setInventoryType(inventoryType);
+        table.setMinBillableVolumeCbm(minBillableVolumeCbm);
+        table.setCreatedBy(operator);
+        table.setUpdatedBy(operator);
+        table = rentTableRepository.save(table);
+        // 全量替换档与费率
+        for (PlanRentTier old : rentTierRepository.findByTenantIdAndRentTableId(tenantId, table.getId())) {
+            rentTierRateRepository.deleteAll(rentTierRateRepository.findByTenantIdAndTierId(tenantId, old.getId()));
+            rentTierRepository.delete(old);
+        }
+        List<String> warnings = new ArrayList<>();
+        for (TierInput input : tiers) {
+            PlanRentTier tier = new PlanRentTier();
+            tier.setTenantId(tenantId);
+            tier.setRentTableId(table.getId());
+            tier.setAgeFromDay(input.fromAgeDays());
+            tier.setAgeToDay(input.toAgeDays());
+            tier.setCreatedBy(operator);
+            tier.setUpdatedBy(operator);
+            tier = rentTierRepository.save(tier);
+            for (int month = 1; month <= 12; month++) {
+                BigDecimal rate = input.monthlyRates() == null ? null : input.monthlyRates().get(month);
+                if (rate == null) {
+                    warnings.add("库龄档 " + input.fromAgeDays() + "~"
+                            + (input.toAgeDays() == null ? "∞" : input.toAgeDays())
+                            + " 天缺 " + month + " 月费率：该月仓租将按 0 计并在费用单标注原因（禁止静默 0，请补齐费率）");
+                    continue;
+                }
+                PlanRentTierRate tierRate = new PlanRentTierRate();
+                tierRate.setTenantId(tenantId);
+                tierRate.setTierId(tier.getId());
+                tierRate.setMonth(month);
+                tierRate.setRate(rate);
+                tierRate.setCreatedBy(operator);
+                tierRate.setUpdatedBy(operator);
+                rentTierRateRepository.save(tierRate);
+            }
+        }
+        return new RentTableSaveResult(table, warnings);
+    }
+
+    /**
+     * 生成某仓租日的仓租费用单（T+1 定时任务入口）：遍历生效应收方案的仓租表，
+     * 客户在该仓有在库批次才出单；同（客户， 仓， 日， 表）重复调用不重复出单。返回新生成的单据数。
+     */
+    @Transactional
+    public int generateDailyRent(Long tenantId, LocalDate rentDate, String operator) {
+        int created = 0;
+        for (PricingPlan plan : planRepository.findByTenantIdAndStatus(tenantId, PricingPlan.Status.APPROVED)) {
+            if (plan.getType() != PricingPlan.Type.RECEIVABLE || !plan.covers(rentDate)) {
+                continue;
+            }
+            for (PlanRentTable table : rentTableRepository.findByTenantIdAndPlanId(tenantId, plan.getId())) {
+                String sourceRef = plan.getWarehouseId() + "@" + rentDate + "#" + table.getInventoryType();
+                if (feeDocumentRepository.findByTenantIdAndSourceTypeAndSourceIdAndSourceRef(
+                        tenantId, FeeDocument.SourceType.RENT, plan.getCustomerId(), sourceRef).isPresent()) {
+                    continue;
+                }
+                FeeDocument doc = buildRentDocument(tenantId, plan, table, rentDate, sourceRef, operator);
+                if (doc != null) {
+                    doc = feeDocumentRepository.save(doc);
+                    // WP-09：仓租单生成即已计费并过账余额（与其它费用单同一过账时点口径），
+                    // 后续进入账单汇集（findBillable 候选含 RENT，TC-WP09-014）。
+                    ledgerService.postFeeCharge(tenantId, doc, operator);
+                    created++;
+                }
+            }
+        }
+        return created;
+    }
+
+    private FeeDocument buildRentDocument(Long tenantId, PricingPlan plan, PlanRentTable table,
+                                          LocalDate rentDate, String sourceRef, String operator) {
+        List<Inventory> rows = inventoryRepository.findByTenantIdAndCustomerId(tenantId, plan.getCustomerId());
+        List<PlanRentTier> tiers = rentTierRepository
+                .findByTenantIdAndRentTableId(tenantId, table.getId()).stream()
+                .sorted(java.util.Comparator.comparingInt(PlanRentTier::getAgeFromDay))
+                .toList();
+        int month = rentDate.getMonthValue();
+        BigDecimal totalAmount = BigDecimal.ZERO;
+        BigDecimal totalVolumeCbm = BigDecimal.ZERO;
+        List<String> traces = new ArrayList<>();
+        boolean anyBatch = false;
+        Map<Long, Product> productCache = new TreeMap<>();
+        for (Inventory row : rows) {
+            if (!row.getWarehouseId().equals(plan.getWarehouseId()) || row.getQtyTotal() <= 0
+                    || row.getBatchNo() == null || row.getBatchNo().isAfter(rentDate)) {
+                continue;
+            }
+            Product product = productCache.computeIfAbsent(row.getProductId(),
+                    id -> productRepository.findByTenantIdAndId(tenantId, id).orElse(null));
+            if (product == null) {
+                continue;
+            }
+            anyBatch = true;
+            long age = ChronoUnit.DAYS.between(row.getBatchNo(), rentDate) + 1;
+            BigDecimal volumeCbm = BillingFactsFactory.unitVolumeCm3(product)
+                    .multiply(BigDecimal.valueOf(row.getQtyTotal()))
+                    .movePointLeft(6); // cm³ → m³
+            totalVolumeCbm = totalVolumeCbm.add(volumeCbm);
+            PlanRentTier tier = tiers.stream().filter(t -> t.containsAge((int) age)).findFirst().orElse(null);
+            if (tier == null) {
+                traces.add("批次 " + row.getBatchNo() + " 库龄 " + age + " 天未命中任何库龄档，金额 0");
+                continue;
+            }
+            BigDecimal rate = rentTierRateRepository.findByTenantIdAndTierIdAndMonth(tenantId, tier.getId(), month)
+                    .map(PlanRentTierRate::getRate).orElse(null);
+            if (rate == null) {
+                traces.add("批次 " + row.getBatchNo() + " 库龄 " + age + " 天命中档 " + tier.getAgeFromDay() + "~"
+                        + (tier.getAgeToDay() == null ? "∞" : tier.getAgeToDay()) + "，但 " + month
+                        + " 月无费率 → 金额 0（原因：缺月费率，禁止静默 0）");
+                continue;
+            }
+            BigDecimal billableVolume = volumeCbm;
+            if (table.getMinBillableVolumeCbm() != null
+                    && billableVolume.compareTo(table.getMinBillableVolumeCbm()) < 0) {
+                billableVolume = table.getMinBillableVolumeCbm();
+            }
+            BigDecimal amount = billableVolume.multiply(rate).setScale(4, RoundingMode.HALF_UP);
+            totalAmount = totalAmount.add(amount);
+            traces.add("批次 " + row.getBatchNo() + " 库龄 " + age + " 天，体积 "
+                    + volumeCbm.setScale(4, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+                    + " CBM × 费率 " + rate.stripTrailingZeros().toPlainString() + "（" + month + " 月档 "
+                    + tier.getAgeFromDay() + "~" + (tier.getAgeToDay() == null ? "∞" : tier.getAgeToDay())
+                    + "）= " + amount.stripTrailingZeros().toPlainString());
+        }
+        if (!anyBatch) {
+            return null;
+        }
+        FeeDocument doc = new FeeDocument();
+        doc.setTenantId(tenantId);
+        doc.setDocNo(docNoGenerator.feeDocNo(tenantId));
+        doc.setSourceType(FeeDocument.SourceType.RENT);
+        doc.setSourceId(plan.getCustomerId());
+        doc.setSourceRef(sourceRef);
+        doc.setCustomerId(plan.getCustomerId());
+        doc.setWarehouseId(plan.getWarehouseId());
+        doc.setBusinessDate(rentDate);
+        doc.setPlanId(plan.getId());
+        doc.setTotalAmount(totalAmount.setScale(4, RoundingMode.HALF_UP));
+        // WP-09 状态口径（TC-WP09-014）：仓租单出单即「已计费、未出账」——status=BILLED、
+        // 币种与结算金额落痕，供过账与账单汇集；0 元单同样出单（批次 F 口径）。
+        doc.setStatus(FeeDocument.Status.BILLED);
+        doc.setCurrency(plan.getCurrency());
+        doc.setSettlementAmount(doc.getTotalAmount());
+        // 明细四要素（TC-WP07-021）：仓租日期 / 库存类型 / 计算单位 / 计费体积——随明细行 calc_trace 落痕，
+        // 不得出现表头体积与实计体积不一致（领星缺陷：详情总体积显示 0.0000 而实计 2.0096 CBM）。
+        traces.add(0, "仓租日期 " + rentDate + "；库存类型 " + table.getInventoryType()
+                + "；计算单位 CBM·天；计费体积合计 "
+                + totalVolumeCbm.setScale(4, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString() + " CBM");
+        doc.setCreatedBy(operator);
+        doc.setUpdatedBy(operator);
+        FeeDocumentLine line = new FeeDocumentLine();
+        line.setTenantId(tenantId);
+        line.setSide(FeeDocumentLine.Side.RECEIVABLE);
+        line.setFeeItemName("仓租");
+        line.setQty(1);
+        line.setUnitPrice(doc.getTotalAmount());
+        line.setAmount(doc.getTotalAmount());
+        line.setCalcTrace(String.join("；", traces));
+        line.setCreatedBy(operator);
+        line.setUpdatedBy(operator);
+        doc.getLines().add(line);
+        return doc;
+    }
+}

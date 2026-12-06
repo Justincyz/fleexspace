@@ -17,7 +17,9 @@ import java.util.Set;
 
 /**
  * 员工（规格 §4.1）：OMP/WMS 共用账号体系。
- * 可见范围 visibleWarehouses / visibleCustomers 为数据范围骨架（WP-01）。
+ * 数据范围三维（规格 §8.2，复核 F10）：WMS 可见仓 / OMP 可见仓 / 可见客户，
+ * 三维独立配置、互不串扰；两端可见仓不得并成一套白名单共用。
+ * 约定：某维集合为空 = 该维不限制（全部可见）；非空 = 仅集合内可见。
  */
 @Entity
 @Table(name = "platform_employee",
@@ -42,11 +44,19 @@ public class Employee extends BaseEntity {
     @Column(nullable = false, length = 16)
     private Status status = Status.ENABLED;
 
+    /** 数据范围维度一：WMS 可见仓（按作业仓，规格 §8.2） */
     @ElementCollection(fetch = FetchType.EAGER)
-    @CollectionTable(name = "platform_employee_visible_warehouses",
+    @CollectionTable(name = "platform_employee_wms_warehouses",
             joinColumns = @JoinColumn(name = "employee_id"))
     @Column(name = "warehouse_id")
-    private Set<Long> visibleWarehouseIds = new HashSet<>();
+    private Set<Long> wmsVisibleWarehouseIds = new HashSet<>();
+
+    /** 数据范围维度二：OMP 可见仓（按监管范围，与 WMS 维独立配置，规格 §8.2） */
+    @ElementCollection(fetch = FetchType.EAGER)
+    @CollectionTable(name = "platform_employee_omp_warehouses",
+            joinColumns = @JoinColumn(name = "employee_id"))
+    @Column(name = "warehouse_id")
+    private Set<Long> ompVisibleWarehouseIds = new HashSet<>();
 
     @ElementCollection(fetch = FetchType.EAGER)
     @CollectionTable(name = "platform_employee_visible_customers",
@@ -64,8 +74,10 @@ public class Employee extends BaseEntity {
     public void setRoleId(Long roleId) { this.roleId = roleId; }
     public Status getStatus() { return status; }
     public void setStatus(Status status) { this.status = status; }
-    public Set<Long> getVisibleWarehouseIds() { return visibleWarehouseIds; }
-    public void setVisibleWarehouseIds(Set<Long> v) { this.visibleWarehouseIds = v; }
+    public Set<Long> getWmsVisibleWarehouseIds() { return wmsVisibleWarehouseIds; }
+    public void setWmsVisibleWarehouseIds(Set<Long> v) { this.wmsVisibleWarehouseIds = v; }
+    public Set<Long> getOmpVisibleWarehouseIds() { return ompVisibleWarehouseIds; }
+    public void setOmpVisibleWarehouseIds(Set<Long> v) { this.ompVisibleWarehouseIds = v; }
     public Set<Long> getVisibleCustomerIds() { return visibleCustomerIds; }
     public void setVisibleCustomerIds(Set<Long> v) { this.visibleCustomerIds = v; }
 }

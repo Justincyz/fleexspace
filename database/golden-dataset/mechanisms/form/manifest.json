@@ -1,0 +1,38 @@
+{
+ "datasetId": "mechanisms-form",
+ "name": "机制 · 公式型运费（基础费 + 单价 × 计费重，可带最低收费取大）",
+ "mechanism": "公式型运费（基础费 + 单价 × 计费重，可带最低收费取大）",
+ "specRef": "规格 §7.4 计费方式 2（补丁 P0001）；盘点对照 #12/#13",
+ "version": "0.1.0",
+ "generatedDate": "2026-12-06",
+ "status": "DRAFT-待批准（总控审核后按 §7.3 生效）",
+ "description": "按计费机制组织的黄金数据集分册：用例取自多家供应商结构与领星实测，金额只作机制载体、来源逐条标注；验的是机制行为，不是任何单一供应商的价格标准。",
+ "idConvention": {
+  "pattern": "GDS-MECH-FORM-<NNN>",
+  "description": "ID 一经分配永不复用；source-data 与 expected-results 靠同一 ID 一一对应。"
+ },
+ "files": {
+  "sourceData": "source-data.json",
+  "expectedResults": "expected-results.json",
+  "calculationRules": "calculation-rules.md",
+  "manifest": "manifest.json"
+ },
+ "entryCount": 1,
+ "entries": [
+  {
+   "id": "GDS-MECH-FORM-001",
+   "title": "纯线性特例：单价 × 计费重 + 每票固定费（云途直邮结构）",
+   "source": "云途 #1b 直邮专线结构；费率与规则出处：旁聊「供应商报价对比」云途新西兰组（特惠普货 ¥87/kg + 挂号费 ¥17/票）+ 供应商档案 #1b。票例为按该公开费率构造的结构算例，非领星实扣"
+  }
+ ],
+ "pending": [
+  "最低收费取大临界（澳华式，缺带参数算例，待补 FORM-002）"
+ ],
+ "changeLog": [
+  {
+   "version": "0.1.0",
+   "date": "2026-12-06",
+   "change": "机制版黄金数据集首建：框架建立，首批已验证用例落数 1 条；证据不足/规格未落的机制只建框架并在 pending 标注，不编造数字。"
+  }
+ ]
+}

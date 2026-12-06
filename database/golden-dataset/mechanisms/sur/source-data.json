@@ -1,0 +1,91 @@
+{
+ "_rule": "输入参数文件（机制参数 + 票例输入）。禁止写入任何预期金额（输入与预期分离，AGENTS.md §7.2 第 3 条）；入库后禁止原地改值。",
+ "datasetId": "mechanisms-sur",
+ "version": "0.1.0",
+ "entries": [
+  {
+   "id": "GDS-MECH-SUR-001",
+   "title": "固定金额/票，条件=全部（每票必收）",
+   "source": "鲸达通 #16 GOFO 线（JDT-派件区域附加费）；领星实扣 批次U §U2/U3，费用单 TR#20261201001008",
+   "input": {
+    "caseType": "surchargeFixed",
+    "planConfig": {
+     "item": "派件区域附加费",
+     "method": "固定金额/票",
+     "amount": "0.5000",
+     "condition": "全部"
+    },
+    "ticket": {
+     "channel": "GOFO",
+     "destinationZip": "10001"
+    }
+   }
+  },
+  {
+   "id": "GDS-MECH-SUR-002",
+   "title": "地址类固定附加（住宅派送费，不区分地址类型口径）",
+   "source": "鲸达通 #16 FedEx Ground 线；领星实扣 批次V §四票复验 ①",
+   "input": {
+    "caseType": "surchargeFixed",
+    "planConfig": {
+     "item": "住宅派送费",
+     "method": "固定金额/票",
+     "amount": "2.4931",
+     "addressTypeMode": "不区分（实测：区分商住口径下 OMS 无地址类型来源、永不触发，绑定后按不区分计）"
+    },
+    "ticket": {
+     "channel": "FedEx Ground",
+     "destinationZip": "10001"
+    }
+   }
+  },
+  {
+   "id": "GDS-MECH-SUR-003",
+   "title": "日期窗：计费日期在窗内 → 计费（SEUR 旺季附加结构）",
+   "source": "云顶仓 #9 西班牙 SEUR 线结构；出处：旁聊「供应商报价对比」云顶仓多国组（旺季附加 €0.50，生效窗 11/15–1/15，窗内计入）。票例为结构算例，非领星实扣",
+   "input": {
+    "caseType": "surchargeDateWindow",
+    "planConfig": {
+     "item": "旺季附加费",
+     "method": "固定金额/票",
+     "amount": "0.50",
+     "currency": "EUR",
+     "effectiveWindows": [
+      {
+       "from": "11-15",
+       "to": "01-15"
+      }
+     ]
+    },
+    "ticket": {
+     "channel": "SEUR",
+     "billingDate": "2026-12-01"
+    }
+   }
+  },
+  {
+   "id": "GDS-MECH-SUR-004",
+   "title": "日期窗：计费日期在窗外 → 不计费、不生成费用行",
+   "source": "同 SUR-003（云顶仓 #9 SEUR 旺季窗结构）；规格 §7.5 日期窗口径（补丁 P0002）",
+   "input": {
+    "caseType": "surchargeDateWindow",
+    "planConfig": {
+     "item": "旺季附加费",
+     "method": "固定金额/票",
+     "amount": "0.50",
+     "currency": "EUR",
+     "effectiveWindows": [
+      {
+       "from": "11-15",
+       "to": "01-15"
+      }
+     ]
+    },
+    "ticket": {
+     "channel": "SEUR",
+     "billingDate": "2026-03-01"
+    }
+   }
+  }
+ ]
+}

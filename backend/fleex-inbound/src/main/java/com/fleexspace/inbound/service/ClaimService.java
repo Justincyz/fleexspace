@@ -1,0 +1,182 @@
+package com.fleexspace.inbound.service;
+
+import com.fleexspace.common.error.BizException;
+import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.inbound.domain.ClaimOrder;
+import com.fleexspace.inbound.domain.InboundOrder;
+import com.fleexspace.inbound.domain.ReturnOrder;
+import com.fleexspace.inbound.repo.ClaimOrderRepository;
+import com.fleexspace.masterdata.domain.Location;
+import com.fleexspace.masterdata.domain.Warehouse;
+import com.fleexspace.masterdata.repo.LocationRepository;
+import com.fleexspace.masterdata.repo.WarehouseRepository;
+import com.fleexspace.masterdata.repo.ZoneRepository;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.List;
+
+/**
+ * 入库认领（规格 §5.6，TC-WP04-014/015）：无预报包裹到仓建认领单，图片 ≤10 张；
+ * 失效日期 = 建单日（仓库时区）+30 天系统固定。到期只作用于待认领单：转 EXPIRED、
+ * 包裹落点转异常区（系统虚拟库位）、客户可见；已认领/已转单永不到期。
+ * 转单：认领后可转退件单或 FBA 入库单（草稿），转单后状态 CONVERTED 锁定。
+ */
+@Service
+public class ClaimService {
+
+    public static final int EXPIRY_DAYS = 30;
+    public static final int MAX_IMAGES = 10;
+
+    public record CreateClaimCommand(Long warehouseId, String trackingNo, ClaimOrder.OperationType operationType,
+                                     Long customerId, Long stagingLocationId, String remark,
+                                     List<String> imageUrls, LocalDate expiryDate) {
+    }
+
+    private final ClaimOrderRepository claimRepository;
+    private final ReturnService returnService;
+    private final InboundService inboundService;
+    private final WarehouseRepository warehouseRepository;
+    private final ZoneRepository zoneRepository;
+    private final LocationRepository locationRepository;
+    private final InboundDocNoGenerator docNoGenerator;
+
+    public ClaimService(ClaimOrderRepository claimRepository, ReturnService returnService,
+                        InboundService inboundService, WarehouseRepository warehouseRepository,
+                        ZoneRepository zoneRepository, LocationRepository locationRepository,
+                        InboundDocNoGenerator docNoGenerator) {
+        this.claimRepository = claimRepository;
+        this.returnService = returnService;
+        this.inboundService = inboundService;
+        this.warehouseRepository = warehouseRepository;
+        this.zoneRepository = zoneRepository;
+        this.locationRepository = locationRepository;
+        this.docNoGenerator = docNoGenerator;
+    }
+
+    @Transactional
+    public ClaimOrder createClaim(Long tenantId, CreateClaimCommand cmd, String operator) {
+        List<String> images = cmd.imageUrls() == null ? List.of() : cmd.imageUrls();
+        if (images.size() > MAX_IMAGES) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "认领单图片最多 " + MAX_IMAGES + " 张，当前 " + images.size() + " 张");
+        }
+        ClaimOrder claim = new ClaimOrder();
+        claim.setTenantId(tenantId);
+        claim.setDocNo(docNoGenerator.docNo(tenantId, "CLAIM", "IC"));
+        claim.setWarehouseId(cmd.warehouseId());
+        claim.setTrackingNo(cmd.trackingNo());
+        claim.setOperationType(cmd.operationType());
+        claim.setCustomerId(cmd.customerId());
+        claim.setStagingLocationId(cmd.stagingLocationId());
+        claim.setRemark(cmd.remark());
+        claim.setImageUrls(new java.util.ArrayList<>(images));
+        claim.setExpiryDate(cmd.expiryDate() != null ? cmd.expiryDate()
+                : warehouseToday(tenantId, cmd.warehouseId()).plusDays(EXPIRY_DAYS));
+        claim.setStatus(ClaimOrder.Status.PENDING_CLAIM);
+        claim.setCreatedBy(operator);
+        claim.setUpdatedBy(operator);
+        return claimRepository.save(claim);
+    }
+
+    @Transactional
+    public ClaimOrder claim(Long tenantId, Long claimId, Long customerId, String operator) {
+        ClaimOrder claim = get(tenantId, claimId);
+        if (claim.getStatus() != ClaimOrder.Status.PENDING_CLAIM) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "认领单不在待认领状态，不可认领");
+        }
+        if (claim.getCustomerId() != null && !claim.getCustomerId().equals(customerId)) {
+            throw new BizException(ErrorCode.FORBIDDEN, "该包裹已指定其他客户，不可认领");
+        }
+        claim.setCustomerId(customerId);
+        claim.setStatus(ClaimOrder.Status.CLAIMED);
+        claim.setUpdatedBy(operator);
+        return claimRepository.save(claim);
+    }
+
+    @Transactional
+    public ReturnOrder convertToReturnOrder(Long tenantId, Long claimId, String operator) {
+        ClaimOrder claim = requireClaimed(tenantId, claimId);
+        ReturnOrder order = returnService.createReturn(tenantId, new ReturnService.CreateReturnCommand(
+                ReturnOrder.Type.BUYER, claim.getCustomerId(), claim.getWarehouseId(), claim.getTrackingNo(),
+                null, false, List.of()), operator);
+        claim.setStatus(ClaimOrder.Status.CONVERTED);
+        claim.setConvertedDocNo(order.getDocNo());
+        claim.setUpdatedBy(operator);
+        claimRepository.save(claim);
+        return order;
+    }
+
+    @Transactional
+    public InboundOrder convertToFbaInbound(Long tenantId, Long claimId, String operator) {
+        ClaimOrder claim = requireClaimed(tenantId, claimId);
+        InboundOrder order = inboundService.createOrder(tenantId, new InboundService.CreateInboundCommand(
+                claim.getCustomerId(), claim.getWarehouseId(), InboundOrder.ArrivalType.EXPRESS_PARCEL,
+                claim.getTrackingNo(), claim.getStagingLocationId(), List.of()), operator);
+        claim.setStatus(ClaimOrder.Status.CONVERTED);
+        claim.setConvertedDocNo(order.getDocNo());
+        claim.setUpdatedBy(operator);
+        claimRepository.save(claim);
+        return order;
+    }
+
+    /**
+     * 到期处理（定时任务/手动触发）：仅 PENDING_CLAIM 且仓库时区今日已过失效日的单据到期。
+     * 返回本次到期单数。已认领（CLAIMED）与已转单（CONVERTED）不在处理范围。
+     */
+    @Transactional
+    public int expireClaims(Long tenantId, String operator) {
+        int expired = 0;
+        for (ClaimOrder claim : claimRepository.findByTenantIdAndStatus(tenantId, ClaimOrder.Status.PENDING_CLAIM)) {
+            LocalDate today = warehouseToday(tenantId, claim.getWarehouseId());
+            if (today.isAfter(claim.getExpiryDate())) {
+                claim.setStatus(ClaimOrder.Status.EXPIRED);
+                claim.setAbnormalLocationId(virtualLocationId(tenantId, claim));
+                claim.setExpiredAt(Instant.now());
+                claim.setUpdatedBy(operator);
+                claimRepository.save(claim);
+                expired++;
+            }
+        }
+        return expired;
+    }
+
+    /** 客户侧认领单清单（含到期提醒：EXPIRED 单同源可见）。 */
+    @Transactional(readOnly = true)
+    public List<ClaimOrder> listForCustomer(Long tenantId, Long customerId) {
+        return claimRepository.findByTenantIdAndCustomerId(tenantId, customerId);
+    }
+
+    @Transactional(readOnly = true)
+    public ClaimOrder get(Long tenantId, Long claimId) {
+        return claimRepository.findByTenantIdAndId(tenantId, claimId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "认领单不存在: " + claimId));
+    }
+
+    private ClaimOrder requireClaimed(Long tenantId, Long claimId) {
+        ClaimOrder claim = get(tenantId, claimId);
+        if (claim.getStatus() != ClaimOrder.Status.CLAIMED) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "认领单未被认领，不可转单");
+        }
+        return claim;
+    }
+
+    /** 仓库的系统虚拟库位（异常区落点）；缺失时回退到认领单的暂存库位，落点永不为空。 */
+    private Long virtualLocationId(Long tenantId, ClaimOrder claim) {
+        return zoneRepository.findByTenantIdAndWarehouseId(tenantId, claim.getWarehouseId()).stream()
+                .flatMap(zone -> locationRepository.findByTenantIdAndZoneId(tenantId, zone.getId()).stream())
+                .filter(Location::isSystemVirtual)
+                .map(Location::getId)
+                .findFirst()
+                .orElse(claim.getStagingLocationId());
+    }
+
+    private LocalDate warehouseToday(Long tenantId, Long warehouseId) {
+        Warehouse warehouse = warehouseRepository.findByTenantIdAndId(tenantId, warehouseId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "仓库不存在: " + warehouseId));
+        return LocalDate.now(ZoneId.of(warehouse.getTimezone()));
+    }
+}

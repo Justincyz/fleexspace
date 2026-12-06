@@ -1,0 +1,308 @@
+<script setup lang="ts">
+import { computed, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import {
+  canCustomerTransition,
+  filterCustomers,
+  formatMoney,
+  generateCustomerCode,
+  MOCK_CUSTOMERS,
+  MOCK_WAREHOUSE_RECORDS,
+  type CustomerRecord,
+  type CustomerStatus,
+} from '@fleex/shared'
+
+const customers = ref<CustomerRecord[]>(
+  MOCK_CUSTOMERS.map((c) => ({ ...c, balances: { ...c.balances } })),
+)
+const warehouseOptions = MOCK_WAREHOUSE_RECORDS.map((w) => ({ code: w.code, name: w.name }))
+
+// --- 多维筛选 ---------------------------------------------------------------
+const filters = reactive<{ keyword: string; status: CustomerStatus | ''; warehouseCode: string }>({
+  keyword: '',
+  status: '',
+  warehouseCode: '',
+})
+const filtered = computed(() => filterCustomers(customers.value, filters))
+
+function statusTagType(status: CustomerStatus): 'success' | 'info' | 'warning' {
+  if (status === '可用') return 'success'
+  if (status === '停用') return 'info'
+  return 'warning'
+}
+
+function balanceText(row: CustomerRecord): string {
+  const entries = Object.entries(row.balances)
+  if (!entries.length) return '-'
+  return entries.map(([currency, amount]) => `${currency} ${formatMoney(amount)}`).join(' / ')
+}
+
+// --- 状态与监管动作 -----------------------------------------------------------
+function changeStatus(row: CustomerRecord, to: CustomerStatus) {
+  if (!canCustomerTransition(row.status, to)) {
+    return ElMessage.error(`客户状态不可从「${row.status}」直接变更为「${to}」`)
+  }
+  row.status = to
+  ElMessage.success(`客户 ${row.code} 已变更为「${to}」`)
+}
+
+/** SSO 跳转（§8.3）：停用客户被拦截；成功跳转会挤掉此前的 SSO 会话（会话互斥） */
+function jumpToOms(row: CustomerRecord) {
+  if (row.status === '停用') {
+    return ElMessage.error('客户已停用，跳转 OMS 登录被拦截')
+  }
+  ElMessage.success(`已通过 SSO 跳转到 ${row.code} 的 OMS（免密登录；此前 SSO 会话将被挤下线）`)
+}
+
+async function resetPassword(row: CustomerRecord) {
+  try {
+    await ElMessageBox.confirm(
+      `确认重置客户 ${row.code} 管理员（${row.adminAccount}）的密码？重置后须走强制改密流程。`,
+      '重置密码',
+      { type: 'warning' },
+    )
+  } catch {
+    return // 取消：不重置、不改状态（confirm 取消路 reject 须吞掉，模式同 PricingView）
+  }
+  ElMessage.success(`客户 ${row.code} 管理员密码已重置（Mock）`)
+}
+
+// --- 新建 / 编辑 ---------------------------------------------------------------
+const dialogVisible = ref(false)
+const editingCode = ref<string | null>(null)
+const form = reactive<CustomerRecord>({
+  code: '',
+  name: '',
+  company: '',
+  country: 'CN',
+  adminAccount: '',
+  usableWarehouses: [],
+  productReviewExempt: false,
+  status: '待激活',
+  balances: { USD: '0.0000' },
+  creditLimit: '0.0000',
+  creditExpiry: null,
+  warningBalance: '0.0000',
+  orderLimitAmount: '0.0000',
+  frozenAmount: '0.0000',
+})
+
+function openCreate() {
+  editingCode.value = null
+  Object.assign(form, {
+    code: generateCustomerCode(customers.value.map((c) => c.code)),
+    name: '',
+    company: '',
+    country: 'CN',
+    adminAccount: '',
+    usableWarehouses: [],
+    productReviewExempt: false,
+    status: '待激活',
+    balances: { USD: '0.0000' },
+    creditLimit: '0.0000',
+    creditExpiry: null,
+    warningBalance: '0.0000',
+    orderLimitAmount: '0.0000',
+    frozenAmount: '0.0000',
+  })
+  dialogVisible.value = true
+}
+
+function openEdit(row: CustomerRecord) {
+  editingCode.value = row.code
+  Object.assign(form, { ...row, balances: { ...row.balances } })
+  dialogVisible.value = true
+}
+
+function saveCustomer() {
+  if (!form.name.trim()) return ElMessage.error('客户名称不能为空')
+  if (!form.adminAccount.trim()) return ElMessage.error('管理员账号不能为空')
+  if (editingCode.value === null) {
+    customers.value.push({ ...form, balances: { ...form.balances } })
+    ElMessage.success(`客户 ${form.code} 已创建（系统已自动生成 1 对 API Key，见 OMS API 信息页）`)
+  } else {
+    const original = customers.value.find((c) => c.code === editingCode.value)
+    if (original) Object.assign(original, { ...form, balances: { ...form.balances } })
+    ElMessage.success('客户已保存')
+  }
+  dialogVisible.value = false
+}
+</script>
+
+<template>
+  <div>
+    <h2 class="page-title">客户管理</h2>
+    <div class="toolbar">
+      <el-input
+        v-model="filters.keyword"
+        placeholder="代码 / 名称 / 管理员账号"
+        clearable
+        class="filter-keyword"
+      />
+      <el-select v-model="filters.status" placeholder="状态" clearable class="filter-select">
+        <el-option label="待激活" value="待激活" />
+        <el-option label="可用" value="可用" />
+        <el-option label="停用" value="停用" />
+      </el-select>
+      <el-select
+        v-model="filters.warehouseCode"
+        placeholder="可用仓库"
+        clearable
+        class="filter-select"
+      >
+        <el-option
+          v-for="w in warehouseOptions"
+          :key="w.code"
+          :label="`${w.name}（${w.code}）`"
+          :value="w.code"
+        />
+      </el-select>
+      <el-button type="primary" @click="openCreate">新建客户</el-button>
+    </div>
+
+    <el-table :data="filtered" border>
+      <el-table-column prop="code" label="客户代码" width="100" />
+      <el-table-column prop="name" label="客户名称" min-width="150" />
+      <el-table-column prop="adminAccount" label="管理员账号" width="130" />
+      <el-table-column label="状态" width="90">
+        <template #default="{ row }">
+          <el-tag :type="statusTagType(row.status)">{{ row.status }}</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="余额" min-width="150">
+        <template #default="{ row }">{{ balanceText(row) }}</template>
+      </el-table-column>
+      <el-table-column label="授信额度" width="110">
+        <template #default="{ row }">{{ formatMoney(row.creditLimit) }}</template>
+      </el-table-column>
+      <el-table-column label="预警余额" width="110">
+        <template #default="{ row }">{{ formatMoney(row.warningBalance) }}</template>
+      </el-table-column>
+      <el-table-column label="限制下单" width="110">
+        <template #default="{ row }">{{ formatMoney(row.orderLimitAmount) }}</template>
+      </el-table-column>
+      <el-table-column label="产品免审" width="90">
+        <template #default="{ row }">
+          <el-tag v-if="row.productReviewExempt" type="success">免审</el-tag>
+          <span v-else>-</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="操作" width="300" fixed="right">
+        <template #default="{ row }">
+          <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+          <el-button
+            v-if="row.status === '可用'"
+            link
+            type="danger"
+            @click="changeStatus(row, '停用')"
+          >
+            停用
+          </el-button>
+          <el-button
+            v-if="row.status !== '可用'"
+            link
+            type="primary"
+            @click="changeStatus(row, '可用')"
+          >
+            启用
+          </el-button>
+          <el-button link type="primary" @click="jumpToOms(row)">跳转OMS登录</el-button>
+          <el-button link type="primary" @click="resetPassword(row)">重置密码</el-button>
+        </template>
+      </el-table-column>
+    </el-table>
+    <p class="note">
+      金额按内部未舍入值存储、展示 4 位小数（规格 §2.3）；停用不冻结 WMS 在途作业（§8.3）。
+    </p>
+
+    <el-dialog
+      v-model="dialogVisible"
+      :title="editingCode === null ? '新建客户' : '编辑客户'"
+      width="620px"
+    >
+      <el-form :model="form" label-width="110px">
+        <el-form-item label="客户代码">
+          <el-input v-model="form.code" disabled />
+        </el-form-item>
+        <el-form-item label="客户名称">
+          <el-input v-model="form.name" />
+        </el-form-item>
+        <el-form-item label="公司">
+          <el-input v-model="form.company" />
+        </el-form-item>
+        <el-form-item label="国家">
+          <el-input v-model="form.country" />
+        </el-form-item>
+        <el-form-item label="管理员账号">
+          <el-input v-model="form.adminAccount" :disabled="editingCode !== null" />
+        </el-form-item>
+        <el-form-item label="可用仓库">
+          <el-select v-model="form.usableWarehouses" multiple class="full-width">
+            <el-option
+              v-for="w in warehouseOptions"
+              :key="w.code"
+              :label="`${w.name}（${w.code}）`"
+              :value="w.code"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="产品免审">
+          <el-switch v-model="form.productReviewExempt" />
+          <span class="hint">开启后该客户产品免 OMP 审核、直接生效</span>
+        </el-form-item>
+        <el-form-item label="授信额度">
+          <el-input v-model="form.creditLimit" />
+        </el-form-item>
+        <el-form-item label="授信到期日">
+          <el-date-picker
+            v-model="form.creditExpiry"
+            type="date"
+            value-format="YYYY-MM-DD"
+            placeholder="不设到期日"
+          />
+        </el-form-item>
+        <el-form-item label="预警余额">
+          <el-input v-model="form.warningBalance" />
+        </el-form-item>
+        <el-form-item label="限制下单金额">
+          <el-input v-model="form.orderLimitAmount" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="dialogVisible = false">取消</el-button>
+        <el-button type="primary" @click="saveCustomer">保存</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped>
+.page-title {
+  margin: 0 0 16px;
+  font-size: 20px;
+}
+.toolbar {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.filter-keyword {
+  width: 240px;
+}
+.filter-select {
+  width: 150px;
+}
+.note {
+  color: #8492a6;
+  font-size: 13px;
+  margin-top: 10px;
+}
+.hint {
+  color: #8492a6;
+  font-size: 12px;
+  margin-left: 8px;
+}
+.full-width {
+  width: 100%;
+}
+</style>

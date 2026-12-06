@@ -1,0 +1,110 @@
+package com.fleexspace.billing.service;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.util.List;
+
+/**
+ * 计费事实（单据侧向计费引擎交接的全部计费输入，引擎只读事实、不回查单据）：
+ * 由 BillingFactsFactory 从入库/出库/退件单据构建；引擎单测可直接构造。
+ * 重量双单位携带：kg 为原生口径，lb 缺省时按 1 lb = 0.45359237 kg 换算补齐。
+ * 体积重不在事实层定死：携带总体积（cm³），由费用项自身的 dimDivisor 在引擎内换算（规格 §7.2/§7.4 除数在费用项/物流费级）。
+ */
+public record FeeFacts(
+        Long customerId,
+        Long warehouseId,
+        LocalDate businessDate,
+        String channelCode,
+        String channelType,
+        int qty,
+        int boxQty,
+        List<BigDecimal> boxWeightsLb,
+        int skuKindCount,
+        BigDecimal actualWeightKg,
+        BigDecimal totalVolumeCm3,
+        BigDecimal actualWeightLb,
+        BigDecimal maxSkuWeightKg,
+        BigDecimal maxSkuWeightLb,
+        int relabelQty,
+        int countedQty,
+        boolean hasRelabelWork,
+        String arrivalType,
+        String loadingType) {
+
+    public static final BigDecimal KG_PER_LB = new BigDecimal("0.45359237");
+
+    public FeeFacts {
+        boxWeightsLb = boxWeightsLb == null ? List.of() : List.copyOf(boxWeightsLb);
+        actualWeightKg = actualWeightKg == null ? BigDecimal.ZERO : actualWeightKg;
+        if (actualWeightLb == null) {
+            actualWeightLb = kgToLb(actualWeightKg);
+        }
+        if (maxSkuWeightKg != null && maxSkuWeightLb == null) {
+            maxSkuWeightLb = kgToLb(maxSkuWeightKg);
+        }
+        if (maxSkuWeightLb != null && maxSkuWeightKg == null) {
+            maxSkuWeightKg = maxSkuWeightLb.multiply(KG_PER_LB);
+        }
+    }
+
+    public static BigDecimal kgToLb(BigDecimal kg) {
+        if (kg == null) {
+            return null;
+        }
+        return kg.divide(KG_PER_LB, 6, RoundingMode.HALF_UP);
+    }
+
+    public static Builder builder() {
+        return new Builder();
+    }
+
+    public static final class Builder {
+        private Long customerId;
+        private Long warehouseId;
+        private LocalDate businessDate;
+        private String channelCode;
+        private String channelType;
+        private int qty;
+        private int boxQty;
+        private List<BigDecimal> boxWeightsLb = List.of();
+        private int skuKindCount;
+        private BigDecimal actualWeightKg = BigDecimal.ZERO;
+        private BigDecimal totalVolumeCm3;
+        private BigDecimal actualWeightLb;
+        private BigDecimal maxSkuWeightKg;
+        private BigDecimal maxSkuWeightLb;
+        private int relabelQty;
+        private int countedQty;
+        private boolean hasRelabelWork;
+        private String arrivalType;
+        private String loadingType;
+
+        public Builder customerId(Long v) { this.customerId = v; return this; }
+        public Builder warehouseId(Long v) { this.warehouseId = v; return this; }
+        public Builder businessDate(LocalDate v) { this.businessDate = v; return this; }
+        public Builder channelCode(String v) { this.channelCode = v; return this; }
+        public Builder channelType(String v) { this.channelType = v; return this; }
+        public Builder qty(int v) { this.qty = v; return this; }
+        public Builder boxQty(int v) { this.boxQty = v; return this; }
+        public Builder boxWeightsLb(List<BigDecimal> v) { this.boxWeightsLb = v; return this; }
+        public Builder skuKindCount(int v) { this.skuKindCount = v; return this; }
+        public Builder actualWeightKg(BigDecimal v) { this.actualWeightKg = v; return this; }
+        public Builder totalVolumeCm3(BigDecimal v) { this.totalVolumeCm3 = v; return this; }
+        public Builder actualWeightLb(BigDecimal v) { this.actualWeightLb = v; return this; }
+        public Builder maxSkuWeightKg(BigDecimal v) { this.maxSkuWeightKg = v; return this; }
+        public Builder maxSkuWeightLb(BigDecimal v) { this.maxSkuWeightLb = v; return this; }
+        public Builder relabelQty(int v) { this.relabelQty = v; return this; }
+        public Builder countedQty(int v) { this.countedQty = v; return this; }
+        public Builder hasRelabelWork(boolean v) { this.hasRelabelWork = v; return this; }
+        public Builder arrivalType(String v) { this.arrivalType = v; return this; }
+        public Builder loadingType(String v) { this.loadingType = v; return this; }
+
+        public FeeFacts build() {
+            return new FeeFacts(customerId, warehouseId, businessDate, channelCode, channelType,
+                    qty, boxQty, boxWeightsLb, skuKindCount, actualWeightKg, totalVolumeCm3,
+                    actualWeightLb, maxSkuWeightKg, maxSkuWeightLb, relabelQty, countedQty,
+                    hasRelabelWork, arrivalType, loadingType);
+        }
+    }
+}

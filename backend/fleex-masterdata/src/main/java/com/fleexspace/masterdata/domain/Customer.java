@@ -9,12 +9,15 @@ import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.JoinColumn;
+import jakarta.persistence.MapKeyColumn;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -69,6 +72,29 @@ private boolean productReviewExempt = false;
 @Column(nullable = false, length = 24)
 private Status status = Status.PENDING_ACTIVATION;
 
+/**
+ * 软删标记（TC-WP01-012 显式口径）：软删客户从一切业务列表消失，
+ * 但客户代码永久保留、永不复用——唯一性校验覆盖含已删在内的全部客户，
+ * 杜绝领星「删后复用同代码成功、新建却报已存在」的自相矛盾行为。
+ */
+@Column(nullable = false)
+private boolean deleted = false;
+
+/** 新设备二次验证通道（规格 §8.3：短信或邮箱，按客户而异） */
+public enum SecondFactorChannel { SMS, EMAIL }
+
+@Enumerated(EnumType.STRING)
+@Column(name = "second_factor_channel", nullable = false, length = 8)
+private SecondFactorChannel secondFactorChannel = SecondFactorChannel.SMS;
+
+/** 多币种余额并存（规格 §4.1 balance{}）：币种 → 金额，EUR 等任意币种原生共存（TC-WP01-013） */
+@ElementCollection(fetch = FetchType.EAGER)
+@CollectionTable(name = "md_customer_balances",
+joinColumns = @JoinColumn(name = "customer_id"))
+@MapKeyColumn(name = "currency", length = 8)
+@Column(name = "amount", precision = 19, scale = 6)
+private Map<String, BigDecimal> balances = new HashMap<>();
+
 /** 客户级联系方式（资料层，主账号及有权限者可见；不用于子账号个人中心回显） */
 @Column(name = "contact_email", length = 128)
 private String contactEmail;
@@ -108,6 +134,12 @@ public boolean isProductReviewExempt() { return productReviewExempt;}
 public void setProductReviewExempt(boolean v) { this.productReviewExempt = v;}
 public Status getStatus() { return status;}
 public void setStatus(Status status) { this.status = status;}
+public boolean isDeleted() { return deleted;}
+public void setDeleted(boolean deleted) { this.deleted = deleted;}
+public SecondFactorChannel getSecondFactorChannel() { return secondFactorChannel;}
+public void setSecondFactorChannel(SecondFactorChannel v) { this.secondFactorChannel = v;}
+public Map<String, BigDecimal> getBalances() { return balances;}
+public void setBalances(Map<String, BigDecimal> v) { this.balances = v;}
 public String getContactEmail() { return contactEmail;}
 public void setContactEmail(String contactEmail) { this.contactEmail = contactEmail;}
 public String getContactPhone() { return contactPhone;}

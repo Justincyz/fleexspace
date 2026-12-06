@@ -1,0 +1,235 @@
+{
+ "_template": "字段结构按 AGENTS.md §7.1 定义。本数据集原为黄金数据集草案 v0.1.0（appendix-a），2026-12-06 经用户纠正口径后降格为「供应商复刻验证集」并迁入 supplier-replication/：这 19 条只代表鲸达通/辰狮两家供应商给我们的报价与在领星的复刻实扣，证明计费引擎能复现这两家的报价，不构成全系统黄金标准。黄金数据集（按机制组织）见 ../mechanisms/。",
+ "changeLog": [
+  {
+   "change": "草案建立：迁入 19 条有领星实测硬证据的计费锚点（QS26112100 三条、辰狮 USPS/GOFO 六条、鲸达通尾程四线十条），每条登记证据出处；配套 calculation-rules.md 口径成文。状态 DRAFT-待用户批准，未生效。",
+   "date": "2026-12-06",
+   "version": "0.1.0"
+  },
+  {
+   "change": "降格与迁移（2026-12-06，总控按用户纠正口径执行）：目录 appendix-a/ → supplier-replication/；状态由「DRAFT-待用户批准（黄金数据集草案）」改为「供应商复刻验证集（非黄金数据集）」；批准摘要改名加注「批准请求已撤回」。19 条条目数据（source-data / expected-results 的 entries 与 plans）一字未改，ID（GDS-APPXA-*）与对应关系不变；仅元数据字段（本 manifest 的状态/说明、两 JSON 的 _draft 注解、calculation-rules.md 头部定性）随定性更新。黄金数据集改按计费机制重建于 ../mechanisms/。差异记录见 ../变更记录-20261206-黄金数据集重构.md。",
+   "date": "2026-12-06",
+   "version": "0.1.1"
+  }
+ ],
+ "datasetId": "supplier-replication",
+ "description": "鲸达通（QS26112400）与辰狮（N1/R1 方案）两家供应商报价在领星的 1:1 复刻实扣锚点。用途：验证计费引擎能逐条复现这两家供应商的报价结构。性质：供应商复刻验证集——不是黄金数据集，不得作为全系统计费口径标准（用户 2026-12-06 纠正：单一供应商报价只代表该供应商给我们的价，钉为黄金标准会过拟合）。原黄金草案批准请求已撤回。",
+ "entries": [
+  {
+   "evidence": {
+    "batchReport": "批次E-实测报告.md §E5；批次F-实测报告.md §F2",
+    "qaCase": "TC-WP09-001",
+    "spec": "完整开发规格 附录 A.1（入库 $0.5/件）"
+   },
+   "id": "GDS-APPXA-0001",
+   "planRef": "P1-QS26112100",
+   "title": "入库操作费锚：SKU01×1 入库上架 → 0.5000"
+  },
+  {
+   "evidence": {
+    "batchReport": "批次E-实测报告.md §E5（费用单 TR#20261122001020）",
+    "qaCase": "TC-WP09-001 / TC-WP08-027",
+    "spec": "完整开发规格 附录 A.1"
+   },
+   "id": "GDS-APPXA-0002",
+   "planRef": "P1-QS26112100",
+   "title": "F-01 出库锚：SKU01×1 → 90210 → 6.5000"
+  },
+  {
+   "evidence": {
+    "batchReport": "批次F-实测报告.md §F2（费用单 TR#20261123001002）",
+    "qaCase": "TC-WP09-002 / TC-WP08-002",
+    "spec": "完整开发规格 附录 A.1"
+   },
+   "id": "GDS-APPXA-0003",
+   "planRef": "P1-QS26112100",
+   "title": "F-02 续重锚：HEAVY 35kg → 90210 → 34.0000"
+  },
+  {
+   "evidence": {
+    "batchReport": "批次N-实测报告.md §N1（费用单 TR#20261126001009）",
+    "qaCase": "TC-WP08-001",
+    "spec": "完整开发规格 附录 A.3"
+   },
+   "id": "GDS-APPXA-0004",
+   "planRef": "P2-CHENSHI-N1",
+   "title": "辰狮 USPS：0.454kg → 90210（段表形态 A）→ 5.9455"
+  },
+  {
+   "evidence": {
+    "batchReport": "批次N-实测报告.md §N1（费用单 TR#20261126001010）",
+    "qaCase": "TC-WP08-001",
+    "spec": "完整开发规格 附录 A.3"
+   },
+   "id": "GDS-APPXA-0005",
+   "planRef": "P2-CHENSHI-N1",
+   "title": "辰狮 USPS：1.814kg → 10001 → 14.1335"
+  },
+  {
+   "evidence": {
+    "batchReport": "批次Q-实测报告.md §Q2（费用单 TR#20261126001018）",
+    "qaCase": "TC-WP08-012",
+    "spec": "完整开发规格 附录 A.3"
+   },
+   "id": "GDS-APPXA-0006",
+   "planRef": "P2-CHENSHI-N1",
+   "title": "辰狮 USPS：8OZ 件 → 90210（进位关 + 段表形态 B）→ 4.1745"
+  },
+  {
+   "evidence": {
+    "batchReport": "批次R-实测报告.md §R3 及口径变化备忘",
+    "qaCase": "TC-WP08-015 / TC-WP08-018",
+    "spec": "完整开发规格 附录 A.3"
+   },
+   "id": "GDS-APPXA-0007",
+   "planRef": "P3-QS26112604",
+   "title": "双渠道 USPS：0.454kg → 90210（段表形态 B）→ 6.1295"
+  },
+  {
+   "evidence": {
+    "batchReport": "批次R-实测报告.md §R3",
+    "qaCase": "TC-WP08-018",
+    "spec": "完整开发规格 附录 A.3"
+   },
+   "id": "GDS-APPXA-0008",
+   "planRef": "P3-QS26112604",
+   "title": "双渠道 GOFO：0.454kg → 60601 → 6.3700"
+  },
+  {
+   "evidence": {
+    "batchReport": "批次R-实测报告.md §R3",
+    "qaCase": "TC-WP08-018",
+    "spec": "完整开发规格 附录 A.3"
+   },
+   "id": "GDS-APPXA-0009",
+   "planRef": "P3-QS26112604",
+   "title": "双渠道 GOFO：0.454kg → 94110 → 4.1860"
+  },
+  {
+   "evidence": {
+    "batchReport": "批次T-实测报告.md §T2（四票运费）",
+    "qaCase": "无（运费分量锚，用例库未单列）",
+    "spec": "完整开发规格 附录 A.2（USPS 线）"
+   },
+   "id": "GDS-APPXA-0010",
+   "planRef": "P4-QS26112400",
+   "title": "鲸达通 USPS 运费分量：1LB → 10001 → 8.9880"
+  },
+  {
+   "evidence": {
+    "batchReport": "批次T-实测报告.md §T2（四票运费）",
+    "qaCase": "无（运费分量锚，用例库未单列）",
+    "spec": "完整开发规格 附录 A.2（USPS 线）"
+   },
+   "id": "GDS-APPXA-0011",
+   "planRef": "P4-QS26112400",
+   "title": "鲸达通 USPS 运费分量：1LB → 90210 → 5.7031"
+  },
+  {
+   "evidence": {
+    "batchReport": "批次T-实测报告.md §T2（四票运费）",
+    "qaCase": "无（运费分量锚，用例库未单列）",
+    "spec": "完整开发规格 附录 A.2（GOFO 线）"
+   },
+   "id": "GDS-APPXA-0012",
+   "planRef": "P4-QS26112400",
+   "title": "鲸达通 GOFO 运费分量：1LB → 10001 → 5.7459"
+  },
+  {
+   "evidence": {
+    "batchReport": "批次T-实测报告.md §T2（四票运费）",
+    "qaCase": "无（运费分量锚，用例库未单列）",
+    "spec": "完整开发规格 附录 A.2（GOFO 线）"
+   },
+   "id": "GDS-APPXA-0013",
+   "planRef": "P4-QS26112400",
+   "title": "鲸达通 GOFO 运费分量：4LB → 10001 → 6.9978"
+  },
+  {
+   "evidence": {
+    "batchReport": "批次U-实测报告.md §U3（费用单 TR#20261201001009）",
+    "qaCase": "无（用例库未单列，建议 QA 补 TC）",
+    "spec": "完整开发规格 附录 A.2"
+   },
+   "id": "GDS-APPXA-0014",
+   "planRef": "P4-QS26112400",
+   "title": "鲸达通 USPS 总价：1LB → 10001 → 9.4880"
+  },
+  {
+   "evidence": {
+    "batchReport": "批次U-实测报告.md §U3（费用单 TR#20261201001008）",
+    "qaCase": "无（用例库未单列，建议 QA 补 TC）",
+    "spec": "完整开发规格 附录 A.2"
+   },
+   "id": "GDS-APPXA-0015",
+   "planRef": "P4-QS26112400",
+   "title": "鲸达通 GOFO 总价：1LB → 10001 → 6.7459"
+  },
+  {
+   "evidence": {
+    "batchReport": "批次V-实测报告.md §四票复验 ①",
+    "qaCase": "TC-WP08-026",
+    "spec": "完整开发规格 附录 A.2"
+   },
+   "id": "GDS-APPXA-0016",
+   "planRef": "P4-QS26112400",
+   "title": "鲸达通 FedEx Ground 总价：1LB → 10001 → 13.6129"
+  },
+  {
+   "evidence": {
+    "batchReport": "批次V-实测报告.md §四票复验 ②",
+    "qaCase": "TC-WP08-026",
+    "spec": "完整开发规格 附录 A.2"
+   },
+   "id": "GDS-APPXA-0017",
+   "planRef": "P4-QS26112400",
+   "title": "鲸达通 FedEx Ground 总价：4LB（3.99lb）→ 10001 → 13.7629"
+  },
+  {
+   "evidence": {
+    "batchReport": "批次V-实测报告.md §四票复验 ③",
+    "qaCase": "TC-WP08-026",
+    "spec": "完整开发规格 附录 A.2"
+   },
+   "id": "GDS-APPXA-0018",
+   "planRef": "P4-QS26112400",
+   "title": "鲸达通 FedEx Economy 总价：1LB → 10001 → 10.0441"
+  },
+  {
+   "evidence": {
+    "batchReport": "批次V-实测报告.md §四票复验 ④",
+    "qaCase": "TC-WP08-026",
+    "spec": "完整开发规格 附录 A.2"
+   },
+   "id": "GDS-APPXA-0019",
+   "planRef": "P4-QS26112400",
+   "title": "鲸达通 FedEx Economy 总价：4LB（3.99lb）→ 90210 → 10.1941"
+  }
+ ],
+ "entryCount": 19,
+ "files": {
+  "calculationRules": "calculation-rules.md",
+  "expectedResults": "expected-results.json",
+  "sourceData": "source-data.json"
+ },
+ "generatedDate": "2026-12-06",
+ "idConvention": {
+  "description": "全数据集统一前缀 GDS-APPXA-，后接四位零填充序号（如 GDS-APPXA-0001）；ID 一经分配永不复用、不随版本变化；source-data 与 expected-results 靠同一 ID 一一对应。",
+  "example": "GDS-APPXA-0001",
+  "pattern": "GDS-APPXA-<NNNN>"
+ },
+ "name": "供应商复刻验证集（鲸达通/辰狮）：报价复刻参数与领星实扣锚点",
+ "source": {
+  "_note": "迁入时逐项登记证据出处：实测批次编号 / 规格章节 / 证据文件路径。",
+  "evidence": [
+   "《飞思博物流管理体系-完整开发规格》附录 A（~/workspace/logistics-software-replica/飞思博物流管理体系-完整开发规格.md，A.1/A.2/A.3）",
+   "批次E-实测报告.md §E5、批次F-实测报告.md §F2（QS26112100 锚点）",
+   "批次N-实测报告.md §N1、批次Q-实测报告.md §Q2、批次R-实测报告.md §R3（辰狮 USPS/GOFO 锚点）",
+   "批次T-实测报告.md §T2、批次U-实测报告.md §U3、批次V-实测报告.md §四票复验（鲸达通四线锚点）",
+   "《开发启动-QA-领星证据全量测试用例库》TC-WP08-001/002/012/015/018/026/027、TC-WP09-001/002"
+  ],
+  "specRef": "《飞思博物流管理体系-完整开发规格》附录 A"
+ },
+ "status": "SUPPLIER-REPLICATION-供应商复刻验证集（非黄金数据集，2026-12-06 降格）",
+ "version": "0.1.1"
+}

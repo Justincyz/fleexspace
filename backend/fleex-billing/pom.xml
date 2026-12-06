@@ -10,7 +10,7 @@
     </parent>
     <artifactId>fleex-billing</artifactId>
     <name>fleex-billing</name>
-    <description>WP-07/08/09 计费引擎与费用单（占位，待后续工作包实现）</description>
+    <description>WP-07 计费基础：报价方案/费用项/操作费实算/授信按币种/余额预警/应付成本侧（规格 §7.1、§7.2、§4.1-P0004）；WP-08 物流费、WP-09 费用单生命周期在此续建</description>
     <dependencies>
         <dependency>
             <groupId>com.fleexspace</groupId>
@@ -18,7 +18,62 @@
         </dependency>
         <dependency>
             <groupId>com.fleexspace</groupId>
+            <artifactId>fleex-platform</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.fleexspace</groupId>
             <artifactId>fleex-masterdata</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.fleexspace</groupId>
+            <artifactId>fleex-inventory</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.fleexspace</groupId>
+            <artifactId>fleex-inbound</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.fleexspace</groupId>
+            <artifactId>fleex-outbound</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-jpa</artifactId>
+        </dependency>
+        <!-- 模块自带测试（AGENTS.md §5）：真实 PostgreSQL（zonky 内嵌 PG 16.4）+ Unix socket，口径同 fleex-inbound 测试基类 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.zonky.test</groupId>
+            <artifactId>embedded-postgres</artifactId>
+            <version>${zonky-embedded-postgres.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.zonky.test.postgres</groupId>
+            <artifactId>embedded-postgres-binaries-linux-amd64</artifactId>
+            <version>${zonky-postgres-binaries.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.kohlschutter.junixsocket</groupId>
+            <artifactId>junixsocket-common</artifactId>
+            <version>2.10.1</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.kohlschutter.junixsocket</groupId>
+            <artifactId>junixsocket-native-common</artifactId>
+            <version>2.10.1</version>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 </project>

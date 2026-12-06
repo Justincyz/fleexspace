@@ -1,0 +1,20 @@
+{
+ "_rule": "预期结果文件。与 source-data.json 靠条目唯一 ID 一一对应，逐条精确比对（金额偏差容忍度 0）；计费锚点预期变更须经用户本人批准（AGENTS.md §7.3）。",
+ "datasetId": "mechanisms-form",
+ "version": "0.1.0",
+ "entries": [
+  {
+   "id": "GDS-MECH-FORM-001",
+   "breakdown": {
+    "freight": "191.00"
+   },
+   "currency": "CNY",
+   "total": "191.00",
+   "calc": "87.00 × 2 + 17.00 = 191.00，随计费重连续线性变化（非阶梯）",
+   "verification": {
+    "type": "结构算例（供应商公开费率构造）",
+    "note": "验机制形态：公式型可直接表达纯线性，不需段表近似"
+   }
+  }
+ ]
+}

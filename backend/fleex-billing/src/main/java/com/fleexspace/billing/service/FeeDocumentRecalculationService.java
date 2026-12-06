@@ -1,0 +1,154 @@
+package com.fleexspace.billing.service;
+
+import com.fleexspace.billing.domain.AsyncTask;
+import com.fleexspace.billing.domain.BalanceFlow;
+import com.fleexspace.billing.domain.FeeItem;
+import com.fleexspace.billing.domain.PricingPlan;
+import com.fleexspace.billing.freight.service.FreightCalculationService;
+import com.fleexspace.common.error.BizException;
+import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.inbound.domain.FeeDocument;
+import com.fleexspace.inbound.domain.FeeDocumentLine;
+import com.fleexspace.inbound.repo.FeeDocumentRepository;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * 费用单重新计费（规格 §5.7 / 批次 C、J12 实测，WP-09，TC-WP09-015 / TC-WP07-016）：
+ * 未调整、未出账的费用单可按「当前方案」重算——应收行全量替换、成本侧同口径重演；
+ * 已过账单据按差额轧差（RECALC_DELTA），未计费单据首次算通则转已计费并全额过账。
+ * 失败一律落任务中心记录并写明原因（不抛业务异常）：已手动调整 / 已出账 /
+ * 方案缺失或过期——「未找到对应的方案」（批次 J12 原文口径：方案过期后显示仍已审核
+ * 但计费取不到方案，本系统方案到期自动 EXPIRED、解析口径一致）。
+ */
+@Service
+public class FeeDocumentRecalculationService {
+
+    private final FeeDocumentRepository feeDocumentRepository;
+    private final PricingPlanService planService;
+    private final FeeCalculationService calculationService;
+    private final FreightCalculationService freightCalculationService;
+    private final BillingFeeDocumentEnricher enricher;
+    private final BalanceLedgerService ledgerService;
+    private final TaskCenterService taskCenterService;
+
+    public FeeDocumentRecalculationService(FeeDocumentRepository feeDocumentRepository,
+                                           PricingPlanService planService,
+                                           FeeCalculationService calculationService,
+                                           FreightCalculationService freightCalculationService,
+                                           BillingFeeDocumentEnricher enricher,
+                                           BalanceLedgerService ledgerService,
+                                           TaskCenterService taskCenterService) {
+        this.feeDocumentRepository = feeDocumentRepository;
+        this.planService = planService;
+        this.calculationService = calculationService;
+        this.freightCalculationService = freightCalculationService;
+        this.enricher = enricher;
+        this.ledgerService = ledgerService;
+        this.taskCenterService = taskCenterService;
+    }
+
+    @Transactional
+    public AsyncTask recalculate(Long tenantId, Long feeDocId, String operator) {
+        FeeDocument doc = feeDocumentRepository.findByTenantIdAndId(tenantId, feeDocId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "费用单不存在: " + feeDocId));
+        String source = "费用单重新计费 " + doc.getDocNo();
+        if (doc.getStatus() == FeeDocument.Status.POSTED) {
+            return failed(tenantId, source, "费用单已出账，不可重新计费", operator);
+        }
+        if (doc.isAdjusted()) {
+            return failed(tenantId, source, "费用单已手动调整，不可重新计费", operator);
+        }
+        if (doc.getSourceType() == FeeDocument.SourceType.RENT) {
+            return failed(tenantId, source, "仓租单由日结引擎生成，不走重新计费", operator);
+        }
+        LocalDate businessDate = doc.getBusinessDate();
+        PricingPlanService.PlanResolution resolution = planService.resolvePlan(tenantId,
+                doc.getCustomerId(), doc.getWarehouseId(), PricingPlan.Type.RECEIVABLE, businessDate);
+        if (resolution.kind() != PricingPlanService.ResolutionKind.FOUND) {
+            return failed(tenantId, source, "未找到对应的方案", operator);
+        }
+        BillingFeeDocumentEnricher.RebuiltFacts rebuilt = enricher.rebuildFacts(doc);
+        if (rebuilt == null || rebuilt.facts() == null) {
+            return failed(tenantId, source, "计费事实重建失败：来源单据不存在", operator);
+        }
+        PricingPlan plan = resolution.plan();
+        Set<FeeItem.Category> categories = switch (doc.getSourceType()) {
+            case INBOUND -> Set.of(FeeItem.Category.INBOUND_OPERATION);
+            case OUTBOUND -> Set.of(FeeItem.Category.OUTBOUND_OPERATION);
+            case RETURN -> Set.of(FeeItem.Category.RETURN_OPERATION);
+            case RENT -> Set.of();
+        };
+        List<FeeDocumentLine> newLines = new ArrayList<>();
+        for (FeeCalculationService.CalculatedLine line : calculationService
+                .calculate(tenantId, plan, rebuilt.facts(), categories)) {
+            newLines.add(receivableLine(doc, line.feeItemId(), line.feeItemName(), line.qty(),
+                    line.unitPrice(), line.amount(), line.calcTrace(), operator));
+        }
+        if (doc.getSourceType() == FeeDocument.SourceType.OUTBOUND && rebuilt.freightFacts() != null) {
+            FreightCalculationService.FreightResult freight = freightCalculationService
+                    .calculate(tenantId, plan, rebuilt.freightFacts());
+            if (freight.status() == FreightCalculationService.Status.OK) {
+                for (FreightCalculationService.CalcLine line : freight.lines()) {
+                    newLines.add(receivableLine(doc, null, line.name(), line.qty(), line.unitPrice(),
+                            line.amount(), line.calcTrace(), operator));
+                }
+            }
+        }
+        BigDecimal oldSettlement = doc.getSettlementAmount() == null ? BigDecimal.ZERO : doc.getSettlementAmount();
+        boolean wasBilled = doc.getStatus() == FeeDocument.Status.BILLED;
+        BigDecimal newSettlement = newLines.stream().map(FeeDocumentLine::getAmount)
+                .reduce(BigDecimal.ZERO, BigDecimal::add).setScale(4, RoundingMode.HALF_UP);
+        doc.getLines().clear();
+        doc.getLines().addAll(newLines);
+        doc.setPlanId(plan.getId());
+        doc.setCurrency(plan.getCurrency());
+        doc.setSettlementAmount(newSettlement);
+        doc.setTotalAmount(newSettlement);
+        doc.setStatus(FeeDocument.Status.BILLED);
+        enricher.enrichCostSide(doc, operator);
+        doc.setUpdatedBy(operator);
+        doc = feeDocumentRepository.save(doc);
+        if (wasBilled) {
+            BigDecimal delta = newSettlement.subtract(oldSettlement);
+            if (delta.signum() != 0) {
+                ledgerService.post(tenantId, doc.getCustomerId(), doc.getCurrency(),
+                        BalanceFlow.Type.RECALC_DELTA, delta.negate(), "FEE_DOCUMENT", doc.getId(),
+                        doc.getDocNo(), "重新计费差额轧差（" + oldSettlement.toPlainString()
+                                + " → " + newSettlement.toPlainString() + "）", operator);
+            }
+        } else {
+            ledgerService.postFeeCharge(tenantId, doc, operator);
+        }
+        return taskCenterService.record(tenantId, AsyncTask.Type.RECALCULATION, AsyncTask.Status.SUCCESS,
+                source, 1, 1, 0, null, null, null, operator);
+    }
+
+    private AsyncTask failed(Long tenantId, String source, String reason, String operator) {
+        return taskCenterService.record(tenantId, AsyncTask.Type.RECALCULATION, AsyncTask.Status.FAILED,
+                source, 1, 0, 1, reason, null, null, operator);
+    }
+
+    private FeeDocumentLine receivableLine(FeeDocument doc, Long feeItemId, String name, int qty,
+                                           BigDecimal unitPrice, BigDecimal amount, String trace, String operator) {
+        FeeDocumentLine line = new FeeDocumentLine();
+        line.setTenantId(doc.getTenantId());
+        line.setSide(FeeDocumentLine.Side.RECEIVABLE);
+        line.setFeeItemId(feeItemId);
+        line.setFeeItemName(name);
+        line.setQty(qty);
+        line.setUnitPrice(unitPrice);
+        line.setAmount(amount);
+        line.setCalcTrace(trace);
+        line.setCreatedBy(operator);
+        line.setUpdatedBy(operator);
+        return line;
+    }
+}

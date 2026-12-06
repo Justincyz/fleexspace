@@ -1,0 +1,43 @@
+{
+ "datasetId": "mechanisms-fuel",
+ "name": "机制 · 燃油（固定费率 × 基数口径 / 外挂费率）",
+ "mechanism": "燃油（固定费率 × 基数口径 / 外挂费率）",
+ "specRef": "规格 §7.5 燃油费率来源与基数；盘点对照 #16/#17/#18",
+ "version": "0.1.0",
+ "generatedDate": "2026-12-06",
+ "status": "DRAFT-待批准（总控审核后按 §7.3 生效）",
+ "description": "按计费机制组织的黄金数据集分册：用例取自多家供应商结构与领星实测，金额只作机制载体、来源逐条标注；验的是机制行为，不是任何单一供应商的价格标准。",
+ "idConvention": {
+  "pattern": "GDS-MECH-FUEL-<NNN>",
+  "description": "ID 一经分配永不复用；source-data 与 expected-results 靠同一 ID 一一对应。"
+ },
+ "files": {
+  "sourceData": "source-data.json",
+  "expectedResults": "expected-results.json",
+  "calculationRules": "calculation-rules.md",
+  "manifest": "manifest.json"
+ },
+ "entryCount": 2,
+ "entries": [
+  {
+   "id": "GDS-MECH-FUEL-001",
+   "title": "固定费率 + 基数=仅运费（方案级燃油 10%）",
+   "source": "领星实测（自建方案 QS26112100）；批次E §E5，费用单 TR#20261122001020"
+  },
+  {
+   "id": "GDS-MECH-FUEL-002",
+   "title": "基数=运费（含附加费）：燃油按（基础运费+全部附加费）计",
+   "source": "鲸达通 #16 FedEx Ground 线；领星实扣 批次V §四票复验 ①（订单 OBS0032612010RY）"
+  }
+ ],
+ "pending": [
+  "外挂费率（官网费率 × 折扣）算例（缺费率原值样本）"
+ ],
+ "changeLog": [
+  {
+   "version": "0.1.0",
+   "date": "2026-12-06",
+   "change": "机制版黄金数据集首建：框架建立，首批已验证用例落数 2 条；证据不足/规格未落的机制只建框架并在 pending 标注，不编造数字。"
+  }
+ ]
+}

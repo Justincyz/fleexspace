@@ -1,0 +1,61 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import { MOCK_TASKS, TASK_TYPE_LABELS, tasksByStatus, type AsyncTaskRecord } from '@fleex/shared'
+
+/**
+ * 任务中心（共用口径组件形态）：异步任务（账单导出/费用单重新计费）提交 → 结果下载。
+ * 成功/失败两页签分列，失败恒带原因（TC-WP09-006/015）；本波落 OMP 菜单入口，
+ * OMS/WMS 菜单枚举内无任务中心节点，不擅自新增菜单（菜单为规格口径）。
+ */
+const tasks = ref<AsyncTaskRecord[]>(structuredClone(MOCK_TASKS))
+const tab = ref<'SUCCESS' | 'FAILED'>('SUCCESS')
+const success = computed(() => tasksByStatus(tasks.value, 'SUCCESS'))
+const failed = computed(() => tasksByStatus(tasks.value, 'FAILED'))
+const current = computed(() => (tab.value === 'SUCCESS' ? success.value : failed.value))
+
+function download(task: AsyncTaskRecord) {
+  // Mock 阶段仅呈现文件名口径；联调后经任务详情接口取 fileContent 字节下载
+  ElMessage.success(`开始下载：${task.fileName ?? ''}`)
+}
+</script>
+
+<template>
+  <div>
+    <h2>任务中心</h2>
+    <el-tabs v-model="tab">
+      <el-tab-pane :label="`成功（${success.length}）`" name="SUCCESS" />
+      <el-tab-pane :label="`失败（${failed.length}）`" name="FAILED" />
+    </el-tabs>
+    <el-table :data="current" border>
+      <el-table-column prop="id" label="任务号" width="90" />
+      <el-table-column label="类型" width="150">
+        <template #default="{ row }">
+          {{ TASK_TYPE_LABELS[row.type as keyof typeof TASK_TYPE_LABELS] }}
+        </template>
+      </el-table-column>
+      <el-table-column prop="dataSource" label="数据来源" min-width="240" />
+      <el-table-column label="单据数" width="90">
+        <template #default="{ row }">{{ row.docCount }}</template>
+      </el-table-column>
+      <el-table-column label="成功/失败" width="110">
+        <template #default="{ row }">{{ row.successCount }} / {{ row.failureCount }}</template>
+      </el-table-column>
+      <el-table-column
+        v-if="tab === 'FAILED'"
+        prop="failureReason"
+        label="失败原因"
+        min-width="220"
+      />
+      <el-table-column v-if="tab === 'SUCCESS'" label="文件" min-width="280">
+        <template #default="{ row }">
+          <span>{{ row.fileName ?? '—' }}</span>
+          <el-button v-if="row.fileName" size="small" link type="primary" @click="download(row)">
+            下载
+          </el-button>
+        </template>
+      </el-table-column>
+      <el-table-column prop="createdAtIso" label="创建时间" min-width="180" />
+    </el-table>
+  </div>
+</template>

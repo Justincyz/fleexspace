@@ -1,0 +1,114 @@
+package com.fleexspace.api.oms;
+
+import com.fleexspace.common.api.ApiResponse;
+import com.fleexspace.outbound.domain.OutboundException;
+import com.fleexspace.outbound.domain.OutboundOrder;
+import com.fleexspace.outbound.service.OutboundService;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
+
+/**
+ * OMS：出库单（WP-05/WP-06/WP-09 服务层，WP-10 契约轮次落 REST）。
+ * 权限守卫在服务层：建单校验账号↔客户归属（批次 S 教训：不靠菜单隐藏，服务端拦截）。
+ * 提交口径 D0007：可下单金额须覆盖本单试算，不足抛 ORDERABLE_INSUFFICIENT 明示文案；
+ * 超量截断返回 TRUNCATION_CONFIRMATION_REQUIRED 结果，须经 confirm-truncation 确认。
+ * addressType（WP-08 字段）随建单入参落库，供地址类附加费判定。
+ */
+@RestController
+@RequestMapping("/api/oms/outbound-orders")
+public class OmsOutboundController {
+
+    private final OutboundService outboundService;
+
+    public OmsOutboundController(OutboundService outboundService) {
+        this.outboundService = outboundService;
+    }
+
+    public record LineRequest(@NotNull Long productId, int qty) {
+    }
+
+    public record CreateOutboundRequest(@NotNull Long customerId, @NotNull Long warehouseId,
+                                        @NotBlank String channelCode, OutboundOrder.ChannelType channelType,
+                                        String recipientName, String recipientCountry, String recipientState,
+                                        String recipientCity, String recipientAddress, String recipientZip,
+                                        String currency, String labelFileRef,
+                                        OutboundOrder.AddressType addressType, List<LineRequest> lines) {
+    }
+
+    @PostMapping
+    public ApiResponse<OutboundOrder> create(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                             @RequestParam String account,
+                                             @RequestBody CreateOutboundRequest req) {
+        OutboundService.CreateOutboundCommand cmd = new OutboundService.CreateOutboundCommand(
+                req.customerId(), req.warehouseId(), req.channelCode(), req.channelType(), req.recipientName(),
+                req.recipientCountry(), req.recipientState(), req.recipientCity(), req.recipientAddress(),
+                req.recipientZip(), req.currency(), req.labelFileRef(),
+                req.lines() == null ? List.of() : req.lines().stream()
+                        .map(l -> new OutboundService.LineSpec(l.productId(), l.qty())).toList(),
+                req.addressType());
+        return ApiResponse.ok(outboundService.createOrder(tenantId, cmd, account, account));
+    }
+
+    @PostMapping("/{id}/submit")
+    public ApiResponse<OutboundService.SubmitResult> submit(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                            @PathVariable Long id, @RequestParam String account) {
+        return ApiResponse.ok(outboundService.submit(tenantId, id, account));
+    }
+
+    @PostMapping("/{id}/confirm-truncation")
+    public ApiResponse<OutboundOrder> confirmTruncation(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                        @PathVariable Long id, @RequestParam String account) {
+        return ApiResponse.ok(outboundService.confirmTruncation(tenantId, id, account));
+    }
+
+    @PostMapping("/{id}/cancel")
+    public ApiResponse<OutboundOrder> cancelDraft(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                  @PathVariable Long id, @RequestParam String account) {
+        return ApiResponse.ok(outboundService.cancelDraft(tenantId, id, account));
+    }
+
+    @PostMapping("/{id}/change-zip")
+    public ApiResponse<OutboundOrder> changeZip(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+                                                @RequestParam String account, @RequestParam String newZip) {
+        return ApiResponse.ok(outboundService.changeRecipientZip(tenantId, id, newZip, account));
+    }
+
+    @PostMapping("/{id}/change-channel")
+    public ApiResponse<OutboundOrder> changeChannel(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                    @PathVariable Long id, @RequestParam String account,
+                                                    @RequestParam String channelCode,
+                                                    @RequestParam OutboundOrder.ChannelType channelType,
+                                                    @RequestParam(required = false) String labelFileRef) {
+        return ApiResponse.ok(outboundService.changeChannel(tenantId, id, channelCode, channelType,
+                labelFileRef, account));
+    }
+
+    @GetMapping("/{id}")
+    public ApiResponse<OutboundService.OmsOrderView> get(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                         @PathVariable Long id) {
+        return ApiResponse.ok(outboundService.getOmsView(tenantId, id));
+    }
+
+    @GetMapping("/exceptions")
+    public ApiResponse<List<OutboundException>> exceptions(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                           @RequestParam Long customerId) {
+        return ApiResponse.ok(outboundService.omsExceptionQueue(tenantId, customerId));
+    }
+
+    @GetMapping("/selectable-products")
+    public ApiResponse<List<OutboundService.SelectableProduct>> selectableProducts(
+            @RequestHeader("X-Tenant-Id") Long tenantId, @RequestParam Long customerId,
+            @RequestParam Long warehouseId) {
+        return ApiResponse.ok(outboundService.listSelectableProducts(tenantId, customerId, warehouseId));
+    }
+}

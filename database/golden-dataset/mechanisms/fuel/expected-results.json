@@ -1,0 +1,33 @@
+{
+ "_rule": "预期结果文件。与 source-data.json 靠条目唯一 ID 一一对应，逐条精确比对（金额偏差容忍度 0）；计费锚点预期变更须经用户本人批准（AGENTS.md §7.3）。",
+ "datasetId": "mechanisms-fuel",
+ "version": "0.1.0",
+ "entries": [
+  {
+   "id": "GDS-MECH-FUEL-001",
+   "breakdown": {
+    "fuelSurcharge": "0.5000"
+   },
+   "currency": "USD",
+   "total": "0.5000",
+   "calc": "5.0000 × 10% = 0.5000",
+   "verification": {
+    "type": "领星实扣",
+    "feeDocRef": "TR#20261122001020"
+   }
+  },
+  {
+   "id": "GDS-MECH-FUEL-002",
+   "breakdown": {
+    "fuelSurcharge": "2.9479"
+   },
+   "currency": "USD",
+   "total": "2.9479",
+   "calc": "29% ×（7.6719 + 2.4931）= 2.9479；若按仅运费口径应为 2.2249，系统未采用",
+   "verification": {
+    "type": "领星实扣，与 FedEx 官方公式一致",
+    "feeDocRef": "订单 OBS0032612010RY"
+   }
+  }
+ ]
+}

@@ -1,0 +1,114 @@
+package com.fleexspace.app.config;
+
+import com.fleexspace.billing.service.CustomerCreditService;
+import com.fleexspace.billing.service.PricingPlanService;
+import com.fleexspace.billing.service.RentService;
+import com.fleexspace.inbound.service.ClaimService;
+import com.fleexspace.platform.domain.Tenant;
+import com.fleexspace.platform.repo.TenantRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Component;
+
+import java.time.LocalDate;
+import java.util.function.ToIntFunction;
+
+/**
+ * 定时任务装配（WP-10，承接 WP-04/WP-07 的调度接续点）：各业务包只落了服务入口
+ * （expireClaims / expirePlans / expireCreditLimits / generateDailyRent），调度在此统一接线。
+ *
+ * <p>开关口径：总开关 fleex.scheduling.enabled（默认 false，部署时开启）决定本类是否注册；
+ * 每个任务另有子开关 fleex.scheduling.jobs.&lt;name&gt;.enabled（默认 true）与 cron 配置
+ * （fleex.scheduling.jobs.&lt;name&gt;.cron）。任务按租户逐个执行，单租户失败只记日志、
+ * 不中断其余租户（与「调度归 Infra/总控排期」的接续约定一致，执行口径不变）。
+ */
+@Component
+@ConditionalOnProperty(prefix = "fleex.scheduling", name = "enabled", havingValue = "true")
+public class ScheduledJobs {
+
+    private static final Logger log = LoggerFactory.getLogger(ScheduledJobs.class);
+    private static final String OPERATOR = "scheduler";
+
+    private final TenantRepository tenantRepository;
+    private final ClaimService claimService;
+    private final PricingPlanService pricingPlanService;
+    private final CustomerCreditService customerCreditService;
+    private final RentService rentService;
+
+    @Value("${fleex.scheduling.jobs.claim-expiry.enabled:true}")
+    private boolean claimExpiryEnabled;
+    @Value("${fleex.scheduling.jobs.plan-expiry.enabled:true}")
+    private boolean planExpiryEnabled;
+    @Value("${fleex.scheduling.jobs.credit-expiry.enabled:true}")
+    private boolean creditExpiryEnabled;
+    @Value("${fleex.scheduling.jobs.daily-rent.enabled:true}")
+    private boolean dailyRentEnabled;
+
+    public ScheduledJobs(TenantRepository tenantRepository,
+                         ClaimService claimService,
+                         PricingPlanService pricingPlanService,
+                         CustomerCreditService customerCreditService,
+                         RentService rentService) {
+        this.tenantRepository = tenantRepository;
+        this.claimService = claimService;
+        this.pricingPlanService = pricingPlanService;
+        this.customerCreditService = customerCreditService;
+        this.rentService = rentService;
+    }
+
+    /** 认领单到期（创建 +30 天，WP-04 接续点）：每日 03:10 逐租户过期处理。 */
+    @Scheduled(cron = "${fleex.scheduling.jobs.claim-expiry.cron:0 10 3 * * *}")
+    public void expireClaims() {
+        if (!claimExpiryEnabled) {
+            return;
+        }
+        runPerTenant("claim-expiry", tenantId -> claimService.expireClaims(tenantId, OPERATOR));
+    }
+
+    /** 报价方案到期流转（WP-07 接续点）：每日 00:05 逐租户处理。 */
+    @Scheduled(cron = "${fleex.scheduling.jobs.plan-expiry.cron:0 5 0 * * *}")
+    public void expirePlans() {
+        if (!planExpiryEnabled) {
+            return;
+        }
+        LocalDate today = LocalDate.now();
+        runPerTenant("plan-expiry", tenantId -> pricingPlanService.expirePlans(tenantId, today, OPERATOR));
+    }
+
+    /** 授信额度到期清零（WP-07 接续点）：每日 00:10 逐租户处理。 */
+    @Scheduled(cron = "${fleex.scheduling.jobs.credit-expiry.cron:0 10 0 * * *}")
+    public void expireCreditLimits() {
+        if (!creditExpiryEnabled) {
+            return;
+        }
+        LocalDate today = LocalDate.now();
+        runPerTenant("credit-expiry",
+                tenantId -> customerCreditService.expireCreditLimits(tenantId, today, OPERATOR));
+    }
+
+    /** 仓租日结（WP-07 接续点）：每日 11:00 生成前一日仓租单（领星实测出单时点口径）。 */
+    @Scheduled(cron = "${fleex.scheduling.jobs.daily-rent.cron:0 0 11 * * *}")
+    public void generateDailyRent() {
+        if (!dailyRentEnabled) {
+            return;
+        }
+        LocalDate rentDate = LocalDate.now().minusDays(1);
+        runPerTenant("daily-rent", tenantId -> rentService.generateDailyRent(tenantId, rentDate, OPERATOR));
+    }
+
+    /** 逐租户执行并汇总：单租户异常隔离，不影响其余租户与下轮调度。 */
+    private void runPerTenant(String jobName, ToIntFunction<Long> action) {
+        int total = 0;
+        for (Tenant tenant : tenantRepository.findAll()) {
+            try {
+                total += action.applyAsInt(tenant.getId());
+            } catch (RuntimeException e) {
+                log.error("定时任务 {} 在租户 {} 执行失败", jobName, tenant.getId(), e);
+            }
+        }
+        log.info("定时任务 {} 完成，处理计数 {}", jobName, total);
+    }
+}

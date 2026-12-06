@@ -1,0 +1,47 @@
+{
+ "_rule": "输入参数文件（机制参数 + 票例输入）。禁止写入任何预期金额（输入与预期分离，AGENTS.md §7.2 第 3 条）；入库后禁止原地改值。",
+ "datasetId": "mechanisms-rent",
+ "version": "0.1.0",
+ "entries": [
+  {
+   "id": "GDS-MECH-RENT-001",
+   "title": "库龄分档逐日推进：缩比费率表第 1–6 天金额与档位逐日吻合",
+   "source": "领星实测（自建缩比方案 QS26112501）；批次J §J11 + 批次S §S1（逐日核查）",
+   "input": {
+    "caseType": "warehouseRent",
+    "planConfig": {
+     "rentType": "产品库存仓租",
+     "unit": "USD/CBM/天",
+     "note": "缩比方案：库龄档按天压缩，费率随库龄档递进"
+    },
+    "ticket": {
+     "stock": "MUSE-J10-001 ×10（MUSEKW01）",
+     "observationDays": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+     ]
+    }
+   }
+  },
+  {
+   "id": "GDS-MECH-RENT-002",
+   "title": "月份矩阵缺月：该月无费率 → 仓租 0（复刻须标注无费率）",
+   "source": "领星实测（自建方案 QS26112100）；批次F §F1（仓租为 0 定论）",
+   "input": {
+    "caseType": "warehouseRent",
+    "planConfig": {
+     "rentType": "产品库存仓租",
+     "matrixNote": "库龄档 × 月份矩阵仅 1 月配有费率 0.1000，其余月份为空"
+    },
+    "ticket": {
+     "billingMonth": "11 月",
+     "stock": "在仓产品库存"
+    }
+   }
+  }
+ ]
+}

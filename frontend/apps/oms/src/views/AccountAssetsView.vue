@@ -1,0 +1,120 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import {
+  BALANCE_FLOW_TYPE_LABELS,
+  MOCK_BALANCE_FLOWS,
+  MOCK_BILLS,
+  MOCK_CUSTOMER_BALANCES,
+  accountCards,
+  formatMoney,
+  verifyFlowChain,
+} from '@fleex/shared'
+import { session } from '../session'
+
+/**
+ * #36 我的账户：余额五格卡（余额/授信/可下单/预警余额/待核销账单额）+ 业务流水。
+ * 流水与 OMP 同读一表、逐笔 balanceAfter 呈现（TC-WP09-013）；
+ * 本页流水链以 5PAE001 演示链呈现（期初 31.600000，链尾与账户余额同源）。
+ */
+const customerCode = computed(() => session.result?.profile.customerCode ?? '')
+const currency = ref('USD')
+
+const balance = computed(() =>
+  MOCK_CUSTOMER_BALANCES.find(
+    (b) => b.customerCode === customerCode.value && b.currency === currency.value,
+  ),
+)
+const cards = computed(() => (balance.value ? accountCards(balance.value, MOCK_BILLS) : null))
+const flows = computed(() =>
+  MOCK_BALANCE_FLOWS.filter(
+    (f) => f.customerCode === customerCode.value && f.currency === currency.value,
+  ),
+)
+/** 演示链期初（与 shared 种子链对应客户的期初值） */
+const OPENING: Record<string, string> = { '5PAE001': '31.600000', '5PAE003': '318.431500' }
+const chain = computed(() =>
+  verifyFlowChain(flows.value, OPENING[customerCode.value] ?? '0.000000'),
+)
+</script>
+
+<template>
+  <div>
+    <h2>账户资产</h2>
+    <el-select v-model="currency" style="width: 140px; margin-bottom: 12px">
+      <el-option label="USD 美元" value="USD" />
+      <el-option label="EUR 欧元" value="EUR" />
+    </el-select>
+
+    <template v-if="cards">
+      <el-row :gutter="12">
+        <el-col :span="5">
+          <el-card shadow="never"
+            ><p>账户余额</p>
+            <strong>{{ formatMoney(cards.balance) }}</strong></el-card
+          >
+        </el-col>
+        <el-col :span="5">
+          <el-card shadow="never"
+            ><p>授信额度</p>
+            <strong>{{ formatMoney(cards.creditLimit) }}</strong></el-card
+          >
+        </el-col>
+        <el-col :span="5">
+          <el-card shadow="never"
+            ><p>可下单金额</p>
+            <strong>{{ formatMoney(cards.orderableAmount) }}</strong></el-card
+          >
+        </el-col>
+        <el-col :span="4">
+          <el-card shadow="never"
+            ><p>预警余额</p>
+            <strong>{{ formatMoney(cards.warningBalance) }}</strong></el-card
+          >
+        </el-col>
+        <el-col :span="5">
+          <el-card shadow="never"
+            ><p>待核销账单额</p>
+            <strong>{{ formatMoney(cards.pendingWriteOffAmount) }}</strong></el-card
+          >
+        </el-col>
+      </el-row>
+      <el-alert
+        v-if="cards.isWarning"
+        type="warning"
+        :closable="false"
+        style="margin-top: 12px"
+        :title="`余额预警：可下单金额 ${formatMoney(cards.orderableAmount)} 已低于预警余额 ${formatMoney(cards.warningBalance)}，请及时充值`"
+      />
+    </template>
+    <el-empty v-else description="该币种暂无账户数据" />
+
+    <h3 style="margin-top: 24px">业务流水</h3>
+    <el-alert
+      v-if="flows.length > 0"
+      :type="chain.ok ? 'success' : 'error'"
+      :closable="false"
+      style="margin-bottom: 12px"
+      :title="
+        chain.ok
+          ? '流水链逐笔复算闭合（与 OMP 同源同序）'
+          : `流水链在 #${chain.brokenFlowId} 处断裂`
+      "
+    />
+    <el-table :data="flows" border>
+      <el-table-column label="类型" width="120">
+        <template #default="{ row }">
+          {{ BALANCE_FLOW_TYPE_LABELS[row.type as keyof typeof BALANCE_FLOW_TYPE_LABELS] }}
+        </template>
+      </el-table-column>
+      <el-table-column label="金额" width="130" align="right">
+        <template #default="{ row }">{{ formatMoney(row.amount) }}</template>
+      </el-table-column>
+      <el-table-column label="变动后余额" width="140" align="right">
+        <template #default="{ row }">{{ formatMoney(row.balanceAfter) }}</template>
+      </el-table-column>
+      <el-table-column prop="refDocNo" label="关联单号" min-width="170" />
+      <el-table-column prop="note" label="备注" min-width="260" />
+      <el-table-column prop="createdAtIso" label="时间" min-width="180" />
+    </el-table>
+  </div>
+</template>

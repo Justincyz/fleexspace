@@ -1,0 +1,108 @@
+<script setup lang="ts">
+import { computed, reactive, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import { MOCK_PRODUCTS, type ProductRecord } from '@fleex/shared'
+
+/**
+ * 新品维护页（第 3 波 #20）：首入仓产品实测尺寸/重量录入。
+ * 仅一次：提交后锁定不可改（后端 WP-04 口径）；未维护的产品在收货页被拦截。
+ */
+const products = ref<ProductRecord[]>(MOCK_PRODUCTS.map((p) => ({ ...p })))
+const pending = computed(() => products.value.filter((p) => p.isNewPending))
+const maintained = ref<Set<string>>(new Set())
+
+const form = reactive({ productId: '', lengthCm: 0, widthCm: 0, heightCm: 0, weightKg: 0 })
+
+function pick(p: ProductRecord) {
+  form.productId = p.id
+  form.lengthCm = p.lengthCm
+  form.widthCm = p.widthCm
+  form.heightCm = p.heightCm
+  form.weightKg = p.weightKg
+}
+
+function submit() {
+  const target = products.value.find((p) => p.id === form.productId)
+  if (!target) return ElMessage.error('请先选择待维护产品')
+  if (form.lengthCm <= 0 || form.widthCm <= 0 || form.heightCm <= 0 || form.weightKg <= 0) {
+    return ElMessage.error('实测尺寸/重量必须全部大于 0')
+  }
+  target.lengthCm = form.lengthCm
+  target.widthCm = form.widthCm
+  target.heightCm = form.heightCm
+  target.weightKg = form.weightKg
+  target.isNewPending = false
+  maintained.value.add(target.id)
+  ElMessage.success(`${target.sku} 新品维护完成，收货拦截解除；实测值已锁定，提交后不可改`)
+}
+</script>
+
+<template>
+  <div>
+    <h2 class="page-title">新品维护</h2>
+    <el-alert
+      type="info"
+      :closable="false"
+      title="首入仓产品须在此录入实测尺寸/重量，仅一次、提交后不可改；未维护的产品在收货时被拦截，入库单停在已提交并显式排队提示。"
+    />
+    <el-table
+      :data="pending"
+      border
+      class="tbl"
+      highlight-current-row
+      @current-change="(r: ProductRecord) => r && pick(r)"
+    >
+      <el-table-column prop="sku" label="SKU" min-width="200" />
+      <el-table-column prop="customerCode" label="客户" width="110" />
+      <el-table-column prop="name" label="产品名" min-width="160" />
+      <el-table-column label="申报尺寸/重量" width="200">
+        <template #default="{ row }">
+          {{ row.lengthCm }}×{{ row.widthCm }}×{{ row.heightCm }}cm / {{ row.weightKg }}kg
+        </template>
+      </el-table-column>
+      <el-table-column label="状态" width="110">
+        <template #default>
+          <el-tag type="warning">待维护</el-tag>
+        </template>
+      </el-table-column>
+    </el-table>
+    <p v-if="!pending.length" class="note">当前无待维护新品。</p>
+
+    <el-form :model="form" label-width="110px" class="maintain-form">
+      <el-form-item label="实测长 (cm)"
+        ><el-input-number v-model="form.lengthCm" :min="0"
+      /></el-form-item>
+      <el-form-item label="实测宽 (cm)"
+        ><el-input-number v-model="form.widthCm" :min="0"
+      /></el-form-item>
+      <el-form-item label="实测高 (cm)"
+        ><el-input-number v-model="form.heightCm" :min="0"
+      /></el-form-item>
+      <el-form-item label="实测重量 (kg)"
+        ><el-input-number v-model="form.weightKg" :min="0" :step="0.1"
+      /></el-form-item>
+      <el-form-item>
+        <el-button type="primary" @click="submit">提交维护（锁定不可改）</el-button>
+      </el-form-item>
+    </el-form>
+  </div>
+</template>
+
+<style scoped>
+.page-title {
+  margin: 0 0 16px;
+  font-size: 20px;
+}
+.tbl {
+  margin-top: 14px;
+}
+.maintain-form {
+  max-width: 420px;
+  margin-top: 18px;
+}
+.note {
+  color: #8492a6;
+  font-size: 13px;
+  margin-top: 10px;
+}
+</style>

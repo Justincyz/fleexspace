@@ -1,0 +1,736 @@
+openapi: 3.0.3
+info:
+  title: 飞思博物流管理体系 · WMS 仓库作业端 API
+  version: 1.0.1
+  description: |
+    WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.1（2026-12-06，接管收口轮）补入客户筛选 GET /api/wms/customers
+    （WP-01/02 既有实现，1.0.0 漏记，以实现为准补入）；三端契约与实现操作数逐项
+    对齐（WMS 53/53）。
+    变更记录：1.0.0（2026-12-06）由骨架落为正式版，覆盖一期核心链：客户视图
+    （WP-01/02 既有）、到仓扫描/收货/上架/新品维护/认领/退件作业（WP-04）、
+    出库队列/波次/复核/称重打包/出库/截单/异常处置（WP-05/06）、库存作业（WP-03）。
+    通用约定：请求头 X-Tenant-Id 必填；响应统一 {code, message, data}，
+    message 为明示文案原文。
+    修正口径提示：复核支持扫码与手工录入双通道（channel=SCAN/MANUAL，领星无
+    手工兜底为缺陷不复刻）；截单处理中订单被波次/复核/出库四路硬排除（服务层）；
+    销毁须二次确认（confirmed=true）+ 审批，留痕可查。
+servers:
+  - url: /
+tags:
+  - name: inbound
+  - name: outbound
+  - name: inventory
+  - name: claims
+  - name: returns
+paths:
+  /api/wms/customers:
+    get:
+      tags: [inbound]
+      summary: 客户筛选（默认隐藏停用客户，includeDisabled=true 才展示；实测口径）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: includeDisabled, in: query, required: false, schema: {type: boolean, default: false}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/wms/arrival-scans:
+    post:
+      tags: [inbound]
+      summary: 到仓扫描（按跟踪号匹配入库单/退件单；未匹配返回 found=false 且 canCreateClaim 指示可建认领）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: barcode, in: query, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: ScanResult{found, matchType, inboundOrderId, returnOrderId, canCreateClaim}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+  /api/wms/inbound-orders/receive:
+    post:
+      tags: [inbound]
+      summary: 按行收货（超收须 confirmOverReceipt；少收在结束收货时落差异+补收队列）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderId]
+              properties:
+                orderId: {type: integer, format: int64}
+                lines:
+                  type: array
+                  items:
+                    type: object
+                    required: [lineId]
+                    properties:
+                      lineId: {type: integer, format: int64}
+                      qty: {type: integer}
+                confirmOverReceipt: {type: boolean, default: false}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/inbound-orders/receive-box:
+    post:
+      tags: [inbound]
+      summary: 逐箱收货（asBox=true 时整箱以箱库存形态上架）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderId, boxMarkNo, productId, qty]
+              properties:
+                orderId: {type: integer, format: int64}
+                boxMarkNo: {type: string}
+                productId: {type: integer, format: int64}
+                qty: {type: integer, description: 每箱件数}
+                confirmOverReceipt: {type: boolean, default: false}
+                boxBarcode: {type: string, nullable: true}
+                asBox: {type: boolean, default: false}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/inbound-orders/{id}/finish-receiving:
+    post:
+      tags: [inbound]
+      summary: 结束收货（生成上架单；少收落差异记录）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/inbound-orders/{orderId}/topup:
+    post:
+      tags: [inbound]
+      summary: 补收（少收补货到仓后入补收上架）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: orderId, in: path, required: true, schema: {type: integer, format: int64}}
+        - {name: lineId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: qty, in: query, required: true, schema: {type: integer}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/inbound-orders/{id}/putaway-orders:
+    get:
+      tags: [inbound]
+      summary: 入库单的上架单列表
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/wms/putaway-orders/{id}/lines:
+    get:
+      tags: [inbound]
+      summary: 上架单明细行
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/wms/putaway-orders/{id}/complete-line:
+    post:
+      tags: [inbound]
+      summary: 完成一行上架（上架完成时点生成入库费用单）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lineId, locationId, qty]
+              properties:
+                lineId: {type: integer, format: int64}
+                locationId: {type: integer, format: int64}
+                qty: {type: integer}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/new-products/pending:
+    get:
+      tags: [inbound]
+      summary: 新品维护待处理队列（首入待入库产品）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/wms/new-products/{productId}/maintain:
+    post:
+      tags: [inbound]
+      summary: 维护新品尺寸重量（完成后方可收货上架）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: productId, in: path, required: true, schema: {type: integer, format: int64}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lengthCm, widthCm, heightCm, weightKg]
+              properties:
+                lengthCm: {type: number}
+                widthCm: {type: number}
+                heightCm: {type: number}
+                weightKg: {type: number}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/claims:
+    post:
+      tags: [claims]
+      summary: 新建认领单（无主件留置；失效日期缺省=建单+30 天）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [warehouseId, trackingNo]
+              properties:
+                warehouseId: {type: integer, format: int64}
+                trackingNo: {type: string}
+                operationType: {type: string, nullable: true}
+                customerId: {type: integer, format: int64, nullable: true}
+                stagingLocationId: {type: integer, format: int64, nullable: true}
+                remark: {type: string, nullable: true}
+                imageUrls: {type: array, items: {type: string}}
+                expiryDate: {type: string, format: date, nullable: true}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/claims/{id}:
+    get:
+      tags: [claims]
+      summary: 认领单详情
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/wms/claims/{id}/convert-to-return:
+    post:
+      tags: [claims]
+      summary: 认领单转退件单
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/claims/{id}/convert-to-fba-inbound:
+    post:
+      tags: [claims]
+      summary: 认领单转 FBA 入库单
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/return-orders/{id}/register-arrival:
+    post:
+      tags: [returns]
+      summary: 退件到仓登记
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/return-orders/{id}/count:
+    post:
+      tags: [returns]
+      summary: 退件清点（正品/次品分开计数）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lineId]
+              properties:
+                lineId: {type: integer, format: int64}
+                goodQty: {type: integer}
+                defectiveQty: {type: integer}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/return-orders/{id}/close-counting:
+    post:
+      tags: [returns]
+      summary: 结束清点
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+        - {name: confirm, in: query, schema: {type: boolean, default: false}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/return-orders/{id}/process-good:
+    post:
+      tags: [returns]
+      summary: 处理正品部分（上架到指定库位）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/LineLocation'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/return-orders/{id}/process-defective:
+    post:
+      tags: [returns]
+      summary: 处理次品部分（按处置方式入次品区等落点）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lineId, disposition, locationId]
+              properties:
+                lineId: {type: integer, format: int64}
+                disposition: {type: string}
+                locationId: {type: integer, format: int64}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/return-orders/{id}/request-destruction:
+    post:
+      tags: [returns]
+      summary: 申请销毁（须 confirmed=true 二次确认，之后进入审批；未确认返回 DESTRUCTION_APPROVAL_REQUIRED）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lineId, locationId, confirmed]
+              properties:
+                lineId: {type: integer, format: int64}
+                locationId: {type: integer, format: int64}
+                confirmed: {type: boolean}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/destruction-audits/{auditId}/approve:
+    post:
+      tags: [returns]
+      summary: 审批通过销毁
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: auditId, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/destruction-audits/{auditId}/reject:
+    post:
+      tags: [returns]
+      summary: 审批驳回销毁
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: auditId, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/outbound-orders/processing-queue:
+    get:
+      tags: [outbound]
+      summary: 待处理队列（客户被停用单带 disabled 标记，不静默推进）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/wms/outbound-orders/{id}:
+    get:
+      tags: [outbound]
+      summary: 出库单 WMS 视图
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/wms/wave-rules:
+    post:
+      tags: [outbound]
+      summary: 新建波次规则
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, warehouseId]
+              properties:
+                name: {type: string}
+                warehouseId: {type: integer, format: int64}
+                maxOrdersPerWave: {type: integer}
+                allowPartialWave: {type: boolean, default: false}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/wave-rules/{ruleId}/generate:
+    post:
+      tags: [outbound]
+      summary: 按规则生成波次（截单处理中订单硬排除）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: ruleId, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/waves/manual:
+    post:
+      tags: [outbound]
+      summary: 手动建波次（入参为订单 id 数组）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: array, items: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/waves/{id}:
+    get:
+      tags: [outbound]
+      summary: 波次详情
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/wms/waves/{id}/pick-list:
+    get:
+      tags: [outbound]
+      summary: 拣货清单（viewType 决定聚合视图）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+        - {name: viewType, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/wms/waves/{id}/complete-picking:
+    post:
+      tags: [outbound]
+      summary: 完成拣货（截单确认中的波次在此被守卫拦截）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/waves/mark-abnormal:
+    post:
+      tags: [outbound]
+      summary: 波次内标记异常
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: orderId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/waves/remove-abnormal:
+    post:
+      tags: [outbound]
+      summary: 解除波次异常标记
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: orderId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/outbound-orders/{id}/review-scan:
+    post:
+      tags: [outbound]
+      summary: 复核扫码/手工录入（channel 缺省 SCAN）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: {type: string}
+                channel: {type: string, enum: [SCAN, MANUAL], default: SCAN}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/outbound-orders/{id}/inspect:
+    post:
+      tags: [outbound]
+      summary: 整单复核通过
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/outbound-orders/{id}/weigh:
+    post:
+      tags: [outbound]
+      summary: 称重
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [actualWeightKg]
+              properties:
+                actualWeightKg: {type: number}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/outbound-orders/{id}/pack:
+    post:
+      tags: [outbound]
+      summary: 打包（多包裹各计一段运费口径在计费域）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                type: object
+                required: [weightKg]
+                properties:
+                  weightKg: {type: number}
+                  lengthCm: {type: number, nullable: true}
+                  widthCm: {type: number, nullable: true}
+                  heightCm: {type: number, nullable: true}
+                  trackingNo: {type: string, nullable: true}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/outbound-orders/{id}/parcels/{parcelNo}/remove:
+    post:
+      tags: [outbound]
+      summary: 移除包裹
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+        - {name: parcelNo, in: path, required: true, schema: {type: integer}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/outbound-orders/{id}/complete:
+    post:
+      tags: [outbound]
+      summary: 完成出库（出库时点扣库存并生成出库费用单；未复核包裹硬拦截）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/outbound-orders/{id}/quick-complete:
+    post:
+      tags: [outbound]
+      summary: 快速出库
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/outbound-orders/{id}/request-interception:
+    post:
+      tags: [outbound]
+      summary: 发起截单申请
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+        - {name: reason, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/interceptions/queue:
+    get:
+      tags: [outbound]
+      summary: 截单处理队列（阶段快照口径；领星永冻状态在本系统不可达）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/wms/interceptions/{requestId}/confirm:
+    post:
+      tags: [outbound]
+      summary: 确认截单（单事务：取消订单+释放锁定或生成回库上架单）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: requestId, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/interceptions/{requestId}/reject:
+    post:
+      tags: [outbound]
+      summary: 驳回截单
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: requestId, in: path, required: true, schema: {type: integer, format: int64}}
+        - {name: rejectReason, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/interceptions/{requestId}/return-to-stock:
+    get:
+      tags: [outbound]
+      summary: 截单回库上架单视图
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: requestId, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/wms/outbound-orders/{id}/confirm-abnormal:
+    post:
+      tags: [outbound]
+      summary: 确认异常（落 OMS 可见异常单）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+        - {name: reason, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/outbound-exceptions/{exceptionId}/dispose:
+    post:
+      tags: [outbound]
+      summary: 处置异常单
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: exceptionId, in: path, required: true, schema: {type: integer, format: int64}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [disposition]
+              properties:
+                disposition: {type: string}
+                note: {type: string, nullable: true}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/inventory/stock:
+    get:
+      tags: [inventory]
+      summary: 库存汇总查询（与 OMP 同源）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: productId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/wms/inventory/transfers:
+    post:
+      tags: [inventory]
+      summary: 新建移库（创建即执行，无在途状态）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fromInventoryId, toLocationId, qty]
+              properties:
+                fromInventoryId: {type: integer, format: int64}
+                toLocationId: {type: integer, format: int64}
+                qty: {type: integer}
+                docNo: {type: string, nullable: true}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/inventory/transfers/{id}/complete:
+    post:
+      tags: [inventory]
+      summary: 完成移库
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/inventory/stocktakes:
+    post:
+      tags: [inventory]
+      summary: 发起盘点
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [customerId, warehouseId, scopeType]
+              properties:
+                customerId: {type: integer, format: int64}
+                warehouseId: {type: integer, format: int64}
+                scopeType: {type: string}
+                productId: {type: integer, format: int64, nullable: true}
+                locationId: {type: integer, format: int64, nullable: true}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/inventory/stocktakes/{id}/submit:
+    post:
+      tags: [inventory]
+      summary: 提交盘点结果（入参为 inventoryId→实盘数 映射；盘亏超可用量被拒，D0002）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: {type: integer}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/inventory/stocktakes/{id}/cancel:
+    post:
+      tags: [inventory]
+      summary: 取消盘点
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+components:
+  parameters:
+    TenantId:
+      name: X-Tenant-Id
+      in: header
+      required: true
+      schema: {type: integer, format: int64}
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: {type: integer, format: int64}
+  responses:
+    Ok:
+      description: 成功（统一响应结构）
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiResponse'}
+    Error:
+      description: 业务错误（code 为错误码，message 为明示文案原文）
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiResponse'}
+  schemas:
+    ApiResponse:
+      type: object
+      properties:
+        code: {type: string}
+        message: {type: string}
+        data: {nullable: true}
+    LineLocation:
+      type: object
+      required: [lineId, locationId]
+      properties:
+        lineId: {type: integer, format: int64}
+        locationId: {type: integer, format: int64}

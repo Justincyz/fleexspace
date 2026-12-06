@@ -28,6 +28,24 @@ public interface InventoryRepository extends JpaRepository<Inventory, Long> {
     List<Inventory> findByTenantIdAndCustomerIdAndWarehouseIdAndProductId(
             Long tenantId, Long customerId, Long warehouseId, Long productId);
 
+    /** 产品是否已有库存账本行（产品删除引用判定，TC-WP02-003） */
+    boolean existsByTenantIdAndProductId(Long tenantId, Long productId);
+
+    /** 客户全部仓库的在库总量（OMS 子账号仓库范围收窄的对照基线，TC-WP01-004） */
+    @Query("select coalesce(sum(i.qtyTotal), 0) from Inventory i"
+            + " where i.tenantId = :tenantId and i.customerId = :customerId")
+    long sumQtyTotalByCustomer(@Param("tenantId") Long tenantId, @Param("customerId") Long customerId);
+
+    /** 客户在指定仓库集合内的在库总量（仓库数据范围收窄后的口径，TC-WP01-004） */
+    @Query("select coalesce(sum(i.qtyTotal), 0) from Inventory i"
+            + " where i.tenantId = :tenantId and i.customerId = :customerId and i.warehouseId in :warehouseIds")
+    long sumQtyTotalByCustomerAndWarehouses(@Param("tenantId") Long tenantId,
+                                            @Param("customerId") Long customerId,
+                                            @Param("warehouseIds") java.util.Collection<Long> warehouseIds);
+
+    /** 客户名下全部账本行（WP-04 取消零影响等断言与跨仓汇总用） */
+    List<Inventory> findByTenantIdAndCustomerId(Long tenantId, Long customerId);
+
     List<Inventory> findByTenantIdAndCustomerIdAndWarehouseIdAndProductIdAndQuality(
             Long tenantId, Long customerId, Long warehouseId, Long productId, Inventory.Quality quality);
 

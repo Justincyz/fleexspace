@@ -25,3 +25,24 @@ management:
 logging:
   level:
     com.fleexspace: INFO
+# WP-10 装配：任务中心异步线程池与定时调度开关（部署环境按需开启调度总开关）
+fleex:
+  async:
+    core-pool-size: ${FLEEX_ASYNC_CORE_POOL_SIZE:2}
+    max-pool-size: ${FLEEX_ASYNC_MAX_POOL_SIZE:4}
+    queue-capacity: ${FLEEX_ASYNC_QUEUE_CAPACITY:100}
+  scheduling:
+    enabled: ${FLEEX_SCHEDULING_ENABLED:false}
+    jobs:
+      claim-expiry:
+        enabled: true
+        cron: "0 10 3 * * *"
+      plan-expiry:
+        enabled: true
+        cron: "0 5 0 * * *"
+      credit-expiry:
+        enabled: true
+        cron: "0 10 0 * * *"
+      daily-rent:
+        enabled: true
+        cron: "0 0 11 * * *"

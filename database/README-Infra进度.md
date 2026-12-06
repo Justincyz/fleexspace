@@ -55,9 +55,280 @@
 - **空库验证（嵌入式 PG 16.4，证据见本轮交付单）**：新建空库 → 全量执行迁移成功 → 6 表 / 19 索引 / 17 约束就位 → 13 项约束冒烟全过（恒等式与非负 CHECK、账本粒度唯一、盘点行唯一、枚举 CHECK×4、六表合法写入含流水 operator 列）。
 - 落定动作（待 QA 结论）：去掉草案头注、更新本文件与两处 README 状态为已落定；落定前本文件不得被任何环境实际应用。CI 的 flyway-validate 占位步骤在落定时同步换成真实校验。
 
+## 2026-12-06 · WP-04 入库链十五表迁移评审（Infra）
+
+评审对象：Backend 在 worktree `~/workspace/fleexspace-wp04`（分支 `feat/wp-04-inbound` @ 7f31d27）交付的入库链表组——设计说明见其 `backend/README-后端进度.md` §7.4，实体在 fleex-inbound 模块（15 个实体文件逐个核对）。**评审结论：通过（结构口径与规格 §5.2/§5.4/§5.6/§6.1 及批次 A/D/J/T 修正口径一致），迁移已落 `database/migrations/`。落定确认（2026-12-06）：WP-04 经 QA 第 5 轮核验「通过」、第 7 轮条件全销项并合入 main（aa18f97），本迁移正式落定生效（详见文末本日收尾条目）。**
+
+### 结构与口径核对（对规格 §5.2/§5.4/§5.6/§6.1、复核 F3、批次 A/D/J8 修正口径）
+
+- ✅ 15 张物理表与实体逐列对齐（列数逐表核对一致：15/11/13/15/11/14/8/16/11/18/2/16/14/15/15）；设计称「14 表组」系认领单 + 其图片集合表计一组，物理表 15 张。
+- ✅ 入库单状态机 10 态、退件 arrival_status 由收货登记事件驱动（F3）、认领失效日期单字段 date 存储（三端同源、无 ±1 天漂移）、销毁审批留痕五要素（落点/数量/操作人/审批人/双时间）齐备。
+- ✅ §7.4 指定约束全部落库：docNo 租户内唯一 ×5（入库/上架/费用/认领/退件）、仓库设置租户内唯一；枚举全部 varchar + CHECK（15 个）；跨表引用一律 id 列、无数据库外键，与全仓约定一致。
+- ✅ tenant_id 全表非空（集合表 in_claim_order_images 例外：@ElementCollection 无公共列，租户范围经父表限定，schema 文档已如实标注）；定性与 G3 备案一致——不可改目前为 JPA 应用层保证、DB 层无兜底。
+
+### Infra 评审追加与异议
+
+1. **二级索引**：实体层无二级索引，已在迁移中按查询模式补 29 个——按单/按行归属、三端列表（仓/客户 × 状态）、到仓扫描命中（跟踪号 ×3、箱唛、箱条码）、补收队列（仓/客户双视角）、费用单按来源反查（生成幂等核对）、认领到期扫描（状态 + 失效日期）、销毁审批队列、箱库存粒度与条码定位。
+2. **数量非负 CHECK**（本轮口径，与 WP-03 评审第 3 条的「先协商」处理不同，按本轮评审决定直接落）：纯件数列 7 处组合 CHECK（入库行三量、入库箱、差异三量、上架行、退件行三量、销毁量、箱库存两量）。费用两表（in_fee_document*）金额与数量**故意不加**——WP-07/WP-09 可能引入调整/冲销行，负数语义未定，待其口径定后另行追加迁移。WP-03 六表的同类 CHECK 仍欠账，建议后续与 Backend 协商一支补齐迁移（已应用迁移只追加不改）。
+3. **异议①（实体口径与设计不一致，不阻塞）**：in_warehouse_settings 实体标注 `@Column(unique=true)` = warehouse_id **全局唯一**，§7.4 设计为**租户内唯一**。迁移按设计落 (tenant_id, warehouse_id)；仓库主数据本身带 tenant_id、同一 warehouse_id 不可能跨租户复用，两口径实际等价。建议 Backend 后续把实体改对齐为 @Table 组合唯一约束，免得将来 Hibernate 建库与 Flyway 建库在该约束上分叉。
+4. **异议②（粒度唯一性待确认，不阻塞）**：in_box_inventory 实体与 §7.4 均未声明粒度唯一约束，迁移未擅自追加。若同一粒度（客户×仓×产品×库位×批次×箱条码）应至多一行（与 inv_inventory 账本粒度同理），需 Backend 确认语义后另行追加迁移；当前重复行靠应用层防重，QA 核验 WP-04 时请留意 TC-WP04-016 的落行方式。
+5. **已知差异备案**：Hibernate DDL 会为 FeeDocument 的 @OneToMany JoinColumn 与 ClaimOrder 的 @ElementCollection 集合表生成数据库 FK 约束，本迁移按全仓「无数据库外键」约定不落；Flyway 正式接通做 pg_dump 双向 diff 时按此备案对齐，不要误判为迁移漏写。另：费用金额按实体落 numeric(19,4)（4 位小数，领星费用单口径），与本目录早期「金额存 6 位小数」的笼统表述不一致，以实体与领星实测口径为准。
+
+### 迁移脚本
+
+- 文件：`database/migrations/V20261206142422__add_inbound_tables.sql`（本仓库**第二支**迁移，时间戳版本号唯一，与首支无衔接冲突）；文件头注明结构来源、Infra 追加项与备案差异。
+- schema 文档同步：新增 `database/schema/inbound-tables.md`（十五表字段口径、枚举取值、索引用途、两处异议）；migrations/schema 两处 README 状态行已更新。
+- **空库验证（PG 16.4 实跑，证据见本轮交付单）**：新建空库 → 按序全量执行两支迁移成功 → 21 表（6 + 15）/ 68 索引（in_ 组 49 = 二级 29 + 主键 14 + 唯一 6）/ 59 约束（in_ 组 42 = 主键 14 + 唯一 6 + 枚举 CHECK 15 + 数量 CHECK 7）就位 → 约束冒烟 31/31 全过（docNo 租户内唯一 ×3 组、设置租户内唯一含跨租户放行、枚举 CHECK ×7、数量非负 CHECK ×4、十五表合法写入含费用单行与认领图片集合行）。
+- 落定条件：QA 独立核验 WP-04 通过后，由总控确认、Infra 更新本文件与两处 README 状态为已落定；落定前本迁移不应用于任何共享环境（与 WP-03 同纪律）。**已满足并于 2026-12-06 落定**（QA 第 5 轮通过、第 7 轮条件全销项、合入 main aa18f97；迁移文件头已加落定块，两处 README 状态已同步）。
+
 ### 待办（下一轮及以后）
 1. **黄金数据集 appendix-a 数据迁入**：Infra + QA 按 §6.2 批准路径执行（差异说明 → 总控审核 → 用户/总控批准 → Infra 落库 → QA 逐条复验）；附录 A 预期结果变更须经用户本人批准。
 2. **Flyway 接通**：首个迁移（WP-03 库存内核预计首批）落地时，Infra 审核时间戳版本号与衔接，并在 CI 中把占位步骤换成真实 validate + 空库 migrate 验证（§7.4）。
 3. **PG 版本复验**：现开发/测试用内嵌 PostgreSQL 14.10 顶替定案 16，正式环境须补 PG 16 复验（与 Backend 协同）。
 4. **Redis 落地**：二进制现位于 /tmp（VM 重启会清），正式使用前由 Infra 固化到 `~/workspace/tools/` 并验证 Java 客户端连通方式（TCP 受限时走既定备选方案）。
 5. CI 骨架尚未在 GitHub 上实际运行验证（本地仓库未推送）；推送后首个 CI 结果由 Infra 跟踪确认。
+
+## 2026-12-06 · WP-04 迁移落定 + 箱库存粒度唯一约束 + WP-03 数量非负 CHECK 补课（Infra）
+
+WP-04 已通过 QA（第 5 轮「通过」、第 7 轮条件 S3-1/S3-2 与 Infra 异议①②全销项）并合入 main（`aa18f97`，合并后后端全量回归 BUILD SUCCESS），本轮做迁移收尾三项。
+
+### 一、WP-04 迁移落定
+
+- `V20261206142422__add_inbound_tables.sql` 文件头已加落定块（格式与 WP-03 落定一致）：WP-04 经 QA 第 5/7 轮通过并合入 main aa18f97，Infra 于 2026-12-06 确认落定、正式生效。
+- 本文件 WP-04 评审条目的评审结论与落定条件行已同步为已落定；`database/migrations/README.md`、`database/schema/README.md` 两处状态行同步更新。
+
+### 二、新迁移 1：箱库存粒度唯一约束（异议② DB 层销项）
+
+- 文件：`database/migrations/V20261206150951__add_box_inventory_grain_unique.sql`（只追加，未改任何已落定文件）。
+- 内容：`in_box_inventory` 加唯一约束 `uq_in_box_inventory_grain`（tenant_id, customer_id, warehouse_id, product_id, location_id, batch_no, box_barcode）。
+- 依据：Backend 已确认粒度语义（同粒度至多一行）并已在应用层实现同粒度并入（命中既有行箱数累加、件数冲突拒绝，见 backend/README-后端进度.md §8.6），QA 第 7 轮已按应用层口径销项异议②；应用层「先查后写」在并发双写下仍有竞态窗口，本约束为 DB 层兜底。schema 文档 `inbound-tables.md` 箱库存小节注记已同步。
+- 回滚方式与存量重复行注意事项已写入迁移文件头（当前各环境无箱库存存量数据，无合并风险）。
+
+### 三、新迁移 2：WP-03 数量非负 CHECK 补课（任务三判断：做，另起一支）
+
+- 文件：`database/migrations/V20261206150953__add_inventory_qty_nonnegative_checks.sql`。
+- **判断：风险低、口径明确，本轮落定，不延期。** 补三列（WP-03 评审追加第 3 条原欠账清单）：`inv_inventory_lock.qty`（约束名 `ck_inv_lock_qty_nonneg`）、`inv_transfer_order.qty`（`ck_inv_transfer_qty_nonneg`）、`inv_stocktake_line.book_qty`（`ck_inv_stocktake_line_book_qty_nonneg`），均为 `>= 0`。
+- 理由：三列均无合法负值路径——锁定量建锁时为正数、释放/扣减走 status 三态流转不改写 qty；移库量取自源行可用量；盘点 book_qty 是账面数快照，源头 `inv_inventory.qty_total` 已有非负 CHECK 兜底。现阶段各环境无存量数据，加约束无数据风险；与 WP-04 迁移已落的同类 CHECK 同口径（Hibernate DDL 不生成、属已知差异备案范畴）。
+- **明确不纳入**：`inv_stocktake_line.diff_qty`（= 实盘 − 账面，盘亏合法为负，D0002 口径）；`counted_qty`（可空、盘点进行中语义属 Backend 盘点流程口径，本轮不抢跑，维持应用层保证，留待 Backend 确认后如需再追加）。
+
+### 四、空库验证（zonky PG 16.4，四支迁移全量链）
+
+- 环境：zonky embedded PG 16.4.0 二进制，全新空库；启动前已确认无其他后端测试/内嵌 PG 进程在跑（避跨 worktree 端口同号坑），验证实例用独立端口 15499 与独立 socket 目录，验证后已停机清理。
+- 按序应用：V20261206133618（17 语句）→ V20261206142422（44 语句）→ V20261206150951（1 语句）→ V20261206150953（3 语句），全部成功。
+- 结果：21 表就位；索引 69 个（pg_indexes 口径，较两支迁移时 68 增 1 = 唯一约束背书索引）；约束冒烟 **16/16 全过**——
+  - 箱库存粒度：同粒度首插成功、同粒度重复插入被拒（SQLState 23505）、异箱条码/异租户/异批次均可插入；
+  - 数量非负：lock.qty = −1、transfer.qty = −1、stocktake book_qty = −1 均被拒（SQLState 23514），合法正值可插入；
+  - 防过度约束：stocktake 行 book_qty = 10、counted_qty = 5、diff_qty = −5（盘亏）可正常插入。
+
+### 待办更新
+
+- 原待办 2「Flyway 接通」不变：CI flyway-validate 仍为占位步骤，真实 validate + 空库 migrate 验证待接通（现四支迁移均已在本地空库实跑通过，接通时以本轮验证口径为准）。
+- `counted_qty` 非负与否留 Backend 盘点流程口径确认后再议（见上三）。
+
+## 2026-12-06 · WP-05 出库链十二表迁移评审（Infra）
+
+Backend 在 worktree `feat/wp-05-outbound` @ 412e708 交付 WP-05 一件代发出库链（新模块 fleex-outbound，出库单/波次/复核/称重/打包/异常落点/转运全链），其 `backend/README-后端进度.md` §9.5 提出 12 表迁移草案。本轮 Infra 以 **fleex-outbound 模块实体定义为权威来源逐表比对**，落库第五支迁移。评审结论：**通过**——Infra 已评审、空库验证通过；**2026-12-06 已落定生效**（WP-05 经 QA 第 8 轮通过、合入 main，总控确认落定）。
+
+### 逐表比对结果
+
+12 个实体与迁移逐字段核对一致：表名、列名、类型（varchar 长度按 @Column length、BigDecimal 按 precision/scale 落 numeric(12,3) / numeric(10,2)）、可空性（@Column(nullable=false) 与无标注字段的可空语义）、枚举取值集合（10 处枚举 CHECK 与实体枚举常量逐一对齐，含 OutboundException.type 的 varchar(28) 等长度口径）。公共列 12 表齐备（本组无集合表例外）。§9.5 指定的 docNo 租户内唯一 4 表（out_outbound_order / out_wave_order / out_exception / out_transshipment_order）已落 `uq_*_doc_no`（tenant_id, doc_no）。
+
+### Infra 评审追加
+
+1. **二级索引 21 个**（实体层无二级索引，按仓储层实际查询模式补）：按单/按行归属（出库行、包裹、拣货行、转运行、转运箱、留痕）、三端列表（出库单 仓×WMS 状态 / 客户×OMS 状态、波次 仓×状态、转运单 仓×状态 / 客户×状态）、波次成员（outbound_order.wave_id）、异常双队列（WMS 按状态、OMS 按 oms_visible + 状态）、包裹跟踪号反查、渠道覆盖按渠道命中、规则按仓取启用。
+2. **数量非负 CHECK 8 处**（纯件数列，口径同 WP-04）：出库行三量、包裹序号、拣货行 qty、波次规则每波上限、渠道体积重除数、转运单附件数、转运行三量、转运箱序号。重量/尺寸等 numeric 度量列不加（值域应用层校验，如称重 0.001–9999.999kg）。
+3. **in_fee_document.source_type CHECK 扩展**：迁移文末以 ALTER 换约束 `ck_in_fee_document_source_type`，取值集由（'INBOUND','RETURN'）扩为含 'OUTBOUND'，回滚方式已写入迁移注释；不改已落定的 V20261206142422 原文。
+
+### Infra 评审异议
+
+1. **【重要发现，非阻塞——本迁移已处理；若未处理即为阻塞】§9.5 表述与已落定迁移的衔接缺口**：§9.5 称 FeeDocument.SourceType 增 OUTBOUND 为「实体枚举扩展，无表结构变更」。对实体层成立，但已落定的 WP-04 迁移把 source_type 取值落成**列举式 CHECK**（仅 'INBOUND','RETURN'）——Flyway 建库口径下，出库费用单（source_type='OUTBOUND'）插入会被 DB 拒绝（空库验证冒烟第 1/2 项即针对此点：扩约束后 OUTBOUND 可插入、BOGUS 仍被拒）。本迁移已以 ALTER 扩约束销项。**建议 Backend**：后续变更设计中区分「实体无变更」与「迁移层存量约束需扩展」两种情形，枚举类字段凡在已落定迁移中落成列举式 CHECK 的，扩枚举必须同步提示 Infra 扩约束（本轮其 §9.6 接续点已点名提示，流程有效，唯 §9.5 正文表述需修正口径）。
+2. **（不阻塞）** out_transshipment_order.destination_type 实体为自由字符串（length=16、无枚举），DB 层无法落 CHECK，迁移按实体转写为 varchar(16) 非空；取值词表由应用层维护（复用 WP-04 TransshipmentGuardService 口径）。若后续该字段取值集稳定，建议 Backend 将其收敛为实体枚举，Infra 再追加 CHECK 迁移。
+3. **（不阻塞）** OutboundOrder.wave_id、WavePickLine.outbound_order_id 无 @Column(nullable=false)，迁移按实体转写为可空——与语义一致（移出波次/波次消散清 wave_id；SUMMARY 汇总行无订单），备案，无需动作。
+4. **（不阻塞）** 跨列关系未落 DB 约束：received_box_count ≤ box_count、confirmed_qty ≤ requested_qty、reviewed_qty ≤ confirmed_qty 等由应用层维护（全仓既定约定）；如后续需要 DB 层兜底，另行追加迁移。
+5. **（不阻塞）** out_channel_coverage 不设（渠道 × 邮编段）唯一约束：邮编段允许重叠、命中顺序由应用层判定；且本表为 WP-08 落地前的过渡校验模型（WP-08 以真实分区方案 + 重量段替换数据源后退役或迁移），不擅自加唯一。
+6. **（备案）** 已知差异同 WP-03/WP-04：跨表引用无数据库外键（全仓约定）；Infra 追加的二级索引与数量 CHECK 为 Hibernate DDL 不生成项，Flyway 正式接通做 pg_dump 双向 diff 时按备案对齐，勿误判为迁移漏写或实体漂移。
+
+### 迁移脚本
+
+- 文件：`database/migrations/V20261206161520__add_outbound_tables.sql`（本仓库**第五支**迁移，时间戳版本号唯一，与前四支无衔接冲突）；文件头注明状态（待落定）、结构来源、Infra 追加项与评审发现 1/2。
+- schema 文档同步：新增 `database/schema/outbound-tables.md`（十二表字段口径、枚举取值、索引用途、异议备案与 source_type 扩展附节）；migrations/schema 两处 README 状态行已更新。
+- **空库验证（zonky PG 16.4 实跑）**：启动前确认 QA 第 8 轮后端测试仍在跑（wp05 worktree surefire + 内嵌 PG 占用 15441），**先做案头评审与全部文件落盘，验证放最后**；待其进程退出后，用独立实例（端口 15513、独立 socket 目录 /tmp/pgv、与测试端口错开）全新空库按序执行五支迁移全部成功 → **33 表**（6 + 15 + 12）/ **索引 106**（pg_indexes 口径，较四支时 69 增 37 = 本支二级 21 + 唯一背书 4 + 主键 12）/ 约束 212（pg_constraint 口径）→ 约束冒烟 **17/17 全过**：OUTBOUND 费用单可插入、BOGUS source_type 被拒（23514）、出库单 docNo 同租户重复被拒（23505）/跨租户同号放行、oms_status 非法值被拒（23514）、出库行负数 qty 被拒、拣货行负数 qty 被拒、异常单 disposition 空值放行/非法值被拒、转运单非法 status 被拒、转运行负数 box_count 被拒、其余各表合法写入（含波次规则与转运单/行/箱/留痕全链）。验证后实例已停机清理。
+- 落定条件：QA 独立核验 WP-05 通过后，由总控确认、Infra 更新本文件与两处 README 状态为已落定；落定前本迁移不应用于任何共享环境（与 WP-03/WP-04 同纪律）。
+
+### 待办（下一轮及以后）
+
+1. WP-05 落定：待 QA 核验结论与总控确认（见上落定条件）。【已销项：WP-05 经 QA 第 8 轮通过、合入 main，迁移 V20261206161520 已由总控确认落定，见本节首段。】
+2. Flyway 接通与 CI 校验：不变（现五支迁移均已本地空库实跑通过）。
+3. Backend §9.2 口径异议（提交门槛试算校验升级排期）属总控裁定事项，与本迁移无关，Infra 不介入。
+
+## 2026-12-06 · WP-07 计费基础十三表迁移评审（Infra）
+
+Backend 在 worktree `feat/wp-07-billing-base` @ d6afe21 交付 WP-07 计费基础（新模块 fleex-billing：总报价方案/费用项主数据/操作费引擎/费用单双面/仓租表与日结；fleex-masterdata 增 CustomerCreditLimit 授信行；fleex-inbound 的 FeeDocument/FeeDocumentLine/InboundOrder 扩展），其 `backend/README-后端进度.md` §10.4 提出 13 表 + 3 表扩展迁移草案。本轮 Infra 以 **fleex-billing / fleex-masterdata / fleex-inbound 模块实体定义为权威来源逐表比对**，落库第六支迁移。评审结论：**通过（待落定）**——Infra 已评审、空库验证通过，**已落定（2026-12-06，QA 第 10 轮有条件通过、条件已补断言、合入 main）**（WP-07 的 QA 第 10 轮已出：有条件通过、条件不阻塞合并；落定仍等总控在分支合并后确认，本轮不径行落定；落定前不应用于任何共享环境）。
+
+### 逐表比对结果
+
+13 张新表与实体逐字段核对一致：表名、列名、类型（varchar 长度按 @Column length；BigDecimal 按 precision/scale 落 numeric(19,4) / numeric(19,6)）、可空性（@Column(nullable=false) 与无标注字段的可空语义，如 FeeItem.free_qty 按标注转写为可空、FeeDocument.cost_total_amount 可空）、枚举取值集合（13 处枚举 CHECK 与实体枚举常量逐一对齐：FeeItem 四枚举、FeeItemCondition 两枚举、PricingPlan 两枚举、PlanFeeItem 两枚举、PlanRentTable 库存类型、FeeDocument.CostStatus 与 FeeDocumentLine.Side（存量表 ALTER 节）、InboundOrder.LoadingType 与扩值后的 ArrivalType）。公共列 11 张实体表齐备；2 张集合表（bl_fee_item_channels / bl_billing_settings_pre_charge_customers）按 @ElementCollection 口径转写：仅连接列 + 值列、无公共列、无主键（先例 in_claim_order_images）。§10.4 指定的唯一约束 4 处已落：md_customer_credit_limit（tenant_id, customer_id, currency）、bl_plan_fee_item（tenant_id, plan_id, fee_item_id）、bl_plan_rent_tier_rate（tenant_id, tier_id, month）、bl_billing_settings（tenant_id）。
+
+### Infra 评审追加
+
+1. **二级索引 12 个**（实体层无二级索引，按实际查询模式补）：授信到期清零扫描（expiry_date；按客户取行由唯一约束背书索引覆盖）、费用项子表按父取行 4 个（渠道/规则/条件/档位）、方案解析（tenant_id, customer_id, warehouse_id, type, status，§10.4 建议口径）、方案挂载行按费用项反查、仓租表/档按方案与表取行 2 个、设置客户名单按设置行取行、费用单按方案对账（in_fee_document.plan_id）、费用单行按费用项分析（in_fee_document_line.fee_item_id）。
+2. **领域值域 CHECK 1 处**：bl_plan_rent_tier_rate.month 介于 1–12（实体注释明示「日历月 1–12」的单列值域，非跨列关系）。
+3. **存量表扩展三处**（均以新迁移 ALTER，不改已落定文件）：in_fee_document 增 plan_id / business_date / cost_status / cost_total_amount / cost_note 五列 + `ck_in_fee_document_cost_status` + source_type CHECK 扩 RENT（换约束，先例同 WP-05 扩 OUTBOUND）；in_fee_document_line 增 side / fee_item_id / calc_trace 三列 + `ck_in_fee_document_line_side`；in_inbound_order 增 loading_type 列 + `ck_in_inbound_order_loading_type` + arrival_type CHECK 扩 CARTON / FCL_40GP（换约束，取值集与实体六值对齐）。回滚方式均已写入迁移注释。
+
+### Infra 评审异议
+
+1. **（非阻塞，本迁移已按任务书口径处理）存量表加 NOT NULL 列的兼容默认与「Java 默认值不落 DB DEFAULT」约定的差异**：in_fee_document.cost_status（实体 nullable=false、Java 默认 NOT_CALCULATED）与 in_fee_document_line.side（同理，默认 RECEIVABLE）——存量表加 NOT NULL 列在 PG 下必须带 DEFAULT 回填存量行，本迁移以 `default 'NOT_CALCULATED'` / `default 'RECEIVABLE'` 加列，两值与实体 Java 默认值一致，费用单存量行均为应收口径、side 回填无语义损失。此处理与 WP-03 以来「状态字段 Java 初始化默认值不落 DB DEFAULT」的约定形成一项**新增已知差异**（仅限存量表加列场景；新表建表仍按原约定不落默认），已在迁移文件头与 schema 文档通用约定中备案。后续若 Flyway 接通做 pg_dump 双向 diff，此两列的 DB default 勿误判为实体漂移。
+2. **（不阻塞）bl_pricing_plan.code 无唯一约束**：实体与 §10.4 均未指定方案号唯一，本迁移按实体与设计转写。方案号（如 QS26112100）在业务上是对外标识，若后续确认租户内唯一口径，建议 Backend 在变更设计中明示，Infra 再追加唯一约束迁移（现无存量数据，加约束零风险窗口在落定前）。
+3. **（不阻塞）bl_plan_rent_table 的（plan_id, inventory_type）无唯一约束**：实体与 §10.4 均未指定；「同方案同库存类型至多一张仓租表」目前由 RentService 保存时全量替换的口径保证，DB 层不兜底。若后续改为增量维护，建议收敛为唯一约束，Infra 追加迁移。
+4. **（不阻塞）跨列关系未落 DB 约束**：bl_plan_rent_tier 的 age_to_day >= age_from_day、bl_fee_item_tier 的 range_from < range_to、bl_pricing_plan 的 valid_from <= valid_to 等由应用层保存校验维护（全仓既定约定，口径同 WP-05）；金额/度量列未加非负 CHECK（口径同 WP-04 对费用单金额的处理：WP-09 调整/冲销语义未定案前不抢跑）。
+5. **（备案）** 已知差异同前轮：跨表引用无数据库外键（全仓约定）；Infra 追加的二级索引与领域 CHECK 为 Hibernate DDL 不生成项，Flyway 正式接通做 pg_dump 双向 diff 时按备案对齐。另：bl_fee_item_condition.field 枚举含 CONTAINER_NO——其「保存必被死规则校验拦截」是应用层口径（BillableFieldRegistry），DB 只管值域、允许落库，与实体一致，备案。
+
+### 迁移脚本
+
+- 文件：`database/migrations/V20261206171131__add_billing_base_tables.sql`（本仓库**第六支**迁移，时间戳版本号唯一，与前五支无衔接冲突）；文件头注明状态（待落定）、结构来源、Infra 追加项与评审发现。
+- schema 文档同步：新增 `database/schema/billing-tables.md`（十三表字段口径、枚举取值、索引用途、异议备案与三张存量表扩展附节）；migrations/schema 两处 README 状态行已更新。
+- **空库验证（zonky PG 16.4 实跑）**：启动前查得 Backend 销项轮正在 wp07 worktree 跑后端测试（surefire + 内嵌 PG 占用 15447），按错峰纪律先完成案头评审与全部文件落盘，验证实例用**独立端口 15531 + 独立 socket 目录**（/tmp/pgv7sock）、以 nobody 用户运行（zonky 二进制自带 initdb/postgres、无 psql 客户端，迁移应用与冒烟经 pgjdbc 42.7.4 直连执行），与测试端口互不干扰，验后已停机清理。全新空库按序执行六支迁移全部成功 → **46 表**（33 + 13）/ **索引 133**（pg_indexes 口径，较五支时 106 增 27 = 本支新建 11 主键 + 唯一背书 4 + 二级 12）/ 约束 243（pg_constraint 口径，较 212 增 31 = 主键 11 + 唯一 4 + CHECK 16，换约束净增 0）→ 约束冒烟 **34/34 全过**：
+  - 费用单扩展：source_type = 'RENT' 可插入、BOGUS 被拒（23514）、OUTBOUND 仍可插入；新列 plan_id / business_date / cost_total_amount / cost_note 可空落位，cost_status 默认回填 'NOT_CALCULATED'、BOGUS cost_status 被拒（23514）；
+  - 费用单行扩展：最小行插入后 side 默认 'RECEIVABLE'、fee_item_id / calc_trace 列落位，BOGUS side 被拒（23514）；
+  - 授信逐行唯一：同客户 USD + EUR 两行可并存、同（客户， 币种）重复被拒（23505）、异租户同币种放行；
+  - 入库单扩展：arrival_type = 'CARTON' / 'FCL_40GP' 可插入、loading_type = 'PALLETIZED' / 'FLOOR_LOADED' 可插入、存量四值 FCL_20GP 且 loading_type 空可插入，BOGUS arrival_type / loading_type 均被拒（23514）；
+  - 计费十三表：费用项及渠道/规则/条件/档位全链合法写入、BOGUS category 被拒（23514）；方案 + 挂载行合法写入、同（方案， 费用项）重复被拒（23505）；仓租表/档/费率合法写入、同（档， 月）重复被拒（23505）、month = 13 被拒（23514）；计费设置同租户第二行被拒（23505）、前置计费客户名单行可插入。
+- 落定条件：QA 独立核验 WP-07 通过后，由总控确认、Infra 更新本文件与两处 README 状态为已落定；落定前本迁移不应用于任何共享环境（与 WP-03/WP-04/WP-05 同纪律）。注：QA 第 10 轮已出（有条件通过、条件不阻塞合并），落定动作待 WP-07 分支合入 main 后由总控触发。
+
+### 待办（下一轮及以后）
+
+1. WP-07 落定：待总控在 WP-07 合并后确认（见上落定条件）。
+2. Flyway 接通与 CI 校验：不变（现六支迁移均已本地空库实跑通过）。
+3. counted_qty 非负口径（WP-04 轮遗留）：仍待 Backend 盘点流程口径确认，与本轮无关，不变。
+
+## 2026-12-06 · WP-08 物流费引擎十三表迁移评审（Infra）
+
+Backend 在 worktree `feat/wp-08-freight` @ d605c82 交付 WP-08 物流费引擎（fleex-billing 新增 freight 包：分区方案 / 运费模板 / 物流费 / 段表 / 分区参数 / 附加费家族 / 外挂燃油 / 方案挂载；fleex-outbound 的 OutboundOrder 增 addressType），其 `backend/README-后端进度.md` §11.4 提出 13 表 + 1 表扩展迁移草案。本轮 Infra 以 **fleex-billing freight 包实体定义为权威来源逐表比对**，落库第七支迁移。评审结论：**通过（待落定）**——Infra 已评审、空库验证通过，**已落定（2026-12-06，QA 第 11 轮通过、合入 main）**（同 WP-04 / WP-05 / WP-07 落定前纪律，落定前不应用于任何共享环境；本轮不径行落定）。
+
+### 逐表比对结果
+
+13 张新表与实体逐字段核对一致：表名、列名、类型（varchar 长度按 @Column length；BigDecimal 按 precision/scale 落 numeric(19,4) / numeric(19,6) / numeric(12,3)）、可空性（@Column(nullable=false) 与无标注字段的可空语义，如 FreightSurcharge.amount / rate_pct 可空、FuelRateRow.period_to 非空）、枚举取值集合（13 处枚举 CHECK 与实体枚举常量逐一对齐：FreightTemplate / Freight 的 method 与 unit_system、FreightBand / FreightZoneParam 的 owner_type、FreightSurcharge 六枚举、文末 ALTER 的 AddressType）。13 表均含 BaseEntity 公共列，本支无 @ElementCollection 集合表。§11.4 指定项全落：二级索引 8 个、唯一约束 2 处、bl_fuel_rate_row.period_to 保持非空（见异议 4 的对齐核对）。存量表扩展一处：out_outbound_order 增 address_type varchar(16) 可空 + 枚举 CHECK，与实体 @Enumerated(STRING)、length = 16 一致；存量行为空、语义无损，无需回填默认。
+
+### Infra 评审追加
+
+1. **二级索引 8 个**（§11.4 指定，Hibernate DDL 不生成）：bl_zone_row（tenant_id, scheme_id）、bl_freight（tenant_id, channel_code）、bl_freight_zone_row（tenant_id, freight_id）、bl_freight_band（tenant_id, owner_type, owner_id, zone_code）、bl_freight_surcharge（tenant_id, freight_id）、bl_surcharge_window（tenant_id, surcharge_id）、bl_surcharge_province_rate（tenant_id, surcharge_id）、bl_fuel_rate_row（tenant_id, table_id）。
+2. **唯一约束 2 处**：bl_plan_freight（tenant_id, plan_id, freight_id，实体声明 + §11.4 指定）；bl_freight_zone_param（tenant_id, owner_type, owner_id, zone_code，§11.4 指定——仓储按此四元组 Optional 取行，语义即唯一；实体未声明 @UniqueConstraint，属已知差异备案，Hibernate DDL 不生成）。
+
+### Infra 评审异议
+
+1. **（不阻塞）bl_freight_band 段界唯一仅应用层保证**：end_weight 是段的业务键（实体注释「以结束重量为键」），但实体与 §11.4 均未设唯一约束，本迁移按实体与设计转写（仅索引）。当前唯一性由应用层保证——导入时归一后段界严格递增校验（撞界报「重量段不连续」，BandImportService）+ 写入全量替换（delete 后 insert）；空库冒烟已实证同归属同分区同段界重复行在 DB 层可插入。并发双写同一归属段表仍有理论竞态窗口，建议 Backend 确认是否需 DB 层兜底唯一（tenant_id, owner_type, owner_id, zone_code, end_weight），需要则 Infra 另行追加迁移（先例：WP-04 箱库存粒度唯一）。
+2. **（不阻塞）bl_surcharge_province_rate 同（附加费，省州）无唯一约束**：实体与 §11.4 均未指定；省州行由应用层全量替换维护（仓储 delete 后 insert），DB 不兜底；若后续改增量维护，建议收敛为唯一约束，Infra 追加迁移。
+3. **（不阻塞）跨列关系未落 DB 约束**：bl_surcharge_window 的 from_date <= to_date、bl_fuel_rate_row 的 period_from <= period_to、分区行的 zip_from <= zip_to 等由应用层维护（全仓既定约定，口径同 WP-05 / WP-07）；金额 / 度量列未加非负 CHECK（口径同 WP-04）。
+4. **（备案）bl_fuel_rate_row.period_to 非空口径已与 Backend 对齐核对**：实体 nullable=false 与 §11.4「保持非空」一致，开放区间以 period_to = 9999-12-31 哨兵行表达、服务层 covers 语义不变（冒烟实证：NULL 插入被拒 23502、哨兵行可插入）；费率行「只追加不改」的不可变性由应用层维护，DB 不落防改约束（全仓约定）。
+5. **（备案）** 已知差异同前轮：跨表引用无数据库外键；Infra 追加的二级索引与唯一约束为 Hibernate DDL 不生成项，Flyway 正式接通做 pg_dump 双向 diff 时按备案对齐。约束计数口径注记：本轮「约束 271」为 pg_constraint 全量口径（含 pg_catalog 固有约束，与前轮 212 / 243 同口径衔接）；public 模式实数 159（主键 56 + 唯一 19 + CHECK 84），本支增量 +28 = 主键 13 + 唯一 2 + CHECK 13，两口径可互相复算。
+
+### 迁移脚本
+
+- 文件：`database/migrations/V20261206175103__add_freight_engine_tables.sql`（本仓库**第七支**迁移，时间戳版本号唯一，与前六支无衔接冲突）；文件头注明状态（待落定）、结构来源、Infra 追加项、评审发现与回滚方式。
+- schema 文档同步：新增 `database/schema/freight-tables.md`（十三表字段口径、枚举取值、索引用途、段界唯一性备案与 address_type 扩展节）；migrations / schema 两处 README 状态行已更新。
+- **空库验证（zonky PG 16.4.0 实跑）**：启动前查得 QA 第 11 轮正在 wp08 worktree 跑后端测试（surefire + 内嵌 PG 占用 15447），按错峰纪律先完成案头评审与全部文件落盘、待其进程退出后才启动验证；验证实例用独立端口 15547 + 独立 socket 目录 /tmp/pgv8sock、以 nobody 用户运行（zonky 二进制自带 initdb / postgres、无 psql，迁移应用与冒烟经 pgjdbc 42.7.4 直连；JVM 须加 `-Djava.net.preferIPv4Stack=true`，否则沙箱网络过滤拦截本地连接、服务端日志无连接记录——本轮实测踩坑，留痕供后续轮次）。全新空库按序执行七支迁移全部成功 → **59 表**（46 + 13）/ **索引 156**（pg_indexes 口径，较六支时 133 增 23 = 本支主键背书 13 + 唯一背书 2 + 二级 8）/ 约束 271（pg_constraint 全量口径，较 243 增 28 = 主键 13 + 唯一 2 + CHECK 13）→ 约束冒烟 **28/28 全过**：
+  - 分区：方案 + 哨兵段 00000-00000 行 + 无范围行（zip 双空）均可插入；
+  - 模板 / 物流费：全链合法写入，BOGUS method / unit_system 均被拒（23514）；
+  - 段表：合法写入、BOGUS owner_type 被拒（23514）；同归属同分区同段界重复行在 DB 层可插入（实证唯一性仅应用层保证，与异议 1 记录一致）；
+  - 分区参数：合法写入、同四元组重复被拒（23505）、异分区放行；
+  - 附加费：合法写入（含税费项 + 省州行 + 跨年日期窗 2026-11-15 → 2027-01-15），BOGUS category / pct_base 被拒（23514）；
+  - 燃油：费率表 + 9999-12-31 哨兵周期行可插入，period_to = NULL 被拒（23502）；
+  - 方案挂载：合法写入、同（方案，物流费）重复被拒（23505）；
+  - 出库单扩展：address_type 空值可插入、'RESIDENTIAL' 可插入、'BOGUS' 被拒（23514）。
+  验证后实例已停机清理。
+- 落定条件：QA 独立核验 WP-08 通过后，由总控确认、Infra 更新本文件与两处 README 状态为已落定；落定前本迁移不应用于任何共享环境（与 WP-03 / WP-04 / WP-05 / WP-07 同纪律）。
+
+### 待办（下一轮及以后）
+
+1. WP-08 落定：待 QA 核验结论与总控确认（见上落定条件）。
+2. bl_freight_band 段界 DB 唯一兜底：待 Backend 确认口径（异议 1），确认后 Infra 追加迁移。
+3. Flyway 接通与 CI 校验：不变（现七支迁移均已本地空库实跑通过）。
+4. counted_qty 非负口径（WP-04 轮遗留）：不变，仍待 Backend 盘点流程口径确认。
+
+## 2026-12-06 · WP-06 截单三表迁移评审（Infra）
+
+Backend 在 worktree `feat/wp-06-exception-interception` @ 4838b1c 交付 WP-06 出库异常落点与截单（fleex-outbound 内落截单全流程：InterceptionService 分流确认 / 回库上架闭环 / 硬排除四路 + 停用客户在途标记 + OMS 异常队列语义修正），其 `backend/README-后端进度.md` §12.4 提出 3 表迁移草案。本轮 Infra 以 **fleex-outbound 截单实体定义为权威来源逐表比对**，落库第八支迁移。评审结论：**通过（待落定）**——Infra 已评审、空库验证通过，**已落定（2026-12-06，QA 第 12 轮有条件通过、S3 条件补断言后合入 main，总控确认落定）**（同 WP-04 / WP-05 / WP-07 / WP-08 落定前纪律，落定前不应用于任何共享环境；本轮不径行落定）。
+
+### 逐表比对结果
+
+3 张新表与实体逐字段核对一致：表名、列名、类型（varchar 长度按 @Column length：doc_no / return_to_stock_doc_no 32、stage / status 16、completion_mode 20、reason / reject_reason 512、sku 64）、可空性（@Column(nullable=false) 与可空字段 completion_mode / return_to_stock_doc_no / reason / reject_reason 逐一对齐）、枚举取值集合（3 处枚举 CHECK 与实体枚举常量逐一对齐：InterceptionRequest 的 Stage 四值 / Status 三值 / CompletionMode 两值、ReturnToStockOrder 的 Status 单值）。3 表均含 BaseEntity 公共列，本支无 @ElementCollection 集合表。§12.4 指定项全落：doc_no 租户内唯一（2 表，§12.4 为「建议」措辞，Infra 按 WP-05 先例采纳）、队列与关联索引（见下）。无既有表结构变更：OutboundOrder.interceptionStatus 的 CHECK（NONE / REQUESTED / PROCESSING）已在 WP-05 迁移落库，本轮只用 REQUESTED 与 NONE、PROCESSING 保留未用，与 §12.4 口径一致，本支无 ALTER。
+
+### Infra 评审追加
+
+1. **唯一约束 2 处**（§12.4 建议，Hibernate DDL 不生成）：out_interception_request（tenant_id, doc_no）、out_return_to_stock_order（tenant_id, doc_no）。
+2. **二级索引 5 个**（§12.4 指定口径）：out_interception_request 队列索引（tenant_id, warehouse_id, status, created_at——在 §12.4 的 tenant+warehouse+status 基础上加 created_at 第四列支撑 WMS 截单处理队列 FIFO 先进先出排序，前缀兼容 §12.4 口径）、out_interception_request 按单反查（tenant_id, outbound_order_id）、out_return_to_stock_order 按截单单（tenant_id, interception_request_id）与按出库单（tenant_id, outbound_order_id）、out_return_to_stock_line 按单取行（tenant_id, return_order_id）。
+3. **数量非负 CHECK 1 处**：out_return_to_stock_line.qty（纯件数列，负数无业务语义，口径同 WP-05）。
+
+### Infra 评审异议
+
+1. **（不阻塞）条件必填语义未落 DB 约束**：completion_mode「COMPLETED 时必填」、reject_reason「REJECTED 时必填」、return_to_stock_doc_no「RETURN_TO_STOCK 时回填」均为状态条件语义，实体以注释表达、应用层（InterceptionService）在确认 / 拒绝事务内维护；DB 只落值域 CHECK，不落条件 CHECK（全仓既定约定，口径同 WP-05 / WP-07 跨列关系处理）。若后续需要 DB 兜底，Infra 可追加条件 CHECK 迁移。
+2. **（不阻塞）out_return_to_stock_order.status 单值枚举**：实体 Status 仅 COMPLETED 一个取值（生成即完成、无中间态——对领星「回库上架永冻」的修正设计），CHECK 按单值落库；后续若 WP-10 两段式交互启用中间态（或启用 InterceptionStatus.PROCESSING 取值），须随枚举扩展另行 ALTER 扩 CHECK（先例：WP-05 扩 in_fee_document.source_type、WP-07 扩 arrival_type）。
+3. **（不阻塞）回库单与截单单双路关联无 DB 一致性约束**：out_return_to_stock_order 同时存 interception_request_id（id 关联）与 interception_doc_no（单号冗余留痕），截单单侧又回填 return_to_stock_doc_no——双向冗余由应用层同一事务维护，DB 无外键、无一致性约束（全仓约定）；对账以 id 关联为准、单号为跳转凭据（实体注释口径）。
+4. **（备案）** 已知差异同前轮：跨表引用无数据库外键；Infra 追加的二级索引、唯一约束与数量 CHECK 为 Hibernate DDL 不生成项，Flyway 正式接通做 pg_dump 双向 diff 时按备案对齐。约束计数口径注记：本轮 public 模式 pg_constraint 实数 169（较 WP-08 轮的 public 实数 159 增 10 = 主键 3 + 唯一 2 + CHECK 5，与本支增量逐项复算一致）；WP-08 条目中的「271」为含 pg_catalog 的全量口径，两口径不可直接衔接，后续统一以 public 实数系列为准。
+
+### 迁移脚本
+
+- 文件：`database/migrations/V20261206181505__add_interception_tables.sql`（本仓库**第八支**迁移，时间戳版本号唯一，与前七支无衔接冲突）；文件头注明状态（待落定）、结构来源、Infra 追加项、评审发现与回滚方式（drop 三表，无存量表变更）。
+- schema 文档同步：新增 `database/schema/interception-tables.md`（三表字段口径、枚举取值、索引用途、条件必填与单值枚举备案）；migrations / schema 两处 README 状态行已更新。
+- **空库验证（zonky PG 16.4.0 实跑）**：启动前查得 QA 第 12 轮正在 wp06 worktree 跑后端测试（surefire + 内嵌 PG 占用 15443），按错峰纪律先完成案头评审与全部文件落盘，待其进程全部退出后才启动验证；验证实例用独立端口 15551 + 独立 socket 目录 /tmp/pgv9sock、以 nobody 用户运行（迁移应用与冒烟经 pgjdbc 42.7.4 直连，JVM 加 `-Djava.net.preferIPv4Stack=true`）。全新空库按序执行八支迁移全部成功 → **62 表**（59 + 3）/ **索引 166**（pg_indexes 口径，较七支时 156 增 10 = 本支主键背书 3 + 唯一背书 2 + 二级 5）/ 约束 169（public 模式 pg_constraint 口径，较 159 增 10 = 主键 3 + 唯一 2 + CHECK 5）→ 约束冒烟 **17/17 全过**：
+  - 截单单：合法写入（REQUESTED 且 completion_mode 为空、COMPLETED + RETURN_TO_STOCK + 回库单号回填、REJECTED + 拒绝原因）；同租户 doc_no 重复被拒（23505）、跨租户同号放行；BOGUS stage / status / completion_mode 均被拒（23514）；
+  - 队列索引：idx_out_interception_request_queue 与 idx_out_interception_request_order 均存在（pg_indexes 实查 = 1）；
+  - 回库上架单：合法写入；同租户 doc_no 重复被拒（23505）、跨租户同号放行；BOGUS status（'PENDING'）被拒（23514，单值枚举口径实证）；
+  - 回库明细行：两行合法写入；qty = −1 被拒（23514）。
+  验证后实例已停机清理。
+- 落定条件：QA 独立核验 WP-06 通过后，由总控确认、Infra 更新本文件与两处 README 状态为已落定；落定前本迁移不应用于任何共享环境（与 WP-03 / WP-04 / WP-05 / WP-07 / WP-08 同纪律）。
+
+### 待办（下一轮及以后）
+
+1. WP-06 落定：待 QA 核验结论与总控确认（见上落定条件）。
+2. 条件必填 DB 兜底（异议 1）：待应用层口径稳定后由总控裁定是否需要，需要则 Infra 追加条件 CHECK 迁移。
+3. bl_freight_band 段界 DB 唯一兜底（WP-08 轮异议 1）：不变，仍待 Backend 确认口径。
+4. Flyway 接通与 CI 校验：不变（现八支迁移均已本地空库实跑通过）。
+5. counted_qty 非负口径（WP-04 轮遗留）：不变，仍待 Backend 盘点流程口径确认。
+
+## 2026-12-06 · WP-09 收口四表与费用单/异常单扩展迁移评审（Infra）
+
+Backend 在 worktree `feat/wp-09-billing-closeout` @ c5cb338 交付 WP-09 费用单与一单到底端到端收口（新实体 Bill / BalanceFlow / AsyncTask / RechargeOrder 与服务 BillService / BalanceLedgerService / 调整与重算 / D0007 提交试算升级 / 充值全链），其 `backend/README-后端进度.md` §13.4 提出 4 新表 + 费用单/异常单加列迁移草案。本轮 Infra 以 **fleex-billing / fleex-inbound / fleex-outbound 模块实体定义为权威来源逐表比对**，落库第九支迁移。评审结论：**通过（待落定）**——Infra 已评审、空库验证通过，**已落定（2026-12-06，QA 第 13 轮有条件通过、S3 条件补断言后合入 main，总控确认落定）**（同 WP-04 ~ WP-08 落定前纪律，落定前不应用于任何共享环境；本轮不径行落定）。
+
+### 逐表比对结果
+
+4 张新表与实体逐字段核对一致：表名、列名、类型（varchar 长度按 @Column length：doc_no / ref_doc_no 32、currency 8、status 16/12、type 24/16、ref_type 24、serial_no / audited_by 64、voucher_ref / data_source / file_name 128、note / failure_reason 512、audit_note 255）、可空性（@Column(nullable=false) 与可空字段 warehouse_id / ref_* / serial_no / voucher_ref / audited_by / audit_note / data_source / failure_reason / file_name / file_content 逐一对齐）、金额精度（bl_bill 与 bl_recharge_order 为 numeric(19,4)；bl_balance_flow 的 amount / balance_after 按实体为 numeric(19,6)，见异议 3）、枚举取值集合（5 处枚举 CHECK 与实体枚举常量逐一对齐：Bill.Status 五值、BalanceFlow.Type 五值、AsyncTask.Type 两值 / Status 两值、RechargeOrder.Status 三值；Bill.WriteOffState 为派生值、不落列，与实体一致）。4 表均含 BaseEntity 公共列，本支无 @ElementCollection 集合表；bl_async_task.file_content 为 @Lob byte[]，落 bytea。
+
+存量表扩展逐项核对一致：in_fee_document 增 currency（varchar(8)，可空）/ bill_id（bigint，可空）/ settlement_amount（numeric(19,4)，可空）/ adjusted（boolean 非空）四列，FeeDocument.Status 枚举由单值 UNBILLED 扩为 UNBILLED / BILLED / POSTED——既有 `ck_in_fee_document_status` 为列举式 CHECK（仅 'UNBILLED'），本支以 ALTER 换约束扩值；in_fee_document_line 增 adjustment（boolean 非空）一列；out_exception 的 Type 枚举增 BALANCE_NEGATIVE / ORDER_LIMIT_EXCEEDED——既有 `ck_out_exception_type` 为列举式两值 CHECK，本支以 ALTER 换约束扩至四值，type 列 varchar(28) 长度足够（新值最长 20），无结构变更，与 §13.4 口径一致。§13.4 指定索引全落（见下）。
+
+### Infra 评审追加
+
+1. **唯一约束 2 处**（Hibernate DDL 不生成）：bl_bill（tenant_id, doc_no）、bl_recharge_order（tenant_id, doc_no）——§13.4 对 bl_bill 为「建议唯一」、对充值单未提及，Infra 按全仓 doc_no 租户内唯一先例（in_fee_document / out_* 各单据表）一并采纳。
+2. **二级索引 7 个**：bl_bill 客户状态（tenant_id, customer_id, status）；bl_balance_flow 流水链序（tenant_id, customer_id, currency, id）与过账幂等/来源反查（tenant_id, type, ref_doc_no）（§13.4 指定两条）；bl_async_task 类型序（tenant_id, type, id）（§13.4 指定）；bl_recharge_order 客户（tenant_id, customer_id）与状态（tenant_id, status）（§13.4 指定两条）；in_fee_document 按账单反查（tenant_id, bill_id）（§13.4 指定）。
+
+### Infra 评审异议
+
+1. **（备案）存量表加 NOT NULL 列的兼容默认**：in_fee_document.adjusted 与 in_fee_document_line.adjustment 必须带 DB DEFAULT false 回填存量行，与 WP-07 cost_status / side 先例同形，与「Java 默认值不落 DB DEFAULT」约定形成已知差异（仅限存量表加列场景，新表仍按原约定）；两默认值与实体 Java 默认 false 同值，Flyway 双向 diff 时勿误判为实体漂移。
+2. **（不阻塞）doc_no 唯一为 Infra 按先例追加**：见评审追加 1；后续若业务确需同租户重号，须先经变更设计再由 Infra 追加迁移去除。
+3. **（不阻塞）bl_balance_flow 金额精度 6 位与费用单 4 位口径不同**：按实体转写（流水逐笔复算 TC-WP09-013 保留更高精度，亦为 TC-WP09-012 未舍入入账补丁项的承接口径），不擅改；差异已在 schema 文档备案。
+4. **（不阻塞，本轮定案）金额列不加非负 CHECK**：balance_flow.amount 带符号（扣费为负）、balance_after 可为负（D0007 / 批次 H02 场景余额可扣至负数，属合法落账）；其余金额列（账单总额、充值金额、费用单结算额）因手动调整 / 冲回 / 轧差语义存在带符号路径，统一不加，应用层维护。WP-04 轮「金额 CHECK 待计费语义定案」的挂账至此定案关闭。
+5. **（不阻塞）跨列与条件语义未落 DB 约束**：bl_bill 的 written_off_amount ≤ total_amount、period_start ≤ period_end，bl_async_task 的 success_count + failure_count ≤ doc_count，in_fee_document.bill_id 与 bl_bill 的归属一致性，充值 amount 为正等，均由应用层在事务内维护（全仓既定约定，口径同 WP-05 / WP-06 / WP-07）。
+6. **（备案）** 已知差异同前轮：跨表引用无数据库外键；Infra 追加的二级索引与唯一约束为 Hibernate DDL 不生成项；FeeDocument.currency 为自由币种代码、无 CHECK，与 md_customer_credit_limit.currency 等既有口径一致；bl_async_task.status 无中间态（同步落记录口径），WP-10 接异步执行器时若需 PENDING / RUNNING 须随枚举扩展另行 ALTER 扩 CHECK（先例同异议 2 于 WP-06 条目）。
+
+### 迁移脚本
+
+- 文件：`database/migrations/V20261206190036__add_billing_closeout_tables.sql`（本仓库**第九支**迁移，时间戳版本号唯一，与前八支无衔接冲突）；文件头注明状态（待落定）、结构来源、Infra 追加项、评审发现与回滚方式（drop 四表；费用单四列/行列按逆序 drop 且 status 取值集改回单值前须确认无 BILLED / POSTED 存量行；异常 type 取值集改回两值前须确认无新类型存量行）。
+- schema 文档同步：新增 `database/schema/closeout-tables.md`（四表字段口径、枚举取值、索引用途、精度与默认值备案 + 存量表扩展节）；migrations / schema 两处 README 状态行已更新。
+- **空库验证（zonky PG 16.4.0 实跑）**：启动前查得 QA 第 13 轮正在 wp09 worktree 跑后端测试（surefire + 内嵌 PG 占用 15445 等端口），按错峰纪律先完成案头评审与全部文件落盘，待其进程全部退出后才启动验证；验证实例用独立端口 15559 + 独立 socket 目录 /tmp/pgv10sock、以 nobody 用户运行（zonky 二进制自带 initdb / pg_ctl、无 psql，迁移应用与冒烟经 pgjdbc 42.7.4 直连，JVM 加 `-Djava.net.preferIPv4Stack=true`）。全新空库按序执行九支迁移全部成功 → **66 表**（62 + 4）/ **索引 179**（pg_indexes 口径，较八支时 166 增 13 = 本支主键背书 4 + 唯一背书 2 + 二级 7）/ 约束 180（public 模式 pg_constraint 口径，较 169 增 11 = 主键 4 + 唯一 2 + CHECK 5，两处换约束净增 0）→ 约束冒烟 **28/28 全过**：
+  - 账单：合法写入（含跨仓 warehouse_id 为空、WRITTEN_OFF 终态）；同租户 doc_no 重复被拒（23505）、跨租户同号放行；BOGUS status 被拒（23514）；
+  - 资金流水：合法写入（含 amount / balance_after 双负值——余额扣至 −80.400000 落账放行，D0007 口径实证）；BOGUS type 被拒（23514）；
+  - 任务中心：合法写入（含 bytea 文件字节、FAILED + 失败原因）；BOGUS type 与未落值的 status（'PENDING'）均被拒（23514）；
+  - 充值单：合法写入；同租户 doc_no 重复被拒（23505）、跨租户同号放行；BOGUS status 被拒（23514）；
+  - 费用单扩展：UNBILLED / BILLED / POSTED 三值均可插入、BOGUS status 被拒（23514）；四新列可写（currency / bill_id / settlement_amount / adjusted=true）；未写 adjusted 时默认回填 false；
+  - 费用单行扩展：未写 adjustment 时默认回填 false、显式 true 可写；
+  - 出库异常扩值：BALANCE_NEGATIVE / ORDER_LIMIT_EXCEEDED 均可插入、BOGUS type 被拒（23514）。
+  验证后实例已停机清理。
+- 落定条件：QA 独立核验 WP-09 通过后，由总控确认、Infra 更新本文件与两处 README 状态为已落定；落定前本迁移不应用于任何共享环境（与 WP-03 ~ WP-08 同纪律）。
+
+### 待办（下一轮及以后）
+
+1. WP-09 落定：待 QA 核验结论与总控确认（见上落定条件）。
+2. 条件必填 DB 兜底（WP-06 轮异议 1）：不变，仍待总控裁定。
+3. bl_freight_band 段界 DB 唯一兜底（WP-08 轮异议 1）：不变，仍待 Backend 确认口径。
+4. Flyway 接通与 CI 校验：不变（现九支迁移均已本地空库实跑通过）。
+5. counted_qty 非负口径（WP-04 轮遗留）：不变，仍待 Backend 盘点流程口径确认。

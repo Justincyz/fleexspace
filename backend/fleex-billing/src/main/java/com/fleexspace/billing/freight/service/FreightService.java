@@ -1,0 +1,368 @@
+package com.fleexspace.billing.freight.service;
+
+import com.fleexspace.billing.domain.PricingPlan;
+import com.fleexspace.billing.freight.domain.Freight;
+import com.fleexspace.billing.freight.domain.FreightBand;
+import com.fleexspace.billing.freight.domain.FreightSurcharge;
+import com.fleexspace.billing.freight.domain.FreightTemplate;
+import com.fleexspace.billing.freight.domain.FreightZoneParam;
+import com.fleexspace.billing.freight.domain.FreightZoneRow;
+import com.fleexspace.billing.freight.domain.PlanFreight;
+import com.fleexspace.billing.freight.domain.ZoneRow;
+import com.fleexspace.billing.freight.domain.ZoneScheme;
+import com.fleexspace.billing.freight.repo.FreightBandRepository;
+import com.fleexspace.billing.freight.repo.FreightRepository;
+import com.fleexspace.billing.freight.repo.FreightSurchargeRepository;
+import com.fleexspace.billing.freight.repo.FreightTemplateRepository;
+import com.fleexspace.billing.freight.repo.FreightZoneParamRepository;
+import com.fleexspace.billing.freight.repo.FreightZoneRowRepository;
+import com.fleexspace.billing.freight.repo.PlanFreightRepository;
+import com.fleexspace.billing.freight.repo.SurchargeProvinceRateRepository;
+import com.fleexspace.billing.freight.repo.SurchargeWindowRepository;
+import com.fleexspace.billing.freight.repo.ZoneRowRepository;
+import com.fleexspace.billing.freight.repo.ZoneSchemeRepository;
+import com.fleexspace.billing.repo.PricingPlanRepository;
+import com.fleexspace.common.error.BizException;
+import com.fleexspace.common.error.ErrorCode;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+/**
+ * 物流费维护（规格 §7.4/§7.5）：模板 → 物流费**深拷贝快照**（分区行 + 段表/参数一并拷贝，
+ * 模板后续改动不传播）；物流费变更后返回引用它的方案清单（保存提示方案同步）；
+ * 附加费保存校验含「计算燃油」前置（TC-WP08-025：物流费无燃油规则时勾选计算燃油保存失败）。
+ */
+@Service
+public class FreightService {
+
+    public enum SyncStatus { SYNCED, OUT_OF_SYNC, NO_TEMPLATE }
+
+    public record SyncReport(SyncStatus status, String summary) {
+    }
+
+    /** 物流费保存结果：变更后受影响的方案（前端据此提示「方案需同步」）。 */
+    public record SaveOutcome(Freight freight, List<String> affectedPlanCodes) {
+    }
+
+    private final FreightRepository freightRepository;
+    private final FreightTemplateRepository templateRepository;
+    private final ZoneSchemeRepository schemeRepository;
+    private final ZoneRowRepository schemeRowRepository;
+    private final FreightZoneRowRepository freightRowRepository;
+    private final FreightBandRepository bandRepository;
+    private final FreightZoneParamRepository paramRepository;
+    private final FreightSurchargeRepository surchargeRepository;
+    private final SurchargeWindowRepository windowRepository;
+    private final SurchargeProvinceRateRepository provinceRateRepository;
+    private final PlanFreightRepository planFreightRepository;
+    private final PricingPlanRepository planRepository;
+
+    public FreightService(FreightRepository freightRepository, FreightTemplateRepository templateRepository,
+                          ZoneSchemeRepository schemeRepository, ZoneRowRepository schemeRowRepository,
+                          FreightZoneRowRepository freightRowRepository, FreightBandRepository bandRepository,
+                          FreightZoneParamRepository paramRepository, FreightSurchargeRepository surchargeRepository,
+                          SurchargeWindowRepository windowRepository,
+                          SurchargeProvinceRateRepository provinceRateRepository,
+                          PlanFreightRepository planFreightRepository, PricingPlanRepository planRepository) {
+        this.freightRepository = freightRepository;
+        this.templateRepository = templateRepository;
+        this.schemeRepository = schemeRepository;
+        this.schemeRowRepository = schemeRowRepository;
+        this.freightRowRepository = freightRowRepository;
+        this.bandRepository = bandRepository;
+        this.paramRepository = paramRepository;
+        this.surchargeRepository = surchargeRepository;
+        this.windowRepository = windowRepository;
+        this.provinceRateRepository = provinceRateRepository;
+        this.planFreightRepository = planFreightRepository;
+        this.planRepository = planRepository;
+    }
+
+    /** 从模板生成物流费：全量深拷贝（计费参数 + 分区行 + 段表 + 分区参数）。 */
+    @Transactional
+    public Freight createFromTemplate(Long tenantId, Long templateId, String name, String channelCode,
+                                      String operator) {
+        FreightTemplate template = templateRepository.findByTenantIdAndId(tenantId, templateId)
+                .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "运费模板不存在"));
+        Freight freight = new Freight();
+        freight.setTenantId(tenantId);
+        freight.setName(name);
+        freight.setChannelCode(channelCode);
+        freight.setMethod(template.getMethod());
+        freight.setUnitSystem(template.getUnitSystem());
+        freight.setDivisor(template.getDivisor());
+        freight.setWeightCarry(template.isWeightCarry());
+        freight.setOverageUnitPrice(template.getOverageUnitPrice());
+        freight.setOverageMaxWeight(template.getOverageMaxWeight());
+        freight.setSourceTemplateId(template.getId());
+        freight.setSourceZoneSchemeId(template.getZoneSchemeId());
+        freight.setCreatedBy(operator);
+        freight.setUpdatedBy(operator);
+        freight = freightRepository.save(freight);
+        copyZoneRows(tenantId, template.getZoneSchemeId(), freight.getId(), operator);
+        copyBands(tenantId, FreightBand.OwnerType.TEMPLATE, template.getId(),
+                FreightBand.OwnerType.FREIGHT, freight.getId(), operator);
+        copyParams(tenantId, FreightBand.OwnerType.TEMPLATE, template.getId(),
+                FreightBand.OwnerType.FREIGHT, freight.getId(), operator);
+        return freight;
+    }
+
+    /** 无模板直建物流费（分区行/段表后续单独维护）。 */
+    @Transactional
+    public Freight createDirect(Long tenantId, Freight freight, String operator) {
+        freight.setTenantId(tenantId);
+        freight.setCreatedBy(operator);
+        freight.setUpdatedBy(operator);
+        return freightRepository.save(freight);
+    }
+
+    /** 替换物流费的分区行快照（物流费内维护分区，不回写分区方案）。 */
+    @Transactional
+    public SaveOutcome replaceZoneRows(Long tenantId, Long freightId,
+                                       List<ZoneSchemeService.RowInput> rows, String operator) {
+        Freight freight = get(tenantId, freightId);
+        freightRowRepository.deleteByTenantIdAndFreightId(tenantId, freightId);
+        int sort = 0;
+        for (ZoneSchemeService.RowInput input : rows) {
+            FreightZoneRow row = new FreightZoneRow();
+            row.setTenantId(tenantId);
+            row.setFreightId(freightId);
+            row.setZoneCode(input.zoneCode());
+            row.setZipFrom(input.zipFrom() == null || input.zipFrom().isBlank() ? null : input.zipFrom().trim());
+            row.setZipTo(input.zipTo() == null || input.zipTo().isBlank() ? null : input.zipTo().trim());
+            row.setSortOrder(sort++);
+            row.setCreatedBy(operator);
+            row.setUpdatedBy(operator);
+            freightRowRepository.save(row);
+        }
+        freight.setUpdatedBy(operator);
+        freightRepository.save(freight);
+        return outcome(freight);
+    }
+
+    /** 同步状态：与来源模板逐项比对（计费参数 + 分区行数 + 段表条数），任一不一致即未同步。 */
+    @Transactional(readOnly = true)
+    public SyncReport syncStatus(Long tenantId, Long freightId) {
+        Freight freight = get(tenantId, freightId);
+        if (freight.getSourceTemplateId() == null) {
+            return new SyncReport(SyncStatus.NO_TEMPLATE, "无来源模板");
+        }
+        FreightTemplate template = templateRepository.findByTenantIdAndId(tenantId, freight.getSourceTemplateId())
+                .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "来源模板不存在"));
+        List<String> diffs = new ArrayList<>();
+        if (freight.getMethod() != template.getMethod()) {
+            diffs.add("计费方式");
+        }
+        if (freight.getDivisor() != template.getDivisor()) {
+            diffs.add("体积除数");
+        }
+        if (freight.isWeightCarry() != template.isWeightCarry()) {
+            diffs.add("重量进位");
+        }
+        if (freight.getUnitSystem() != template.getUnitSystem()) {
+            diffs.add("单位制");
+        }
+        long templateZones = schemeRowRepository.countByTenantIdAndSchemeId(tenantId, template.getZoneSchemeId());
+        long freightZones = freightRowRepository.countByTenantIdAndFreightId(tenantId, freightId);
+        if (templateZones != freightZones) {
+            diffs.add("分区行 " + freightZones + "≠模板 " + templateZones);
+        }
+        long templateBands = bandRepository.countByTenantIdAndOwnerTypeAndOwnerId(
+                tenantId, FreightBand.OwnerType.TEMPLATE, template.getId());
+        long freightBands = bandRepository.countByTenantIdAndOwnerTypeAndOwnerId(
+                tenantId, FreightBand.OwnerType.FREIGHT, freightId);
+        if (templateBands != freightBands) {
+            diffs.add("重量段 " + freightBands + "≠模板 " + templateBands);
+        }
+        return diffs.isEmpty()
+                ? new SyncReport(SyncStatus.SYNCED, "与模板一致")
+                : new SyncReport(SyncStatus.OUT_OF_SYNC, "未同步：" + String.join("、", diffs));
+    }
+
+    /** 一键同步：以模板当前内容整体覆盖物流费快照（分区行与段表对称处理）。 */
+    @Transactional
+    public SaveOutcome syncFromTemplate(Long tenantId, Long freightId, String operator) {
+        Freight freight = get(tenantId, freightId);
+        if (freight.getSourceTemplateId() == null) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "物流费无来源模板，无法同步");
+        }
+        FreightTemplate template = templateRepository.findByTenantIdAndId(tenantId, freight.getSourceTemplateId())
+                .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "来源模板不存在"));
+        freight.setMethod(template.getMethod());
+        freight.setUnitSystem(template.getUnitSystem());
+        freight.setDivisor(template.getDivisor());
+        freight.setWeightCarry(template.isWeightCarry());
+        freight.setSourceZoneSchemeId(template.getZoneSchemeId());
+        freight.setOverageUnitPrice(template.getOverageUnitPrice());
+        freight.setOverageMaxWeight(template.getOverageMaxWeight());
+        freight.setUpdatedBy(operator);
+        freight = freightRepository.save(freight);
+        freightRowRepository.deleteByTenantIdAndFreightId(tenantId, freightId);
+        copyZoneRows(tenantId, template.getZoneSchemeId(), freightId, operator);
+        bandRepository.deleteByTenantIdAndOwnerTypeAndOwnerId(tenantId, FreightBand.OwnerType.FREIGHT, freightId);
+        copyBands(tenantId, FreightBand.OwnerType.TEMPLATE, template.getId(),
+                FreightBand.OwnerType.FREIGHT, freightId, operator);
+        paramRepository.deleteByTenantIdAndOwnerTypeAndOwnerId(tenantId, FreightBand.OwnerType.FREIGHT, freightId);
+        copyParams(tenantId, FreightBand.OwnerType.TEMPLATE, template.getId(),
+                FreightBand.OwnerType.FREIGHT, freightId, operator);
+        return outcome(freight);
+    }
+
+    /** 保存附加费（含窗口/省州表子行）：calcFuel 前置校验（TC-WP08-025）。 */
+    @Transactional
+    public SaveOutcome saveSurcharge(Long tenantId, FreightSurcharge surcharge,
+                                     List<com.fleexspace.billing.freight.domain.SurchargeWindow> windows,
+                                     List<com.fleexspace.billing.freight.domain.SurchargeProvinceRate> provinceRates,
+                                     String operator) {
+        Freight freight = get(tenantId, surcharge.getFreightId());
+        if (surcharge.isCalcFuel()) {
+            boolean hasFuelRule = surchargeRepository
+                    .findByTenantIdAndFreightIdOrderBySortOrderAsc(tenantId, freight.getId()).stream()
+                    .anyMatch(s -> s.getCategory() == FreightSurcharge.Category.FUEL && s.isEnabled());
+            if (!hasFuelRule) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "附加费勾选了「计算燃油」但物流费「" + freight.getName()
+                                + "」尚无燃油附加费规则，保存失败：请先为该物流费添加燃油规则（TC-WP08-025）");
+            }
+        }
+        surcharge.setTenantId(tenantId);
+        surcharge.setCreatedBy(operator);
+        surcharge.setUpdatedBy(operator);
+        surcharge = surchargeRepository.save(surcharge);
+        windowRepository.deleteByTenantIdAndSurchargeId(tenantId, surcharge.getId());
+        for (var w : windows == null ? List.<com.fleexspace.billing.freight.domain.SurchargeWindow>of() : windows) {
+            w.setTenantId(tenantId);
+            w.setSurchargeId(surcharge.getId());
+            w.setCreatedBy(operator);
+            w.setUpdatedBy(operator);
+            windowRepository.save(w);
+        }
+        provinceRateRepository.deleteByTenantIdAndSurchargeId(tenantId, surcharge.getId());
+        for (var r : provinceRates == null ? List.<com.fleexspace.billing.freight.domain.SurchargeProvinceRate>of() : provinceRates) {
+            r.setTenantId(tenantId);
+            r.setSurchargeId(surcharge.getId());
+            r.setCreatedBy(operator);
+            r.setUpdatedBy(operator);
+            provinceRateRepository.save(r);
+        }
+        return outcome(freight);
+    }
+
+    /** 方案挂载物流费（一个方案可挂多条，一渠道一条；同渠道重复挂载拦截）。 */
+    @Transactional
+    public PlanFreight attachToPlan(Long tenantId, Long planId, Long freightId, String operator) {
+        PricingPlan plan = planRepository.findByTenantIdAndId(tenantId, planId)
+                .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "报价方案不存在"));
+        Freight freight = get(tenantId, freightId);
+        for (PlanFreight link : planFreightRepository.findByTenantIdAndPlanId(tenantId, planId)) {
+            Freight other = freightRepository.findByTenantIdAndId(tenantId, link.getFreightId()).orElse(null);
+            if (other != null && other.getChannelCode().equals(freight.getChannelCode())
+                    && !other.getId().equals(freightId)) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "方案已挂载渠道 " + freight.getChannelCode() + " 的物流费「" + other.getName()
+                                + "」，一渠道一条，请先解绑");
+            }
+        }
+        PlanFreight link = new PlanFreight();
+        link.setTenantId(tenantId);
+        link.setPlanId(plan.getId());
+        link.setFreightId(freightId);
+        link.setCreatedBy(operator);
+        link.setUpdatedBy(operator);
+        return planFreightRepository.save(link);
+    }
+
+    @Transactional(readOnly = true)
+    public Freight get(Long tenantId, Long freightId) {
+        return freightRepository.findByTenantIdAndId(tenantId, freightId)
+                .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "物流费不存在"));
+    }
+
+    private SaveOutcome outcome(Freight freight) {
+        List<String> planCodes = planFreightRepository.findByTenantIdAndFreightId(freight.getTenantId(), freight.getId())
+                .stream()
+                .map(link -> planRepository.findByTenantIdAndId(freight.getTenantId(), link.getPlanId()).orElse(null))
+                .filter(p -> p != null)
+                .map(PricingPlan::getCode)
+                .collect(Collectors.toList());
+        return new SaveOutcome(freight, planCodes);
+    }
+
+    private void copyZoneRows(Long tenantId, Long schemeId, Long freightId, String operator) {
+        if (schemeId == null) {
+            return;
+        }
+        ZoneScheme scheme = schemeRepository.findByTenantIdAndId(tenantId, schemeId).orElse(null);
+        if (scheme == null) {
+            return;
+        }
+        for (ZoneRow source : schemeRowRepository.findByTenantIdAndSchemeIdOrderBySortOrderAsc(tenantId, schemeId)) {
+            FreightZoneRow row = new FreightZoneRow();
+            row.setTenantId(tenantId);
+            row.setFreightId(freightId);
+            row.setZoneCode(source.getZoneCode());
+            row.setZipFrom(source.getZipFrom());
+            row.setZipTo(source.getZipTo());
+            row.setSortOrder(source.getSortOrder());
+            row.setCreatedBy(operator);
+            row.setUpdatedBy(operator);
+            freightRowRepository.save(row);
+        }
+    }
+
+    private void copyBands(Long tenantId, FreightBand.OwnerType fromType, Long fromId,
+                           FreightBand.OwnerType toType, Long toId, String operator) {
+        for (FreightBand source : bandRepository.findByTenantIdAndOwnerTypeAndOwnerId(tenantId, fromType, fromId)) {
+            FreightBand band = new FreightBand();
+            band.setTenantId(tenantId);
+            band.setOwnerType(toType);
+            band.setOwnerId(toId);
+            band.setZoneCode(source.getZoneCode());
+            band.setEndWeight(source.getEndWeight());
+            band.setPrice(source.getPrice());
+            band.setCreatedBy(operator);
+            band.setUpdatedBy(operator);
+            bandRepository.save(band);
+        }
+    }
+
+    private void copyParams(Long tenantId, FreightBand.OwnerType fromType, Long fromId,
+                            FreightBand.OwnerType toType, Long toId, String operator) {
+        for (FreightZoneParam source : paramRepository.findByTenantIdAndOwnerTypeAndOwnerId(tenantId, fromType, fromId)) {
+            FreightZoneParam param = new FreightZoneParam();
+            param.setTenantId(tenantId);
+            param.setOwnerType(toType);
+            param.setOwnerId(toId);
+            param.setZoneCode(source.getZoneCode());
+            param.setBaseFee(source.getBaseFee());
+            param.setUnitPrice(source.getUnitPrice());
+            param.setMinCharge(source.getMinCharge());
+            param.setFirstWeight(source.getFirstWeight());
+            param.setFirstPrice(source.getFirstPrice());
+            param.setContinuedUnitPrice(source.getContinuedUnitPrice());
+            param.setCreatedBy(operator);
+            param.setUpdatedBy(operator);
+            paramRepository.save(param);
+        }
+    }
+
+    /** 供段表/参数直写（公式型/首续重参数维护走此入口，段表导入走 BandImportService）。 */
+    @Transactional
+    public void saveZoneParam(Long tenantId, FreightZoneParam param, String operator) {
+        param.setTenantId(tenantId);
+        param.setCreatedBy(operator);
+        param.setUpdatedBy(operator);
+        paramRepository.save(param);
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, List<FreightBand>> bandsOf(Long tenantId, FreightBand.OwnerType type, Long ownerId) {
+        return bandRepository.findByTenantIdAndOwnerTypeAndOwnerId(tenantId, type, ownerId).stream()
+                .collect(Collectors.groupingBy(FreightBand::getZoneCode));
+    }
+}

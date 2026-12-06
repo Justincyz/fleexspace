@@ -1,0 +1,22 @@
+package com.fleexspace.outbound.repo;
+
+import com.fleexspace.outbound.domain.InterceptionRequest;
+import org.springframework.data.jpa.repository.JpaRepository;
+
+import java.util.List;
+import java.util.Optional;
+
+public interface InterceptionRequestRepository extends JpaRepository<InterceptionRequest, Long> {
+
+    Optional<InterceptionRequest> findByTenantIdAndId(Long tenantId, Long id);
+
+    List<InterceptionRequest> findByTenantIdAndOutboundOrderIdOrderByIdAsc(Long tenantId, Long outboundOrderId);
+
+    /** WMS 截单处理队列：本仓待处置截单（先进先出）。 */
+    List<InterceptionRequest> findByTenantIdAndWarehouseIdAndStatusOrderByIdAsc(
+            Long tenantId, Long warehouseId, InterceptionRequest.Status status);
+
+    /** 订单当前打开的截单单（防重复发起）。 */
+    Optional<InterceptionRequest> findByTenantIdAndOutboundOrderIdAndStatus(
+            Long tenantId, Long outboundOrderId, InterceptionRequest.Status status);
+}

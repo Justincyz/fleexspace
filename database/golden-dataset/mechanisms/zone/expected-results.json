@@ -1,0 +1,34 @@
+{
+ "_rule": "预期结果文件。与 source-data.json 靠条目唯一 ID 一一对应，逐条精确比对（金额偏差容忍度 0）；计费锚点预期变更须经用户本人批准（AGENTS.md §7.3）。",
+ "datasetId": "mechanisms-zone",
+ "version": "0.1.0",
+ "entries": [
+  {
+   "id": "GDS-MECH-ZONE-001",
+   "breakdown": {
+    "freight": "14.1335"
+   },
+   "currency": "USD",
+   "total": "14.1335",
+   "hitZone": "Z8",
+   "verification": {
+    "type": "领星实扣（修复后复测）",
+    "note": "领星原行为同输入误落 Z3 7.3025；黄金口径取复刻修正行为：最具体优先、空行不通配"
+   }
+  },
+  {
+   "id": "GDS-MECH-ZONE-002",
+   "expectedBehavior": {
+    "trial": "显示「未匹配到分区」警告，运费 $0",
+    "submission": "不拦截，可提交",
+    "orderState": "入 OMS 异常单：分区称重校验（收件邮编超出物流渠道的分区范围），不同步 WMS",
+    "feeDocument": "不生成",
+    "stockLock": "不锁定库存"
+   },
+   "currency": "USD",
+   "verification": {
+    "type": "领星实测行为"
+   }
+  }
+ ]
+}

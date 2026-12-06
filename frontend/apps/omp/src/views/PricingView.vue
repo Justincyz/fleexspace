@@ -1,0 +1,662 @@
+<script setup lang="ts">
+import { computed, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import {
+  adjustmentExplanation,
+  ALL_CHANNELS,
+  channelName,
+  CONDITION_FIELD_REGISTRY,
+  customersEligibleForNewPlan,
+  findPlanOverlap,
+  formatMoney,
+  freightSyncStatus,
+  MOCK_CHANNELS,
+  MOCK_CUSTOMERS,
+  MOCK_FEE_ITEMS,
+  MOCK_FREIGHTS,
+  MOCK_FREIGHT_TEMPLATES,
+  MOCK_PRICING_PLANS,
+  MOCK_WAREHOUSE_RECORDS,
+  planEffectiveStatus,
+  syncFreightFromTemplate,
+  validateFeeItem,
+  type FeeItem,
+  type PlanAdjustment,
+  type PricingPlan,
+} from '@fleex/shared'
+
+const props = defineProps<{ tab?: 'freight' | 'fees' | 'plans' }>()
+const activeTab = ref(props.tab ?? 'plans')
+const today = '2026-12-06'
+
+// --- 物流费（快照同步） ---------------------------------------------------------
+const freights = ref(MOCK_FREIGHTS.map((f) => ({ ...f, bands: f.bands.map((b) => ({ ...b })) })))
+const templateOf = (id: string) => MOCK_FREIGHT_TEMPLATES.find((t) => t.id === id)
+const syncStatusOf = (f: (typeof freights.value)[number]) => {
+  const t = templateOf(f.templateId)
+  return t ? freightSyncStatus(f, t) : '已同步'
+}
+
+function syncFreight(row: (typeof freights.value)[number]) {
+  const t = templateOf(row.templateId)
+  if (!t) return
+  Object.assign(row, syncFreightFromTemplate(row, t))
+  ElMessage.success(`「${row.name}」已同步模板段表`)
+}
+
+// --- 计费项管理（操作费） -------------------------------------------------------
+const feeItems = ref<FeeItem[]>(
+  MOCK_FEE_ITEMS.map((i) => ({
+    ...i,
+    conditionVariables: [...i.conditionVariables],
+    tiers: i.tiers.map((t) => ({ ...t })),
+    applicableChannels: Array.isArray(i.applicableChannels)
+      ? [...i.applicableChannels]
+      : i.applicableChannels,
+  })),
+)
+const feeDialog = ref(false)
+const editingFeeId = ref<string | null>(null)
+const feeWarnings = ref<string[]>([])
+const feeForm = reactive<FeeItem>({
+  id: '',
+  name: '',
+  category: '出库操作费',
+  billingVariable: '件数',
+  conditionVariables: [],
+  weightUnit: 'kg',
+  weightBasis: '实重',
+  tiers: [{ upTo: null, price: 0 }],
+  applicableChannels: ALL_CHANNELS,
+  enabled: true,
+})
+const feeAllChannels = ref(true)
+const feeChannelList = ref<string[]>([])
+
+function openFeeCreate() {
+  editingFeeId.value = null
+  Object.assign(feeForm, {
+    id: '',
+    name: '',
+    category: '出库操作费',
+    billingVariable: '件数',
+    conditionVariables: [],
+    weightUnit: 'kg',
+    weightBasis: '实重',
+    tiers: [{ upTo: null, price: 0 }],
+    applicableChannels: ALL_CHANNELS,
+    enabled: true,
+  })
+  feeAllChannels.value = true
+  feeChannelList.value = []
+  feeWarnings.value = []
+  feeDialog.value = true
+}
+
+function openFeeEdit(row: FeeItem) {
+  editingFeeId.value = row.id
+  Object.assign(feeForm, {
+    ...row,
+    conditionVariables: [...row.conditionVariables],
+    tiers: row.tiers.map((t) => ({ ...t })),
+  })
+  feeAllChannels.value = row.applicableChannels === ALL_CHANNELS
+  feeChannelList.value = Array.isArray(row.applicableChannels) ? [...row.applicableChannels] : []
+  feeWarnings.value = validateFeeItem(row).warnings
+  feeDialog.value = true
+}
+
+function refreshFeeWarnings() {
+  feeForm.applicableChannels = feeAllChannels.value ? ALL_CHANNELS : [...feeChannelList.value]
+  feeWarnings.value = validateFeeItem({ ...feeForm }).warnings
+}
+
+function saveFeeItem() {
+  feeForm.applicableChannels = feeAllChannels.value ? ALL_CHANNELS : [...feeChannelList.value]
+  const { errors, warnings } = validateFeeItem({ ...feeForm })
+  feeWarnings.value = warnings
+  if (errors.length) return ElMessage.error(errors[0])
+  const snapshot: FeeItem = {
+    ...feeForm,
+    conditionVariables: [...feeForm.conditionVariables],
+    tiers: feeForm.tiers.map((t) => ({ ...t })),
+    applicableChannels: Array.isArray(feeForm.applicableChannels)
+      ? [...feeForm.applicableChannels]
+      : feeForm.applicableChannels,
+  }
+  if (editingFeeId.value === null) {
+    feeItems.value.push({ ...snapshot, id: `fi-${Date.now()}` })
+    ElMessage.success('费用项已创建')
+  } else {
+    const original = feeItems.value.find((i) => i.id === editingFeeId.value)
+    if (!original) return
+    Object.assign(original, snapshot)
+    ElMessage.success('费用项已保存')
+  }
+  feeDialog.value = false
+}
+
+const feeTiersText = (item: FeeItem) =>
+  item.tiers
+    .map(
+      (t) =>
+        `${t.upTo === null ? '以上' : `≤${t.upTo}${item.weightUnit}`}：${formatMoney(t.price)}`,
+    )
+    .join('；')
+
+const feeScopeText = (item: FeeItem) =>
+  item.applicableChannels === ALL_CHANNELS
+    ? '全部渠道'
+    : item.applicableChannels.map((c) => channelName(c)).join('、')
+
+// --- 总报价方案 ---------------------------------------------------------------
+const plans = ref<PricingPlan[]>(
+  MOCK_PRICING_PLANS.map((p) => ({
+    ...p,
+    feeItemIds: [...p.feeItemIds],
+    freightIds: [...p.freightIds],
+    adjustments: p.adjustments.map((a) => ({ ...a })),
+  })),
+)
+const typeFilter = ref<'全部' | '应收' | '应付'>('全部')
+const filteredPlans = computed(() =>
+  typeFilter.value === '全部'
+    ? plans.value
+    : plans.value.filter((p) => p.type === typeFilter.value),
+)
+
+const planDialog = ref(false)
+const editingPlanId = ref<string | null>(null)
+const planForm = reactive<PricingPlan>({
+  id: '',
+  code: '',
+  name: '',
+  type: '应收',
+  customerCode: '',
+  warehouseCode: 'MUSEZIYING',
+  validFrom: '2026-12-06',
+  validTo: '2027-12-31',
+  status: '草稿',
+  currency: 'USD',
+  feeItemIds: [],
+  freightIds: [],
+  fuelPercent: null,
+  adjustments: [],
+})
+
+const eligibleCustomers = computed(() =>
+  editingPlanId.value !== null
+    ? MOCK_CUSTOMERS.map((c) => c.code)
+    : customersEligibleForNewPlan(
+        plans.value,
+        MOCK_CUSTOMERS.map((c) => c.code),
+        planForm.warehouseCode,
+        planForm.validFrom,
+        planForm.validTo,
+      ),
+)
+
+function openPlanCreate() {
+  editingPlanId.value = null
+  Object.assign(planForm, {
+    id: '',
+    code: '',
+    name: '',
+    type: '应收',
+    customerCode: '',
+    warehouseCode: 'MUSEZIYING',
+    validFrom: '2026-12-06',
+    validTo: '2027-12-31',
+    status: '草稿',
+    currency: 'USD',
+    feeItemIds: [],
+    freightIds: [],
+    fuelPercent: null,
+    adjustments: [],
+  })
+  planDialog.value = true
+}
+
+function openPlanEdit(row: PricingPlan) {
+  editingPlanId.value = row.id
+  Object.assign(planForm, {
+    ...row,
+    feeItemIds: [...row.feeItemIds],
+    freightIds: [...row.freightIds],
+    adjustments: row.adjustments.map((a) => ({ ...a })),
+  })
+  planDialog.value = true
+}
+
+function adjustmentFor(feeItemId: string): PlanAdjustment {
+  let adj = planForm.adjustments.find((a) => a.feeItemId === feeItemId)
+  if (!adj) {
+    adj = { feeItemId, type: '加', value: 0 }
+    planForm.adjustments.push(adj)
+  }
+  return adj
+}
+
+function feeBasePrice(feeItemId: string): number {
+  const item = feeItems.value.find((i) => i.id === feeItemId)
+  return item?.tiers[0]?.price ?? 0
+}
+
+async function savePlan() {
+  if (!planForm.name.trim()) return ElMessage.error('方案名称不能为空')
+  if (!planForm.customerCode) return ElMessage.error('请选择客户')
+  if (planForm.validFrom > planForm.validTo) return ElMessage.error('有效期起止颠倒')
+  const overlap = findPlanOverlap(plans.value, planForm, editingPlanId.value ?? undefined)
+  if (overlap) {
+    return ElMessage.error(
+      `同客户同仓同时段已有应收方案「${overlap.name}（${overlap.code}）」，硬拦截：只允许一份`,
+    )
+  }
+  // 「乘」调整二次确认：把换算结果摆明，防止把 1.20% 误当 ×1.2（TC-WP07-005）
+  const multiply = planForm.adjustments.filter((a) => a.type === '乘' && a.value !== 0)
+  if (multiply.length) {
+    const text = multiply.map((a) => adjustmentExplanation(a, feeBasePrice(a.feeItemId))).join('；')
+    try {
+      await ElMessageBox.confirm(`请确认百分比调整的字面换算：${text}`, '乘调整二次确认', {
+        type: 'warning',
+      })
+    } catch {
+      return // 取消二次确认：停留在编辑弹窗，不保存（勿让 confirm 的 reject 变成未处理异常）
+    }
+  }
+  const snapshot: PricingPlan = {
+    ...planForm,
+    feeItemIds: [...planForm.feeItemIds],
+    freightIds: [...planForm.freightIds],
+    adjustments: planForm.adjustments
+      .filter((a) => planForm.feeItemIds.includes(a.feeItemId))
+      .map((a) => ({ ...a })),
+  }
+  if (editingPlanId.value === null) {
+    plans.value.push({ ...snapshot, id: `plan-${Date.now()}`, code: snapshot.code || 'QS-新方案' })
+    ElMessage.success('方案已创建（草稿）')
+  } else {
+    const original = plans.value.find((p) => p.id === editingPlanId.value)
+    if (!original) return
+    Object.assign(original, snapshot)
+    ElMessage.success('方案已保存')
+  }
+  planDialog.value = false
+}
+
+function advancePlan(row: PricingPlan, to: PricingPlan['status']) {
+  row.status = to
+  ElMessage.success(`方案「${row.name}」已${to === '已审核' ? '审核通过' : '提交审核'}`)
+}
+
+async function discardPlan(row: PricingPlan) {
+  try {
+    await ElMessageBox.confirm(
+      `废弃方案「${row.name}」后，该方案覆盖时段的未计费业务费用将无方案可依，确认废弃？`,
+      '废弃方案（计费影响警告）',
+      { type: 'warning' },
+    )
+  } catch {
+    return // 取消废弃：状态不变（勿让 confirm 的 reject 变成未处理异常）
+  }
+  row.status = '已废弃'
+  ElMessage.success('方案已废弃')
+}
+</script>
+
+<template>
+  <div>
+    <h2 class="page-title">报价设置</h2>
+    <el-tabs v-model="activeTab">
+      <el-tab-pane label="总报价方案" name="plans">
+        <div class="toolbar">
+          <el-radio-group v-model="typeFilter">
+            <el-radio-button value="全部">全部</el-radio-button>
+            <el-radio-button value="应收">应收</el-radio-button>
+            <el-radio-button value="应付">应付</el-radio-button>
+          </el-radio-group>
+          <el-button type="primary" @click="openPlanCreate">新建方案</el-button>
+        </div>
+        <el-table :data="filteredPlans" border>
+          <el-table-column prop="code" label="方案编号" width="130" />
+          <el-table-column prop="name" label="方案名称" min-width="190" />
+          <el-table-column prop="type" label="类型" width="70" />
+          <el-table-column prop="customerCode" label="客户" width="100" />
+          <el-table-column prop="warehouseCode" label="仓库" width="120" />
+          <el-table-column label="有效期" width="200">
+            <template #default="{ row }">{{ row.validFrom }} ~ {{ row.validTo }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="90">
+            <template #default="{ row }">
+              <el-tag :type="planEffectiveStatus(row, today) === '已过期' ? 'danger' : 'info'">
+                {{ planEffectiveStatus(row, today) }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="220">
+            <template #default="{ row }">
+              <el-button link type="primary" @click="openPlanEdit(row)">
+                {{ row.status === '已审核' ? '更新' : '编辑' }}
+              </el-button>
+              <el-button
+                v-if="row.status === '草稿'"
+                link
+                type="primary"
+                @click="advancePlan(row, '待审核')"
+              >
+                提交审核
+              </el-button>
+              <el-button
+                v-if="row.status === '待审核'"
+                link
+                type="primary"
+                @click="advancePlan(row, '已审核')"
+              >
+                审核
+              </el-button>
+              <el-button
+                v-if="row.status !== '已废弃'"
+                link
+                type="danger"
+                @click="discardPlan(row)"
+              >
+                废弃
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <p class="note">
+          方案无删除/停用，只有更新/废弃；同客户 × 同仓 × 同时段只允许一份应收方案（规格 §7.1）。
+          已过期方案显示「已过期」，不与计费状态分裂。
+        </p>
+      </el-tab-pane>
+
+      <el-tab-pane label="操作费（计费项）" name="fees">
+        <div class="toolbar">
+          <el-button type="primary" @click="openFeeCreate">新建费用项</el-button>
+        </div>
+        <el-table :data="feeItems" border>
+          <el-table-column prop="name" label="费用项名称" min-width="210" />
+          <el-table-column prop="category" label="分类" width="110" />
+          <el-table-column prop="billingVariable" label="计费变量" width="100" />
+          <el-table-column label="分档" min-width="200">
+            <template #default="{ row }">{{ feeTiersText(row) }}</template>
+          </el-table-column>
+          <el-table-column label="适用渠道" min-width="180">
+            <template #default="{ row }">{{ feeScopeText(row) }}</template>
+          </el-table-column>
+          <el-table-column label="启用" width="80">
+            <template #default="{ row }">
+              <el-switch v-model="row.enabled" />
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="90">
+            <template #default="{ row }">
+              <el-button link type="primary" @click="openFeeEdit(row)">编辑</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <p class="note">
+          增值服务费项不绑方案、全方案默认适用，在费用单「手动调整」时勾选计费（规格 §7.2）。
+        </p>
+      </el-tab-pane>
+
+      <el-tab-pane label="物流费" name="freight">
+        <el-table :data="freights" border>
+          <el-table-column prop="name" label="物流费名称" min-width="220" />
+          <el-table-column label="渠道" min-width="170">
+            <template #default="{ row }">{{ channelName(row.channelCode) }}</template>
+          </el-table-column>
+          <el-table-column prop="method" label="计费方式" width="90" />
+          <el-table-column label="单位/除数" width="110">
+            <template #default="{ row }">{{ row.unit }} / {{ row.divisor }}</template>
+          </el-table-column>
+          <el-table-column label="模板同步状态" width="150">
+            <template #default="{ row }">
+              <el-tag :type="syncStatusOf(row) === '已同步' ? 'success' : 'warning'">
+                {{ syncStatusOf(row) }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="110">
+            <template #default="{ row }">
+              <el-button
+                v-if="syncStatusOf(row) !== '已同步'"
+                link
+                type="primary"
+                @click="syncFreight(row)"
+              >
+                一键同步
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <p class="note">
+          物流费是模板的快照：模板改价不自动传播，须在此一键同步（规格 §7.4，防价格事故）。
+        </p>
+      </el-tab-pane>
+    </el-tabs>
+
+    <!-- 费用项编辑 -->
+    <el-dialog
+      v-model="feeDialog"
+      :title="editingFeeId === null ? '新建费用项' : '编辑费用项'"
+      width="640px"
+    >
+      <el-form :model="feeForm" label-width="100px">
+        <el-form-item label="名称">
+          <el-input v-model="feeForm.name" />
+        </el-form-item>
+        <el-form-item label="分类">
+          <el-select v-model="feeForm.category">
+            <el-option label="入库操作费" value="入库操作费" />
+            <el-option label="出库操作费" value="出库操作费" />
+            <el-option label="增值服务" value="增值服务" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="计费变量">
+          <el-select v-model="feeForm.billingVariable">
+            <el-option label="件数" value="件数" />
+            <el-option label="票数" value="票数" />
+            <el-option label="票总重" value="票总重" />
+            <el-option label="单SKU重量" value="单SKU重量" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="条件变量">
+          <el-select
+            v-model="feeForm.conditionVariables"
+            multiple
+            :multiple-limit="3"
+            @change="refreshFeeWarnings"
+          >
+            <el-option
+              v-for="(reg, key) in CONDITION_FIELD_REGISTRY"
+              :key="key"
+              :label="`${key}（${reg.field}）`"
+              :value="key"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="重量口径">
+          <el-select v-model="feeForm.weightUnit" style="width: 110px">
+            <el-option label="kg" value="kg" />
+            <el-option label="lb" value="lb" />
+          </el-select>
+          <el-select v-model="feeForm.weightBasis" style="width: 190px; margin-left: 8px">
+            <el-option label="实重" value="实重" />
+            <el-option label="实重与体积重取大" value="实重与体积重取大" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="分档价格">
+          <div v-for="(tier, i) in feeForm.tiers" :key="i" class="tier-row">
+            <span>≤</span>
+            <el-input-number v-model="tier.upTo" :min="0" placeholder="以上" />
+            <span>{{ feeForm.weightUnit }}：</span>
+            <el-input-number v-model="tier.price" :min="0" :step="0.05" />
+            <el-button link type="danger" @click="feeForm.tiers.splice(i, 1)">删</el-button>
+          </div>
+          <el-button link type="primary" @click="feeForm.tiers.push({ upTo: null, price: 0 })">
+            加一档
+          </el-button>
+        </el-form-item>
+        <el-form-item label="适用渠道">
+          <el-checkbox v-model="feeAllChannels" @change="refreshFeeWarnings">全部渠道</el-checkbox>
+          <el-select
+            v-model="feeChannelList"
+            multiple
+            :disabled="feeAllChannels"
+            placeholder="选择适用渠道（必填）"
+            style="width: 100%"
+            @change="refreshFeeWarnings"
+          >
+            <el-option v-for="c in MOCK_CHANNELS" :key="c.code" :label="c.name" :value="c.code" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <el-alert
+        v-for="(w, i) in feeWarnings"
+        :key="i"
+        type="warning"
+        :closable="false"
+        :title="w"
+        class="warn"
+      />
+      <template #footer>
+        <el-button @click="feeDialog = false">取消</el-button>
+        <el-button type="primary" @click="saveFeeItem">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 方案编辑 -->
+    <el-dialog
+      v-model="planDialog"
+      :title="editingPlanId === null ? '新建报价方案' : '编辑报价方案'"
+      width="680px"
+    >
+      <el-form :model="planForm" label-width="100px">
+        <el-form-item label="方案名称">
+          <el-input v-model="planForm.name" />
+        </el-form-item>
+        <el-form-item label="类型">
+          <el-radio-group v-model="planForm.type">
+            <el-radio value="应收">应收</el-radio>
+            <el-radio value="应付">应付</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="客户">
+          <el-select v-model="planForm.customerCode" placeholder="只列无重叠生效应收方案的客户">
+            <el-option v-for="code in eligibleCustomers" :key="code" :label="code" :value="code" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="仓库">
+          <el-select v-model="planForm.warehouseCode">
+            <el-option
+              v-for="w in MOCK_WAREHOUSE_RECORDS"
+              :key="w.code"
+              :label="`${w.name}（${w.code}）`"
+              :value="w.code"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="有效期">
+          <el-date-picker
+            v-model="planForm.validFrom"
+            type="date"
+            value-format="YYYY-MM-DD"
+            placeholder="起"
+          />
+          <span class="sep">~</span>
+          <el-date-picker
+            v-model="planForm.validTo"
+            type="date"
+            value-format="YYYY-MM-DD"
+            placeholder="止"
+          />
+        </el-form-item>
+        <el-form-item label="费用项">
+          <el-select v-model="planForm.feeItemIds" multiple style="width: 100%">
+            <el-option v-for="i in feeItems" :key="i.id" :label="i.name" :value="i.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="物流费">
+          <el-select v-model="planForm.freightIds" multiple style="width: 100%">
+            <el-option v-for="f in freights" :key="f.id" :label="f.name" :value="f.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="方案级燃油">
+          <el-input-number v-model="planForm.fuelPercent" :min="0" :step="1" placeholder="不设" />
+          <span class="muted">%（与附加费式燃油二选一）</span>
+        </el-form-item>
+        <el-form-item label="方案调整">
+          <div v-for="fid in planForm.feeItemIds" :key="fid" class="adj-row">
+            <span class="adj-name">{{ feeItems.find((i) => i.id === fid)?.name }}</span>
+            <el-select v-model="adjustmentFor(fid).type" style="width: 90px">
+              <el-option label="加" value="加" />
+              <el-option label="减" value="减" />
+              <el-option label="乘" value="乘" />
+            </el-select>
+            <el-input-number v-model="adjustmentFor(fid).value" :step="0.1" style="width: 130px" />
+            <span class="adj-note">
+              {{ adjustmentExplanation(adjustmentFor(fid), feeBasePrice(fid)) }}
+            </span>
+          </div>
+          <p class="muted">
+            调整只有加/减/乘三型、按件字面执行；「乘」填百分比数值（如 1.20 = 1.20%）。
+          </p>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="planDialog = false">取消</el-button>
+        <el-button type="primary" @click="savePlan">保存</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped>
+.page-title {
+  margin: 0 0 16px;
+  font-size: 20px;
+}
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.note {
+  color: #8492a6;
+  font-size: 13px;
+  margin-top: 10px;
+}
+.muted {
+  color: #8492a6;
+  font-size: 13px;
+}
+.warn {
+  margin-bottom: 8px;
+}
+.tier-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.adj-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.adj-name {
+  min-width: 150px;
+}
+.adj-note {
+  color: #e6a23c;
+  font-size: 13px;
+}
+.sep {
+  margin: 0 6px;
+}
+</style>

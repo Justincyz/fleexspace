@@ -1,0 +1,396 @@
+package com.fleexspace.inbound.service;
+
+import com.fleexspace.common.error.BizException;
+import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.inbound.domain.DestructionAudit;
+import com.fleexspace.inbound.domain.ReturnLine;
+import com.fleexspace.inbound.domain.ReturnOrder;
+import com.fleexspace.inbound.repo.DestructionAuditRepository;
+import com.fleexspace.inbound.repo.ReturnLineRepository;
+import com.fleexspace.inbound.repo.ReturnOrderRepository;
+import com.fleexspace.inventory.domain.Inventory;
+import com.fleexspace.inventory.service.InventoryService;
+import com.fleexspace.masterdata.domain.Warehouse;
+import com.fleexspace.masterdata.repo.WarehouseRepository;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.List;
+
+/**
+ * 退件链（规格 §5.4）：预报 → 收货登记（F3 到仓翻转点）→ 清点（正/次分开、总数达预报锁定、结束须确认）
+ * → 处置（正品入正品区、次品入次品区、销毁走确认+审批+留痕）→ 处理完成生成费用单（严格按方案计费项）。
+ * 建单入口按类型分：服务商退件无人工入口（系统自动归类，批次 L3）；退货出库仅 FBA（TC-WP04-012）。
+ */
+@Service
+public class ReturnService {
+
+    public record LineSpec(Long productId, int forecastQty) {
+    }
+
+    public record CreateReturnCommand(ReturnOrder.Type type, Long customerId, Long warehouseId, String trackingNo,
+                                      String removalOrderNo, boolean fba, List<LineSpec> lines) {
+    }
+
+    private final ReturnOrderRepository orderRepository;
+    private final ReturnLineRepository lineRepository;
+    private final DestructionAuditRepository auditRepository;
+    private final InventoryService inventoryService;
+    private final FeeDocumentService feeDocumentService;
+    private final WarehouseRepository warehouseRepository;
+    private final InboundDocNoGenerator docNoGenerator;
+
+    public ReturnService(ReturnOrderRepository orderRepository, ReturnLineRepository lineRepository,
+                         DestructionAuditRepository auditRepository, InventoryService inventoryService,
+                         FeeDocumentService feeDocumentService, WarehouseRepository warehouseRepository,
+                         InboundDocNoGenerator docNoGenerator) {
+        this.orderRepository = orderRepository;
+        this.lineRepository = lineRepository;
+        this.auditRepository = auditRepository;
+        this.inventoryService = inventoryService;
+        this.feeDocumentService = feeDocumentService;
+        this.warehouseRepository = warehouseRepository;
+        this.docNoGenerator = docNoGenerator;
+    }
+
+    // ---------------------------------------------------------------- 建单
+
+    /**
+     * OMS 可见可建的退件类型（TC-WP05-015）：下拉只有买家退件 / 平台退件；
+     * 服务商退件不在任何一端的新建入口内，只能由 classifyProviderReturn 系统归类产生，
+     * OMP 侧仅作筛选项/标识。本方法是三端共用的类型目录事实源。
+     */
+    public List<ReturnOrder.Type> omsCreatableTypes() {
+        return List.of(ReturnOrder.Type.BUYER, ReturnOrder.Type.PLATFORM);
+    }
+
+    @Transactional
+    public ReturnOrder createReturn(Long tenantId, CreateReturnCommand cmd, String operator) {
+        if (cmd.type() == ReturnOrder.Type.PROVIDER) {
+            throw new BizException(ErrorCode.MANUAL_CREATE_FORBIDDEN,
+                    "服务商退件无人工建单入口：由系统按原路退回自动归类产生（跟踪号不变）");
+        }
+        return doCreate(tenantId, cmd, operator);
+    }
+
+    /** 服务商退件的系统自动归类入口（原路退回、跟踪号不变）。 */
+    @Transactional
+    public ReturnOrder classifyProviderReturn(Long tenantId, Long customerId, Long warehouseId, String trackingNo,
+                                              List<LineSpec> lines, String operator) {
+        return doCreate(tenantId, new CreateReturnCommand(ReturnOrder.Type.PROVIDER, customerId, warehouseId,
+                trackingNo, null, false, lines), operator);
+    }
+
+    private ReturnOrder doCreate(Long tenantId, CreateReturnCommand cmd, String operator) {
+        ReturnOrder order = new ReturnOrder();
+        order.setTenantId(tenantId);
+        order.setDocNo(docNoGenerator.docNo(tenantId, "RETURN", "RI"));
+        order.setType(cmd.type());
+        order.setCustomerId(cmd.customerId());
+        order.setWarehouseId(cmd.warehouseId());
+        order.setTrackingNo(cmd.trackingNo());
+        order.setRemovalOrderNo(cmd.removalOrderNo());
+        order.setFba(cmd.fba());
+        order.setStatus(ReturnOrder.Status.FORECAST);
+        order.setArrivalStatus(ReturnOrder.ArrivalStatus.NOT_ARRIVED);
+        order.setCreatedBy(operator);
+        order.setUpdatedBy(operator);
+        order = orderRepository.save(order);
+        if (cmd.lines() != null) {
+            for (LineSpec spec : cmd.lines()) {
+                if (spec.forecastQty() <= 0) {
+                    throw new BizException(ErrorCode.VALIDATION_FAILED, "预报数量必须为正: " + spec.forecastQty());
+                }
+                ReturnLine line = new ReturnLine();
+                line.setTenantId(tenantId);
+                line.setReturnOrderId(order.getId());
+                line.setProductId(spec.productId());
+                line.setForecastQty(spec.forecastQty());
+                line.setCreatedBy(operator);
+                line.setUpdatedBy(operator);
+                lineRepository.save(line);
+            }
+        }
+        return order;
+    }
+
+    // ---------------------------------------------------------------- 收货登记（F3）
+
+    /** 收货登记事件：状态转 RECEIVED 且到仓状态翻转为 ARRIVED（此后任何环节不回退）。 */
+    @Transactional
+    public ReturnOrder registerArrival(Long tenantId, Long returnId, String operator) {
+        ReturnOrder order = get(tenantId, returnId);
+        if (order.getArrivalStatus() == ReturnOrder.ArrivalStatus.ARRIVED) {
+            return order;
+        }
+        if (order.getStatus() != ReturnOrder.Status.FORECAST) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "退件单状态不可登记到仓");
+        }
+        order.setStatus(ReturnOrder.Status.RECEIVED);
+        order.setArrivalStatus(ReturnOrder.ArrivalStatus.ARRIVED);
+        order.setUpdatedBy(operator);
+        return orderRepository.save(order);
+    }
+
+    // ---------------------------------------------------------------- 清点
+
+    /**
+     * 清点（TC-WP04-009）：正品/次品两数可反复修改（覆盖式）；全单清点总数达到预报数后锁定不可再点；
+     * 暂存量 = 已清点未处置件数（退货库存口径）。
+     */
+    @Transactional
+    public ReturnOrder count(Long tenantId, Long returnId, Long lineId, int goodQty, int defectiveQty,
+                             String operator) {
+        ReturnOrder order = get(tenantId, returnId);
+        if (order.getStatus() != ReturnOrder.Status.RECEIVED && order.getStatus() != ReturnOrder.Status.COUNTING) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "退件单未在清点环节，不可清点");
+        }
+        if (goodQty < 0 || defectiveQty < 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "清点数量不可为负");
+        }
+        List<ReturnLine> lines = lineRepository.findByTenantIdAndReturnOrderId(tenantId, returnId);
+        ReturnLine target = lines.stream().filter(l -> l.getId().equals(lineId)).findFirst()
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "退件行不存在: " + lineId));
+        int forecastTotal = lines.stream().mapToInt(ReturnLine::getForecastQty).sum();
+        int countedBefore = lines.stream()
+                .mapToInt(l -> l.getCountedGoodQty() + l.getCountedDefectiveQty()).sum();
+        if (countedBefore >= forecastTotal) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "清点总数已达预报数，不可继续清点");
+        }
+        int countedAfter = countedBefore - (target.getCountedGoodQty() + target.getCountedDefectiveQty())
+                + goodQty + defectiveQty;
+        if (countedAfter > forecastTotal) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "清点总数将超过预报数 " + forecastTotal + "，不可继续清点");
+        }
+        target.setCountedGoodQty(goodQty);
+        target.setCountedDefectiveQty(defectiveQty);
+        target.setUpdatedBy(operator);
+        lineRepository.save(target);
+        order.setStatus(ReturnOrder.Status.COUNTING);
+        order.setUpdatedBy(operator);
+        return orderRepository.save(order);
+    }
+
+    /** 结束清点须显式确认（清点总数达预报时领星有确认弹窗口径，复刻统一为必确认）。 */
+    @Transactional
+    public ReturnOrder closeCounting(Long tenantId, Long returnId, boolean confirm, String operator) {
+        ReturnOrder order = get(tenantId, returnId);
+        if (!confirm) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "结束清点须确认：确认后清点结果锁定并进入处置环节");
+        }
+        if (order.getStatus() != ReturnOrder.Status.COUNTING && order.getStatus() != ReturnOrder.Status.RECEIVED) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "退件单未在清点环节，不可结束清点");
+        }
+        order.setStatus(ReturnOrder.Status.COUNTED);
+        order.setUpdatedBy(operator);
+        return orderRepository.save(order);
+    }
+
+    /** 退货库存（暂存量）：已清点、未处置的件数（正品未上架 + 次品未处置）。 */
+    @Transactional(readOnly = true)
+    public int stagingQty(Long tenantId, Long returnId) {
+        int total = 0;
+        for (ReturnLine line : lineRepository.findByTenantIdAndReturnOrderId(tenantId, returnId)) {
+            if (!line.isGoodProcessed()) {
+                total += line.getCountedGoodQty();
+            }
+            if (!line.isDefectiveProcessed()) {
+                total += line.getCountedDefectiveQty();
+            }
+        }
+        return total;
+    }
+
+    // ---------------------------------------------------------------- 处置
+
+    @Transactional
+    public ReturnOrder processGoodPart(Long tenantId, Long returnId, Long lineId, Long locationId, String operator) {
+        ReturnOrder order = get(tenantId, returnId);
+        requireCounted(order);
+        ReturnLine line = line(tenantId, returnId, lineId);
+        if (line.isGoodProcessed()) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "正品部分已处置");
+        }
+        if (line.getCountedGoodQty() > 0) {
+            inventoryService.putaway(tenantId, new InventoryService.PutawayCommand(
+                    order.getCustomerId(), order.getWarehouseId(), line.getProductId(), locationId,
+                    warehouseToday(tenantId, order.getWarehouseId()), null, Inventory.Quality.POSITIVE,
+                    line.getCountedGoodQty(), "RETURN", order.getDocNo()), operator);
+        }
+        line.setGoodProcessed(true);
+        line.setUpdatedBy(operator);
+        lineRepository.save(line);
+        maybeComplete(tenantId, order, operator);
+        return order;
+    }
+
+    @Transactional
+    public ReturnOrder processDefectivePart(Long tenantId, Long returnId, Long lineId,
+                                            ReturnLine.DefectiveDisposition disposition, Long locationId,
+                                            String operator) {
+        ReturnOrder order = get(tenantId, returnId);
+        requireCounted(order);
+        ReturnLine line = line(tenantId, returnId, lineId);
+        if (line.isDefectiveProcessed()) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "次品部分已处置");
+        }
+        switch (disposition) {
+            case PUTAWAY_DEFECTIVE -> {
+                if (line.getCountedDefectiveQty() > 0) {
+                    inventoryService.putaway(tenantId, new InventoryService.PutawayCommand(
+                            order.getCustomerId(), order.getWarehouseId(), line.getProductId(), locationId,
+                            warehouseToday(tenantId, order.getWarehouseId()), null, Inventory.Quality.DEFECTIVE,
+                            line.getCountedDefectiveQty(), "RETURN", order.getDocNo()), operator);
+                }
+            }
+            case DESTROY -> throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "销毁须走二次确认 + 审批流程（requestDestruction），不可直接处置");
+            case NONE -> throw new BizException(ErrorCode.VALIDATION_FAILED, "请选择次品处置方式");
+        }
+        line.setDefectiveProcessed(true);
+        line.setDefectiveDisposition(disposition);
+        line.setUpdatedBy(operator);
+        lineRepository.save(line);
+        maybeComplete(tenantId, order, operator);
+        return order;
+    }
+
+    // ---------------------------------------------------------------- 销毁（确认 + 审批 + 留痕）
+
+    @Transactional
+    public DestructionAudit requestDestruction(Long tenantId, Long returnId, Long lineId, Long locationId,
+                                               boolean confirmed, String operator) {
+        if (!confirmed) {
+            throw new BizException(ErrorCode.DESTRUCTION_APPROVAL_REQUIRED,
+                    "销毁为不可逆操作，须二次确认后提交审批（领星一键无确认销毁为缺陷，不复刻）");
+        }
+        ReturnOrder order = get(tenantId, returnId);
+        requireCounted(order);
+        ReturnLine line = line(tenantId, returnId, lineId);
+        if (line.isDefectiveProcessed() || line.getCountedDefectiveQty() <= 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "该行无待销毁的次品数量");
+        }
+        return auditRepository.findByTenantIdAndReturnLineIdAndStatus(tenantId, lineId,
+                        DestructionAudit.Status.PENDING_APPROVAL).stream().findFirst()
+                .orElseGet(() -> {
+                    DestructionAudit audit = new DestructionAudit();
+                    audit.setTenantId(tenantId);
+                    audit.setReturnOrderId(returnId);
+                    audit.setReturnLineId(lineId);
+                    audit.setLocationId(locationId);
+                    audit.setQty(line.getCountedDefectiveQty());
+                    audit.setOperator(operator);
+                    audit.setStatus(DestructionAudit.Status.PENDING_APPROVAL);
+                    audit.setRequestedAt(Instant.now());
+                    audit.setCreatedBy(operator);
+                    audit.setUpdatedBy(operator);
+                    return auditRepository.save(audit);
+                });
+    }
+
+    /** 审批通过 → 同一事务内执行：次品先入账（落点=销毁区）再销毁扣减，审计留痕闭环。 */
+    @Transactional
+    public DestructionAudit approveDestruction(Long tenantId, Long auditId, String approver) {
+        DestructionAudit audit = auditRepository.findByTenantIdAndId(tenantId, auditId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "销毁申请不存在: " + auditId));
+        if (audit.getStatus() != DestructionAudit.Status.PENDING_APPROVAL) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "销毁申请已处理，不可重复审批");
+        }
+        ReturnOrder order = get(tenantId, audit.getReturnOrderId());
+        ReturnLine line = line(tenantId, order.getId(), audit.getReturnLineId());
+        Inventory row = inventoryService.putaway(tenantId, new InventoryService.PutawayCommand(
+                order.getCustomerId(), order.getWarehouseId(), line.getProductId(), audit.getLocationId(),
+                warehouseToday(tenantId, order.getWarehouseId()), null, Inventory.Quality.DEFECTIVE,
+                audit.getQty(), "RETURN", order.getDocNo()), audit.getOperator());
+        inventoryService.destroyDefective(tenantId, row.getId(), audit.getQty(), order.getDocNo(), approver);
+        line.setDefectiveProcessed(true);
+        line.setDefectiveDisposition(ReturnLine.DefectiveDisposition.DESTROY);
+        line.setUpdatedBy(approver);
+        lineRepository.save(line);
+        audit.setStatus(DestructionAudit.Status.EXECUTED);
+        audit.setApprover(approver);
+        audit.setExecutedAt(Instant.now());
+        audit.setUpdatedBy(approver);
+        auditRepository.save(audit);
+        maybeComplete(tenantId, order, approver);
+        return audit;
+    }
+
+    @Transactional
+    public DestructionAudit rejectDestruction(Long tenantId, Long auditId, String approver) {
+        DestructionAudit audit = auditRepository.findByTenantIdAndId(tenantId, auditId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "销毁申请不存在: " + auditId));
+        if (audit.getStatus() != DestructionAudit.Status.PENDING_APPROVAL) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "销毁申请已处理，不可重复审批");
+        }
+        audit.setStatus(DestructionAudit.Status.REJECTED);
+        audit.setApprover(approver);
+        audit.setUpdatedBy(approver);
+        return auditRepository.save(audit);
+    }
+
+    // ---------------------------------------------------------------- 退货出库
+
+    /** 退货出库入口仅 FBA 退件适用（TC-WP04-012）。 */
+    @Transactional
+    public ReturnOrder requestReturnOutbound(Long tenantId, Long returnId, String operator) {
+        ReturnOrder order = get(tenantId, returnId);
+        if (!order.isFba()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "退货出库仅适用于 FBA 退件");
+        }
+        order.setReturnOutboundRequested(true);
+        order.setUpdatedBy(operator);
+        return orderRepository.save(order);
+    }
+
+    // ---------------------------------------------------------------- 内部
+
+    @Transactional(readOnly = true)
+    public ReturnOrder get(Long tenantId, Long returnId) {
+        return orderRepository.findByTenantIdAndId(tenantId, returnId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "退件单不存在: " + returnId));
+    }
+
+    @Transactional(readOnly = true)
+    public List<ReturnLine> listLines(Long tenantId, Long returnId) {
+        return lineRepository.findByTenantIdAndReturnOrderId(tenantId, returnId);
+    }
+
+    private ReturnLine line(Long tenantId, Long returnId, Long lineId) {
+        return lineRepository.findByTenantIdAndId(tenantId, lineId)
+                .filter(l -> l.getReturnOrderId().equals(returnId))
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "退件行不存在: " + lineId));
+    }
+
+    private void requireCounted(ReturnOrder order) {
+        if (order.getStatus() != ReturnOrder.Status.COUNTED) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "退件单未完成清点，不可处置");
+        }
+    }
+
+    /** 全部行处置完毕 → 处理完成 + 生成退件费用单（严格按方案计费项，见 FeeDocumentService）。 */
+    private void maybeComplete(Long tenantId, ReturnOrder order, String operator) {
+        if (order.getStatus() == ReturnOrder.Status.PROCESSED) {
+            return;
+        }
+        boolean allDone = lineRepository.findByTenantIdAndReturnOrderId(tenantId, order.getId()).stream()
+                .allMatch(l -> (l.getCountedGoodQty() == 0 || l.isGoodProcessed())
+                        && (l.getCountedDefectiveQty() == 0 || l.isDefectiveProcessed()));
+        if (allDone) {
+            order.setStatus(ReturnOrder.Status.PROCESSED);
+            order.setUpdatedBy(operator);
+            orderRepository.save(order);
+            feeDocumentService.generateForReturn(tenantId, order, operator);
+        }
+    }
+
+    private LocalDate warehouseToday(Long tenantId, Long warehouseId) {
+        Warehouse warehouse = warehouseRepository.findByTenantIdAndId(tenantId, warehouseId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "仓库不存在: " + warehouseId));
+        return LocalDate.now(ZoneId.of(warehouse.getTimezone()));
+    }
+}

@@ -1,0 +1,54 @@
+{
+ "datasetId": "mechanisms-sur",
+ "name": "机制 · 附加费（触发 / 日期窗 / 互斥取大）",
+ "mechanism": "附加费（触发 / 日期窗 / 互斥取大）",
+ "specRef": "规格 §7.5（补丁 P0002）；盘点对照 #19/#20/#21/#23",
+ "version": "0.1.0",
+ "generatedDate": "2026-12-06",
+ "status": "DRAFT-待批准（总控审核后按 §7.3 生效）",
+ "description": "按计费机制组织的黄金数据集分册：用例取自多家供应商结构与领星实测，金额只作机制载体、来源逐条标注；验的是机制行为，不是任何单一供应商的价格标准。",
+ "idConvention": {
+  "pattern": "GDS-MECH-SUR-<NNN>",
+  "description": "ID 一经分配永不复用；source-data 与 expected-results 靠同一 ID 一一对应。"
+ },
+ "files": {
+  "sourceData": "source-data.json",
+  "expectedResults": "expected-results.json",
+  "calculationRules": "calculation-rules.md",
+  "manifest": "manifest.json"
+ },
+ "entryCount": 4,
+ "entries": [
+  {
+   "id": "GDS-MECH-SUR-001",
+   "title": "固定金额/票，条件=全部（每票必收）",
+   "source": "鲸达通 #16 GOFO 线（JDT-派件区域附加费）；领星实扣 批次U §U2/U3，费用单 TR#20261201001008"
+  },
+  {
+   "id": "GDS-MECH-SUR-002",
+   "title": "地址类固定附加（住宅派送费，不区分地址类型口径）",
+   "source": "鲸达通 #16 FedEx Ground 线；领星实扣 批次V §四票复验 ①"
+  },
+  {
+   "id": "GDS-MECH-SUR-003",
+   "title": "日期窗：计费日期在窗内 → 计费（SEUR 旺季附加结构）",
+   "source": "云顶仓 #9 西班牙 SEUR 线结构；出处：旁聊「供应商报价对比」云顶仓多国组（旺季附加 €0.50，生效窗 11/15–1/15，窗内计入）。票例为结构算例，非领星实扣"
+  },
+  {
+   "id": "GDS-MECH-SUR-004",
+   "title": "日期窗：计费日期在窗外 → 不计费、不生成费用行",
+   "source": "同 SUR-003（云顶仓 #9 SEUR 旺季窗结构）；规格 §7.5 日期窗口径（补丁 P0002）"
+  }
+ ],
+ "pending": [
+  "互斥组取大/优先级算例（缺带金额的供应商算例）",
+  "按体积阶梯附加（规格条件口径未明，待定）"
+ ],
+ "changeLog": [
+  {
+   "version": "0.1.0",
+   "date": "2026-12-06",
+   "change": "机制版黄金数据集首建：框架建立，首批已验证用例落数 4 条；证据不足/规格未落的机制只建框架并在 pending 标注，不编造数字。"
+  }
+ ]
+}

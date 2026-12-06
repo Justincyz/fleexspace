@@ -30,6 +30,16 @@
         </dependency>
         <dependency>
             <groupId>com.fleexspace</groupId>
+            <artifactId>fleex-inbound</artifactId>
+        </dependency>
+        <!-- WP-07 集成装配：计费包（fleex-billing）的出库费用计算器实现 OutboundFeeCalculator 接缝，
+             装配计费包即须 outbound 在类路径上（WP-05 §9.6 预留的装配接续点） -->
+        <dependency>
+            <groupId>com.fleexspace</groupId>
+            <artifactId>fleex-outbound</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.fleexspace</groupId>
             <artifactId>fleex-billing</artifactId>
         </dependency>
         <dependency>

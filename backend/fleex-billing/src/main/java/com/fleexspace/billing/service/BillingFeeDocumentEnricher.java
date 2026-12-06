@@ -1,0 +1,235 @@
+package com.fleexspace.billing.service;
+
+import com.fleexspace.billing.domain.FeeItem;
+import com.fleexspace.billing.domain.PricingPlan;
+import com.fleexspace.billing.freight.service.FreightCalculationService;
+import com.fleexspace.billing.freight.service.FreightFacts;
+import com.fleexspace.inbound.domain.FeeDocument;
+import com.fleexspace.inbound.domain.FeeDocumentLine;
+import com.fleexspace.inbound.domain.InboundOrder;
+import com.fleexspace.inbound.domain.ReturnOrder;
+import com.fleexspace.inbound.repo.InboundLineRepository;
+import com.fleexspace.inbound.repo.InboundOrderRepository;
+import com.fleexspace.inbound.repo.ReturnLineRepository;
+import com.fleexspace.inbound.service.FeeDocumentEnricher;
+import com.fleexspace.outbound.domain.OutboundOrder;
+import com.fleexspace.outbound.repo.OutboundLineRepository;
+import com.fleexspace.outbound.repo.OutboundOrderRepository;
+import com.fleexspace.outbound.repo.OutboundParcelRepository;
+import com.fleexspace.outbound.service.OutboundFeeCalculator;
+import org.springframework.stereotype.Component;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * 费用单双面增强（规格 §7.1，WP-07；WP-09 扩过账与物流费成本侧）：
+ * 费用单落库前由 FeeDocumentService 回调——
+ * 1. 回填业务日期与定价方案（planId 落痕）；
+ * 2. 应收侧定格（WP-09）：命中应收方案即转「已计费」——落币种（方案币种）与结算金额
+ *    （= 应收行金额之和），并经 BalanceLedgerService 过账客户余额 + 写资金流水；
+ *    无方案则保持「未计费」、金额空、不过账（TC-WP09-011：不得静默消失或误标 0 元已计费，
+ *    后续补方案经重新计费转已计费）；
+ * 3. 成本侧计价：按生效应付方案以同一计费事实重演操作费（WP-07）+ 物流费（WP-09 补齐
+ *    WP-08 留项：出库单按应付方案重演运费/附加费/燃油/税费行），成本行以 side=COST 落同一单据；
+ * 4. 无生效应付方案时：成本保持未计费并标注「未计成本」原因——利润口径据此禁用，
+ *    禁止把收入当利润展示（批次 M3 实测教训）。
+ */
+@Component
+public class BillingFeeDocumentEnricher implements FeeDocumentEnricher {
+
+    public static final String COST_NOT_CALCULATED_NOTE = "未计成本：无生效应付方案，利润口径不可用（不得以收入充利润）";
+
+    private final PricingPlanService planService;
+    private final FeeCalculationService calculationService;
+    private final FreightCalculationService freightCalculationService;
+    private final BillingFactsFactory factsFactory;
+    private final BalanceLedgerService ledgerService;
+    private final InboundOrderRepository inboundOrderRepository;
+    private final InboundLineRepository inboundLineRepository;
+    private final OutboundOrderRepository outboundOrderRepository;
+    private final OutboundLineRepository outboundLineRepository;
+    private final OutboundParcelRepository outboundParcelRepository;
+    private final ReturnLineRepository returnLineRepository;
+    private final com.fleexspace.inbound.repo.ReturnOrderRepository returnOrderRepository;
+
+    public BillingFeeDocumentEnricher(PricingPlanService planService,
+                                      FeeCalculationService calculationService,
+                                      FreightCalculationService freightCalculationService,
+                                      BillingFactsFactory factsFactory,
+                                      BalanceLedgerService ledgerService,
+                                      InboundOrderRepository inboundOrderRepository,
+                                      InboundLineRepository inboundLineRepository,
+                                      OutboundOrderRepository outboundOrderRepository,
+                                      OutboundLineRepository outboundLineRepository,
+                                      OutboundParcelRepository outboundParcelRepository,
+                                      ReturnLineRepository returnLineRepository,
+                                      com.fleexspace.inbound.repo.ReturnOrderRepository returnOrderRepository) {
+        this.planService = planService;
+        this.calculationService = calculationService;
+        this.freightCalculationService = freightCalculationService;
+        this.factsFactory = factsFactory;
+        this.ledgerService = ledgerService;
+        this.inboundOrderRepository = inboundOrderRepository;
+        this.inboundLineRepository = inboundLineRepository;
+        this.outboundOrderRepository = outboundOrderRepository;
+        this.outboundLineRepository = outboundLineRepository;
+        this.outboundParcelRepository = outboundParcelRepository;
+        this.returnLineRepository = returnLineRepository;
+        this.returnOrderRepository = returnOrderRepository;
+    }
+
+    @Override
+    public void enrich(FeeDocument doc, String operator) {
+        Long tenantId = doc.getTenantId();
+        if (doc.getSourceType() == FeeDocument.SourceType.RENT) {
+            return; // 仓租单由 RentService 直接落库并自带口径（含 WP-09 过账），不走本增强
+        }
+        LocalDate businessDate = doc.getBusinessDate();
+        if (businessDate == null) {
+            businessDate = factsFactory.businessDate(tenantId, doc.getWarehouseId());
+            doc.setBusinessDate(businessDate);
+        }
+        // 应收方案落痕 + 已计费定格 + 过账（WP-09）
+        PricingPlanService.PlanResolution receivable = planService.resolvePlan(tenantId,
+                doc.getCustomerId(), doc.getWarehouseId(), PricingPlan.Type.RECEIVABLE, businessDate);
+        if (receivable.kind() == PricingPlanService.ResolutionKind.FOUND) {
+            doc.setPlanId(receivable.plan().getId());
+            doc.setCurrency(receivable.plan().getCurrency());
+            BigDecimal settlement = doc.getLines().stream()
+                    .filter(l -> l.getSide() != FeeDocumentLine.Side.COST)
+                    .map(FeeDocumentLine::getAmount)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add)
+                    .setScale(4, RoundingMode.HALF_UP);
+            doc.setSettlementAmount(settlement);
+            doc.setStatus(FeeDocument.Status.BILLED);
+            ledgerService.postFeeCharge(tenantId, doc, operator);
+        }
+        enrichCostSide(doc, operator);
+    }
+
+    /**
+     * 成本侧计价（应付方案重演）：操作费 + 出库物流费，成本行 side=COST 追加到同一单据。
+     * 独立成方法供重新计费（FeeDocumentRecalculationService）复用同一口径。
+     * 调用前单据应收行须已就位；本方法只追加成本行并回填 costTotalAmount/costStatus/costNote。
+     */
+    public void enrichCostSide(FeeDocument doc, String operator) {
+        Long tenantId = doc.getTenantId();
+        if (doc.getSourceType() == FeeDocument.SourceType.RENT) {
+            return;
+        }
+        LocalDate businessDate = doc.getBusinessDate() != null ? doc.getBusinessDate()
+                : factsFactory.businessDate(tenantId, doc.getWarehouseId());
+        PricingPlanService.PlanResolution payable = planService.resolvePlan(tenantId,
+                doc.getCustomerId(), doc.getWarehouseId(), PricingPlan.Type.PAYABLE, businessDate);
+        if (payable.kind() != PricingPlanService.ResolutionKind.FOUND) {
+            doc.setCostStatus(FeeDocument.CostStatus.NOT_CALCULATED);
+            doc.setCostNote(COST_NOT_CALCULATED_NOTE);
+            return;
+        }
+        RebuiltFacts rebuilt = rebuildFacts(doc);
+        if (rebuilt == null || rebuilt.facts() == null) {
+            doc.setCostStatus(FeeDocument.CostStatus.NOT_CALCULATED);
+            doc.setCostNote(COST_NOT_CALCULATED_NOTE);
+            return;
+        }
+        Set<FeeItem.Category> categories = switch (doc.getSourceType()) {
+            case INBOUND -> Set.of(FeeItem.Category.INBOUND_OPERATION);
+            case OUTBOUND -> Set.of(FeeItem.Category.OUTBOUND_OPERATION);
+            case RETURN -> Set.of(FeeItem.Category.RETURN_OPERATION);
+            case RENT -> Set.of();
+        };
+        BigDecimal costTotal = BigDecimal.ZERO;
+        for (FeeCalculationService.CalculatedLine line : calculationService
+                .calculate(tenantId, payable.plan(), rebuilt.facts(), categories)) {
+            doc.getLines().add(costLine(line.feeItemId(), line.feeItemName(), line.qty(),
+                    line.unitPrice(), line.amount(), line.calcTrace()));
+            costTotal = costTotal.add(line.amount());
+        }
+        // 物流费成本侧重放（WP-09 补齐 WP-08 留项）：仅出库单，应付方案挂载的物流费按同一事实重演
+        if (doc.getSourceType() == FeeDocument.SourceType.OUTBOUND && rebuilt.freightFacts() != null) {
+            FreightCalculationService.FreightResult freight = freightCalculationService
+                    .calculate(tenantId, payable.plan(), rebuilt.freightFacts());
+            if (freight.status() == FreightCalculationService.Status.OK) {
+                for (FreightCalculationService.CalcLine line : freight.lines()) {
+                    doc.getLines().add(costLine(null, line.name(), line.qty(), line.unitPrice(),
+                            line.amount(), "成本侧物流费重放：" + line.calcTrace()));
+                    costTotal = costTotal.add(line.amount());
+                }
+            }
+        }
+        doc.setCostTotalAmount(costTotal.setScale(4, RoundingMode.HALF_UP));
+        doc.setCostStatus(FeeDocument.CostStatus.CALCULATED);
+        doc.setCostNote(null);
+    }
+
+    private FeeDocumentLine costLine(Long feeItemId, String name, int qty, BigDecimal unitPrice,
+                                     BigDecimal amount, String trace) {
+        FeeDocumentLine docLine = new FeeDocumentLine();
+        docLine.setSide(FeeDocumentLine.Side.COST);
+        docLine.setFeeItemId(feeItemId);
+        docLine.setFeeItemName(name);
+        docLine.setCalcTrace(trace);
+        docLine.setQty(qty);
+        docLine.setUnitPrice(unitPrice);
+        docLine.setAmount(amount);
+        return docLine;
+    }
+
+    /** 利润视图（规格 §7.1）：未计成本时 profit 不可用并带标注，禁止伪利润率。 */
+    public record ProfitView(BigDecimal revenue, BigDecimal cost, BigDecimal profit,
+                             boolean costCalculated, String note) {
+    }
+
+    public ProfitView profitOf(FeeDocument doc) {
+        BigDecimal revenue = doc.getTotalAmount() == null ? BigDecimal.ZERO : doc.getTotalAmount();
+        if (doc.getCostStatus() != FeeDocument.CostStatus.CALCULATED) {
+            return new ProfitView(revenue, null, null, false,
+                    doc.getCostNote() == null ? COST_NOT_CALCULATED_NOTE : doc.getCostNote());
+        }
+        BigDecimal cost = doc.getCostTotalAmount() == null ? BigDecimal.ZERO : doc.getCostTotalAmount();
+        return new ProfitView(revenue, cost, revenue.subtract(cost), true, null);
+    }
+
+    /** 按单据来源重建计费事实（操作费 FeeFacts + 出库物流费 FreightFacts）；公开供重新计费同源复用。 */
+    public record RebuiltFacts(FeeFacts facts, FreightFacts freightFacts) {
+    }
+
+    public RebuiltFacts rebuildFacts(FeeDocument doc) {
+        Long tenantId = doc.getTenantId();
+        return switch (doc.getSourceType()) {
+            case INBOUND -> {
+                InboundOrder order = inboundOrderRepository.findByTenantIdAndId(tenantId, doc.getSourceId()).orElse(null);
+                if (order == null) {
+                    yield null;
+                }
+                yield new RebuiltFacts(factsFactory.forInboundLines(tenantId, order,
+                        inboundLineRepository.findByTenantIdAndInboundOrderId(tenantId, order.getId())), null);
+            }
+            case OUTBOUND -> {
+                OutboundOrder order = outboundOrderRepository.findByTenantIdAndId(tenantId, doc.getSourceId()).orElse(null);
+                if (order == null) {
+                    yield null;
+                }
+                var lines = outboundLineRepository.findByTenantIdAndOutboundOrderId(tenantId, order.getId());
+                var parcels = outboundParcelRepository
+                        .findByTenantIdAndOutboundOrderIdOrderByParcelNo(tenantId, order.getId());
+                var context = new OutboundFeeCalculator.FeeContext(order, lines, parcels, order.getBillingWeightKg());
+                yield new RebuiltFacts(factsFactory.forOutbound(tenantId, context),
+                        factsFactory.freightFactsForOutbound(tenantId, context));
+            }
+            case RETURN -> {
+                ReturnOrder order = returnOrderRepository.findByTenantIdAndId(tenantId, doc.getSourceId()).orElse(null);
+                if (order == null) {
+                    yield null;
+                }
+                yield new RebuiltFacts(factsFactory.forReturn(tenantId, order,
+                        returnLineRepository.findByTenantIdAndReturnOrderId(tenantId, order.getId())), null);
+            }
+            case RENT -> null;
+        };
+    }
+}

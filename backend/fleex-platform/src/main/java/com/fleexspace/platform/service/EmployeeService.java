@@ -4,15 +4,17 @@ import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
 import com.fleexspace.platform.domain.Employee;
 import com.fleexspace.platform.domain.PlatformRole;
+import com.fleexspace.platform.permission.PermissionCatalog;
 import com.fleexspace.platform.repo.EmployeeRepository;
 import com.fleexspace.platform.repo.PlatformRoleRepository;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.HashSet;
 import java.util.Set;
 
-/** 员工与平台角色骨架（WP-01）：OMP/WMS 共用账号体系。 */
+/** 员工与平台角色（WP-01）：OMP/WMS 共用账号体系。 */
 @Service
 public class EmployeeService {
 
@@ -20,17 +22,24 @@ public class EmployeeService {
     private final PlatformRoleRepository roleRepository;
     private final PasswordEncoder passwordEncoder;
     private final AuditService auditService;
+    private final PermissionCatalog permissionCatalog;
 
     public EmployeeService(EmployeeRepository employeeRepository,
                            PlatformRoleRepository roleRepository,
                            PasswordEncoder passwordEncoder,
-                           AuditService auditService) {
+                           AuditService auditService,
+                           PermissionCatalog permissionCatalog) {
         this.employeeRepository = employeeRepository;
         this.roleRepository = roleRepository;
         this.passwordEncoder = passwordEncoder;
         this.auditService = auditService;
+        this.permissionCatalog = permissionCatalog;
     }
 
+    /**
+     * 建角色：权限节点按权限树目录级联展开——勾选父级即含全部子孙（TC-WP01-001）；
+     * 不在目录中的自由节点名原样保留（骨架兼容）。两棵树分别展开，互不串扰。
+     */
     @Transactional
     public PlatformRole createRole(Long tenantId, String name,
                                    Set<String> ompPermissions, Set<String> wmsPermissions) {
@@ -41,12 +50,38 @@ public class EmployeeService {
         role.setTenantId(tenantId);
         role.setName(name);
         if (ompPermissions != null) {
-            role.setOmpPermissions(ompPermissions);
+            role.setOmpPermissions(permissionCatalog.expandSelection(ompPermissions));
         }
         if (wmsPermissions != null) {
-            role.setWmsPermissions(wmsPermissions);
+            role.setWmsPermissions(permissionCatalog.expandSelection(wmsPermissions));
         }
         return roleRepository.save(role);
+    }
+
+    /** 设置员工数据范围三维（规格 §8.2）：三维分别落值、互不影响，变更写审计。 */
+    @Transactional
+    public void updateDataScope(Long tenantId, Long employeeId,
+                                Set<Long> wmsVisibleWarehouseIds,
+                                Set<Long> ompVisibleWarehouseIds,
+                                Set<Long> visibleCustomerIds,
+                                String operator) {
+        Employee employee = employeeRepository.findById(employeeId)
+                .filter(e -> e.getTenantId().equals(tenantId))
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "员工不存在: " + employeeId));
+        // 防御性拷贝：调用方常传 Set.of 等不可变集合，直接落到实体集合字段会在 merge 时触发
+        // Hibernate replaceElements 对不可变集合 clear() 抛 UnsupportedOperationException。
+        if (wmsVisibleWarehouseIds != null) {
+            employee.setWmsVisibleWarehouseIds(new HashSet<>(wmsVisibleWarehouseIds));
+        }
+        if (ompVisibleWarehouseIds != null) {
+            employee.setOmpVisibleWarehouseIds(new HashSet<>(ompVisibleWarehouseIds));
+        }
+        if (visibleCustomerIds != null) {
+            employee.setVisibleCustomerIds(new HashSet<>(visibleCustomerIds));
+        }
+        employeeRepository.save(employee);
+        auditService.record(tenantId, "EMPLOYEE", operator, "EMPLOYEE_DATA_SCOPE_CHANGED",
+                "Employee", String.valueOf(employeeId), null);
     }
 
     @Transactional

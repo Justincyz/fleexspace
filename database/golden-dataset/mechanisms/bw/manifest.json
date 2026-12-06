@@ -1,0 +1,55 @@
+{
+ "datasetId": "mechanisms-bw",
+ "name": "机制 · 计费重（取大 / 进位）",
+ "mechanism": "计费重（取大 / 进位）",
+ "specRef": "规格 §7.4 计费重；盘点对照 #7/#8/#10/#11",
+ "version": "0.1.0",
+ "generatedDate": "2026-12-06",
+ "status": "DRAFT-待批准（总控审核后按 §7.3 生效）",
+ "description": "按计费机制组织的黄金数据集分册：用例取自多家供应商结构与领星实测，金额只作机制载体、来源逐条标注；验的是机制行为，不是任何单一供应商的价格标准。",
+ "idConvention": {
+  "pattern": "GDS-MECH-BW-<NNN>",
+  "description": "ID 一经分配永不复用；source-data 与 expected-results 靠同一 ID 一一对应。"
+ },
+ "files": {
+  "sourceData": "source-data.json",
+  "expectedResults": "expected-results.json",
+  "calculationRules": "calculation-rules.md",
+  "manifest": "manifest.json"
+ },
+ "entryCount": 4,
+ "entries": [
+  {
+   "id": "GDS-MECH-BW-001",
+   "title": "取大：实重 > 体积重 → 计费重取实重",
+   "source": "领星实测（自建方案 QS26112100）；批次F §F2，费用单 TR#20261123001002"
+  },
+  {
+   "id": "GDS-MECH-BW-002",
+   "title": "取大：体积重 > 实重 → 计费重取体积重（200kg 超段落异常）",
+   "source": "领星实测；批次H §H10（BIG 出库异常）"
+  },
+  {
+   "id": "GDS-MECH-BW-003",
+   "title": "进位关：按实际计费重落 oz 段",
+   "source": "辰狮 #8 USPS 段表形态 B；领星实扣 批次Q §Q2，费用单 TR#20261126001018"
+  },
+  {
+   "id": "GDS-MECH-BW-004",
+   "title": "进位开：计费重向上进到 1lb 段",
+   "source": "辰狮 #8 USPS；领星实扣 批次Q §Q2（同输入对照）"
+  }
+ ],
+ "pending": [
+  "条件触发体积重（盘点 #8，规格未落，待补丁单）",
+  "进位粒度 0.1kg/克级（盘点 #10，规格未落，待补丁单）",
+  "最低计费重（盘点 #11，规格未落，待补丁单）"
+ ],
+ "changeLog": [
+  {
+   "version": "0.1.0",
+   "date": "2026-12-06",
+   "change": "机制版黄金数据集首建：框架建立，首批已验证用例落数 4 条；证据不足/规格未落的机制只建框架并在 pending 标注，不编造数字。"
+  }
+ ]
+}

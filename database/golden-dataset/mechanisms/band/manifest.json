@@ -1,0 +1,56 @@
+{
+ "datasetId": "mechanisms-band",
+ "name": "机制 · 段总价（分区 × 重量段总价表）",
+ "mechanism": "段总价（分区 × 重量段总价表）",
+ "specRef": "规格 §7.4 计费方式 1（段总价）；盘点对照 #1/#2",
+ "version": "0.1.0",
+ "generatedDate": "2026-12-06",
+ "status": "DRAFT-待批准（总控审核后按 §7.3 生效）",
+ "description": "按计费机制组织的黄金数据集分册：用例取自多家供应商结构与领星实测，金额只作机制载体、来源逐条标注；验的是机制行为，不是任何单一供应商的价格标准。",
+ "idConvention": {
+  "pattern": "GDS-MECH-BAND-<NNN>",
+  "description": "ID 一经分配永不复用；source-data 与 expected-results 靠同一 ID 一一对应。"
+ },
+ "files": {
+  "sourceData": "source-data.json",
+  "expectedResults": "expected-results.json",
+  "calculationRules": "calculation-rules.md",
+  "manifest": "manifest.json"
+ },
+ "entryCount": 5,
+ "entries": [
+  {
+   "id": "GDS-MECH-BAND-001",
+   "title": "段总价命中：分区行 × 重量段格（辰狮 USPS 结构）",
+   "source": "辰狮 #8 USPS 线；领星实扣 批次N §N1，费用单 TR#20261126001009"
+  },
+  {
+   "id": "GDS-MECH-BAND-002",
+   "title": "平台段：低重段全区同价（鲸达通 FedEx Economy 结构）",
+   "source": "鲸达通 #16 FedEx Economy 线；领星实扣 批次V §四票复验 ④（订单 OBS0032612010S1）"
+  },
+  {
+   "id": "GDS-MECH-BAND-003",
+   "title": "段总价命中：公制 kg 段（自建方案 QS26112100）",
+   "source": "领星实测（自建 MUSETEST 总报价方案，非供应商报价）；批次E §E5，费用单 TR#20261122001020"
+  },
+  {
+   "id": "GDS-MECH-BAND-004",
+   "title": "段界回归（形态 A）：1lb 段按 0–1 表示 → 落 1lb 段",
+   "source": "辰狮 #8 USPS 段表形态 A（20 段）；领星实扣 批次N §N1，费用单 TR#20261126001009"
+  },
+  {
+   "id": "GDS-MECH-BAND-005",
+   "title": "段界回归（形态 B）：1lb 段界 0.994–1 → 落 1–2lb 段",
+   "source": "辰狮 #8 USPS 段表形态 B（36 段含 oz）；领星实扣 批次R §R3"
+  }
+ ],
+ "pending": [],
+ "changeLog": [
+  {
+   "version": "0.1.0",
+   "date": "2026-12-06",
+   "change": "机制版黄金数据集首建：框架建立，首批已验证用例落数 5 条；证据不足/规格未落的机制只建框架并在 pending 标注，不编造数字。"
+  }
+ ]
+}

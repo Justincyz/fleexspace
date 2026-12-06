@@ -1,0 +1,69 @@
+{
+ "_rule": "预期结果文件。与 source-data.json 靠条目唯一 ID 一一对应，逐条精确比对（金额偏差容忍度 0）；计费锚点预期变更须经用户本人批准（AGENTS.md §7.3）。",
+ "datasetId": "mechanisms-band",
+ "version": "0.1.0",
+ "entries": [
+  {
+   "id": "GDS-MECH-BAND-001",
+   "breakdown": {
+    "freight": "5.9455"
+   },
+   "currency": "USD",
+   "total": "5.9455",
+   "verification": {
+    "type": "领星实扣",
+    "feeDocRef": "TR#20261126001009"
+   }
+  },
+  {
+   "id": "GDS-MECH-BAND-002",
+   "breakdown": {
+    "freight": "7.7468"
+   },
+   "currency": "USD",
+   "total": "7.7468",
+   "verification": {
+    "type": "领星实扣",
+    "feeDocRef": "订单 OBS0032612010S1",
+    "note": "同票 Z8 口径同价，证平台段全区同价"
+   }
+  },
+  {
+   "id": "GDS-MECH-BAND-003",
+   "breakdown": {
+    "freight": "5.0000"
+   },
+   "currency": "USD",
+   "total": "5.0000",
+   "verification": {
+    "type": "领星实扣，试算=实扣",
+    "feeDocRef": "TR#20261122001020"
+   }
+  },
+  {
+   "id": "GDS-MECH-BAND-004",
+   "breakdown": {
+    "freight": "5.9455"
+   },
+   "currency": "USD",
+   "total": "5.9455",
+   "verification": {
+    "type": "领星实扣",
+    "feeDocRef": "TR#20261126001009",
+    "note": "与 BAND-005 同票同目的地，仅段表形态不同"
+   }
+  },
+  {
+   "id": "GDS-MECH-BAND-005",
+   "breakdown": {
+    "freight": "6.1295"
+   },
+   "currency": "USD",
+   "total": "6.1295",
+   "verification": {
+    "type": "领星实扣",
+    "note": "与 BAND-004 成对：段表变更后必须对 0.454kg 等临界重量回归"
+   }
+  }
+ ]
+}

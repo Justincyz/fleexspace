@@ -57,6 +57,10 @@ private String phone;
 @Column(nullable = false)
 private boolean enabled = true;
 
+/** 密码被重置后置 true：下一次登录必须先完成强制改密（规格 §8.3），改密成功后清零 */
+@Column(name = "must_change_password", nullable = false)
+private boolean mustChangePassword = false;
+
 /** 子账号仓库数据范围：true = 全部可用仓库；false = 仅 warehouseIds 子集（批次 S 实测口径） */
 @Column(name = "warehouse_scope_all", nullable = false)
 private boolean warehouseScopeAll = true;
@@ -83,6 +87,8 @@ public String getPhone() { return phone;}
 public void setPhone(String phone) { this.phone = phone;}
 public boolean isEnabled() { return enabled;}
 public void setEnabled(boolean enabled) { this.enabled = enabled;}
+public boolean isMustChangePassword() { return mustChangePassword;}
+public void setMustChangePassword(boolean v) { this.mustChangePassword = v;}
 public boolean isWarehouseScopeAll() { return warehouseScopeAll;}
 public void setWarehouseScopeAll(boolean v) { this.warehouseScopeAll = v;}
 public Set<Long> getWarehouseIds() { return warehouseIds;}

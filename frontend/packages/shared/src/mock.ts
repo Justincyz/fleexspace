@@ -81,56 +81,81 @@ export const MOCK_WAREHOUSES: Record<string, WarehouseOption> = {
   },
 }
 
-/** §3.1 OMP 菜单骨架 */
+/**
+ * §3.1 OMP 菜单骨架（菜单口径：一级 14 / 二级 48）
+ * 2026-12-06 按 QA 第 4 轮 S3-4 差额复核的权威枚举对齐（《OMP二级菜单差额复核.md》，
+ * 主证＝开发文档 §15.1 实测菜单树）：此前按 §3.1 散文表字面实现，净差 −3 实为
+ * 漏 8 个实测节点 + 多算 5 个非菜单节点的双向偏差，本轮逐项对齐——
+ * 补分类管理/序列号管理/全局设置/代理设置/ERP授权/预警消息，合并节点「预警/公告/品牌」
+ * 拆回公告/品牌/预警设置 3 项；撤增值服务（操作费页内页签）、入库单/转运（散文功能词）、
+ * 库区/库位（WMS 基础数据）；仓库列表恢复独立一级页。规格侧枚举落表走补丁单 P0003（待批），
+ * 本实现先行按实测对齐（总控定）。序列号管理为实测 A 单证项，先按套餐锁占位计入，
+ * 其 OMP 归属待下次领星窗口核对（复核文件第五节 (c)）。
+ * 🔒 套餐锁项（locked）：序列号管理、公告设置、品牌设置、预警设置——菜单可见 + 锁定标记。
+ */
 export const OMP_MENUS: MenuNode[] = [
-  { code: 'omp.dashboard', title: '首页看板', path: '/home' },
+  { code: 'omp.dashboard', title: '首页', path: '/home' },
   {
     code: 'omp.customer',
     title: '客户管理',
     children: [
       { code: 'omp.customer.list', title: '客户列表', path: '/customer/list' },
-      { code: 'omp.customer.credit', title: '授信与余额', path: '/customer/credit' },
+      { code: 'omp.customer.recharge-audit', title: '充值审核', path: '/customer/recharge-audit' },
     ],
   },
-  { code: 'omp.recharge', title: '充值审核', path: '/recharge' },
   {
     code: 'omp.global-orders',
     title: '全局订单',
     children: [
-      { code: 'omp.global-orders.inbound', title: '入库单', path: '/orders/inbound' },
+      { code: 'omp.global-orders.arrival', title: '到货通知单', path: '/orders/arrival' },
       { code: 'omp.global-orders.outbound', title: '一件代发出库', path: '/orders/outbound' },
+      { code: 'omp.global-orders.stocking', title: '备货中转出库', path: '/orders/stocking' },
       { code: 'omp.global-orders.returns', title: '退件', path: '/orders/returns' },
-      { code: 'omp.global-orders.transshipment', title: '转运', path: '/orders/transshipment' },
       { code: 'omp.global-orders.claims', title: '入库认领', path: '/orders/claims' },
       { code: 'omp.global-orders.workorders', title: '工单', path: '/orders/workorders' },
     ],
   },
-  { code: 'omp.product', title: '产品管理', path: '/product' },
+  {
+    code: 'omp.global-inventory',
+    title: '全局库存',
+    children: [
+      { code: 'omp.global-inventory.products', title: '产品库存', path: '/inventory/products' },
+      { code: 'omp.global-inventory.boxes', title: '箱库存', path: '/inventory/boxes' },
+      { code: 'omp.global-inventory.returns', title: '退货库存', path: '/inventory/returns' },
+    ],
+  },
+  {
+    code: 'omp.product',
+    title: '产品管理',
+    children: [
+      { code: 'omp.product.review', title: '产品审核', path: '/product/review' },
+      { code: 'omp.product.categories', title: '分类管理', path: '/product/categories' },
+      {
+        code: 'omp.product.serial-numbers',
+        title: '序列号管理',
+        path: '/product/serial-numbers',
+        locked: true,
+      },
+    ],
+  },
   {
     code: 'omp.logistics',
     title: '物流管理',
     children: [
       { code: 'omp.logistics.carriers', title: '物流商账号', path: '/logistics/carriers' },
-      { code: 'omp.logistics.channels', title: '物流渠道', path: '/logistics/channels' },
+      { code: 'omp.logistics.channels', title: '物流渠道列表', path: '/logistics/channels' },
       { code: 'omp.logistics.routing', title: '物流优选', path: '/logistics/routing' },
     ],
   },
-  {
-    code: 'omp.warehouse',
-    title: '仓库管理',
-    children: [
-      { code: 'omp.warehouse.list', title: '仓库列表', path: '/warehouse/list' },
-      { code: 'omp.warehouse.locations', title: '库区/库位', path: '/warehouse/locations' },
-    ],
-  },
+  { code: 'omp.warehouse', title: '仓库列表', path: '/warehouse/list' },
   {
     code: 'omp.freight-setup',
     title: '运费设置',
     children: [
       { code: 'omp.freight-setup.fuel', title: '燃油规则', path: '/freight/fuel' },
-      { code: 'omp.freight-setup.zones', title: '分区方案', path: '/freight/zones' },
+      { code: 'omp.freight-setup.zones', title: '分区规则', path: '/freight/zones' },
       { code: 'omp.freight-setup.surcharges', title: '附加费规则', path: '/freight/surcharges' },
-      { code: 'omp.freight-setup.templates', title: '运费模板', path: '/freight/templates' },
+      { code: 'omp.freight-setup.templates', title: '物流费模板', path: '/freight/templates' },
     ],
   },
   {
@@ -141,23 +166,32 @@ export const OMP_MENUS: MenuNode[] = [
       { code: 'omp.pricing.fees', title: '操作费', path: '/pricing/fees' },
       { code: 'omp.pricing.rent', title: '仓租费', path: '/pricing/rent' },
       { code: 'omp.pricing.plans', title: '总报价方案', path: '/pricing/plans' },
-      { code: 'omp.pricing.value-added', title: '增值服务', path: '/pricing/value-added' },
     ],
   },
   {
     code: 'omp.finance',
     title: '财务结算',
     children: [
-      { code: 'omp.finance.fee-documents', title: '费用单', path: '/finance/fee-documents' },
+      { code: 'omp.finance.fee-documents', title: '业务费用', path: '/finance/fee-documents' },
       { code: 'omp.finance.bills', title: '应收账单', path: '/finance/bills' },
       { code: 'omp.finance.cost', title: '成本对账', path: '/finance/cost' },
+      { code: 'omp.finance.bill-templates', title: '账单模版', path: '/finance/bill-templates' },
+    ],
+  },
+  {
+    code: 'omp.statistics',
+    title: '统计分析',
+    children: [
+      { code: 'omp.statistics.inventory', title: '库存分析', path: '/statistics/inventory' },
+      { code: 'omp.statistics.aging', title: '库龄分析', path: '/statistics/aging' },
+      { code: 'omp.statistics.logistics', title: '物流分析', path: '/statistics/logistics' },
     ],
   },
   {
     code: 'omp.accounts',
     title: '账号权限',
     children: [
-      { code: 'omp.accounts.employees', title: '员工账号', path: '/accounts/employees' },
+      { code: 'omp.accounts.employees', title: '账号列表', path: '/accounts/employees' },
       { code: 'omp.accounts.roles', title: '角色管理', path: '/accounts/roles' },
     ],
   },
@@ -165,9 +199,26 @@ export const OMP_MENUS: MenuNode[] = [
     code: 'omp.system',
     title: '系统设置',
     children: [
+      { code: 'omp.system.global', title: '全局设置', path: '/system/global' },
       { code: 'omp.system.print-templates', title: '打印模板', path: '/system/print-templates' },
+      {
+        code: 'omp.system.announcements',
+        title: '公告设置',
+        path: '/system/announcements',
+        locked: true,
+      },
+      { code: 'omp.system.branding', title: '品牌设置', path: '/system/branding', locked: true },
+      { code: 'omp.system.agents', title: '代理设置', path: '/system/agents' },
+      { code: 'omp.system.erp-auth', title: 'ERP授权', path: '/system/erp-auth' },
+      {
+        code: 'omp.system.alert-settings',
+        title: '预警设置',
+        path: '/system/alert-settings',
+        locked: true,
+      },
+      { code: 'omp.system.alert-messages', title: '预警消息', path: '/system/alert-messages' },
+      { code: 'omp.system.payment-accounts', title: '收款账号', path: '/system/payment-accounts' },
       { code: 'omp.system.exchange-rates', title: '汇率管理', path: '/system/exchange-rates' },
-      { code: 'omp.system.notices', title: '预警/公告', path: '/system/notices' },
     ],
   },
   {
@@ -175,12 +226,19 @@ export const OMP_MENUS: MenuNode[] = [
     title: '工具模块',
     children: [
       { code: 'omp.tools.trial', title: '费用试算', path: '/tools/trial' },
+      { code: 'omp.tools.push-records', title: '接口推送记录', path: '/tools/push-records' },
+      { code: 'omp.tools.zone-test', title: '测试物流费分区', path: '/tools/zone-test' },
       { code: 'omp.tools.tasks', title: '任务中心', path: '/tools/tasks' },
     ],
   },
 ]
 
-/** §3.2 OMS 菜单骨架 */
+/**
+ * §3.2 OMS 菜单骨架（菜单口径：一级 12 / 二级 33）
+ * 第 1 波按复核第 2 片并入后的 §3.2 校准（2026-12-06）：
+ * 系统设置补齐实测 9 项（F8）；库存行改回实测 7 个二级（综合库存 + 三种库龄），
+ * 库存分析/库龄分析归位「统计分析」；API 信息在头像菜单，不入系统设置。
+ */
 export const OMS_MENUS: MenuNode[] = [
   { code: 'oms.home', title: '首页', path: '/home' },
   {
@@ -207,19 +265,37 @@ export const OMS_MENUS: MenuNode[] = [
   },
   { code: 'oms.returns', title: '退件', path: '/returns' },
   { code: 'oms.transshipment', title: '转运', path: '/transshipment' },
-  { code: 'oms.fba-returns', title: 'FBA 退货', path: '/fba-returns' },
+  {
+    code: 'oms.fba-returns',
+    title: 'FBA 退货',
+    children: [
+      { code: 'oms.fba-returns.inbound', title: '退货入库', path: '/fba/inbound' },
+      { code: 'oms.fba-returns.relabel', title: '换标服务', path: '/fba/relabel' },
+      { code: 'oms.fba-returns.outbound', title: '退货出库', path: '/fba/outbound' },
+    ],
+  },
   {
     code: 'oms.inventory',
     title: '库存',
     children: [
       { code: 'oms.inventory.products', title: '产品库存', path: '/inventory/products' },
+      { code: 'oms.inventory.boxes', title: '箱库存', path: '/inventory/boxes' },
       { code: 'oms.inventory.returns', title: '退货库存', path: '/inventory/returns' },
-      { code: 'oms.inventory.analysis', title: '库存分析', path: '/inventory/analysis' },
-      { code: 'oms.inventory.aging', title: '库龄分析', path: '/inventory/aging' },
+      { code: 'oms.inventory.combined', title: '综合库存', path: '/inventory/combined' },
+      { code: 'oms.inventory.product-aging', title: '产品库龄', path: '/inventory/product-aging' },
+      { code: 'oms.inventory.box-aging', title: '箱库龄', path: '/inventory/box-aging' },
+      { code: 'oms.inventory.return-aging', title: '退货库龄', path: '/inventory/return-aging' },
     ],
   },
   { code: 'oms.products', title: '产品管理', path: '/products' },
-  { code: 'oms.statistics', title: '统计分析', path: '/statistics' },
+  {
+    code: 'oms.statistics',
+    title: '统计分析',
+    children: [
+      { code: 'oms.statistics.inventory', title: '库存分析', path: '/statistics/inventory' },
+      { code: 'oms.statistics.aging', title: '库龄分析', path: '/statistics/aging' },
+    ],
+  },
   {
     code: 'oms.account',
     title: '我的账户',
@@ -233,15 +309,27 @@ export const OMS_MENUS: MenuNode[] = [
     code: 'oms.system',
     title: '系统设置',
     children: [
-      { code: 'oms.system.accounts', title: '账号管理', path: '/system/accounts' },
       { code: 'oms.system.platform-auth', title: '平台授权', path: '/system/platform-auth' },
+      { code: 'oms.system.order-rules', title: '平台订单规则', path: '/system/order-rules' },
+      { code: 'oms.system.inventory-sync', title: '库存同步规则', path: '/system/inventory-sync' },
+      { code: 'oms.system.product-pairing', title: '产品配对', path: '/system/product-pairing' },
+      { code: 'oms.system.accounts', title: '账号管理', path: '/system/accounts' },
+      { code: 'oms.system.roles', title: '角色管理', path: '/system/roles' },
       { code: 'oms.system.address-book', title: '地址簿', path: '/system/address-book' },
-      { code: 'oms.system.api-info', title: 'API 信息', path: '/system/api-info' },
+      { code: 'oms.system.login-log', title: '登录日志', path: '/system/login-log' },
+      { code: 'oms.system.units', title: '计量单位', path: '/system/units' },
     ],
   },
 ]
 
-/** §3.3 WMS 菜单骨架 */
+/**
+ * §3.3 WMS 菜单骨架（菜单口径：左侧一级 10 个 + 顶栏入口 1 个）
+ * 第 1 波按复核第 2 片并入后的 §3.3 校准（2026-12-06）：
+ * 补「工单」「FBA 退货换标」一级（F9）；出库补备货中转/二次分拣/包裹复核/称重/拆单/换标；
+ * 基础数据补包材/播种墙/拣货车；报表改实测三项（人效看板/入库效率/出库效率）。
+ * 「设置」不在左侧菜单：实测为顶栏入口（对应领星 /wms/system/），以 placement: 'topbar'
+ * 标记、由 WMS 壳渲染到顶栏（总控裁定，规格已同步标注；QA 第 4 轮 S3-3 销项）。
+ */
 export const WMS_MENUS: MenuNode[] = [
   { code: 'wms.home', title: '首页', path: '/home' },
   {
@@ -251,6 +339,9 @@ export const WMS_MENUS: MenuNode[] = [
       { code: 'wms.master-data.zones', title: '库区', path: '/master/zones' },
       { code: 'wms.master-data.locations', title: '库位', path: '/master/locations' },
       { code: 'wms.master-data.products', title: '产品主数据', path: '/master/products' },
+      { code: 'wms.master-data.packaging', title: '包材', path: '/master/packaging' },
+      { code: 'wms.master-data.walls', title: '播种墙', path: '/master/walls' },
+      { code: 'wms.master-data.carts', title: '拣货车', path: '/master/carts' },
     ],
   },
   {
@@ -268,13 +359,19 @@ export const WMS_MENUS: MenuNode[] = [
     title: '出库',
     children: [
       { code: 'wms.outbound.pending', title: '一件代发待处理', path: '/outbound/pending' },
+      { code: 'wms.outbound.stocking', title: '备货中转', path: '/outbound/stocking' },
       { code: 'wms.outbound.waves', title: '波次管理', path: '/outbound/waves' },
       { code: 'wms.outbound.picking', title: '拣货', path: '/outbound/picking' },
+      { code: 'wms.outbound.sorting', title: '二次分拣', path: '/outbound/sorting' },
       { code: 'wms.outbound.review', title: '复核/验货', path: '/outbound/review' },
+      { code: 'wms.outbound.package-review', title: '包裹复核', path: '/outbound/package-review' },
+      { code: 'wms.outbound.weighing', title: '称重', path: '/outbound/weighing' },
       { code: 'wms.outbound.quick', title: '快捷出库', path: '/outbound/quick' },
+      { code: 'wms.outbound.split', title: '拆单', path: '/outbound/split' },
       { code: 'wms.outbound.interception', title: '截单处理', path: '/outbound/interception' },
       { code: 'wms.outbound.exceptions', title: '异常件处理', path: '/outbound/exceptions' },
-      { code: 'wms.outbound.relabel', title: '换单工作台', path: '/outbound/relabel' },
+      { code: 'wms.outbound.label-swap', title: '换单工作台', path: '/outbound/label-swap' },
+      { code: 'wms.outbound.relabel', title: '换标', path: '/outbound/relabel' },
     ],
   },
   {
@@ -286,7 +383,25 @@ export const WMS_MENUS: MenuNode[] = [
       { code: 'wms.returns.putaway', title: '上架', path: '/returns/putaway' },
     ],
   },
-  { code: 'wms.transshipment', title: '转运', path: '/transshipment' },
+  {
+    code: 'wms.transshipment',
+    title: '转运',
+    children: [
+      { code: 'wms.transshipment.receiving', title: '收货', path: '/transshipment/receiving' },
+      { code: 'wms.transshipment.picking', title: '拣货', path: '/transshipment/picking' },
+      { code: 'wms.transshipment.outbound', title: '出库', path: '/transshipment/outbound' },
+    ],
+  },
+  { code: 'wms.workorders', title: '工单', path: '/workorders' },
+  {
+    code: 'wms.fba',
+    title: 'FBA 退货换标',
+    children: [
+      { code: 'wms.fba.inbound', title: '退货入库', path: '/fba/inbound' },
+      { code: 'wms.fba.relabel', title: '换标服务', path: '/fba/relabel' },
+      { code: 'wms.fba.outbound', title: '退货出库', path: '/fba/outbound' },
+    ],
+  },
   {
     code: 'wms.internal',
     title: '库内',
@@ -302,11 +417,13 @@ export const WMS_MENUS: MenuNode[] = [
     code: 'wms.reports',
     title: '报表',
     children: [
-      { code: 'wms.reports.outbound', title: '出库记录', path: '/reports/outbound' },
-      { code: 'wms.reports.stock', title: '库存报表', path: '/reports/stock' },
+      { code: 'wms.reports.efficiency', title: '人效看板', path: '/reports/efficiency' },
+      { code: 'wms.reports.inbound-efficiency', title: '入库效率', path: '/reports/inbound' },
+      { code: 'wms.reports.outbound-efficiency', title: '出库效率', path: '/reports/outbound' },
     ],
   },
-  { code: 'wms.settings', title: '设置', path: '/settings' },
+  // 设置：顶栏入口（placement: 'topbar'），不进左侧菜单；路径对应实测 /wms/system/
+  { code: 'wms.settings', title: '设置', path: '/system', placement: 'topbar' },
 ]
 
 export const APP_MENUS: Record<AppId, MenuNode[]> = {
@@ -357,7 +474,7 @@ export const MOCK_ACCOUNTS: MockAccount[] = [
     grants: [
       'omp.dashboard',
       'omp.customer.list',
-      'omp.global-orders.inbound',
+      'omp.global-orders.arrival',
       'omp.global-orders.outbound',
       'omp.global-orders.returns',
       'omp.finance.fee-documents',

@@ -1,0 +1,450 @@
+openapi: 3.0.3
+info:
+  title: 飞思博物流管理体系 · OMS 客户端 API
+  version: 1.0.1
+  description: |
+    WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.1（2026-12-06，接管收口轮）补入个人中心 GET /api/oms/profile
+    （WP-01/02 既有实现，1.0.0 漏记，以实现为准补入）；三端契约与实现操作数逐项
+    对齐（OMS 33/33）。
+    变更记录：1.0.0（2026-12-06）由骨架落为正式版，覆盖一期核心链：认证与账号
+    （WP-01/02 既有）、产品、报表守卫、入库预报/认领、退件、出库单、费用面（WP-09）。
+    通用约定：请求头 X-Tenant-Id 必填；写操作以 query 参数 account 标识 OMS 账号，
+    服务端按账号做归属与权限校验（不靠菜单隐藏，批次 S 口径）——账号与单据客户
+    不一致返回 403 FORBIDDEN；客户被停用返回 403 ACCOUNT_DISABLED 且 message 为
+    领星原文「账号已经被停用，请联系WMS管理员」。响应统一 {code, message, data}，
+    message 为明示文案原文。
+    出库提交口径（D0007）：提交时按试算校验——可下单金额（余额+授信）不足以覆盖
+    本单试算金额时返回 400 ORDERABLE_INSUFFICIENT；本单试算超过限制下单金额时
+    返回 400 ORDER_LIMIT_EXCEEDED；超量下单不静默截断，返回结果
+    outcome=TRUNCATION_CONFIRMATION_REQUIRED，须调 confirm-truncation 确认。
+servers:
+  - url: /
+tags:
+  - name: auth
+  - name: product
+  - name: inbound
+  - name: returns
+  - name: outbound
+  - name: billing
+paths:
+  /api/oms/profile:
+    get:
+      tags: [auth]
+      summary: 个人中心（F5 定案：子账号显示本人信息，不回显主账号）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: account, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/auth/login:
+    post:
+      tags: [auth]
+      summary: OMS 登录（停用客户在密码校验后、二步验证前拦截，文案原文透传）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+  /api/oms/products:
+    get:
+      tags: [product]
+      summary: 产品列表（客户口径）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+    post:
+      tags: [product]
+      summary: 新建产品
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/oms/report/stock:
+    get:
+      tags: [product]
+      summary: 库存报表（服务端权限拦截：无权限返回 403，不靠菜单隐藏）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
+  /api/oms/inbound-orders:
+    post:
+      tags: [inbound]
+      summary: 新建入库预报
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InboundCreate'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/oms/inbound-orders/{id}/submit:
+    post:
+      tags: [inbound]
+      summary: 提交预报
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id', $ref: '#/components/parameters/Account']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/oms/inbound-orders/{id}/cancel:
+    post:
+      tags: [inbound]
+      summary: 取消预报
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id', $ref: '#/components/parameters/Account']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/oms/inbound-orders/{id}/status:
+    get:
+      tags: [inbound]
+      summary: 入库单状态
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/oms/inbound-orders/discrepancies:
+    get:
+      tags: [inbound]
+      summary: 本客户差异列表（少收必有落点，客户可见）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/oms/inbound-orders/claims:
+    get:
+      tags: [inbound]
+      summary: 本客户认领单列表
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/oms/inbound-orders/claims/{claimId}/claim:
+    post:
+      tags: [inbound]
+      summary: 认领无主件
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: claimId, in: path, required: true, schema: {type: integer, format: int64}}
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+        - $ref: '#/components/parameters/Account'
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/oms/return-orders/creatable-types:
+    get:
+      tags: [returns]
+      summary: 客户可建退件类型
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/oms/return-orders:
+    post:
+      tags: [returns]
+      summary: 新建退件单
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Account']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ReturnCreate'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/oms/return-orders/{id}:
+    get:
+      tags: [returns]
+      summary: 退件单详情
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/return-orders/{id}/lines:
+    get:
+      tags: [returns]
+      summary: 退件单明细行
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/oms/return-orders/{id}/request-return-outbound:
+    post:
+      tags: [returns]
+      summary: 申请退件出库
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id', $ref: '#/components/parameters/Account']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/oms/outbound-orders:
+    post:
+      tags: [outbound]
+      summary: 新建出库单（账号↔客户归属服务端校验；addressType 落库供地址类附加费判定）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Account']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/OutboundCreate'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+  /api/oms/outbound-orders/{id}/submit:
+    post:
+      tags: [outbound]
+      summary: 提交出库单（D0007 试算门槛；结果 outcome=SUBMITTED / TRUNCATION_CONFIRMATION_REQUIRED / VALIDATION_FAILED_ABNORMAL）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id', $ref: '#/components/parameters/Account']
+      responses:
+        '200':
+          description: SubmitResult{outcome, truncations[], message}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/oms/outbound-orders/{id}/confirm-truncation:
+    post:
+      tags: [outbound]
+      summary: 确认超量截断后提交
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id', $ref: '#/components/parameters/Account']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/oms/outbound-orders/{id}/cancel:
+    post:
+      tags: [outbound]
+      summary: 取消草稿单
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id', $ref: '#/components/parameters/Account']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/oms/outbound-orders/{id}/change-zip:
+    post:
+      tags: [outbound]
+      summary: 异常单改邮编（分区称重校验异常的修正路径）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Account'
+        - {name: newZip, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/oms/outbound-orders/{id}/change-channel:
+    post:
+      tags: [outbound]
+      summary: 异常单改渠道
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Account'
+        - {name: channelCode, in: query, required: true, schema: {type: string}}
+        - {name: channelType, in: query, required: true, schema: {type: string, enum: [WAREHOUSE_LABEL, UPLOAD_LABEL, NO_SERVICE]}}
+        - {name: labelFileRef, in: query, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/oms/outbound-orders/{id}:
+    get:
+      tags: [outbound]
+      summary: 出库单 OMS 视图（订单+明细+包裹+异常）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/outbound-orders/exceptions:
+    get:
+      tags: [outbound]
+      summary: 本客户异常队列（仅 OPEN）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/oms/outbound-orders/selectable-products:
+    get:
+      tags: [outbound]
+      summary: 可下单产品（有可用库存口径）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/oms/billing/fee-documents:
+    get:
+      tags: [billing]
+      summary: 本客户费用单列表
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/oms/billing/bills:
+    get:
+      tags: [billing]
+      summary: 账单列表（仅 OMP 审核后可见；核销状态同步显示）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/oms/billing/bills/{id}/confirm:
+    post:
+      tags: [billing]
+      summary: 确认账单（不可逆）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id', $ref: '#/components/parameters/Account']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/oms/billing/balance:
+    get:
+      tags: [billing]
+      summary: 余额（按币种）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: currency, in: query, schema: {type: string, default: USD}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/oms/billing/flows:
+    get:
+      tags: [billing]
+      summary: 余额流水
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: currency, in: query, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/oms/billing/recharges:
+    post:
+      tags: [billing]
+      summary: 提交充值（线下登记，待 OMP 审核）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+        - $ref: '#/components/parameters/Account'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currency, amount]
+              properties:
+                currency: {type: string}
+                amount: {type: number}
+                serialNo: {type: string, nullable: true}
+                voucherRef: {type: string, nullable: true}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [billing]
+      summary: 本客户充值记录
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+components:
+  parameters:
+    TenantId:
+      name: X-Tenant-Id
+      in: header
+      required: true
+      schema: {type: integer, format: int64}
+    Account:
+      name: account
+      in: query
+      required: true
+      schema: {type: string}
+      description: OMS 账号名（服务端据此校验归属与权限）
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: {type: integer, format: int64}
+  responses:
+    Ok:
+      description: 成功（统一响应结构）
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiResponse'}
+    Error:
+      description: 业务错误（code 为错误码，message 为明示文案原文）
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiResponse'}
+  schemas:
+    ApiResponse:
+      type: object
+      properties:
+        code: {type: string, description: '"0"=成功；否则为错误码，如 ORDERABLE_INSUFFICIENT / ORDER_LIMIT_EXCEEDED / FORBIDDEN / ACCOUNT_DISABLED'}
+        message: {type: string}
+        data: {nullable: true}
+    InboundCreate:
+      type: object
+      required: [customerId, warehouseId]
+      properties:
+        customerId: {type: integer, format: int64}
+        warehouseId: {type: integer, format: int64}
+        arrivalType: {type: string, nullable: true}
+        trackingNo: {type: string, nullable: true}
+        stagingLocationId: {type: integer, format: int64, nullable: true}
+        lines:
+          type: array
+          items:
+            type: object
+            required: [productId]
+            properties:
+              productId: {type: integer, format: int64}
+              forecastQty: {type: integer}
+    ReturnCreate:
+      type: object
+      required: [type, customerId, warehouseId]
+      properties:
+        type: {type: string}
+        customerId: {type: integer, format: int64}
+        warehouseId: {type: integer, format: int64}
+        trackingNo: {type: string, nullable: true}
+        removalOrderNo: {type: string, nullable: true}
+        fba: {type: boolean, default: false}
+        lines:
+          type: array
+          items:
+            type: object
+            required: [productId]
+            properties:
+              productId: {type: integer, format: int64}
+              forecastQty: {type: integer}
+    OutboundCreate:
+      type: object
+      required: [customerId, warehouseId, channelCode, lines]
+      properties:
+        customerId: {type: integer, format: int64}
+        warehouseId: {type: integer, format: int64}
+        channelCode: {type: string}
+        channelType: {type: string, enum: [WAREHOUSE_LABEL, UPLOAD_LABEL, NO_SERVICE], nullable: true, description: UPLOAD_LABEL 时 labelFileRef 必填}
+        recipientName: {type: string, nullable: true}
+        recipientCountry: {type: string, nullable: true}
+        recipientState: {type: string, nullable: true}
+        recipientCity: {type: string, nullable: true}
+        recipientAddress: {type: string, nullable: true}
+        recipientZip: {type: string, nullable: true}
+        currency: {type: string, nullable: true}
+        labelFileRef: {type: string, nullable: true}
+        addressType: {type: string, enum: [RESIDENTIAL, COMMERCIAL], nullable: true, description: 地址类型（WP-08 字段）：区分型附加费的计费依据}
+        lines:
+          type: array
+          items:
+            type: object
+            required: [productId]
+            properties:
+              productId: {type: integer, format: int64}
+              qty: {type: integer}

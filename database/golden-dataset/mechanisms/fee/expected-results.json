@@ -1,0 +1,54 @@
+{
+ "_rule": "预期结果文件。与 source-data.json 靠条目唯一 ID 一一对应，逐条精确比对（金额偏差容忍度 0）；计费锚点预期变更须经用户本人批准（AGENTS.md §7.3）。",
+ "datasetId": "mechanisms-fee",
+ "version": "0.1.0",
+ "entries": [
+  {
+   "id": "GDS-MECH-FEE-001",
+   "breakdown": {
+    "inboundOperationFee": "0.5000"
+   },
+   "currency": "USD",
+   "total": "0.5000",
+   "verification": {
+    "type": "领星实扣"
+   }
+  },
+  {
+   "id": "GDS-MECH-FEE-002",
+   "breakdown": {
+    "handlingFee": "0.6500"
+   },
+   "currency": "USD",
+   "total": "0.6500",
+   "verification": {
+    "type": "领星实扣",
+    "note": "与 1LB 票（0.5000）的差 0.1500 纯为分档差"
+   }
+  },
+  {
+   "id": "GDS-MECH-FEE-003",
+   "breakdown": {
+    "handlingFee": "0"
+   },
+   "currency": "USD",
+   "total": "0",
+   "verification": {
+    "type": "领星实测",
+    "note": "同票运费分量 8.9880 正常计，唯处理费为 0"
+   }
+  },
+  {
+   "id": "GDS-MECH-FEE-004",
+   "breakdown": {
+    "handlingFee": "0.5000"
+   },
+   "currency": "USD",
+   "total": "0.5000",
+   "verification": {
+    "type": "领星实扣",
+    "feeDocRef": "TR#20261201001009"
+   }
+  }
+ ]
+}

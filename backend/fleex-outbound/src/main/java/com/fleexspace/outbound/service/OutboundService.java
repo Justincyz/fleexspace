@@ -1,0 +1,712 @@
+package com.fleexspace.outbound.service;
+
+import com.fleexspace.common.error.BizException;
+import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.inbound.domain.FeeDocument;
+import com.fleexspace.inbound.service.FeeDocumentService;
+import com.fleexspace.inbound.service.InboundFeeCalculator;
+import com.fleexspace.inventory.domain.Inventory;
+import com.fleexspace.inventory.repo.InventoryRepository;
+import com.fleexspace.inventory.service.InventoryService;
+import com.fleexspace.masterdata.domain.Customer;
+import com.fleexspace.masterdata.repo.CustomerRepository;
+import com.fleexspace.masterdata.domain.Product;
+import com.fleexspace.masterdata.repo.ProductRepository;
+import com.fleexspace.outbound.domain.OutboundException;
+import com.fleexspace.outbound.domain.OutboundLine;
+import com.fleexspace.outbound.domain.OutboundOrder;
+import com.fleexspace.outbound.domain.OutboundParcel;
+import com.fleexspace.outbound.repo.OutboundExceptionRepository;
+import com.fleexspace.outbound.repo.OutboundLineRepository;
+import com.fleexspace.outbound.repo.OutboundOrderRepository;
+import com.fleexspace.outbound.repo.OutboundParcelRepository;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 一件代发出库单主链（规格 §5.2）：
+ * OMS 建单（权限守卫）→ 提交（可下单门槛 → 超量截断协议 → 先校验后锁定 → 同步 WMS 待处理）
+ * → 波次/拣货（WaveService）→ 复核（ReviewService）→ 称重/打包 → 出库完成（扣减 + 费用单）。
+ *
+ * <p>提交门槛口径（本包执行口径，见 README §9 的口径标注）：按批次 H02/J10 实测——
+ * 仅当可下单金额（余额+授信）≤ 0 时拦截并明示「可下单金额不足」，不核本单费用；
+ * 规格 §5.2/§10.2 #5 的复刻目标（提交按试算金额校验、扣费后为负生成异常）依赖 WP-07/WP-08
+ * 试算能力，待其落地后在本服务提交环节升级，已留书面异议待总控裁定。
+ */
+@Service
+public class OutboundService {
+
+    public record LineSpec(Long productId, int qty) {
+    }
+
+    public record CreateOutboundCommand(Long customerId, Long warehouseId, String channelCode,
+                                        OutboundOrder.ChannelType channelType, String recipientName,
+                                        String recipientCountry, String recipientState, String recipientCity,
+                                        String recipientAddress, String recipientZip, String currency,
+                                        String labelFileRef, List<LineSpec> lines,
+                                        OutboundOrder.AddressType addressType) {
+
+        /** WP-08 以前 arity 的兼容构造器（addressType 缺省为空）：WP-10 契约轮次补入地址类型字段后，
+         *  既有调用点（各包测试与服务内调用）不改签名继续编译，新调用点用全参构造器传值。 */
+        public CreateOutboundCommand(Long customerId, Long warehouseId, String channelCode,
+                                     OutboundOrder.ChannelType channelType, String recipientName,
+                                     String recipientCountry, String recipientState, String recipientCity,
+                                     String recipientAddress, String recipientZip, String currency,
+                                     String labelFileRef, List<LineSpec> lines) {
+            this(customerId, warehouseId, channelCode, channelType, recipientName, recipientCountry,
+                    recipientState, recipientCity, recipientAddress, recipientZip, currency,
+                    labelFileRef, lines, null);
+        }
+    }
+
+    public enum SubmitOutcome { SUBMITTED, TRUNCATION_CONFIRMATION_REQUIRED, VALIDATION_FAILED_ABNORMAL }
+
+    public record TruncationDetail(Long productId, String sku, int requestedQty, int availableQty) {
+    }
+
+    public record SubmitResult(SubmitOutcome outcome, List<TruncationDetail> truncations, String message) {
+    }
+
+    public record ParcelSpec(BigDecimal weightKg, BigDecimal lengthCm, BigDecimal widthCm,
+                             BigDecimal heightCm, String trackingNo) {
+    }
+
+    public record SelectableProduct(Long productId, String sku, int availableQty) {
+    }
+
+    public record OmsOrderView(OutboundOrder order, List<OutboundLine> lines,
+                               List<OutboundParcel> parcels, List<OutboundException> exceptions) {
+    }
+
+    /**
+     * WMS 作业视图（TC-WP06-010）：在订单之外显式携带「客户已停用」标记——
+     * 规格 §8.3 定论停用不冻结在途作业（照常拣货/出库），但复刻禁止领星的「无声照常」：
+     * 标记在 WMS 处理队列与单据视图全程可见，停用/恢复随客户状态实时变化。
+     */
+    public record WmsOrderView(OutboundOrder order, boolean customerDisabled, String disabledNotice) {
+    }
+
+    private final OutboundOrderRepository orderRepository;
+    private final OutboundLineRepository lineRepository;
+    private final OutboundParcelRepository parcelRepository;
+    private final OutboundExceptionRepository exceptionRepository;
+    private final ProductRepository productRepository;
+    private final CustomerRepository customerRepository;
+    private final InventoryRepository inventoryRepository;
+    private final InventoryService inventoryService;
+    private final FeeDocumentService feeDocumentService;
+    private final OutboundFeeCalculator feeCalculator;
+    private final OrderableAmountService orderableAmountService;
+    private final OmsOutboundAccessGuard accessGuard;
+    private final OutboundValidationService validationService;
+    private final OutboundDocNoGenerator docNoGenerator;
+    /** D0007 提交试算接缝（WP-09）：装配计费域时非空，提交按试算金额校验；未装配回落过渡口径。 */
+    private final org.springframework.beans.factory.ObjectProvider<OutboundSubmitTrialPort> submitTrialPort;
+
+    public OutboundService(OutboundOrderRepository orderRepository,
+                           OutboundLineRepository lineRepository,
+                           OutboundParcelRepository parcelRepository,
+                           OutboundExceptionRepository exceptionRepository,
+                           ProductRepository productRepository,
+                           CustomerRepository customerRepository,
+                           InventoryRepository inventoryRepository,
+                           InventoryService inventoryService,
+                           FeeDocumentService feeDocumentService,
+                           OutboundFeeCalculator feeCalculator,
+                           OrderableAmountService orderableAmountService,
+                           OmsOutboundAccessGuard accessGuard,
+                           OutboundValidationService validationService,
+                           OutboundDocNoGenerator docNoGenerator,
+                           org.springframework.beans.factory.ObjectProvider<OutboundSubmitTrialPort> submitTrialPort) {
+        this.orderRepository = orderRepository;
+        this.lineRepository = lineRepository;
+        this.parcelRepository = parcelRepository;
+        this.exceptionRepository = exceptionRepository;
+        this.productRepository = productRepository;
+        this.customerRepository = customerRepository;
+        this.inventoryRepository = inventoryRepository;
+        this.inventoryService = inventoryService;
+        this.feeDocumentService = feeDocumentService;
+        this.feeCalculator = feeCalculator;
+        this.orderableAmountService = orderableAmountService;
+        this.accessGuard = accessGuard;
+        this.validationService = validationService;
+        this.docNoGenerator = docNoGenerator;
+        this.submitTrialPort = submitTrialPort;
+    }
+
+    // ---------------------------------------------------------------- 建单
+
+    /**
+     * OMS 建单：先过下单权限守卫（TC-WP01-006：子账号无「小包出库单」权限三路被拒的服务端一路），
+     * 账号归属客户须与单据客户一致。建单只落草稿/待提交，不锁定、不校验分区。
+     */
+    @Transactional
+    public OutboundOrder createOrder(Long tenantId, CreateOutboundCommand cmd, String omsAccount,
+                                     String operator) {
+        var account = accessGuard.assertCanPlaceOrder(tenantId, omsAccount);
+        if (!account.getCustomerId().equals(cmd.customerId())) {
+            throw new BizException(ErrorCode.FORBIDDEN, "账号与单据客户不一致，不可代下单");
+        }
+        if (cmd.lines() == null || cmd.lines().isEmpty()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "出库单至少需要一行明细");
+        }
+        if (cmd.channelType() == OutboundOrder.ChannelType.UPLOAD_LABEL
+                && (cmd.labelFileRef() == null || cmd.labelFileRef().isBlank())) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "自上传面单渠道必须上传面单文件（面单文件必填）");
+        }
+        OutboundOrder order = new OutboundOrder();
+        order.setTenantId(tenantId);
+        order.setDocNo(docNoGenerator.docNo(tenantId, "OUTBOUND", "OBS"));
+        order.setCustomerId(cmd.customerId());
+        order.setWarehouseId(cmd.warehouseId());
+        order.setChannelCode(cmd.channelCode());
+        order.setChannelType(cmd.channelType() == null
+                ? OutboundOrder.ChannelType.WAREHOUSE_LABEL : cmd.channelType());
+        order.setRecipientName(cmd.recipientName());
+        order.setRecipientCountry(cmd.recipientCountry());
+        order.setRecipientState(cmd.recipientState());
+        order.setRecipientCity(cmd.recipientCity());
+        order.setRecipientAddress(cmd.recipientAddress());
+        order.setRecipientZip(cmd.recipientZip());
+        order.setCurrency(cmd.currency() == null ? "USD" : cmd.currency());
+        order.setLabelFileRef(cmd.labelFileRef());
+        // 地址类型（WP-08 TC-024 落字段、WP-10 契约轮次落建单请求字段）：区分型附加费的计费依据，
+        // 缺失时不计并在 calc_trace 留痕（口径在计费域），此处只负责落值。
+        order.setAddressType(cmd.addressType());
+        order.setOmsStatus(OutboundOrder.OmsStatus.PENDING_SUBMIT);
+        order.setWmsStatus(OutboundOrder.WmsStatus.NOT_SYNCED);
+        order.setCreatedBy(operator);
+        order.setUpdatedBy(operator);
+        order = orderRepository.save(order);
+        for (LineSpec spec : cmd.lines()) {
+            if (spec.qty() <= 0) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED, "下单数量必须为正: " + spec.qty());
+            }
+            Product product = productRepository.findByTenantIdAndId(tenantId, spec.productId())
+                    .filter(p -> p.getCustomerId().equals(cmd.customerId()))
+                    .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                            "产品不存在或不属于该客户: " + spec.productId()));
+            OutboundLine line = new OutboundLine();
+            line.setTenantId(tenantId);
+            line.setOutboundOrderId(order.getId());
+            line.setProductId(product.getId());
+            line.setSku(product.getSku());
+            line.setRequestedQty(spec.qty());
+            line.setConfirmedQty(spec.qty());
+            line.setCreatedBy(operator);
+            line.setUpdatedBy(operator);
+            lineRepository.save(line);
+        }
+        return order;
+    }
+
+    // ---------------------------------------------------------------- 提交
+
+    /**
+     * 提交并同步 WMS：① 可下单门槛（≤0 拦截）→ ② 超量截断协议（未确认先回确认要求）
+     * → ③ 分区/称重校验（失败落 OMS 异常单、不锁定）→ ③.5 试算金额校验（D0007，WP-09 升级：
+     * 装配试算接缝时，可下单金额须覆盖本单试算金额、且试算金额不得超过限制下单金额，
+     * 不足/超限均拦截并明示、不锁定；WP-05 的 H02 过渡口径至此退役）→ ④ 逐行锁定 → WMS 待处理。
+     */
+    @Transactional
+    public SubmitResult submit(Long tenantId, Long orderId, String operator) {
+        OutboundOrder order = getOrder(tenantId, orderId);
+        if (order.getOmsStatus() != OutboundOrder.OmsStatus.PENDING_SUBMIT
+                && order.getOmsStatus() != OutboundOrder.OmsStatus.DRAFT) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "当前状态不可提交: " + order.getOmsStatus());
+        }
+        // ① 门槛：可下单金额 <= 0 才拦（批次 H02/J10 口径），不核本单费用
+        BigDecimal orderable = orderableAmountService.orderableAmount(
+                tenantId, order.getCustomerId(), order.getCurrency());
+        if (orderable.signum() <= 0) {
+            throw new BizException(ErrorCode.ORDERABLE_INSUFFICIENT,
+                    "可下单金额不足（余额+授信 <= 0），无法提交出库单");
+        }
+        List<OutboundLine> lines = lineRepository.findByTenantIdAndOutboundOrderId(tenantId, orderId);
+        // ② 超量截断协议（TC-WP05-001）：任一行申请量 > 正品可用量且未确认 → 先回确认要求，不成单不锁定
+        List<TruncationDetail> truncations = new ArrayList<>();
+        for (OutboundLine line : lines) {
+            int available = availablePositiveQty(tenantId, order, line.getProductId());
+            if (line.getRequestedQty() > available) {
+                truncations.add(new TruncationDetail(line.getProductId(), line.getSku(),
+                        line.getRequestedQty(), available));
+            }
+        }
+        if (!truncations.isEmpty() && !order.isTruncationConfirmed()) {
+            order.setTruncationNotice(truncations.stream()
+                    .map(t -> t.sku() + ": 申请 " + t.requestedQty() + " → 截断至可用 " + t.availableQty())
+                    .reduce((a, b) -> a + "；" + b).orElse(""));
+            order.setUpdatedBy(operator);
+            orderRepository.save(order);
+            return new SubmitResult(SubmitOutcome.TRUNCATION_CONFIRMATION_REQUIRED, truncations,
+                    "下单数量超过可用库存，须客户确认截断后按可用量成单");
+        }
+        if (!truncations.isEmpty()) {
+            // 已确认：按可用量改成单量（可用为 0 的行无法成单，明确报错不静默）
+            for (TruncationDetail t : truncations) {
+                if (t.availableQty() <= 0) {
+                    throw new BizException(ErrorCode.INSUFFICIENT_STOCK,
+                            "产品 " + t.sku() + " 可用库存为 0，截断后无量可发，请调整订单");
+                }
+                OutboundLine line = lines.stream()
+                        .filter(l -> l.getProductId().equals(t.productId())).findFirst().orElseThrow();
+                line.setConfirmedQty(t.availableQty());
+                line.setUpdatedBy(operator);
+                lineRepository.save(line);
+            }
+        }
+        // ③ 先校验（F1）：失败落异常单，库存分毫未动
+        OutboundValidationService.ValidationResult validation;
+        try {
+            validation = validationService.validate(tenantId, order, lines);
+        } catch (OutboundValidationService.ValidationFailure failure) {
+            OutboundException exception = new OutboundException();
+            exception.setTenantId(tenantId);
+            exception.setDocNo(docNoGenerator.docNo(tenantId, "OUTBOUND_EXCEPTION", "OEX"));
+            exception.setOutboundOrderId(order.getId());
+            exception.setType(OutboundException.Type.ZONE_WEIGH_VALIDATION);
+            exception.setReason(failure.getMessage());
+            exception.setStatus(OutboundException.Status.OPEN);
+            exception.setOmsVisible(true);
+            exception.setCreatedBy(operator);
+            exception.setUpdatedBy(operator);
+            exceptionRepository.save(exception);
+            order.setOmsStatus(OutboundOrder.OmsStatus.ABNORMAL);
+            order.setUpdatedBy(operator);
+            orderRepository.save(order);
+            return new SubmitResult(SubmitOutcome.VALIDATION_FAILED_ABNORMAL, List.of(), failure.getMessage());
+        }
+        order.setBillingWeightKg(validation.billingWeightKg());
+        // ③.5 试算金额校验（D0007 / 规格 §5.2、§10.2 #5）：试算与实扣同源（计费域实现）；
+        // 试算为 0（无方案）时不拦截——无报价本身不是提交障碍（TC-WP06-005(b)）。
+        OutboundSubmitTrialPort trialPort = submitTrialPort.getIfAvailable();
+        if (trialPort != null) {
+            OutboundSubmitTrialPort.TrialQuote quote = trialPort.trial(tenantId, order, lines);
+            if (quote.total() != null && quote.total().signum() > 0) {
+                if (orderable.compareTo(quote.total()) < 0) {
+                    throw new BizException(ErrorCode.ORDERABLE_INSUFFICIENT,
+                            "可下单金额 " + orderable.toPlainString() + " 不足以覆盖本单试算金额 "
+                                    + quote.total().toPlainString() + " " + order.getCurrency()
+                                    + "（提交时按试算金额校验，D0007 口径），已拦截提交");
+                }
+                BigDecimal limit = customerRepository.findByTenantIdAndId(tenantId, order.getCustomerId())
+                        .map(c -> c.getOrderLimitAmount()).orElse(null);
+                if (limit != null && limit.signum() > 0 && quote.total().compareTo(limit) > 0) {
+                    throw new BizException(ErrorCode.ORDER_LIMIT_EXCEEDED,
+                            "本单试算金额 " + quote.total().toPlainString() + " " + order.getCurrency()
+                                    + " 超过限制下单金额 " + limit.toPlainString() + "，已拦截提交");
+                }
+            }
+        }
+        // ④ 逐行锁定（整单同一事务：任一行量不足整体回滚，不部分锁定）
+        for (OutboundLine line : lines) {
+            inventoryService.lockForOrder(tenantId, new InventoryService.LockCommand(
+                    order.getDocNo(), "OUTBOUND", order.getCustomerId(), order.getWarehouseId(),
+                    line.getProductId(), line.getConfirmedQty()), operator);
+        }
+        order.setOmsStatus(OutboundOrder.OmsStatus.WAREHOUSE_PROCESSING);
+        order.setWmsStatus(OutboundOrder.WmsStatus.PENDING);
+        order.setUpdatedBy(operator);
+        orderRepository.save(order);
+        return new SubmitResult(SubmitOutcome.SUBMITTED, List.of(), "已同步 WMS 待处理并锁定库存");
+    }
+
+    /** 客户确认超量截断（TC-WP05-001）：确认后再次 submit 按可用量成单。 */
+    @Transactional
+    public OutboundOrder confirmTruncation(Long tenantId, Long orderId, String operator) {
+        OutboundOrder order = getOrder(tenantId, orderId);
+        if (order.getTruncationNotice() == null) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "本单无待确认的截断提示");
+        }
+        order.setTruncationConfirmed(true);
+        order.setUpdatedBy(operator);
+        return orderRepository.save(order);
+    }
+
+    /** 草稿/待提交取消：从未同步 WMS、无锁定，直接取消（已提交单无直接取消，只能走截单——WP-06）。 */
+    @Transactional
+    public OutboundOrder cancelDraft(Long tenantId, Long orderId, String operator) {
+        OutboundOrder order = getOrder(tenantId, orderId);
+        if (order.getOmsStatus() != OutboundOrder.OmsStatus.DRAFT
+                && order.getOmsStatus() != OutboundOrder.OmsStatus.PENDING_SUBMIT) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "已提交出库单无直接取消路径，请走截单流程");
+        }
+        order.setOmsStatus(OutboundOrder.OmsStatus.CANCELLED);
+        order.setUpdatedBy(operator);
+        return orderRepository.save(order);
+    }
+
+    // ---------------------------------------------------------------- 异常单改址（TC-WP06-001）
+
+    /**
+     * 异常单改址：未分区目的地异常的出清路径之一——改收件邮编后经异常处置回待提交重提。
+     * 仅异常状态可改（正常单改址不在本口径内）；改址本身不关异常单，处置与重提仍走异常单入口。
+     */
+    @Transactional
+    public OutboundOrder changeRecipientZip(Long tenantId, Long orderId, String newZip, String operator) {
+        OutboundOrder order = getOrder(tenantId, orderId);
+        if (order.getOmsStatus() != OutboundOrder.OmsStatus.ABNORMAL) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "仅异常单可改址");
+        }
+        if (newZip == null || newZip.isBlank()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "新邮编不能为空");
+        }
+        order.setRecipientZip(newZip);
+        order.setUpdatedBy(operator);
+        return orderRepository.save(order);
+    }
+
+    // ---------------------------------------------------------------- 异常单改渠道（TC-WP05-011）
+
+    /**
+     * 异常单改渠道：改到「自上传面单」渠道时面单文件必填，缺文件报红拦截，
+     * 不得以其他文件冒用——文件引用随单保存、由处置环节核验。
+     */
+    @Transactional
+    public OutboundOrder changeChannel(Long tenantId, Long orderId, String channelCode,
+                                       OutboundOrder.ChannelType channelType, String labelFileRef,
+                                       String operator) {
+        OutboundOrder order = getOrder(tenantId, orderId);
+        if (order.getOmsStatus() != OutboundOrder.OmsStatus.ABNORMAL) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "仅异常单可改渠道");
+        }
+        if (channelType == OutboundOrder.ChannelType.UPLOAD_LABEL
+                && (labelFileRef == null || labelFileRef.isBlank())) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "改上传面单渠道必须上传面单文件（面单文件必填）");
+        }
+        order.setChannelCode(channelCode);
+        order.setChannelType(channelType);
+        if (labelFileRef != null) {
+            order.setLabelFileRef(labelFileRef);
+        }
+        order.setUpdatedBy(operator);
+        return orderRepository.save(order);
+    }
+
+    // ---------------------------------------------------------------- 称重（TC-WP05-009）
+
+    /**
+     * 称重：录入实重成为计费重依据（计费重 = max(实重, 体积重合计)）；
+     * 已拆包（已有包裹）的单不可再称重；重量范围 0.001–9999.999，键盘录入即本入口（§9.3 双通道）。
+     */
+    @Transactional
+    public OutboundOrder weigh(Long tenantId, Long orderId, BigDecimal actualWeightKg, String operator) {
+        OutboundOrder order = getOrder(tenantId, orderId);
+        if (actualWeightKg == null
+                || actualWeightKg.compareTo(new BigDecimal("0.001")) < 0
+                || actualWeightKg.compareTo(new BigDecimal("9999.999")) > 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "重量范围须在 0.001–9999.999 kg 之间: " + actualWeightKg);
+        }
+        boolean hasParcels = parcelRepository.findByTenantIdAndOutboundOrderIdOrderByParcelNo(tenantId, orderId)
+                .stream().anyMatch(p -> p.getStatus() != OutboundParcel.Status.REMOVED);
+        if (hasParcels) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "已拆包完成的出库单不可再称重");
+        }
+        if (order.getWmsStatus() == OutboundOrder.WmsStatus.SHIPPED
+                || order.getWmsStatus() == OutboundOrder.WmsStatus.NOT_SYNCED) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "当前状态不可称重: " + order.getWmsStatus());
+        }
+        List<OutboundLine> lines = lineRepository.findByTenantIdAndOutboundOrderId(tenantId, orderId);
+        BigDecimal volumetric = validationService.volumetricWeightTotal(tenantId, order, lines);
+        order.setActualWeightKg(actualWeightKg.setScale(3, RoundingMode.HALF_UP));
+        order.setBillingWeightKg(actualWeightKg.max(volumetric).setScale(3, RoundingMode.HALF_UP));
+        order.setUpdatedBy(operator);
+        return orderRepository.save(order);
+    }
+
+    // ---------------------------------------------------------------- 打包/拆包（TC-WP05-010）
+
+    /**
+     * 装箱拆包：仅「待复核 / 待出库」可拆；每箱必填重量与长宽高；
+     * 包裹序号续编于同单，OMS 侧按包裹维度可见（getOmsView）。
+     */
+    @Transactional
+    public List<OutboundParcel> pack(Long tenantId, Long orderId, List<ParcelSpec> boxes, String operator) {
+        OutboundOrder order = getOrder(tenantId, orderId);
+        if (order.getWmsStatus() != OutboundOrder.WmsStatus.PENDING_REVIEW
+                && order.getWmsStatus() != OutboundOrder.WmsStatus.PENDING_OUTBOUND) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "仅待复核/待出库状态可拆包，当前: " + order.getWmsStatus());
+        }
+        if (boxes == null || boxes.isEmpty()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "至少装一箱");
+        }
+        List<OutboundParcel> existing = parcelRepository
+                .findByTenantIdAndOutboundOrderIdOrderByParcelNo(tenantId, orderId);
+        int nextNo = existing.stream().mapToInt(OutboundParcel::getParcelNo).max().orElse(0) + 1;
+        List<OutboundParcel> created = new ArrayList<>();
+        for (ParcelSpec box : boxes) {
+            if (box.weightKg() == null || box.weightKg().signum() <= 0
+                    || box.lengthCm() == null || box.lengthCm().signum() <= 0
+                    || box.widthCm() == null || box.widthCm().signum() <= 0
+                    || box.heightCm() == null || box.heightCm().signum() <= 0) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "每箱必填重量与长宽高（第 " + nextNo + " 箱）");
+            }
+            OutboundParcel parcel = new OutboundParcel();
+            parcel.setTenantId(tenantId);
+            parcel.setOutboundOrderId(orderId);
+            parcel.setParcelNo(nextNo++);
+            parcel.setWeightKg(box.weightKg());
+            parcel.setLengthCm(box.lengthCm());
+            parcel.setWidthCm(box.widthCm());
+            parcel.setHeightCm(box.heightCm());
+            parcel.setTrackingNo(box.trackingNo());
+            parcel.setStatus(OutboundParcel.Status.PACKED);
+            parcel.setCreatedBy(operator);
+            parcel.setUpdatedBy(operator);
+            created.add(parcelRepository.save(parcel));
+        }
+        order.setWmsStatus(OutboundOrder.WmsStatus.PENDING_OUTBOUND);
+        order.setUpdatedBy(operator);
+        orderRepository.save(order);
+        return created;
+    }
+
+    /** 移除单个子包裹（出库前，TC-WP05-010 子包裹可单独管理）。 */
+    @Transactional
+    public OutboundParcel removeParcel(Long tenantId, Long orderId, int parcelNo, String operator) {
+        OutboundOrder order = getOrder(tenantId, orderId);
+        OutboundParcel parcel = parcelRepository
+                .findByTenantIdAndOutboundOrderIdAndParcelNo(tenantId, orderId, parcelNo)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "包裹不存在: " + parcelNo));
+        if (parcel.getStatus() != OutboundParcel.Status.PACKED) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "包裹当前状态不可移除: " + parcel.getStatus());
+        }
+        parcel.setStatus(OutboundParcel.Status.REMOVED);
+        parcel.setUpdatedBy(operator);
+        parcelRepository.save(parcel);
+        boolean anyPacked = parcelRepository.findByTenantIdAndOutboundOrderIdOrderByParcelNo(tenantId, orderId)
+                .stream().anyMatch(p -> p.getStatus() == OutboundParcel.Status.PACKED);
+        if (!anyPacked && order.getWmsStatus() == OutboundOrder.WmsStatus.PENDING_OUTBOUND) {
+            order.setWmsStatus(OutboundOrder.WmsStatus.PENDING_REVIEW);
+            order.setUpdatedBy(operator);
+            orderRepository.save(order);
+        }
+        return parcel;
+    }
+
+    // ---------------------------------------------------------------- 出库完成
+
+    /** 出库完成（正常路径）：须已打包至待出库 + 已复核；扣减时点 = 此刻（规格 §6.2）。 */
+    @Transactional
+    public OutboundOrder completeOutbound(Long tenantId, Long orderId, String operator) {
+        OutboundOrder order = getOrder(tenantId, orderId);
+        if (order.getWmsStatus() != OutboundOrder.WmsStatus.PENDING_OUTBOUND) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "仅待出库状态可完成出库，当前: " + order.getWmsStatus());
+        }
+        return doComplete(tenantId, order, operator);
+    }
+
+    /** 快捷出库：跳过波次/拣货/打包中间态，但复核门槛不跳（TC-WP05-007）。 */
+    @Transactional
+    public OutboundOrder quickOutbound(Long tenantId, Long orderId, String operator) {
+        OutboundOrder order = getOrder(tenantId, orderId);
+        if (order.getWmsStatus() == OutboundOrder.WmsStatus.SHIPPED
+                || order.getWmsStatus() == OutboundOrder.WmsStatus.NOT_SYNCED
+                || order.getWmsStatus() == OutboundOrder.WmsStatus.ABNORMAL_HOLD) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "当前状态不可快捷出库: " + order.getWmsStatus());
+        }
+        return doComplete(tenantId, order, operator);
+    }
+
+    private OutboundOrder doComplete(Long tenantId, OutboundOrder order, String operator) {
+        if (order.getInterceptionStatus() != OutboundOrder.InterceptionStatus.NONE) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "订单处于截单处理中，禁止出库（须先经 WMS 截单队列处置：确认截单或拒绝后继续）");
+        }
+        if (!order.isReviewed()) {
+            throw new BizException(ErrorCode.PARCEL_NOT_REVIEWED, "包裹未复核，不可出库");
+        }
+        inventoryService.deductForOutbound(tenantId, order.getDocNo(), operator);
+        order.setOmsStatus(OutboundOrder.OmsStatus.SHIPPED);
+        order.setWmsStatus(OutboundOrder.WmsStatus.SHIPPED);
+        order.setUpdatedBy(operator);
+        orderRepository.save(order);
+        for (OutboundParcel parcel : parcelRepository
+                .findByTenantIdAndOutboundOrderIdOrderByParcelNo(tenantId, order.getId())) {
+            if (parcel.getStatus() == OutboundParcel.Status.PACKED) {
+                parcel.setStatus(OutboundParcel.Status.SHIPPED);
+                parcel.setUpdatedBy(operator);
+                parcelRepository.save(parcel);
+            }
+        }
+        // 费用单：出库完成时生成（时点与结构属本包；金额经接缝，WP-07/WP-08 替换计算实现）
+        List<OutboundLine> lines = lineRepository.findByTenantIdAndOutboundOrderId(tenantId, order.getId());
+        List<OutboundParcel> parcels = parcelRepository
+                .findByTenantIdAndOutboundOrderIdOrderByParcelNo(tenantId, order.getId());
+        List<InboundFeeCalculator.FeeLineDraft> drafts = feeCalculator.calculate(
+                        new OutboundFeeCalculator.FeeContext(order, lines, parcels, order.getBillingWeightKg()))
+                .stream()
+                .map(d -> new InboundFeeCalculator.FeeLineDraft(
+                        d.feeItemName(), d.qty(), d.unitPrice(), d.amount(), d.feeItemId(), d.calcTrace()))
+                .toList();
+        com.fleexspace.inbound.domain.FeeDocument feeDoc = feeDocumentService.generateForOutbound(
+                tenantId, order.getId(), order.getDocNo(),
+                order.getCustomerId(), order.getWarehouseId(), drafts, operator);
+        landPostDeductionExceptions(tenantId, order, feeDoc, operator);
+        return order;
+    }
+
+    /**
+     * 实扣落点（D0007 / 规格 §10.2 #5；TC-WP06-003 后段 + TC-WP06-004 扣费环节二次复核）：
+     * 费用单已生成、余额已过账后——实扣致余额为负、或实扣超过限制下单金额时，货已出仓
+     * 不可回滚，必须落 OMS 可见异常单（出清路径：充值/授信恢复后处理关闭），不得静默穿透
+     * （批次 H02「扣至 −80.40 无异常单」为本落点要消除的缺陷）。未装配计费域时费用单无
+     * 币种落痕（currency 为空），余额类落点跳过（过渡上下文，限额复核不依赖币种恒执行）。
+     */
+    private void landPostDeductionExceptions(Long tenantId, OutboundOrder order,
+                                             com.fleexspace.inbound.domain.FeeDocument feeDoc, String operator) {
+        if (feeDoc == null || feeDoc.getTotalAmount() == null || feeDoc.getTotalAmount().signum() <= 0) {
+            return;
+        }
+        var customer = customerRepository.findByTenantIdAndId(tenantId, order.getCustomerId()).orElse(null);
+        if (customer == null) {
+            return;
+        }
+        BigDecimal limit = customer.getOrderLimitAmount();
+        if (limit != null && limit.signum() > 0 && feeDoc.getTotalAmount().compareTo(limit) > 0) {
+            OutboundException exception = new OutboundException();
+            exception.setTenantId(tenantId);
+            exception.setDocNo(docNoGenerator.docNo(tenantId, "OUTBOUND_EXCEPTION", "OEX"));
+            exception.setOutboundOrderId(order.getId());
+            exception.setType(OutboundException.Type.ORDER_LIMIT_EXCEEDED);
+            exception.setReason("实扣金额 " + feeDoc.getTotalAmount().toPlainString()
+                    + " 超过限制下单金额 " + limit.toPlainString()
+                    + "（提交试算未覆盖实扣，扣费环节二次复核落点；费用单 " + feeDoc.getDocNo() + "）");
+            exception.setStatus(OutboundException.Status.OPEN);
+            exception.setOmsVisible(true);
+            exception.setCreatedBy(operator);
+            exception.setUpdatedBy(operator);
+            exceptionRepository.save(exception);
+        }
+        if (feeDoc.getCurrency() != null) {
+            BigDecimal balance = customer.getBalances()
+                    .getOrDefault(feeDoc.getCurrency(), BigDecimal.ZERO);
+            if (balance.signum() < 0) {
+                OutboundException exception = new OutboundException();
+                exception.setTenantId(tenantId);
+                exception.setDocNo(docNoGenerator.docNo(tenantId, "OUTBOUND_EXCEPTION", "OEX"));
+                exception.setOutboundOrderId(order.getId());
+                exception.setType(OutboundException.Type.BALANCE_NEGATIVE);
+                exception.setReason("出库实扣后余额为负：余额 " + balance.toPlainString() + " "
+                        + feeDoc.getCurrency() + "（费用单 " + feeDoc.getDocNo() + " 金额 "
+                        + feeDoc.getTotalAmount().toPlainString()
+                        + "）；落点=本异常单+余额预警，出清=充值/授信恢复");
+                exception.setStatus(OutboundException.Status.OPEN);
+                exception.setOmsVisible(true);
+                exception.setCreatedBy(operator);
+                exception.setUpdatedBy(operator);
+                exceptionRepository.save(exception);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 查询
+
+    @Transactional(readOnly = true)
+    public OutboundOrder getOrder(Long tenantId, Long orderId) {
+        return orderRepository.findByTenantIdAndId(tenantId, orderId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "出库单不存在: " + orderId));
+    }
+
+    /** OMS 单据视图：含包裹维度与异常单（TC-WP05-010：OMS 必须有包裹维度可见）。 */
+    @Transactional(readOnly = true)
+    public OmsOrderView getOmsView(Long tenantId, Long orderId) {
+        OutboundOrder order = getOrder(tenantId, orderId);
+        return new OmsOrderView(order,
+                lineRepository.findByTenantIdAndOutboundOrderId(tenantId, orderId),
+                parcelRepository.findByTenantIdAndOutboundOrderIdOrderByParcelNo(tenantId, orderId),
+                exceptionRepository.findByTenantIdAndOutboundOrderId(tenantId, orderId));
+    }
+
+    /** WMS 单据视图：附客户停用标记（TC-WP06-010，口径见 WmsOrderView）。 */
+    @Transactional(readOnly = true)
+    public WmsOrderView getWmsView(Long tenantId, Long orderId) {
+        return toWmsView(getOrder(tenantId, orderId));
+    }
+
+    /** WMS 处理队列：本仓全部在途出库单（待处理/拣货中/待复核/待出库/异常挂起），逐单附停用标记。 */
+    @Transactional(readOnly = true)
+    public List<WmsOrderView> wmsProcessingQueue(Long tenantId, Long warehouseId) {
+        List<OutboundOrder.WmsStatus> inFlight = List.of(
+                OutboundOrder.WmsStatus.PENDING, OutboundOrder.WmsStatus.PICKING,
+                OutboundOrder.WmsStatus.PENDING_REVIEW, OutboundOrder.WmsStatus.PENDING_OUTBOUND,
+                OutboundOrder.WmsStatus.ABNORMAL_HOLD);
+        return inFlight.stream()
+                .flatMap(s -> orderRepository
+                        .findByTenantIdAndWarehouseIdAndWmsStatus(tenantId, warehouseId, s).stream())
+                .map(this::toWmsView)
+                .toList();
+    }
+
+    private WmsOrderView toWmsView(OutboundOrder order) {
+        boolean disabled = customerRepository.findByTenantIdAndId(order.getTenantId(), order.getCustomerId())
+                .map(c -> c.getStatus() == Customer.Status.DISABLED)
+                .orElse(false);
+        return new WmsOrderView(order, disabled,
+                disabled ? "客户已停用：在途作业不冻结、照常处理，本标记全程可见（规格 §8.3）" : null);
+    }
+
+    /**
+     * OMS 异常队列（客户维度）：本客户全部**待处置**（OPEN）可见异常单（§10.1 队列落点）。
+     * 队列语义 = 待办：已出清（RESOLVED/CANCELLED）的异常单退出队列，历史经
+     * {@link #getOmsView} 的 exceptions 全量可见，不丢失。（WP-06 修正：WP-05 初版未按
+     * 状态过滤，已关闭异常单会永久滞留队列，与 TC-WP06-011「异常集合正确减少」口径冲突。）
+     */
+    @Transactional(readOnly = true)
+    public List<OutboundException> omsExceptionQueue(Long tenantId, Long customerId) {
+        return exceptionRepository.findByTenantIdAndOmsVisibleTrue(tenantId).stream()
+                .filter(e -> e.getStatus() == OutboundException.Status.OPEN)
+                .filter(e -> orderRepository.findByTenantIdAndId(tenantId, e.getOutboundOrderId())
+                        .map(o -> o.getCustomerId().equals(customerId)).orElse(false))
+                .toList();
+    }
+
+    /**
+     * OMS 产品选择器（§9.2 + TC-WP05-002）：只列正品可用库存 > 0 的产品；
+     * 次品库存独立记账、不可被出库单选中——只有次品库存的产品不出现在选择器内。
+     */
+    @Transactional(readOnly = true)
+    public List<SelectableProduct> listSelectableProducts(Long tenantId, Long customerId, Long warehouseId) {
+        List<SelectableProduct> result = new ArrayList<>();
+        for (Product product : productRepository.findByTenantIdAndCustomerId(tenantId, customerId)) {
+            if (product.isRetired()) {
+                continue;
+            }
+            int available = availablePositiveQty(tenantId, customerId, warehouseId, product.getId());
+            if (available > 0) {
+                result.add(new SelectableProduct(product.getId(), product.getSku(), available));
+            }
+        }
+        return result;
+    }
+
+    private int availablePositiveQty(Long tenantId, OutboundOrder order, Long productId) {
+        return availablePositiveQty(tenantId, order.getCustomerId(), order.getWarehouseId(), productId);
+    }
+
+    private int availablePositiveQty(Long tenantId, Long customerId, Long warehouseId, Long productId) {
+        return inventoryRepository
+                .findByTenantIdAndCustomerIdAndWarehouseIdAndProductId(tenantId, customerId, warehouseId, productId)
+                .stream()
+                .filter(r -> r.getQuality() == Inventory.Quality.POSITIVE)
+                .mapToInt(Inventory::getQtyAvailable)
+                .sum();
+    }
+}

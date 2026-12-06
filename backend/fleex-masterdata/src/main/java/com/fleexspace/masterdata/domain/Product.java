@@ -24,7 +24,16 @@ public class Product extends BaseEntity {
         /** 待审核 */
         PENDING_REVIEW,
         /** 已审核 */
-        APPROVED
+        APPROVED,
+        /** 已驳回：驳回原因必填且 OMS 可见；驳回产品不得被入库单引用（TC-WP02-004） */
+        REJECTED
+    }
+
+    public enum Kind {
+        /** 普通产品 */
+        NORMAL,
+        /** 组合产品：自身不产生独立库存行，库存与拣货按子件展开（TC-WP02-005） */
+        COMBO
     }
 
     @Column(name = "customer_id", nullable = false)
@@ -78,6 +87,18 @@ public class Product extends BaseEntity {
     @Column(nullable = false, length = 16)
     private Status status = Status.PENDING_REVIEW;
 
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 16)
+    private Kind kind = Kind.NORMAL;
+
+    /** 驳回原因（驳回时必填，OMS 可见） */
+    @Column(name = "review_reason", length = 512)
+    private String reviewReason;
+
+    /** 废弃（停用）：被单据引用的 SKU 不可删除、仅可废弃；废弃后历史单据仍显示该 SKU（TC-WP02-003） */
+    @Column(nullable = false)
+    private boolean retired = false;
+
     /** 待新品维护：首入仓产品未确认实测尺寸重量前为 true */
     @Column(name = "is_new_pending", nullable = false)
     private boolean newPending = true;
@@ -114,6 +135,12 @@ public class Product extends BaseEntity {
     public void setType(String type) { this.type = type; }
     public Status getStatus() { return status; }
     public void setStatus(Status status) { this.status = status; }
+    public Kind getKind() { return kind; }
+    public void setKind(Kind kind) { this.kind = kind; }
+    public String getReviewReason() { return reviewReason; }
+    public void setReviewReason(String reviewReason) { this.reviewReason = reviewReason; }
+    public boolean isRetired() { return retired; }
+    public void setRetired(boolean retired) { this.retired = retired; }
     public boolean isNewPending() { return newPending; }
     public void setNewPending(boolean newPending) { this.newPending = newPending; }
 }

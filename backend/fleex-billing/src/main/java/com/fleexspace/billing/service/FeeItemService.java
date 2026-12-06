@@ -1,0 +1,196 @@
+package com.fleexspace.billing.service;
+
+import com.fleexspace.billing.domain.FeeItem;
+import com.fleexspace.billing.domain.FeeItemCondition;
+import com.fleexspace.billing.domain.FeeItemRule;
+import com.fleexspace.billing.domain.FeeItemTier;
+import com.fleexspace.billing.repo.FeeItemConditionRepository;
+import com.fleexspace.billing.repo.FeeItemRepository;
+import com.fleexspace.billing.repo.FeeItemRuleRepository;
+import com.fleexspace.billing.repo.FeeItemTierRepository;
+import com.fleexspace.common.error.BizException;
+import com.fleexspace.common.error.ErrorCode;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+
+/**
+ * 费用项主数据维护（规格 §7.2）：保存时执行三道配置期校验——
+ * 1. 适用渠道必填非空（F14 定论：领星渠道字段必填、默认全选、清空被拦截；「全部渠道」须显式选 ALL_CHANNELS）；
+ * 2. 死规则校验（TC-WP07-011 ★）：条件变量必须有单据录入字段，无录入字段的条件保存时报警拦截，不得静默成为永假规则；
+ * 3. 结构校验：每规则条件 ≤3 个（规格上限）、分档至少 1 行且区间不重叠、按量计价只用于计数型变量（费用单行数量为整数口径）。
+ */
+@Service
+public class FeeItemService {
+
+    public record ConditionDraft(FeeItemCondition.Field field, FeeItemCondition.Operator operator, String value) {
+    }
+
+    public record TierDraft(BigDecimal rangeFrom, BigDecimal rangeTo, BigDecimal unitPrice) {
+    }
+
+    public record RuleDraft(List<ConditionDraft> conditions, List<TierDraft> tiers) {
+    }
+
+    private final FeeItemRepository feeItemRepository;
+    private final FeeItemRuleRepository ruleRepository;
+    private final FeeItemConditionRepository conditionRepository;
+    private final FeeItemTierRepository tierRepository;
+
+    public FeeItemService(FeeItemRepository feeItemRepository,
+                          FeeItemRuleRepository ruleRepository,
+                          FeeItemConditionRepository conditionRepository,
+                          FeeItemTierRepository tierRepository) {
+        this.feeItemRepository = feeItemRepository;
+        this.ruleRepository = ruleRepository;
+        this.conditionRepository = conditionRepository;
+        this.tierRepository = tierRepository;
+    }
+
+    @Transactional
+    public FeeItem createFeeItem(Long tenantId, FeeItem item, List<RuleDraft> rules, String operator) {
+        validate(item, rules);
+        item.setTenantId(tenantId);
+        item.setCreatedBy(operator);
+        item.setUpdatedBy(operator);
+        FeeItem saved = feeItemRepository.save(item);
+        persistRules(tenantId, saved.getId(), rules, operator);
+        return saved;
+    }
+
+    @Transactional
+    public FeeItem updateFeeItem(Long tenantId, Long feeItemId, FeeItem item, List<RuleDraft> rules, String operator) {
+        FeeItem existing = getFeeItem(tenantId, feeItemId);
+        validate(item, rules);
+        existing.setName(item.getName());
+        existing.setCategory(item.getCategory());
+        existing.setCalcVariable(item.getCalcVariable());
+        existing.setPricingMode(item.getPricingMode());
+        existing.setWeightUnit(item.getWeightUnit());
+        existing.setWeightBasis(item.getWeightBasis());
+        existing.setDimDivisor(item.getDimDivisor());
+        existing.setBoxWeightLimitLb(item.getBoxWeightLimitLb());
+        existing.setFreeQty(item.getFreeQty());
+        existing.setMinCharge(item.getMinCharge());
+        existing.setMaxCharge(item.getMaxCharge());
+        existing.setApplicableChannels(item.getApplicableChannels());
+        existing.setEnabled(item.isEnabled());
+        existing.setUpdatedBy(operator);
+        feeItemRepository.save(existing);
+        // 规则整体替换
+        for (FeeItemRule rule : ruleRepository.findByTenantIdAndFeeItemIdOrderBySortOrderAsc(tenantId, feeItemId)) {
+            conditionRepository.deleteAll(conditionRepository.findByTenantIdAndRuleId(tenantId, rule.getId()));
+            tierRepository.deleteAll(tierRepository.findByTenantIdAndRuleId(tenantId, rule.getId()));
+            ruleRepository.delete(rule);
+        }
+        persistRules(tenantId, feeItemId, rules, operator);
+        return existing;
+    }
+
+    @Transactional(readOnly = true)
+    public FeeItem getFeeItem(Long tenantId, Long feeItemId) {
+        return feeItemRepository.findByTenantIdAndId(tenantId, feeItemId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "费用项不存在: " + feeItemId));
+    }
+
+    @Transactional(readOnly = true)
+    public List<FeeItem> listFeeItems(Long tenantId) {
+        return feeItemRepository.findByTenantId(tenantId);
+    }
+
+    private void persistRules(Long tenantId, Long feeItemId, List<RuleDraft> rules, String operator) {
+        int order = 0;
+        for (RuleDraft draft : rules) {
+            FeeItemRule rule = new FeeItemRule();
+            rule.setTenantId(tenantId);
+            rule.setFeeItemId(feeItemId);
+            rule.setSortOrder(++order);
+            rule.setCreatedBy(operator);
+            rule.setUpdatedBy(operator);
+            rule = ruleRepository.save(rule);
+            for (ConditionDraft cd : draft.conditions()) {
+                FeeItemCondition condition = new FeeItemCondition();
+                condition.setTenantId(tenantId);
+                condition.setRuleId(rule.getId());
+                condition.setField(cd.field());
+                condition.setOperator(cd.operator() == null ? FeeItemCondition.Operator.EQ : cd.operator());
+                condition.setValue(cd.value());
+                condition.setCreatedBy(operator);
+                condition.setUpdatedBy(operator);
+                conditionRepository.save(condition);
+            }
+            for (TierDraft td : draft.tiers()) {
+                FeeItemTier tier = new FeeItemTier();
+                tier.setTenantId(tenantId);
+                tier.setRuleId(rule.getId());
+                tier.setRangeFrom(td.rangeFrom());
+                tier.setRangeTo(td.rangeTo());
+                tier.setUnitPrice(td.unitPrice());
+                tier.setCreatedBy(operator);
+                tier.setUpdatedBy(operator);
+                tierRepository.save(tier);
+            }
+        }
+    }
+
+    private void validate(FeeItem item, List<RuleDraft> rules) {
+        // 校验 1：适用渠道必填非空（F14）
+        if (item.getApplicableChannels() == null || item.getApplicableChannels().isEmpty()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "费用项「" + item.getName() + "」适用渠道不能为空：渠道为必填项，全部渠道须显式选择 ALL_CHANNELS（F14 口径）");
+        }
+        if (rules == null || rules.isEmpty()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "费用项「" + item.getName() + "」至少需要一行规则");
+        }
+        // 按量计价的计费量落费用单行数量（整数）：重量型变量必须用每票固定额定价
+        if (item.getPricingMode() == FeeItem.PricingMode.PER_UNIT
+                && (item.getCalcVariable() == FeeItem.CalcVariable.TICKET_WEIGHT
+                || item.getCalcVariable() == FeeItem.CalcVariable.MAX_SKU_WEIGHT)) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "费用项「" + item.getName() + "」重量型计费变量须使用每票固定额（FLAT_PER_TICKET）分档定价");
+        }
+        if (item.getCalcVariable() == FeeItem.CalcVariable.ELIGIBLE_BOX_QTY && item.getBoxWeightLimitLb() == null) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "费用项「" + item.getName() + "」按合格箱数计费须设置单箱重量上限（lb）");
+        }
+        for (RuleDraft rule : rules) {
+            // 校验 2（结构）：条件 ≤3
+            if (rule.conditions() != null && rule.conditions().size() > 3) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "费用项「" + item.getName() + "」单行规则条件变量不得超过 3 个（规格 §7.2）");
+            }
+            // 校验 2（死规则）：条件字段必须有单据录入字段
+            if (rule.conditions() != null) {
+                for (ConditionDraft cd : rule.conditions()) {
+                    if (!BillableFieldRegistry.isEnterable(cd.field())) {
+                        BillableFieldRegistry.FieldMeta meta = BillableFieldRegistry.meta(cd.field());
+                        throw new BizException(ErrorCode.VALIDATION_FAILED,
+                                "费用项「" + item.getName() + "」条件变量「" + cd.field() + "」在单据上无录入字段（"
+                                        + (meta == null ? "" : meta.note())
+                                        + "），该规则将永假成为死规则，禁止保存（TC-WP07-011）");
+                    }
+                }
+            }
+            // 校验 3：分档至少 1 行且不重叠
+            if (rule.tiers() == null || rule.tiers().isEmpty()) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "费用项「" + item.getName() + "」每行规则至少需要一档价格");
+            }
+            List<TierDraft> sorted = new ArrayList<>(rule.tiers());
+            sorted.sort(Comparator.comparing(t -> t.rangeFrom() == null ? new BigDecimal("-1E+18") : t.rangeFrom()));
+            for (int i = 1; i < sorted.size(); i++) {
+                BigDecimal prevTo = sorted.get(i - 1).rangeTo();
+                BigDecimal curFrom = sorted.get(i).rangeFrom();
+                if (prevTo == null || (curFrom != null && curFrom.compareTo(prevTo) < 0)) {
+                    throw new BizException(ErrorCode.VALIDATION_FAILED,
+                            "费用项「" + item.getName() + "」分档区间重叠");
+                }
+            }
+        }
+    }
+}

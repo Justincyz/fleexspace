@@ -1,0 +1,1071 @@
+openapi: 3.0.3
+info:
+  title: 飞思博物流管理体系 · OMP 管理后台 API
+  version: 1.0.2
+  description: |
+    WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.2（2026-12-06，预警端点补齐轮）新增 warnings 预警消息端点——
+    GET /api/omp/warnings（按 customerId / warningType / handled 组合筛选）与
+    POST /api/omp/warnings/{id}/handle（标记已处理）；补前端第 5 波登记的契约缺口
+    （预警页此前已按后端 WarningEvent 实体字段对齐呈现，契约无端点）。新增 system 标签
+    与 WarningEvent 响应结构定义；既有端点无变更。OMP 操作数 74 → 76。
+    变更记录：1.0.1（2026-12-06，接管收口轮）补齐主数据查询/维护类端点——仓库列表与
+    更新、库区/库位新建与列表、客户列表/详情/状态流转、平台角色新建（均为 WP-01/02
+    既有实现，1.0.0 漏记，以实现为准补入）；三端契约与实现操作数逐项对齐（OMP 74/74）。
+    变更记录：1.0.0（2026-12-06）由 contracts 骨架落为正式版，覆盖一期核心链：
+    主数据（WP-01/02 既有）、库存监管、入库监管、报价方案/费用项（WP-07）、
+    物流费引擎（WP-08）、费用单/账单/充值审核/任务中心/余额（WP-09）。
+    通用约定：所有业务接口须带请求头 X-Tenant-Id（租户 id）；响应统一为
+    {code, message, data}，code="0" 为成功，失败时 code 为错误码枚举名，
+    message 为明示文案原文（前端直接展示，不得改写）。
+servers:
+  - url: /
+tags:
+  - name: masterdata
+  - name: inventory
+  - name: inbound
+  - name: pricing
+  - name: freight
+  - name: billing
+  - name: system
+paths:
+  /api/omp/warehouses:
+    post:
+      tags: [masterdata]
+      summary: 新建仓库
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/WarehouseCreate'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [masterdata]
+      summary: 仓库列表
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/warehouses/{id}:
+    put:
+      tags: [masterdata]
+      summary: 更新仓库（代码/名称/币种/时区/地址/启停）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/warehouses/{warehouseId}/zones:
+    post:
+      tags: [masterdata]
+      summary: 新建库区
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [masterdata]
+      summary: 库区列表
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/zones/{zoneId}/locations:
+    post:
+      tags: [masterdata]
+      summary: 新建库位（systemVirtual=true 为系统虚拟库位，受保护口径见规格）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: zoneId, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [masterdata]
+      summary: 库位列表
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: zoneId, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/customers:
+    post:
+      tags: [masterdata]
+      summary: 新建客户（自动生成 OMS 管理员账号与 API 密钥对）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CustomerCreate'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [masterdata]
+      summary: 客户列表
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/customers/{id}:
+    get:
+      tags: [masterdata]
+      summary: 客户详情
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/customers/{id}/status:
+    post:
+      tags: [masterdata]
+      summary: 客户状态流转（启用/停用；停用口径见规格 §8.3）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/roles:
+    post:
+      tags: [masterdata]
+      summary: 新建平台角色（OMP/WMS 双权限树勾选集）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/employees:
+    post:
+      tags: [masterdata]
+      summary: 新建员工
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/inventory/stock:
+    get:
+      tags: [inventory]
+      summary: 库存汇总查询（总=可用+锁定，不含在途；三端同源）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: productId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200':
+          description: StockSummary{total, available, locked, inTransit}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+  /api/omp/inventory/replay-total:
+    get:
+      tags: [inventory]
+      summary: 按流水重放某库存行总量（对账校验）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: inventoryId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/inbound-orders/{id}/status:
+    get:
+      tags: [inbound]
+      summary: 入库单状态
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/inbound-orders/{id}/approve:
+    post:
+      tags: [inbound]
+      summary: 审核入库单
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/inbound-orders/{id}/reject:
+    post:
+      tags: [inbound]
+      summary: 驳回入库单
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/inbound-orders/{id}/cancel:
+    post:
+      tags: [inbound]
+      summary: 取消入库单
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/inbound-orders/{id}/discrepancies:
+    get:
+      tags: [inbound]
+      summary: 入库差异列表（少收/多收落点）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/inbound-orders/topup-queue:
+    get:
+      tags: [inbound]
+      summary: 客户补收队列（少收待补货）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/pricing-plans:
+    post:
+      tags: [pricing]
+      summary: 新建总报价方案（应收/应付同表，type 区分）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PricingPlanCreate'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [pricing]
+      summary: 方案列表
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/pricing-plans/{id}:
+    get:
+      tags: [pricing]
+      summary: 方案详情
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/pricing-plans/{id}/approve:
+    post:
+      tags: [pricing]
+      summary: 审核方案（同仓同客户同时段唯一生效校验在此）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/pricing-plans/{id}/discard:
+    post:
+      tags: [pricing]
+      summary: 废弃方案（须 confirmed=true）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+        - {name: confirmed, in: query, schema: {type: boolean, default: false}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/pricing-plans/{id}/validity:
+    post:
+      tags: [pricing]
+      summary: 调整有效期
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [validFrom, validTo]
+              properties:
+                validFrom: {type: string, format: date}
+                validTo: {type: string, format: date}
+                confirmed: {type: boolean, default: false}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/pricing-plans/{id}/fee-items:
+    post:
+      tags: [pricing]
+      summary: 方案挂费用项（含调整 加/减/乘；乘+百分比输入未确认时返回 CONFIRMATION_REQUIRED 并明示实际倍率）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [feeItemId]
+              properties:
+                feeItemId: {type: integer, format: int64}
+                adjustmentType: {type: string, enum: [NONE, ADD, SUBTRACT, MULTIPLY], nullable: true}
+                adjustmentValue: {type: number, nullable: true}
+                adjustmentInput: {type: string, enum: [LITERAL, PERCENT], nullable: true}
+                confirmed: {type: boolean, default: false}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/pricing-plans/adjustment-preview:
+    post:
+      tags: [pricing]
+      summary: 调整换算预览（配置期明示，如「实际倍率 ×0.012」）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [unitPrice]
+              properties:
+                unitPrice: {type: number}
+                adjustmentType: {type: string, enum: [NONE, ADD, SUBTRACT, MULTIPLY], nullable: true}
+                adjustmentValue: {type: number, nullable: true}
+                adjustmentInput: {type: string, enum: [LITERAL, PERCENT], nullable: true}
+                sampleQty: {type: integer, default: 1}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/pricing-plans/customers-without-active-plan:
+    get:
+      tags: [pricing]
+      summary: 无生效方案客户清单
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: onDate, in: query, required: true, schema: {type: string, format: date}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/fee-items:
+    post:
+      tags: [pricing]
+      summary: 新建费用项（适用渠道必填非空，F14 定论：空集拒绝并明示；全部渠道以显式值提交）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FeeItemSave'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [pricing]
+      summary: 费用项列表
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/fee-items/{id}:
+    get:
+      tags: [pricing]
+      summary: 费用项详情
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+    put:
+      tags: [pricing]
+      summary: 更新费用项
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FeeItemSave'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/freight/zone-schemes:
+    post:
+      tags: [freight]
+      summary: 保存分区方案（全量替换分区行；空邮编段不得作全域兜底）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ZoneSchemeSave'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/freight/zone-schemes/quick-import:
+    post:
+      tags: [freight]
+      summary: 分区行快速导入（文本口径「分区 邮编起 邮编止」逐行）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ZoneSchemeSave'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/freight/zone-schemes/{id}/rows:
+    get:
+      tags: [freight]
+      summary: 分区行列表
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/freight/templates:
+    post:
+      tags: [freight]
+      summary: 保存运费模板
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FreightTemplateSave'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/freight/templates/{id}:
+    get:
+      tags: [freight]
+      summary: 模板详情
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/freight/templates/{id}/bands/import:
+    post:
+      tags: [freight]
+      summary: 模板段表导入（整文件原子校验；已有段时须 overwriteConfirmed）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BandImport'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/freight/freights/from-template:
+    post:
+      tags: [freight]
+      summary: 从模板生成物流费（深拷贝快照，之后互不传播）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [templateId, name, channelCode]
+              properties:
+                templateId: {type: integer, format: int64}
+                name: {type: string}
+                channelCode: {type: string}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/freight/freights:
+    post:
+      tags: [freight]
+      summary: 直建物流费
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FreightCreate'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/freight/freights/{id}:
+    get:
+      tags: [freight]
+      summary: 物流费详情
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/freight/freights/{id}/zone-rows:
+    post:
+      tags: [freight]
+      summary: 替换物流费分区行快照（不回写分区方案）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items: {$ref: '#/components/schemas/ZoneRow'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/freight/freights/{id}/bands:
+    get:
+      tags: [freight]
+      summary: 物流费段表（按分区聚合）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/freight/freights/{id}/bands/import:
+    post:
+      tags: [freight]
+      summary: 物流费段表导入（同模板导入口径）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BandImport'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/freight/freights/{id}/sync-status:
+    get:
+      tags: [freight]
+      summary: 与来源模板的同步状态（快照差异报告）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/freight/freights/{id}/sync-from-template:
+    post:
+      tags: [freight]
+      summary: 从模板一键同步（响应含受影响的方案编码列表）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/freight/surcharges:
+    post:
+      tags: [freight]
+      summary: 保存附加费（日期窗/省州表/互斥组/外挂燃油；calcFuel 前置校验燃油规则存在）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SurchargeSave'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/freight/fuel-rate-tables:
+    post:
+      tags: [freight]
+      summary: 新建外挂燃油费率表
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sourceCode, name]
+              properties:
+                sourceCode: {type: string}
+                name: {type: string}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/freight/fuel-rate-tables/{id}/rows:
+    post:
+      tags: [freight]
+      summary: 追加费率行（期间 + 费率）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [periodFrom, ratePct]
+              properties:
+                periodFrom: {type: string, format: date}
+                periodTo: {type: string, format: date, nullable: true}
+                ratePct: {type: number}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [freight]
+      summary: 费率行列表
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/freight/trial:
+    post:
+      tags: [freight]
+      summary: 费用试算（与实扣同源；单包裹口径）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TrialRequest'}
+      responses:
+        '200':
+          description: TrialResult{freightTotal, operationFeeTotal, total, lines[], warnings, trace}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/fee-documents/{id}:
+    get:
+      tags: [billing]
+      summary: 费用单详情（含费用行与成本行双面）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/fee-documents:
+    get:
+      tags: [billing]
+      summary: 客户费用单列表
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/fee-documents/{id}/adjustments:
+    post:
+      tags: [billing]
+      summary: 手动调整（增值服务计费项在此勾选计费；调整后不可重新计费）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, amount]
+              properties:
+                feeItemId: {type: integer, format: int64, nullable: true}
+                name: {type: string}
+                amount: {type: number}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/fee-documents/{id}/recalculate:
+    post:
+      tags: [billing]
+      summary: 重新计费（经任务中心异步执行器执行，响应为任务记录；失败原因在 failureReason 明示，如「未找到对应的方案」）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/bills/billable-documents:
+    get:
+      tags: [billing]
+      summary: 可出账费用单
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/bills:
+    post:
+      tags: [billing]
+      summary: 生成账单（生成即费用单转已出账）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [customerId, feeDocIds]
+              properties:
+                customerId: {type: integer, format: int64}
+                feeDocIds: {type: array, items: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [billing]
+      summary: 账单列表（OMP 口径，含未审核）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/bills/{id}:
+    get:
+      tags: [billing]
+      summary: 账单详情
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/bills/{id}/documents:
+    get:
+      tags: [billing]
+      summary: 账单内费用单
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/bills/{id}/audit:
+    post:
+      tags: [billing]
+      summary: 审核账单（审核后 OMS 可见）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/bills/{id}/write-off:
+    post:
+      tags: [billing]
+      summary: 核销账单（核销状态同步回 OMS）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount]
+              properties:
+                amount: {type: number}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/bills/{id}/discard:
+    post:
+      tags: [billing]
+      summary: 废弃账单（费用单回滚为未出账）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/bills/{id}/export:
+    post:
+      tags: [billing]
+      summary: 导出账单（经任务中心异步执行器执行，响应为任务记录；成功时含 fileName 与 base64 fileContent）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/recharges/pending:
+    get:
+      tags: [billing]
+      summary: 待审充值列表
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/recharges/{id}/correct:
+    post:
+      tags: [billing]
+      summary: 审核前更正充值
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount]
+              properties:
+                amount: {type: number}
+                serialNo: {type: string, nullable: true}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/recharges/{id}/approve:
+    post:
+      tags: [billing]
+      summary: 审核通过充值（入账走余额账本唯一入口）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/recharges/{id}/reject:
+    post:
+      tags: [billing]
+      summary: 驳回充值
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note: {type: string, nullable: true}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/tasks:
+    get:
+      tags: [billing]
+      summary: 任务中心列表（可按 type 过滤：BILL_EXPORT / RECALCULATION）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: type, in: query, schema: {type: string, enum: [BILL_EXPORT, RECALCULATION]}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/tasks/{id}:
+    get:
+      tags: [billing]
+      summary: 任务详情（status 为 SUCCESS / FAILED；失败原因在 failureReason）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/balances:
+    get:
+      tags: [billing]
+      summary: 客户余额（按币种）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: currency, in: query, schema: {type: string, default: USD}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/balances/flows:
+    get:
+      tags: [billing]
+      summary: 客户余额流水（行级 4 位舍入，D0008：显示=结算=实扣）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: currency, in: query, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/warnings:
+    get:
+      tags: [system]
+      summary: 预警消息列表（可按 customerId / warningType / handled 组合筛选，均可空；按创建时间升序）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, schema: {type: integer, format: int64}}
+        - {name: warningType, in: query, schema: {type: string}, description: '预警类型，如 BALANCE（余额预警）/ PLAN_EXPIRED（方案到期）'}
+        - {name: handled, in: query, schema: {type: boolean}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/warnings/{id}/handle:
+    post:
+      tags: [system]
+      summary: 标记预警已处理（回显处理后实体；不存在返回 404 NOT_FOUND，message 为「预警事件不存在」原文）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+components:
+  parameters:
+    TenantId:
+      name: X-Tenant-Id
+      in: header
+      required: true
+      schema: {type: integer, format: int64}
+      description: 租户 id；缺失返回 400 VALIDATION_FAILED
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: {type: integer, format: int64}
+  responses:
+    Ok:
+      description: 成功（统一响应结构，data 为对应实体/记录）
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiResponse'}
+    Error:
+      description: 业务错误（统一响应结构，code 为错误码，message 为明示文案原文）
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiResponse'}
+  schemas:
+    ApiResponse:
+      type: object
+      properties:
+        code: {type: string, description: '"0"=成功；否则为错误码枚举名，如 ORDERABLE_INSUFFICIENT'}
+        message: {type: string}
+        data: {description: 业务数据（成功时）, nullable: true}
+    WarehouseCreate:
+      type: object
+      required: [code, name]
+      properties:
+        code: {type: string}
+        name: {type: string}
+        currency: {type: string, example: USD}
+        timezone: {type: string, example: America/Los_Angeles}
+        address: {type: string, nullable: true}
+    CustomerCreate:
+      type: object
+      required: [name, adminAccount]
+      properties:
+        name: {type: string}
+        company: {type: string, nullable: true}
+        country: {type: string, nullable: true}
+        adminAccount: {type: string}
+        adminPassword: {type: string, description: OMS 管理员初始密码（经安全通道提交，不回显）}
+        adminEmail: {type: string, nullable: true}
+        adminPhone: {type: string, nullable: true}
+        productReviewExempt: {type: boolean, default: false}
+        usableWarehouseIds: {type: array, items: {type: integer, format: int64}}
+        contactEmail: {type: string, nullable: true}
+        contactPhone: {type: string, nullable: true}
+    PricingPlanCreate:
+      type: object
+      required: [code, name, customerId, warehouseId, validFrom, validTo]
+      properties:
+        code: {type: string}
+        name: {type: string}
+        type: {type: string, enum: [RECEIVABLE, PAYABLE], default: RECEIVABLE}
+        customerId: {type: integer, format: int64}
+        warehouseId: {type: integer, format: int64}
+        currency: {type: string, default: USD}
+        validFrom: {type: string, format: date}
+        validTo: {type: string, format: date}
+        fuelPct: {type: number, nullable: true, description: 方案级燃油百分比}
+    FeeItemSave:
+      type: object
+      required: [name, category, applicableChannels]
+      properties:
+        name: {type: string}
+        category: {type: string, enum: [INBOUND_OPERATION, OUTBOUND_OPERATION, RETURN_OPERATION, VALUE_ADDED]}
+        calcVariable: {type: string, enum: [QTY, BOX_QTY, ELIGIBLE_BOX_QTY, SKU_KIND_COUNT, TICKET_WEIGHT, MAX_SKU_WEIGHT, RELABEL_QTY, COUNTED_QTY, TICKET], nullable: true}
+        pricingMode: {type: string, enum: [PER_UNIT, FLAT_PER_TICKET], default: PER_UNIT}
+        weightUnit: {type: string, enum: [KG, LB], default: KG}
+        weightBasis: {type: string, enum: [ACTUAL, MAX_ACTUAL_VOLUMETRIC], default: ACTUAL}
+        dimDivisor: {type: number, nullable: true}
+        boxWeightLimitLb: {type: number, nullable: true}
+        freeQty: {type: number, default: 0}
+        minCharge: {type: number, nullable: true}
+        maxCharge: {type: number, nullable: true}
+        applicableChannels:
+          type: array
+          items: {type: string}
+          description: 必填非空（F14）；空数组被拒。全部渠道须以显式渠道值提交
+        enabled: {type: boolean, default: true}
+        rules:
+          type: array
+          items:
+            type: object
+            properties:
+              conditions:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    field: {type: string}
+                    operator: {type: string}
+                    value: {type: string, nullable: true}
+              tiers:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    rangeFrom: {type: number, nullable: true}
+                    rangeTo: {type: number, nullable: true}
+                    unitPrice: {type: number, nullable: true}
+    ZoneRow:
+      type: object
+      properties:
+        zoneCode: {type: string}
+        zipFrom: {type: string, nullable: true}
+        zipTo: {type: string, nullable: true}
+    ZoneSchemeSave:
+      type: object
+      required: [name]
+      properties:
+        schemeId: {type: integer, format: int64, nullable: true, description: 空=新建，非空=更新}
+        name: {type: string}
+        country: {type: string, nullable: true}
+        rows:
+          type: array
+          items: {$ref: '#/components/schemas/ZoneRow'}
+    FreightTemplateSave:
+      type: object
+      required: [name]
+      properties:
+        templateId: {type: integer, format: int64, nullable: true}
+        name: {type: string}
+        method: {type: string, enum: [BAND_TOTAL, FORMULA, FIRST_CONTINUED], nullable: true}
+        unitSystem: {type: string, enum: [KG, LB], nullable: true}
+        divisor: {type: integer, description: 体积重除数（公制 5000 / 英制 166，FedEx 类 250）}
+        weightCarry: {type: boolean, default: false}
+        zoneSchemeId: {type: integer, format: int64, nullable: true}
+        overageUnitPrice: {type: number, nullable: true, description: 续重价（总价段封顶后每单位重）}
+        overageMaxWeight: {type: number, nullable: true}
+    FreightCreate:
+      type: object
+      required: [name, channelCode]
+      properties:
+        name: {type: string}
+        channelCode: {type: string}
+        method: {type: string, enum: [BAND_TOTAL, FORMULA, FIRST_CONTINUED], nullable: true}
+        unitSystem: {type: string, enum: [KG, LB], nullable: true}
+        divisor: {type: integer, nullable: true}
+        weightCarry: {type: boolean, nullable: true}
+        overageUnitPrice: {type: number, nullable: true}
+        overageMaxWeight: {type: number, nullable: true}
+    BandImport:
+      type: object
+      required: [targetUnit, rows]
+      properties:
+        targetUnit: {type: string, enum: [KG, LB]}
+        overwriteConfirmed: {type: boolean, default: false, description: 目标已有段时必须为 true，否则 CONFIRMATION_REQUIRED}
+        rows:
+          type: array
+          items:
+            type: object
+            required: [rowNo, endWeight]
+            properties:
+              rowNo: {type: integer}
+              endWeight: {type: number, description: 结束重量，最多 3 位小数}
+              unit: {type: string, enum: [OZ, LB, G, KG], nullable: true}
+              priceByZone: {type: object, additionalProperties: {type: number}}
+    SurchargeSave:
+      type: object
+      required: [freightId, name]
+      properties:
+        freightId: {type: integer, format: int64}
+        name: {type: string}
+        category: {type: string, enum: [GENERAL, FUEL, TAX], default: GENERAL, description: 税费按附加费处理（D0005）}
+        calcType: {type: string, enum: [FIXED, PER_WEIGHT, PERCENT], default: FIXED}
+        amount: {type: number, nullable: true}
+        ratePct: {type: number, nullable: true}
+        pctBase: {type: string, enum: [BASE_FREIGHT, FREIGHT_INCL_SURCHARGES, FREIGHT_INCL_SURCHARGES_AND_FUEL, INSURED_AMOUNT], nullable: true, description: 'FREIGHT_INCL_SURCHARGES 即「运费（含附加费）」口径'}
+        conditionType: {type: string, enum: [ALL, ADDRESS_TYPE], default: ALL}
+        residentialAmount: {type: number, nullable: true}
+        commercialAmount: {type: number, nullable: true}
+        calcFuel: {type: boolean, default: false}
+        mutexGroup: {type: string, nullable: true}
+        mutexSeq: {type: integer, nullable: true}
+        mutexMode: {type: string, enum: [MAX_AMOUNT, PRIORITY], nullable: true}
+        rateSource: {type: string, enum: [FIXED, EXTERNAL], nullable: true}
+        rateTableId: {type: integer, format: int64, nullable: true}
+        discountFactor: {type: number, nullable: true}
+        sortOrder: {type: integer, default: 0}
+        enabled: {type: boolean, default: true}
+        windows:
+          type: array
+          items:
+            type: object
+            properties:
+              fromDate: {type: string, format: date, nullable: true}
+              toDate: {type: string, format: date, nullable: true}
+        provinceRates:
+          type: array
+          items:
+            type: object
+            properties:
+              province: {type: string}
+              ratePct: {type: number}
+    TrialRequest:
+      type: object
+      required: [customerId, warehouseId, channelCode, businessDate, actualWeightKg]
+      properties:
+        customerId: {type: integer, format: int64}
+        warehouseId: {type: integer, format: int64}
+        channelCode: {type: string}
+        businessDate: {type: string, format: date}
+        actualWeightKg: {type: number}
+        lengthCm: {type: number, nullable: true}
+        widthCm: {type: number, nullable: true}
+        heightCm: {type: number, nullable: true}
+        recipientZip: {type: string, nullable: true}
+        recipientCountry: {type: string, nullable: true}
+        recipientState: {type: string, nullable: true}
+        addressType: {type: string, enum: [RESIDENTIAL, COMMERCIAL], nullable: true}
+        qty: {type: integer, default: 0}
+        insuredAmount: {type: number, nullable: true}
+    WarningEvent:
+      type: object
+      description: 预警事件记录（触发即落记录；字段与后端 WarningEvent 实体一致，前端预警页按此呈现）
+      properties:
+        id: {type: integer, format: int64}
+        tenantId: {type: integer, format: int64}
+        warningType: {type: string, description: '预警类型，如 BALANCE / PLAN_EXPIRED'}
+        customerId: {type: integer, format: int64, nullable: true}
+        message: {type: string, description: 预警文案原文（前端直接展示）}
+        handled: {type: boolean}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}

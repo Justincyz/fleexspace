@@ -1,0 +1,282 @@
+package com.fleexspace.billing.service;
+
+import com.fleexspace.billing.domain.AsyncTask;
+import com.fleexspace.billing.domain.BalanceFlow;
+import com.fleexspace.billing.domain.Bill;
+import com.fleexspace.billing.repo.BillRepository;
+import com.fleexspace.common.error.BizException;
+import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.inbound.domain.FeeDocument;
+import com.fleexspace.inbound.domain.FeeDocumentLine;
+import com.fleexspace.inbound.repo.FeeDocumentRepository;
+import com.fleexspace.masterdata.domain.Customer;
+import com.fleexspace.masterdata.repo.CustomerRepository;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
+
+/**
+ * 账单全链（规格 §5.7 / 批次 M1，WP-09）：
+ * 生成（按选中费用单汇集，同客户同币种、仅已计费未出账单据；费用单在生成时点转已出账，
+ * 其手动调整金额同时合并过账——批次 C/I 口径）→ 未对账 → OMP 审核 → 对账中
+ * → OMS 确认（不可撤销）→ 已对账 → OMP 核销（可部分，核满转已核销）；
+ * 废弃仅限未对账/对账中：费用单回滚为已计费、已过账的调整金额等额反向冲回。
+ * OMS 可见性：审核前不可见（listForOms 过滤未对账与已废弃）；核销状态/金额同步 OMS
+ * （规格修正口径，TC-WP09-004 ★——领星不同步为缺陷）。
+ * 导出走任务中心异步口径：生成任务记录 + xlsx 文件，文件名
+ * Bill_&lt;客户代码&gt;_&lt;账期起~止&gt;_&lt;时间戳&gt;.xlsx（批次 M1 实测命名）；失败留任务记录与原因。
+ */
+@Service
+public class BillService {
+
+    private static final DateTimeFormatter TS = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
+
+    private final BillRepository billRepository;
+    private final FeeDocumentRepository feeDocumentRepository;
+    private final CustomerRepository customerRepository;
+    private final BalanceLedgerService ledgerService;
+    private final TaskCenterService taskCenterService;
+
+    public BillService(BillRepository billRepository,
+                       FeeDocumentRepository feeDocumentRepository,
+                       CustomerRepository customerRepository,
+                       BalanceLedgerService ledgerService,
+                       TaskCenterService taskCenterService) {
+        this.billRepository = billRepository;
+        this.feeDocumentRepository = feeDocumentRepository;
+        this.customerRepository = customerRepository;
+        this.ledgerService = ledgerService;
+        this.taskCenterService = taskCenterService;
+    }
+
+    // ---------------------------------------------------------------- 生成
+
+    /** 账单汇集候选：客户名下已计费、未出账的费用单（含日结仓租单，TC-WP09-014 归集口径）。 */
+    @Transactional(readOnly = true)
+    public List<FeeDocument> billableDocuments(Long tenantId, Long customerId) {
+        return feeDocumentRepository.findByTenantIdAndCustomerIdAndStatusAndBillIdIsNullOrderByIdAsc(
+                tenantId, customerId, FeeDocument.Status.BILLED);
+    }
+
+    @Transactional
+    public Bill generateBill(Long tenantId, Long customerId, List<Long> feeDocIds, String operator) {
+        if (feeDocIds == null || feeDocIds.isEmpty()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "生成账单须至少选择一张费用单");
+        }
+        List<FeeDocument> docs = feeDocIds.stream()
+                .map(id -> feeDocumentRepository.findByTenantIdAndId(tenantId, id)
+                        .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "费用单不存在: " + id)))
+                .toList();
+        String currency = null;
+        LocalDate periodStart = null;
+        LocalDate periodEnd = null;
+        Long warehouseId = null;
+        boolean singleWarehouse = true;
+        BigDecimal total = BigDecimal.ZERO;
+        for (FeeDocument doc : docs) {
+            if (!doc.getCustomerId().equals(customerId)) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "费用单 " + doc.getDocNo() + " 不属于该客户，不可汇集同一账单");
+            }
+            if (doc.getStatus() != FeeDocument.Status.BILLED || doc.getBillId() != null) {
+                throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                        "费用单 " + doc.getDocNo() + " 非已计费未出账状态（" + doc.getStatus() + "），不可汇集");
+            }
+            if (doc.getCurrency() == null) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "费用单 " + doc.getDocNo() + " 无计费币种落痕，不可汇集");
+            }
+            if (currency == null) {
+                currency = doc.getCurrency();
+            } else if (!currency.equals(doc.getCurrency())) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED, "汇集费用单币种不一致，不可生成同一账单");
+            }
+            LocalDate date = doc.getBusinessDate() != null ? doc.getBusinessDate() : LocalDate.now();
+            periodStart = periodStart == null || date.isBefore(periodStart) ? date : periodStart;
+            periodEnd = periodEnd == null || date.isAfter(periodEnd) ? date : periodEnd;
+            if (warehouseId == null) {
+                warehouseId = doc.getWarehouseId();
+            } else if (!warehouseId.equals(doc.getWarehouseId())) {
+                singleWarehouse = false;
+            }
+            total = total.add(doc.getTotalAmount());
+        }
+        Bill bill = new Bill();
+        bill.setTenantId(tenantId);
+        bill.setDocNo("BL" + LocalDateTime.now().format(TS)
+                + String.format("%04d", (int) (Math.random() * 10000)));
+        bill.setCustomerId(customerId);
+        bill.setWarehouseId(singleWarehouse ? warehouseId : null);
+        bill.setCurrency(currency);
+        bill.setPeriodStart(periodStart);
+        bill.setPeriodEnd(periodEnd);
+        bill.setTotalAmount(total.setScale(4, RoundingMode.HALF_UP));
+        bill.setStatus(Bill.Status.UNRECONCILED);
+        bill.setCreatedBy(operator);
+        bill.setUpdatedBy(operator);
+        bill = billRepository.save(bill);
+        for (FeeDocument doc : docs) {
+            doc.setStatus(FeeDocument.Status.POSTED);
+            doc.setBillId(bill.getId());
+            doc.setUpdatedBy(operator);
+            feeDocumentRepository.save(doc);
+            // 手动调整金额在出账（账单生成）时点才过账（批次 I 口径）：逐单合并其调整行
+            BigDecimal adjustmentSum = doc.getLines().stream()
+                    .filter(FeeDocumentLine::isAdjustment)
+                    .map(FeeDocumentLine::getAmount)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            if (adjustmentSum.signum() != 0) {
+                ledgerService.post(tenantId, customerId, doc.getCurrency(), BalanceFlow.Type.ADJUSTMENT_CHARGE,
+                        adjustmentSum.negate(), "BILL", bill.getId(), bill.getDocNo(),
+                        "费用补收：费用单 " + doc.getDocNo() + " 手动调整金额于出账时过账", operator);
+            }
+        }
+        return bill;
+    }
+
+    // ---------------------------------------------------------------- 生命周期
+
+    /** OMP 审核：未对账 → 对账中；审核后 OMS 才可见（批次 M1）。 */
+    @Transactional
+    public Bill auditBill(Long tenantId, Long billId, String operator) {
+        Bill bill = load(tenantId, billId);
+        if (bill.getStatus() != Bill.Status.UNRECONCILED) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "仅未对账账单可审核，当前: " + bill.getStatus());
+        }
+        bill.setStatus(Bill.Status.RECONCILING);
+        bill.setUpdatedBy(operator);
+        return billRepository.save(bill);
+    }
+
+    /** OMS 确认：对账中 → 已对账；确认不可撤销（无反向流转，批次 M1）。 */
+    @Transactional
+    public Bill confirmBill(Long tenantId, Long billId, String operator) {
+        Bill bill = load(tenantId, billId);
+        if (bill.getStatus() != Bill.Status.RECONCILING) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "仅对账中账单可由 OMS 确认（须先经 OMP 审核），当前: " + bill.getStatus());
+        }
+        bill.setStatus(Bill.Status.RECONCILED);
+        bill.setUpdatedBy(operator);
+        return billRepository.save(bill);
+    }
+
+    /** OMP 核销：仅已对账（含部分核销后）可核；金额须为正且累计不超账单总额；核满转已核销。 */
+    @Transactional
+    public Bill writeOff(Long tenantId, Long billId, BigDecimal amount, String operator) {
+        Bill bill = load(tenantId, billId);
+        if (bill.getStatus() != Bill.Status.RECONCILED) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "仅已对账账单可核销，当前: " + bill.getStatus());
+        }
+        if (amount == null || amount.signum() <= 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "核销金额必须为正");
+        }
+        BigDecimal after = bill.getWrittenOffAmount().add(amount);
+        if (after.compareTo(bill.getTotalAmount()) > 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "核销累计 " + after.toPlainString() + " 超过账单总额 " + bill.getTotalAmount().toPlainString());
+        }
+        bill.setWrittenOffAmount(after.setScale(4, RoundingMode.HALF_UP));
+        if (bill.writeOffState() == Bill.WriteOffState.FULL) {
+            bill.setStatus(Bill.Status.WRITTEN_OFF);
+        }
+        bill.setUpdatedBy(operator);
+        return billRepository.save(bill);
+    }
+
+    /** 废弃：仅未对账/对账中（OMS 确认后不可撤销、不可废弃）；费用单回滚已计费，调整过账等额冲回。 */
+    @Transactional
+    public Bill discardBill(Long tenantId, Long billId, String operator) {
+        Bill bill = load(tenantId, billId);
+        if (bill.getStatus() != Bill.Status.UNRECONCILED && bill.getStatus() != Bill.Status.RECONCILING) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "仅未对账/对账中账单可废弃（OMS 确认后不可撤销），当前: " + bill.getStatus());
+        }
+        for (FeeDocument doc : feeDocumentRepository.findByTenantIdAndBillIdOrderByIdAsc(tenantId, billId)) {
+            BigDecimal adjustmentSum = doc.getLines().stream()
+                    .filter(FeeDocumentLine::isAdjustment)
+                    .map(FeeDocumentLine::getAmount)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            if (adjustmentSum.signum() != 0) {
+                ledgerService.post(tenantId, bill.getCustomerId(), doc.getCurrency(),
+                        BalanceFlow.Type.ADJUSTMENT_REVERSAL, adjustmentSum, "BILL", bill.getId(),
+                        bill.getDocNo(), "账单废弃回滚：费用单 " + doc.getDocNo() + " 调整过账冲回", operator);
+            }
+            doc.setStatus(FeeDocument.Status.BILLED);
+            doc.setBillId(null);
+            doc.setUpdatedBy(operator);
+            feeDocumentRepository.save(doc);
+        }
+        bill.setStatus(Bill.Status.DISCARDED);
+        bill.setUpdatedBy(operator);
+        return billRepository.save(bill);
+    }
+
+    // ---------------------------------------------------------------- 视图与导出
+
+    @Transactional(readOnly = true)
+    public Bill getBill(Long tenantId, Long billId) {
+        return load(tenantId, billId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<FeeDocument> billDocuments(Long tenantId, Long billId) {
+        return feeDocumentRepository.findByTenantIdAndBillIdOrderByIdAsc(tenantId, billId);
+    }
+
+    /** OMP 账单列表（全部状态，含未对账与已废弃）。 */
+    @Transactional(readOnly = true)
+    public List<Bill> listForOmp(Long tenantId, Long customerId) {
+        return billRepository.findByTenantIdAndCustomerIdOrderByIdAsc(tenantId, customerId);
+    }
+
+    /**
+     * OMS 账单列表：OMP 审核前不可见（排除未对账），已废弃不可见；
+     * 核销状态与已核销金额随账单本体同步（TC-WP09-004 ★ 修正口径）。
+     */
+    @Transactional(readOnly = true)
+    public List<Bill> listForOms(Long tenantId, Long customerId) {
+        return billRepository.findByTenantIdAndCustomerIdOrderByIdAsc(tenantId, customerId).stream()
+                .filter(b -> b.getStatus() != Bill.Status.UNRECONCILED
+                        && b.getStatus() != Bill.Status.DISCARDED)
+                .toList();
+    }
+
+    /**
+     * 账单导出（任务中心异步口径，TC-WP09-006）：成功/失败都落任务记录；
+     * 文件名 Bill_&lt;客户代码&gt;_&lt;账期起~止&gt;_&lt;时间戳&gt;.xlsx；文件字节随任务保存供下载。
+     */
+    @Transactional
+    public AsyncTask exportBill(Long tenantId, Long billId, String operator) {
+        try {
+            Bill bill = load(tenantId, billId);
+            Customer customer = customerRepository.findByTenantIdAndId(tenantId, bill.getCustomerId())
+                    .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "客户不存在: " + bill.getCustomerId()));
+            List<FeeDocument> docs = billDocuments(tenantId, billId);
+            byte[] content = BillXlsxWriter.write(bill, customer, docs);
+            String fileName = "Bill_" + customer.getCode() + "_" + bill.getPeriodStart() + "~"
+                    + bill.getPeriodEnd() + "_" + LocalDateTime.now().format(TS) + ".xlsx";
+            return taskCenterService.record(tenantId, AsyncTask.Type.BILL_EXPORT, AsyncTask.Status.SUCCESS,
+                    "账单导出 " + bill.getDocNo(), docs.size(), docs.size(), 0, null,
+                    fileName, content, operator);
+        } catch (RuntimeException e) {
+            return taskCenterService.record(tenantId, AsyncTask.Type.BILL_EXPORT, AsyncTask.Status.FAILED,
+                    "账单导出 billId=" + billId, 0, 0, 1,
+                    e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(),
+                    null, null, operator);
+        }
+    }
+
+    private Bill load(Long tenantId, Long billId) {
+        return billRepository.findByTenantIdAndId(tenantId, billId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "账单不存在: " + billId));
+    }
+}

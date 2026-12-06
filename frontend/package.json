@@ -18,8 +18,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "eslint .",
-    "test": "npm run test -w @fleex/shared",
-    "typecheck": "npm run typecheck -w @fleex/shared"
+    "test": "npm run build:shared && npm run test -w @fleex/shared && npm run test -w @fleex/omp && npm run test -w @fleex/oms && npm run test -w @fleex/wms",
+    "typecheck": "npm run typecheck -w @fleex/shared && npm run typecheck -w @fleex/omp && npm run typecheck -w @fleex/oms && npm run typecheck -w @fleex/wms"
   },
   "type": "module",
   "version": "0.1.0",

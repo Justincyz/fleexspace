@@ -1,0 +1,54 @@
+{
+ "_rule": "预期结果文件。与 source-data.json 靠条目唯一 ID 一一对应，逐条精确比对（金额偏差容忍度 0）；计费锚点预期变更须经用户本人批准（AGENTS.md §7.3）。",
+ "datasetId": "mechanisms-sur",
+ "version": "0.1.0",
+ "entries": [
+  {
+   "id": "GDS-MECH-SUR-001",
+   "breakdown": {
+    "surcharge": "0.5000"
+   },
+   "currency": "USD",
+   "total": "0.5000",
+   "verification": {
+    "type": "领星实扣",
+    "feeDocRef": "TR#20261201001008"
+   }
+  },
+  {
+   "id": "GDS-MECH-SUR-002",
+   "breakdown": {
+    "surcharge": "2.4931"
+   },
+   "currency": "USD",
+   "total": "2.4931",
+   "verification": {
+    "type": "领星实扣",
+    "feeDocRef": "订单 OBS0032612010RY"
+   }
+  },
+  {
+   "id": "GDS-MECH-SUR-003",
+   "breakdown": {
+    "surcharge": "0.50"
+   },
+   "currency": "EUR",
+   "total": "0.50",
+   "verification": {
+    "type": "结构算例（供应商价目结构构造）"
+   }
+  },
+  {
+   "id": "GDS-MECH-SUR-004",
+   "breakdown": {
+    "surcharge": "0"
+   },
+   "currency": "EUR",
+   "total": "0",
+   "expectedBehavior": "费用单不生成该附加费行；calc_trace 记「不在生效窗」",
+   "verification": {
+    "type": "结构算例（供应商价目结构构造）"
+   }
+  }
+ ]
+}

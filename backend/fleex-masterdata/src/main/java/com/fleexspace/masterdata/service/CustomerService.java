@@ -3,34 +3,43 @@ package com.fleexspace.masterdata.service;
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
 import com.fleexspace.masterdata.domain.Customer;
+import com.fleexspace.masterdata.domain.CustomerApiKey;
+import com.fleexspace.masterdata.repo.CustomerApiKeyRepository;
 import com.fleexspace.masterdata.repo.CustomerRepository;
 import com.fleexspace.platform.service.AuditService;
 import com.fleexspace.platform.service.OmsAccountService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * 客户（WP-02）。
- * 创建：系统生成客户代码 + 同步创建 OMS 管理员账号，初始状态 = 待激活。
+ * 创建：系统生成客户代码 + 同步创建 OMS 管理员账号 + 自动生成 1 对 API Key（规格 §4.1，
+ * TC-WP02-002 显式决定：API Key 保留、系统产品 ceshi 不复刻），初始状态 = 待激活。
  * 状态机：待激活 → 可用；可用 → 停用；停用 → 可用。其余流转一律拒绝。
+ * 删除为软删：业务列表不可见，但客户代码永久保留、永不复用（TC-WP01-012）。
  * WMS 口径：客户筛选默认隐藏停用客户（实测），includeDisabled=true 才展示。
  */
 @Service
 public class CustomerService {
 
     private final CustomerRepository customerRepository;
+    private final CustomerApiKeyRepository apiKeyRepository;
     private final CodeGenerator codeGenerator;
     private final OmsAccountService omsAccountService;
     private final AuditService auditService;
 
     public CustomerService(CustomerRepository customerRepository,
+                           CustomerApiKeyRepository apiKeyRepository,
                            CodeGenerator codeGenerator,
                            OmsAccountService omsAccountService,
                            AuditService auditService) {
         this.customerRepository = customerRepository;
+        this.apiKeyRepository = apiKeyRepository;
         this.codeGenerator = codeGenerator;
         this.omsAccountService = omsAccountService;
         this.auditService = auditService;
@@ -61,7 +70,8 @@ public class CustomerService {
         customer.setAdminAccount(cmd.adminAccount());
         customer.setProductReviewExempt(cmd.productReviewExempt());
         if (cmd.usableWarehouseIds() != null) {
-            customer.setUsableWarehouseIds(cmd.usableWarehouseIds());
+            // 防御性拷贝：不可变集合落实体集合字段会在 merge 时炸（同 EmployeeService 口径）
+            customer.setUsableWarehouseIds(new java.util.HashSet<>(cmd.usableWarehouseIds()));
         }
         customer.setContactEmail(cmd.contactEmail());
         customer.setContactPhone(cmd.contactPhone());
@@ -73,9 +83,92 @@ public class CustomerService {
         omsAccountService.createAdminAccount(tenantId, saved.getId(), cmd.adminAccount(),
                 cmd.adminRawPassword(), cmd.adminEmail(), cmd.adminPhone());
 
+        // 自动产物显式决定（TC-WP02-002 / 规格 §4.1）：生成 1 对 API Key；系统产品 ceshi 不生成
+        CustomerApiKey apiKey = new CustomerApiKey();
+        apiKey.setTenantId(tenantId);
+        apiKey.setCustomerId(saved.getId());
+        apiKey.setAppKey("AK" + UUID.randomUUID().toString().replace("-", "").substring(0, 24).toUpperCase());
+        apiKey.setAppSecret(UUID.randomUUID().toString().replace("-", "")
+                + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
+        apiKey.setRemark("系统自动生成");
+        apiKey.setCreatedBy(operator);
+        apiKeyRepository.save(apiKey);
+
         auditService.record(tenantId, "EMPLOYEE", operator, "CUSTOMER_CREATED",
                 "Customer", String.valueOf(saved.getId()), "code=" + code);
         return saved;
+    }
+
+    /** 客户的 API 密钥对（OMS 头像 → API 信息数据源）。 */
+    @Transactional(readOnly = true)
+    public List<CustomerApiKey> listApiKeys(Long tenantId, Long customerId) {
+        return apiKeyRepository.findByTenantIdAndCustomerId(tenantId, customerId);
+    }
+
+    /**
+     * 软删客户（TC-WP01-012）：置 deleted 后业务列表不可见；
+     * 代码保留占用——此后任何同代码都视为已存在，序号生成单调递增、永不回头复用。
+     */
+    @Transactional
+    public void softDeleteCustomer(Long tenantId, Long customerId, String operator) {
+        Customer customer = getCustomer(tenantId, customerId);
+        customer.setDeleted(true);
+        customer.setUpdatedBy(operator);
+        customerRepository.save(customer);
+        auditService.record(tenantId, "EMPLOYEE", operator, "CUSTOMER_DELETED",
+                "Customer", String.valueOf(customerId), "code=" + customer.getCode());
+    }
+
+    /** 代码是否被占用：含软删客户在内全量校验（软删不释放代码）。 */
+    @Transactional(readOnly = true)
+    public boolean isCodeTaken(Long tenantId, String code) {
+        return customerRepository.existsByTenantIdAndCode(tenantId, code);
+    }
+
+    /** 客户级联系方式维护（资料层）：只动客户资料，不影响任何子账号个人中心回显（F5）。 */
+    @Transactional
+    public void updateContact(Long tenantId, Long customerId, String contactEmail,
+                              String contactPhone, String operator) {
+        Customer customer = getCustomer(tenantId, customerId);
+        customer.setContactEmail(contactEmail);
+        customer.setContactPhone(contactPhone);
+        customer.setUpdatedBy(operator);
+        customerRepository.save(customer);
+    }
+
+    /** 多币种余额（字段层）：任意币种并存，互不覆盖（TC-WP01-013）。 */
+    @Transactional
+    public void updateBalance(Long tenantId, Long customerId, String currency,
+                              BigDecimal amount, String operator) {
+        Customer customer = getCustomer(tenantId, customerId);
+        customer.getBalances().put(currency, amount);
+        customer.setUpdatedBy(operator);
+        customerRepository.save(customer);
+        auditService.record(tenantId, "EMPLOYEE", operator, "CUSTOMER_BALANCE_UPDATED",
+                "Customer", String.valueOf(customerId), currency + "=" + amount);
+    }
+
+    /**
+     * 限制下单金额维护（TC-WP06-004 保存口径，WP-09）：防误操作交互落服务层——
+     * 入参为 null 表示「未填写」→ 不保存、原值不变（领星实测：空确认不生效）；
+     * 显式传 0 才表示清除限制（不限）；正数设为限制值。执行点在出库提交试算校验
+     * 与扣费环节二次复核（D0007，见 OutboundService）。
+     */
+    @Transactional
+    public Customer updateOrderLimitAmount(Long tenantId, Long customerId, BigDecimal amount, String operator) {
+        Customer customer = getCustomer(tenantId, customerId);
+        if (amount == null) {
+            return customer;
+        }
+        if (amount.signum() < 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "限制下单金额不可为负");
+        }
+        customer.setOrderLimitAmount(amount);
+        customer.setUpdatedBy(operator);
+        customer = customerRepository.save(customer);
+        auditService.record(tenantId, "EMPLOYEE", operator, "CUSTOMER_ORDER_LIMIT_UPDATED",
+                "Customer", String.valueOf(customerId), "orderLimitAmount=" + amount.toPlainString());
+        return customer;
     }
 
     /** 状态流转：只允许 待激活→可用、可用→停用、停用→可用。 */
@@ -106,17 +199,18 @@ public class CustomerService {
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "客户不存在: " + customerId));
     }
 
+    /** 业务列表：排除软删客户。 */
     @Transactional(readOnly = true)
     public List<Customer> listCustomers(Long tenantId) {
-        return customerRepository.findByTenantId(tenantId);
+        return customerRepository.findByTenantIdAndDeletedFalse(tenantId);
     }
 
-    /** WMS 客户筛选口径：默认隐藏停用客户（实测），勾选「展示停用」才包含。 */
+    /** WMS 客户筛选口径：默认隐藏停用客户（实测），勾选「展示停用」才包含；软删恒不展示。 */
     @Transactional(readOnly = true)
     public List<Customer> listForWms(Long tenantId, boolean includeDisabled) {
         if (includeDisabled) {
-            return customerRepository.findByTenantId(tenantId);
+            return customerRepository.findByTenantIdAndDeletedFalse(tenantId);
         }
-        return customerRepository.findByTenantIdAndStatusNot(tenantId, Customer.Status.DISABLED);
+        return customerRepository.findByTenantIdAndDeletedFalseAndStatusNot(tenantId, Customer.Status.DISABLED);
     }
 }

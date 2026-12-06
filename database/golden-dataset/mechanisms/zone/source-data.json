@@ -1,0 +1,56 @@
+{
+ "_rule": "输入参数文件（机制参数 + 票例输入）。禁止写入任何预期金额（输入与预期分离，AGENTS.md §7.2 第 3 条）；入库后禁止原地改值。",
+ "datasetId": "mechanisms-zone",
+ "version": "0.1.0",
+ "entries": [
+  {
+   "id": "GDS-MECH-ZONE-001",
+   "title": "最具体优先：具体邮编段胜出，空行不通配（30301 修正口径）",
+   "source": "辰狮 #8 USPS 分区方案；领星实测 批次O §O1（误命中 Z3 7.3025）→ 批次P §P1（哨兵修复后复测）",
+   "input": {
+    "caseType": "zoneMatch",
+    "planConfig": {
+     "zoneRows": [
+      {
+       "zone": "Z3",
+       "country": "US",
+       "zipRange": null,
+       "note": "只有国家、无邮编段的行（领星原行为下为全域通配）"
+      },
+      {
+       "zone": "Z8",
+       "country": "US",
+       "zipRange": "30000-30399 所在 Z8 分区行（按实测方案分区行）"
+      }
+     ],
+     "bandPrice": {
+      "zone": "Z8",
+      "bandLb": "2-4",
+      "price": "14.1335"
+     }
+    },
+    "ticket": {
+     "channel": "USPS",
+     "destinationZip": "30301",
+     "weightKg": 1.814
+    }
+   }
+  },
+  {
+   "id": "GDS-MECH-ZONE-002",
+   "title": "未分区目的地：试算 $0 不拦截、入异常队列、无费用单不锁库存",
+   "source": "领星实测 批次R（未分区目的地全程行为）",
+   "input": {
+    "caseType": "zoneNoMatch",
+    "planConfig": {
+     "note": "渠道分区表仅含 Z2=90000-99999、Z8=10000-21299，其余邮编无行"
+    },
+    "ticket": {
+     "channel": "USPS",
+     "destinationZip": "60601",
+     "note": "邮编不在该渠道任何分区行内（以 USPS 渠道口径）"
+    }
+   }
+  }
+ ]
+}

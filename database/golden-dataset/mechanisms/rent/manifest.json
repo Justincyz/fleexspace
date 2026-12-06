@@ -1,0 +1,43 @@
+{
+ "datasetId": "mechanisms-rent",
+ "name": "机制 · 仓租矩阵（库龄分档 × 12 日历月 / 最小计费体积）",
+ "mechanism": "仓租矩阵（库龄分档 × 12 日历月 / 最小计费体积）",
+ "specRef": "规格 §7.3；盘点对照 #24/#25/#26",
+ "version": "0.1.0",
+ "generatedDate": "2026-12-06",
+ "status": "DRAFT-待批准（总控审核后按 §7.3 生效）",
+ "description": "按计费机制组织的黄金数据集分册：用例取自多家供应商结构与领星实测，金额只作机制载体、来源逐条标注；验的是机制行为，不是任何单一供应商的价格标准。",
+ "idConvention": {
+  "pattern": "GDS-MECH-RENT-<NNN>",
+  "description": "ID 一经分配永不复用；source-data 与 expected-results 靠同一 ID 一一对应。"
+ },
+ "files": {
+  "sourceData": "source-data.json",
+  "expectedResults": "expected-results.json",
+  "calculationRules": "calculation-rules.md",
+  "manifest": "manifest.json"
+ },
+ "entryCount": 2,
+ "entries": [
+  {
+   "id": "GDS-MECH-RENT-001",
+   "title": "库龄分档逐日推进：缩比费率表第 1–6 天金额与档位逐日吻合",
+   "source": "领星实测（自建缩比方案 QS26112501）；批次J §J11 + 批次S §S1（逐日核查）"
+  },
+  {
+   "id": "GDS-MECH-RENT-002",
+   "title": "月份矩阵缺月：该月无费率 → 仓租 0（复刻须标注无费率）",
+   "source": "领星实测（自建方案 QS26112100）；批次F §F1（仓租为 0 定论）"
+  }
+ ],
+ "pending": [
+  "鲸达通原档非零仓租实扣（免租期未过，待 2027-01 观察）"
+ ],
+ "changeLog": [
+  {
+   "version": "0.1.0",
+   "date": "2026-12-06",
+   "change": "机制版黄金数据集首建：框架建立，首批已验证用例落数 2 条；证据不足/规格未落的机制只建框架并在 pending 标注，不编造数字。"
+  }
+ ]
+}

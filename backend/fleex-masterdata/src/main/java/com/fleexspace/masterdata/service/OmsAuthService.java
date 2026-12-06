@@ -50,6 +50,10 @@ throw new BizException(ErrorCode.AUTH_FAILED);
 if (!acc.isEnabled()) {
 throw new BizException(ErrorCode.ACCOUNT_DISABLED);
 }
+// 第二步半：密码被重置过 → 必须先走强制改密（规格 §8.3），本路径不得绕过
+if (acc.isMustChangePassword()) {
+throw new BizException(ErrorCode.MUST_CHANGE_PASSWORD);
+}
 // 第三步：客户状态（停用拦截点 = 密码之后、二步之前）
 Customer customer = customerRepository.findByTenantIdAndId(tenantId, acc.getCustomerId())
 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "客户不存在: " + acc.getCustomerId()));

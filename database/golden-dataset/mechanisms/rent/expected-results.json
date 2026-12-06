@@ -1,0 +1,35 @@
+{
+ "_rule": "预期结果文件。与 source-data.json 靠条目唯一 ID 一一对应，逐条精确比对（金额偏差容忍度 0）；计费锚点预期变更须经用户本人批准（AGENTS.md §7.3）。",
+ "datasetId": "mechanisms-rent",
+ "version": "0.1.0",
+ "entries": [
+  {
+   "id": "GDS-MECH-RENT-001",
+   "dailyAmounts": {
+    "day1": "0",
+    "day2": "0.0050",
+    "day3": "0.0065",
+    "day4": "0.0075",
+    "day5": "0.0100",
+    "day6": "0.0100"
+   },
+   "currency": "USD",
+   "verification": {
+    "type": "领星实测（逐日出单核查）",
+    "note": "非零仓租机制全程实证：档位推进与金额逐日吻合"
+   }
+  },
+  {
+   "id": "GDS-MECH-RENT-002",
+   "breakdown": {
+    "rent": "0.0000"
+   },
+   "currency": "USD",
+   "total": "0.0000",
+   "expectedBehavior": "金额为 0；复刻口径：费用单须标注「无费率」原因，矩阵保存时对缺月报警（领星原行为为静默 0）",
+   "verification": {
+    "type": "领星实测"
+   }
+  }
+ ]
+}

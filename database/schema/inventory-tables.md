@@ -61,7 +61,7 @@ FIFO 锁定排序（规格 §6.2）：失效日期 ASC（空最后）> 批次号
 |---|---|---|
 | inventory_id / customer_id / warehouse_id / product_id | bigint 非空 | 被锁账本行与冗余维度 |
 | doc_type / doc_no | varchar(32) / varchar(64) 非空（doc_no） | 锁定来源单据（出库单）；按单释放/扣减以 doc_no 定位 |
-| qty | integer 非空 | 本明细锁定件数 |
+| qty | integer 非空 | 本明细锁定件数；非负 CHECK `ck_inv_lock_qty_nonneg`（追加迁移 V20261206150953 补入） |
 | status | varchar(16) 非空 | `ACTIVE` 生效中 / `RELEASED` 已释放 / `DEDUCTED` 已扣减 |
 | release_reason | varchar(512) | 异常自动释放时记录异常原因（F1 留痕）；普通释放为空 |
 
@@ -78,7 +78,7 @@ FIFO 锁定排序（规格 §6.2）：失效日期 ASC（空最后）> 批次号
 | customer_id / warehouse_id / product_id | bigint 非空 | 冗余维度 |
 | batch_no / expiry_date | date 非空 / 可空 | 源行批次与失效日期快照，随货走、移库不改变 |
 | from_quality / to_quality | varchar(16) 非空 | 源/目标质量；目标质量由目标库区类型在创建时定死（正品区↔次品区移库即属性转换，TC-WP03-006） |
-| qty | integer 非空 | 移库件数 |
+| qty | integer 非空 | 移库件数；非负 CHECK `ck_inv_transfer_qty_nonneg`（追加迁移 V20261206150953 补入） |
 | status | varchar(16) 非空 | `IN_TRANSIT` 在途 / `COMPLETED` 已完成 |
 | doc_no | varchar(64) | 移库单号（可空） |
 
@@ -105,8 +105,8 @@ FIFO 锁定排序（规格 §6.2）：失效日期 ASC（空最后）> 批次号
 | 字段 | 类型 | 口径 |
 |---|---|---|
 | stocktake_id / inventory_id | bigint 非空 | 所属盘点单与被盘账本行 id |
-| book_qty | integer 非空 | 账面数：盘点开始时点的 qty_total 快照 |
-| counted_qty | integer 可空 | 实盘数，提交时填 |
-| diff_qty | integer 可空 | 差异 = 实盘 − 账面，提交时落；差异即时落账（盘亏/盘盈流水）并解冻 |
+| book_qty | integer 非空 | 账面数：盘点开始时点的 qty_total 快照；非负 CHECK `ck_inv_stocktake_line_book_qty_nonneg`（追加迁移 V20261206150953 补入） |
+| counted_qty | integer 可空 | 实盘数，提交时填（非负与否待 Backend 盘点流程口径确认，暂无 DB 约束） |
+| diff_qty | integer 可空 | 差异 = 实盘 − 账面，提交时落；差异即时落账（盘亏/盘盈流水）并解冻；**可为负（盘亏），不得加非负约束** |
 
 索引：`idx_inv_stocktake_line_inv`（按账本行反查盘点历史）。

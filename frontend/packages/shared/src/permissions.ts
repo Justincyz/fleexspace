@@ -10,6 +10,18 @@ export interface MenuNode {
   code: string
   title: string
   path?: string
+  /**
+   * 入口位置：缺省（undefined）为左侧菜单；'topbar' 为顶栏入口。
+   * WMS「设置」即此形态——实测不在左侧菜单、是顶栏入口（对应领星 /wms/system/），
+   * 权限过滤与授权口径与菜单节点完全一致，只是渲染位置不同。
+   */
+  placement?: 'topbar'
+  /**
+   * 套餐锁定：菜单可见、带锁定标记，点击弹套餐升级提示而非进入页面。
+   * 实测形态（批次 E）：领星 OMP 序列号管理、公告设置、品牌设置、预警设置即此形态，
+   * 仍是正式菜单项、计入菜单计数（QA 第 4 轮 S3-4 差额复核定论）。
+   */
+  locked?: boolean
   children?: MenuNode[]
 }
 

@@ -1,0 +1,235 @@
+<script setup lang="ts">
+import { computed, reactive, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import {
+  formatMoney,
+  inToCm,
+  kgToLb,
+  lbToKg,
+  MOCK_FEE_ITEMS,
+  MOCK_FREIGHTS,
+  MOCK_FUEL_RULES,
+  MOCK_PRICING_PLANS,
+  MOCK_SURCHARGES,
+  MOCK_ZONE_SCHEMES,
+  TRIAL_RENT_NOTE,
+  trialFreight,
+  trialOperationFees,
+  type TrialLine,
+  type TrialResult,
+} from '@fleex/shared'
+
+const plans = MOCK_PRICING_PLANS.filter((p) => p.type === '应收' && p.status === '已审核')
+const form = reactive({
+  planId: plans[0]?.id ?? '',
+  freightId: 'fr-musetest-main',
+  country: 'US',
+  zip: '90210',
+  actualWeight: 0.5,
+  length: 10,
+  width: 8,
+  height: 5,
+  qty: 1,
+  date: '2026-12-01',
+})
+
+const plan = computed(() => MOCK_PRICING_PLANS.find((p) => p.id === form.planId))
+const planFreights = computed(() =>
+  MOCK_FREIGHTS.filter((f) => plan.value?.freightIds.includes(f.id)),
+)
+const freight = computed(() => MOCK_FREIGHTS.find((f) => f.id === form.freightId))
+
+// 切换方案时物流费须落回该方案名下（避免跨方案错配计价）
+watch(
+  () => form.planId,
+  () => {
+    if (!planFreights.value.some((f) => f.id === form.freightId)) {
+      form.freightId = planFreights.value[0]?.id ?? ''
+    }
+  },
+)
+
+const result = ref<TrialResult | null>(null)
+const opLines = ref<TrialLine[]>([])
+const opTotal = ref('0.000000')
+const grandTotal = ref('0.000000')
+
+function runTrial() {
+  const f = freight.value
+  const p = plan.value
+  if (!f || !p) return ElMessage.error('请选择方案与物流费')
+  const scheme = MOCK_ZONE_SCHEMES.find((s) => s.id === f.zoneSchemeId)
+  if (!scheme) return ElMessage.error('物流费未绑分区方案')
+  const surcharges = MOCK_SURCHARGES.filter((s) => f.surchargeIds.includes(s.id))
+  const fuelRule = f.fuelRuleId
+    ? (MOCK_FUEL_RULES.find((r) => r.id === f.fuelRuleId) ?? null)
+    : null
+  result.value = trialFreight({
+    freight: f,
+    scheme,
+    country: form.country,
+    zip: form.zip,
+    actualWeight: form.actualWeight,
+    length: form.length,
+    width: form.width,
+    height: form.height,
+    date: form.date,
+    surcharges,
+    fuelRule,
+    planFuelPercent: fuelRule ? null : p.fuelPercent,
+  })
+  // 操作费与运费同源试算（规格 §7.6 复刻要求）：按方案费用项、按渠道绑定过滤
+  const items = MOCK_FEE_ITEMS.filter((i) => p.feeItemIds.includes(i.id))
+  const weightKg = f.unit === 'kg' ? form.actualWeight : lbToKg(form.actualWeight)
+  const dimsCm = {
+    length: f.unit === 'kg' ? form.length : inToCm(form.length),
+    width: f.unit === 'kg' ? form.width : inToCm(form.width),
+    height: f.unit === 'kg' ? form.height : inToCm(form.height),
+  }
+  const lines: TrialLine[] = []
+  let totalMicro = 0n
+  for (const unit of ['kg', 'lb'] as const) {
+    const scoped = items.filter((i) => i.weightUnit === unit)
+    if (!scoped.length) continue
+    const part = trialOperationFees(scoped, {
+      category: '出库操作费',
+      channelCode: f.channelCode,
+      qty: form.qty,
+      ticketWeight: unit === 'kg' ? weightKg : kgToLb(weightKg),
+      ...dimsCm,
+    })
+    lines.push(...part.lines)
+    totalMicro += BigInt(Math.round(Number(part.total) * 1e6))
+  }
+  opLines.value = lines
+  opTotal.value = (Number(totalMicro) / 1e6).toFixed(6)
+  const grand = Number(result.value.total) + Number(opTotal.value)
+  grandTotal.value = grand.toFixed(6)
+}
+</script>
+
+<template>
+  <div>
+    <h2 class="page-title">费用试算</h2>
+    <el-form :model="form" label-width="90px" class="trial-form">
+      <el-form-item label="报价方案">
+        <el-select v-model="form.planId">
+          <el-option
+            v-for="p in plans"
+            :key="p.id"
+            :label="`${p.name}（${p.code}）`"
+            :value="p.id"
+          />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="物流费">
+        <el-select v-model="form.freightId">
+          <el-option
+            v-for="f in planFreights"
+            :key="f.id"
+            :label="`${f.name}（${f.method}）`"
+            :value="f.id"
+          />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="目的地">
+        <el-input v-model="form.country" style="width: 90px" />
+        <el-input v-model="form.zip" style="width: 130px; margin-left: 8px" placeholder="邮编" />
+      </el-form-item>
+      <el-form-item label="实重">
+        <el-input-number v-model="form.actualWeight" :min="0" :step="0.1" />
+        <span class="muted">{{ freight?.unit }}（随物流费单位）</span>
+      </el-form-item>
+      <el-form-item label="尺寸">
+        <el-input-number v-model="form.length" :min="0" />
+        <span class="sep">×</span>
+        <el-input-number v-model="form.width" :min="0" />
+        <span class="sep">×</span>
+        <el-input-number v-model="form.height" :min="0" />
+        <span class="muted">{{ freight?.unit === 'kg' ? 'cm' : 'in' }}</span>
+      </el-form-item>
+      <el-form-item label="件数">
+        <el-input-number v-model="form.qty" :min="1" />
+      </el-form-item>
+      <el-form-item label="计费日期">
+        <el-date-picker v-model="form.date" type="date" value-format="YYYY-MM-DD" />
+      </el-form-item>
+      <el-form-item>
+        <el-button type="primary" @click="runTrial">试算</el-button>
+      </el-form-item>
+    </el-form>
+
+    <div v-if="result" class="result">
+      <el-alert v-if="result.warning" type="warning" :closable="false" :title="result.warning" />
+      <h3 class="section-title">运费构成（命中分区 {{ result.zone ?? '—' }}）</h3>
+      <el-table :data="result.lines" border>
+        <el-table-column prop="label" label="费用行" min-width="240" />
+        <el-table-column label="金额" width="140">
+          <template #default="{ row }">{{ formatMoney(row.amount) }}</template>
+        </el-table-column>
+        <el-table-column prop="note" label="口径" min-width="240" />
+      </el-table>
+      <p v-if="result.dropped.length" class="note">
+        互斥裁掉（留痕）：{{
+          result.dropped.map((d) => `${d.name} ${formatMoney(d.amount)}`).join('；')
+        }}
+      </p>
+      <h3 class="section-title">操作费构成</h3>
+      <el-table :data="opLines" border>
+        <el-table-column prop="label" label="费用行" min-width="240" />
+        <el-table-column label="金额" width="140">
+          <template #default="{ row }">{{ formatMoney(row.amount) }}</template>
+        </el-table-column>
+        <el-table-column prop="note" label="口径" min-width="240" />
+      </el-table>
+      <div class="steps">
+        <p v-for="(s, i) in result.steps" :key="i" class="step">{{ s }}</p>
+      </div>
+      <p class="total">
+        运费合计 {{ formatMoney(result.total) }} + 操作费合计 {{ formatMoney(opTotal) }} =
+        <strong>试算总计 {{ formatMoney(grandTotal) }}</strong>
+      </p>
+      <p class="note">{{ TRIAL_RENT_NOTE }}</p>
+      <p class="note">试算不含包材费行：包材绑定仅作仓内耗材管理、本版不计费（规格 §7.2 F2）。</p>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.page-title {
+  margin: 0 0 16px;
+  font-size: 20px;
+}
+.trial-form {
+  max-width: 560px;
+}
+.section-title {
+  font-size: 15px;
+  margin: 18px 0 10px;
+}
+.muted {
+  color: #8492a6;
+  font-size: 13px;
+  margin-left: 8px;
+}
+.sep {
+  margin: 0 4px;
+}
+.note {
+  color: #8492a6;
+  font-size: 13px;
+  margin-top: 10px;
+}
+.steps {
+  margin-top: 12px;
+}
+.step {
+  color: #606266;
+  font-size: 13px;
+  margin: 2px 0;
+}
+.total {
+  font-size: 15px;
+  margin-top: 14px;
+}
+</style>

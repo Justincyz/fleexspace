@@ -23,6 +23,8 @@
         <module>fleex-platform</module>
         <module>fleex-masterdata</module>
         <module>fleex-inventory</module>
+        <module>fleex-inbound</module>
+        <module>fleex-outbound</module>
         <module>fleex-billing</module>
         <module>fleex-api-omp</module>
         <module>fleex-api-oms</module>
@@ -59,6 +61,16 @@
             <dependency>
                 <groupId>com.fleexspace</groupId>
                 <artifactId>fleex-inventory</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.fleexspace</groupId>
+                <artifactId>fleex-inbound</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.fleexspace</groupId>
+                <artifactId>fleex-outbound</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

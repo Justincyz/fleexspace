@@ -8,6 +8,11 @@ const router = useRouter()
 const route = useRoute()
 
 const menus = computed<MenuNode[]>(() => session.result?.menus ?? [])
+/** 左侧菜单与顶栏入口分流：设置等 placement='topbar' 的节点渲染到顶栏（实测口径） */
+const sidebarMenus = computed<MenuNode[]>(() => menus.value.filter((n) => n.placement !== 'topbar'))
+const topbarEntries = computed<MenuNode[]>(() =>
+  menus.value.filter((n) => n.placement === 'topbar'),
+)
 const warehouses = computed(() => session.result?.warehouses ?? [])
 const profile = computed(() => session.result?.profile)
 const activePath = computed(() => route.path)
@@ -33,7 +38,7 @@ function onCommand(command: string) {
         <div class="brand-sub">WMS 仓库作业端</div>
       </div>
       <el-menu :default-active="activePath" class="menu" @select="onMenuSelect">
-        <template v-for="node in menus" :key="node.code">
+        <template v-for="node in sidebarMenus" :key="node.code">
           <el-sub-menu v-if="node.children && node.children.length" :index="node.code">
             <template #title>{{ node.title }}</template>
             <el-menu-item
@@ -65,15 +70,26 @@ function onCommand(command: string) {
             />
           </el-select>
         </div>
-        <el-dropdown @command="onCommand">
-          <span class="user"> {{ profile?.displayName }}（{{ profile?.roleName }}） </span>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item command="profile">个人中心</el-dropdown-item>
-              <el-dropdown-item command="logout">退出登录</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
+        <div class="header-right">
+          <el-button
+            v-for="entry in topbarEntries"
+            :key="entry.code"
+            link
+            class="topbar-entry"
+            @click="entry.path && onMenuSelect(entry.path)"
+          >
+            {{ entry.title }}
+          </el-button>
+          <el-dropdown @command="onCommand">
+            <span class="user"> {{ profile?.displayName }}（{{ profile?.roleName }}） </span>
+            <template #dropdown>
+              <el-dropdown-menu>
+                <el-dropdown-item command="profile">个人中心</el-dropdown-item>
+                <el-dropdown-item command="logout">退出登录</el-dropdown-item>
+              </el-dropdown-menu>
+            </template>
+          </el-dropdown>
+        </div>
       </el-header>
       <el-main class="main">
         <router-view />
@@ -116,6 +132,15 @@ function onCommand(command: string) {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.topbar-entry {
+  font-size: 14px;
+  color: #303133;
 }
 .header-label {
   color: #8492a6;
