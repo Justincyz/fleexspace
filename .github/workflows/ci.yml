@@ -1,0 +1,65 @@
+name: CI
+
+# 骨架版 CI（Infra 维护）：后端测试 + 前端测试/构建 + Flyway 迁移验证占位。
+# 合并验收标准见 AGENTS.md §9；本工作流是其中的自动关卡部分。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  backend-test:
+    name: Backend · mvn test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Run backend tests
+        working-directory: backend
+        run: mvn -B -ntp test
+
+  frontend-test-build:
+    name: Frontend · npm test + build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Run frontend tests
+        working-directory: frontend
+        run: npm test
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
+
+  flyway-validate:
+    name: Database · Flyway migration validation (placeholder)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate migrations
+        run: |
+          set -e
+          shopt -s nullglob
+          files=(database/migrations/*.sql)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No Flyway migration files yet — skipping validation (placeholder step)."
+            exit 0
+          fi
+          echo "::warning::Found ${#files[@]} migration file(s), but real Flyway validation is not wired yet."
+          echo "TODO(Infra): run 'flyway validate + migrate' against an ephemeral PostgreSQL"
+          echo "and enforce AGENTS.md §7 (timestamp versions, applied migrations immutable)."
+          ls -1 database/migrations/
