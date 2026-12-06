@@ -20,7 +20,12 @@ public enum ErrorCode {
     ACCOUNT_NOT_FOUND("ACCOUNT_NOT_FOUND", "账号不存在"),
 
     /** 权限：菜单隐藏 != 权限，服务端必须拦截（规格 §8.2） */
-    FORBIDDEN("FORBIDDEN", "无权限");
+    FORBIDDEN("FORBIDDEN", "无权限"),
+
+    /** 库存（规格 §6）：可用库存不足（含次品/冻结行不可被出库锁定） */
+    INSUFFICIENT_STOCK("INSUFFICIENT_STOCK", "可用库存不足"),
+    /** 盘点冻结：盘点范围内的库存冻结出库（规格 §5.8，复刻正置口径） */
+    INVENTORY_FROZEN("INVENTORY_FROZEN", "库存处于盘点冻结中，不可出库");
 
     private final String code;
     private final String defaultMessage;

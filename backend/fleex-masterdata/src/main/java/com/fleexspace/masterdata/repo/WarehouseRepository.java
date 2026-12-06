@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Optional;
 
 public interface WarehouseRepository extends JpaRepository<Warehouse, Long> {
+    Optional<Warehouse> findByTenantIdAndId(Long tenantId, Long id);
     Optional<Warehouse> findByTenantIdAndCode(Long tenantId, String code);
     boolean existsByTenantIdAndCode(Long tenantId, String code);
     List<Warehouse> findByTenantId(Long tenantId);

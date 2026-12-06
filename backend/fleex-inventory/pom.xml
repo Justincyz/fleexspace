@@ -10,7 +10,7 @@
     </parent>
     <artifactId>fleex-inventory</artifactId>
     <name>fleex-inventory</name>
-    <description>WP-03 库存内核（占位，待后续工作包实现）</description>
+    <description>WP-03 库存内核：账本/流水/锁定（FIFO）/扣减/移库/盘点/次品一等流水（规格 §5、§6、§10.1）</description>
     <dependencies>
         <dependency>
             <groupId>com.fleexspace</groupId>
@@ -19,6 +19,46 @@
         <dependency>
             <groupId>com.fleexspace</groupId>
             <artifactId>fleex-masterdata</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-jpa</artifactId>
+        </dependency>
+        <!-- 模块自带测试（AGENTS.md §5：单元/集成测试随模块走，不依赖 fleex-app 的测试基建）：
+             真实 PostgreSQL（zonky 内嵌二进制 PG 16.4）+ Unix socket 通道，口径同 fleex-app 测试基类 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.zonky.test</groupId>
+            <artifactId>embedded-postgres</artifactId>
+            <version>${zonky-embedded-postgres.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.zonky.test.postgres</groupId>
+            <artifactId>embedded-postgres-binaries-linux-amd64</artifactId>
+            <version>${zonky-postgres-binaries.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.kohlschutter.junixsocket</groupId>
+            <artifactId>junixsocket-common</artifactId>
+            <version>2.10.1</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.kohlschutter.junixsocket</groupId>
+            <artifactId>junixsocket-native-common</artifactId>
+            <version>2.10.1</version>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 </project>

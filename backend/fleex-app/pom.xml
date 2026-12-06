@@ -57,6 +57,13 @@
             <version>${zonky-embedded-postgres.version}</version>
             <scope>test</scope>
         </dependency>
+        <!-- 显式覆盖 zonky 传递的 PG 14.10.1 二进制 → PG 16.4（定案版本，见根 pom 属性注释） -->
+        <dependency>
+            <groupId>io.zonky.test.postgres</groupId>
+            <artifactId>embedded-postgres-binaries-linux-amd64</artifactId>
+            <version>${zonky-postgres-binaries.version}</version>
+            <scope>test</scope>
+        </dependency>
         <!-- 测试专用：pgjdbc 经 Unix domain socket 连内嵌 PG。
              本开发沙箱拦截 Java 进程的直连 TCP（仅放行出口代理），故集成测试走 Unix socket；
              正常开发机上无此限制，生产/本地运行仍用标准 TCP 数据源（见 application.yml）。 -->

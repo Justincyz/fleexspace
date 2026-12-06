@@ -1,0 +1,587 @@
+package com.fleexspace.inventory.service;
+
+import com.fleexspace.common.error.BizException;
+import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.inventory.domain.Inventory;
+import com.fleexspace.inventory.domain.InventoryLock;
+import com.fleexspace.inventory.domain.InventoryTransaction;
+import com.fleexspace.inventory.domain.StocktakeLine;
+import com.fleexspace.inventory.domain.StocktakeOrder;
+import com.fleexspace.inventory.domain.TransferOrder;
+import com.fleexspace.inventory.repo.InventoryLockRepository;
+import com.fleexspace.inventory.repo.InventoryRepository;
+import com.fleexspace.inventory.repo.InventoryTransactionRepository;
+import com.fleexspace.inventory.repo.StocktakeLineRepository;
+import com.fleexspace.inventory.repo.StocktakeOrderRepository;
+import com.fleexspace.inventory.repo.TransferOrderRepository;
+import com.fleexspace.masterdata.domain.Location;
+import com.fleexspace.masterdata.domain.Warehouse;
+import com.fleexspace.masterdata.domain.Zone;
+import com.fleexspace.masterdata.repo.LocationRepository;
+import com.fleexspace.masterdata.repo.WarehouseRepository;
+import com.fleexspace.masterdata.repo.ZoneRepository;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * WP-03 库存内核（规格 §5.2 / §5.8 / §6）：账本一切变更的唯一入口。
+ * 不变量（任何方法退出时都成立）：
+ *  1. 每行 qty_total = qty_available + qty_locked（另有 DB CHECK 兜底）；
+ *  2. 每行 qty_locked = 该行 ACTIVE 锁定明细之和；
+ *  3. 一切数量变化（含锁定/释放）必落一条带 before/after 快照的流水；
+ *  4. 锁定整单原子：量不足整单回滚，绝不部分锁定（领星超量静默截断为缺陷，不复刻）。
+ * 并发口径：账本行变更一律经悲观行锁（PG SELECT ... FOR UPDATE）串行化，不依赖 Redis。
+ * 校验与锁定顺序（F1）：对外口径是 lockWithPreCheck —— 先校验、后锁定；
+ * lockForOrder 仅供已完成校验的调用方使用，异常落单走 releaseForAbnormal 自动释放并留痕。
+ */
+@Service
+public class InventoryService {
+
+    private final InventoryRepository inventoryRepository;
+    private final InventoryTransactionRepository txRepository;
+    private final InventoryLockRepository lockRepository;
+    private final TransferOrderRepository transferRepository;
+    private final StocktakeOrderRepository stocktakeRepository;
+    private final StocktakeLineRepository stocktakeLineRepository;
+    private final WarehouseRepository warehouseRepository;
+    private final ZoneRepository zoneRepository;
+    private final LocationRepository locationRepository;
+
+    public InventoryService(InventoryRepository inventoryRepository,
+                            InventoryTransactionRepository txRepository,
+                            InventoryLockRepository lockRepository,
+                            TransferOrderRepository transferRepository,
+                            StocktakeOrderRepository stocktakeRepository,
+                            StocktakeLineRepository stocktakeLineRepository,
+                            WarehouseRepository warehouseRepository,
+                            ZoneRepository zoneRepository,
+                            LocationRepository locationRepository) {
+        this.inventoryRepository = inventoryRepository;
+        this.txRepository = txRepository;
+        this.lockRepository = lockRepository;
+        this.transferRepository = transferRepository;
+        this.stocktakeRepository = stocktakeRepository;
+        this.stocktakeLineRepository = stocktakeLineRepository;
+        this.warehouseRepository = warehouseRepository;
+        this.zoneRepository = zoneRepository;
+        this.locationRepository = locationRepository;
+    }
+
+    public record PutawayCommand(Long customerId, Long warehouseId, Long productId, Long locationId,
+                                 LocalDate batchDate, LocalDate expiryDate, Inventory.Quality quality,
+                                 int qty, String docType, String docNo) {
+    }
+
+    public record LockCommand(String docNo, String docType, Long customerId, Long warehouseId,
+                              Long productId, int qty) {
+    }
+
+    // ---------------------------------------------------------------- 上架
+
+    /**
+     * 上架入库（WP-04 入库链的落点）：同 客户×仓×产品×库位×批次×质量 归并一行；
+     * 批次号 = 上架日期（batchDate 由上架完成日传入）。次品落 DEFECTIVE_IN 流水（F4 一等类型）。
+     */
+    @Transactional
+    public Inventory putaway(Long tenantId, PutawayCommand cmd, String operator) {
+        if (cmd.qty() <= 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "上架数量必须为正: " + cmd.qty());
+        }
+        Inventory row = inventoryRepository
+                .findByTenantIdAndCustomerIdAndWarehouseIdAndProductIdAndLocationIdAndBatchNoAndQuality(
+                        tenantId, cmd.customerId(), cmd.warehouseId(), cmd.productId(),
+                        cmd.locationId(), cmd.batchDate(), cmd.quality())
+                .orElseGet(() -> {
+                    Inventory fresh = new Inventory();
+                    fresh.setTenantId(tenantId);
+                    fresh.setCustomerId(cmd.customerId());
+                    fresh.setWarehouseId(cmd.warehouseId());
+                    fresh.setProductId(cmd.productId());
+                    fresh.setLocationId(cmd.locationId());
+                    fresh.setBatchNo(cmd.batchDate());
+                    fresh.setExpiryDate(cmd.expiryDate());
+                    fresh.setQuality(cmd.quality());
+                    fresh.setCreatedBy(operator);
+                    return fresh;
+                });
+        int[] before = snapshot(row);
+        row.setQtyTotal(row.getQtyTotal() + cmd.qty());
+        row.setQtyAvailable(row.getQtyAvailable() + cmd.qty());
+        row.setUpdatedBy(operator);
+        Inventory saved = inventoryRepository.save(row);
+        writeTx(tenantId, saved, cmd.quality() == Inventory.Quality.DEFECTIVE
+                        ? InventoryTransaction.TxType.DEFECTIVE_IN : InventoryTransaction.TxType.PUTAWAY_IN,
+                cmd.docType(), cmd.docNo(), cmd.qty(), cmd.qty(), 0, before, operator, null);
+        return saved;
+    }
+
+    // ---------------------------------------------------------------- 锁定
+
+    /**
+     * 先校验后锁定（F1 对外口径）：validator 抛异常则直接上抛，库存分毫未动。
+     * 出库链（WP-05）在 OMS 提交同步 WMS 时调用本方法（§5.2 锁定时点）。
+     */
+    @Transactional
+    public List<InventoryLock> lockWithPreCheck(Long tenantId, LockCommand cmd,
+                                                PreLockValidator validator, String operator) {
+        validator.validate();
+        return lockForOrder(tenantId, cmd, operator);
+    }
+
+    /**
+     * 出库锁定（调用方须已完成校验，或经 lockWithPreCheck）：
+     * FIFO 分配（失效日期 > 批次号 > 可用数量 > 库位名称，跳过无可用量与盘点冻结行，仅正品）；
+     * 量不足整单回滚抛 INSUFFICIENT_STOCK；每次锁定落 LOCK 流水 + 锁定明细。
+     */
+    @Transactional
+    public List<InventoryLock> lockForOrder(Long tenantId, LockCommand cmd, String operator) {
+        if (cmd.qty() <= 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "锁定数量必须为正: " + cmd.qty());
+        }
+        List<Inventory> candidates = inventoryRepository.findLockCandidates(
+                tenantId, cmd.customerId(), cmd.warehouseId(), cmd.productId(), Inventory.Quality.POSITIVE);
+        int remaining = cmd.qty();
+        List<InventoryLock> result = new ArrayList<>();
+        for (Inventory row : candidates) {
+            if (remaining == 0) {
+                break;
+            }
+            int take = Math.min(row.getQtyAvailable(), remaining);
+            int[] before = snapshot(row);
+            row.setQtyAvailable(row.getQtyAvailable() - take);
+            row.setQtyLocked(row.getQtyLocked() + take);
+            row.setUpdatedBy(operator);
+            inventoryRepository.save(row);
+            writeTx(tenantId, row, InventoryTransaction.TxType.LOCK,
+                    cmd.docType(), cmd.docNo(), 0, -take, take, before, operator, null);
+            InventoryLock lock = new InventoryLock();
+            lock.setTenantId(tenantId);
+            lock.setInventoryId(row.getId());
+            lock.setCustomerId(cmd.customerId());
+            lock.setWarehouseId(cmd.warehouseId());
+            lock.setProductId(cmd.productId());
+            lock.setDocType(cmd.docType());
+            lock.setDocNo(cmd.docNo());
+            lock.setQty(take);
+            lock.setStatus(InventoryLock.Status.ACTIVE);
+            lock.setCreatedBy(operator);
+            result.add(lockRepository.save(lock));
+            remaining -= take;
+        }
+        if (remaining > 0) {
+            // 整单回滚（事务异常）：绝不部分锁定、绝不静默截断到可用量（领星缺陷口径，不复刻）
+            throw new BizException(ErrorCode.INSUFFICIENT_STOCK,
+                    "可用库存不足：需 " + cmd.qty() + "，差 " + remaining + "（docNo=" + cmd.docNo() + "）");
+        }
+        return result;
+    }
+
+    /** 释放锁定（截单回库上架 / 订单取消，规格 §6.2）。 */
+    @Transactional
+    public void releaseLock(Long tenantId, String docNo, String operator) {
+        doRelease(tenantId, docNo, null, operator);
+    }
+
+    /** 异常落单自动释放（F1 / §10.1）：释放该单全部 ACTIVE 锁定，异常原因写入流水备注与锁定明细。 */
+    @Transactional
+    public void releaseForAbnormal(Long tenantId, String docNo, String reason, String operator) {
+        doRelease(tenantId, docNo, reason, operator);
+    }
+
+    private void doRelease(Long tenantId, String docNo, String reason, String operator) {
+        List<InventoryLock> locks = lockRepository.findByTenantIdAndDocNoAndStatus(
+                tenantId, docNo, InventoryLock.Status.ACTIVE);
+        if (locks.isEmpty()) {
+            throw new BizException(ErrorCode.NOT_FOUND, "无可释放的锁定: " + docNo);
+        }
+        for (InventoryLock lock : locks) {
+            Inventory row = getRowForUpdate(tenantId, lock.getInventoryId());
+            int[] before = snapshot(row);
+            row.setQtyAvailable(row.getQtyAvailable() + lock.getQty());
+            row.setQtyLocked(row.getQtyLocked() - lock.getQty());
+            row.setUpdatedBy(operator);
+            inventoryRepository.save(row);
+            writeTx(tenantId, row, InventoryTransaction.TxType.RELEASE,
+                    lock.getDocType(), docNo, 0, lock.getQty(), -lock.getQty(), before, operator,
+                    reason == null ? null : "异常释放：" + reason);
+            lock.setStatus(InventoryLock.Status.RELEASED);
+            lock.setReleaseReason(reason);
+            lock.setUpdatedBy(operator);
+            lockRepository.save(lock);
+        }
+    }
+
+    // ---------------------------------------------------------------- 扣减
+
+    /** 出库完成扣减（规格 §6.2：扣减时点 = 出库完成，锁定 → 出仓）；盘点冻结中的行禁止扣减（§5.8）。 */
+    @Transactional
+    public void deductForOutbound(Long tenantId, String docNo, String operator) {
+        List<InventoryLock> locks = lockRepository.findByTenantIdAndDocNoAndStatus(
+                tenantId, docNo, InventoryLock.Status.ACTIVE);
+        if (locks.isEmpty()) {
+            throw new BizException(ErrorCode.NOT_FOUND, "无可扣减的锁定: " + docNo);
+        }
+        for (InventoryLock lock : locks) {
+            Inventory row = getRowForUpdate(tenantId, lock.getInventoryId());
+            if (row.getStocktakeId() != null) {
+                throw new BizException(ErrorCode.INVENTORY_FROZEN,
+                        "库存行处于盘点冻结中，不可出库扣减（inventory=" + row.getId() + "）");
+            }
+            int[] before = snapshot(row);
+            row.setQtyLocked(row.getQtyLocked() - lock.getQty());
+            row.setQtyTotal(row.getQtyTotal() - lock.getQty());
+            row.setUpdatedBy(operator);
+            inventoryRepository.save(row);
+            writeTx(tenantId, row, InventoryTransaction.TxType.DEDUCT_OUT,
+                    lock.getDocType(), docNo, -lock.getQty(), 0, -lock.getQty(), before, operator, null);
+            lock.setStatus(InventoryLock.Status.DEDUCTED);
+            lock.setUpdatedBy(operator);
+            lockRepository.save(lock);
+        }
+    }
+
+    // ---------------------------------------------------------------- 调整
+
+    /**
+     * 库存调整（TC-WP03-008）：即时生效、流水留痕、不收费；
+     * 仅可调整产生过流水的库存（无流水的幽灵行拒绝调整）；负调整不得击穿可用量。
+     */
+    @Transactional
+    public Inventory adjust(Long tenantId, Long inventoryId, int delta, String docNo, String operator) {
+        if (delta == 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "调整量不可为 0");
+        }
+        Inventory row = getRowForUpdate(tenantId, inventoryId);
+        if (!txRepository.existsByTenantIdAndInventoryId(tenantId, inventoryId)) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "仅可调整产生过流水的库存（inventory=" + inventoryId + "）");
+        }
+        if (row.getQtyAvailable() + delta < 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "调整后可用库存为负（available=" + row.getQtyAvailable() + ", delta=" + delta + "）");
+        }
+        int[] before = snapshot(row);
+        row.setQtyTotal(row.getQtyTotal() + delta);
+        row.setQtyAvailable(row.getQtyAvailable() + delta);
+        row.setUpdatedBy(operator);
+        Inventory saved = inventoryRepository.save(row);
+        writeTx(tenantId, saved, InventoryTransaction.TxType.ADJUST,
+                "ADJUST", docNo, delta, delta, 0, before, operator, null);
+        return saved;
+    }
+
+    // ---------------------------------------------------------------- 移库
+
+    /**
+     * 移库创建（两段式第一步）：源行立即可用量扣出、总量离行，在途量由移库单承载
+     * （不进任何账本行 → 不可被锁定、不双算，TC-WP03-007）；目标质量按目标库区类型定死。
+     */
+    @Transactional
+    public TransferOrder createTransfer(Long tenantId, Long fromInventoryId, Long toLocationId,
+                                        int qty, String docNo, String operator) {
+        if (qty <= 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "移库数量必须为正: " + qty);
+        }
+        Inventory source = getRowForUpdate(tenantId, fromInventoryId);
+        if (source.getStocktakeId() != null) {
+            throw new BizException(ErrorCode.INVENTORY_FROZEN,
+                    "源库存行处于盘点冻结中，不可移库（inventory=" + fromInventoryId + "）");
+        }
+        if (source.getQtyAvailable() < qty) {
+            throw new BizException(ErrorCode.INSUFFICIENT_STOCK,
+                    "源行可用库存不足：可用 " + source.getQtyAvailable() + "，需 " + qty);
+        }
+        Location targetLocation = locationRepository.findByTenantIdAndId(tenantId, toLocationId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "目标库位不存在: " + toLocationId));
+        Zone targetZone = zoneRepository.findByTenantIdAndId(tenantId, targetLocation.getZoneId())
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "目标库区不存在: " + targetLocation.getZoneId()));
+        Inventory.Quality toQuality = targetZone.getType() == Zone.ZoneType.DEFECTIVE
+                ? Inventory.Quality.DEFECTIVE : Inventory.Quality.POSITIVE;
+
+        int[] before = snapshot(source);
+        source.setQtyTotal(source.getQtyTotal() - qty);
+        source.setQtyAvailable(source.getQtyAvailable() - qty);
+        source.setUpdatedBy(operator);
+        inventoryRepository.save(source);
+        writeTx(tenantId, source, InventoryTransaction.TxType.TRANSFER_OUT,
+                "TRANSFER", docNo, -qty, -qty, 0, before, operator, null);
+
+        TransferOrder order = new TransferOrder();
+        order.setTenantId(tenantId);
+        order.setFromInventoryId(fromInventoryId);
+        order.setToLocationId(toLocationId);
+        order.setCustomerId(source.getCustomerId());
+        order.setWarehouseId(source.getWarehouseId());
+        order.setProductId(source.getProductId());
+        order.setBatchNo(source.getBatchNo());
+        order.setExpiryDate(source.getExpiryDate());
+        order.setFromQuality(source.getQuality());
+        order.setToQuality(toQuality);
+        order.setQty(qty);
+        order.setStatus(TransferOrder.Status.IN_TRANSIT);
+        order.setDocNo(docNo);
+        order.setCreatedBy(operator);
+        return transferRepository.save(order);
+    }
+
+    /** 移库完成（第二步）：落目标库位行（同批次、同失效日期、目标质量），总量守恒。 */
+    @Transactional
+    public TransferOrder completeTransfer(Long tenantId, Long transferId, String operator) {
+        TransferOrder order = transferRepository.findByTenantIdAndId(tenantId, transferId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "移库单不存在: " + transferId));
+        if (order.getStatus() != TransferOrder.Status.IN_TRANSIT) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "只有在途移库单可完成，当前状态: " + order.getStatus());
+        }
+        Inventory target = inventoryRepository
+                .findByTenantIdAndCustomerIdAndWarehouseIdAndProductIdAndLocationIdAndBatchNoAndQuality(
+                        tenantId, order.getCustomerId(), order.getWarehouseId(), order.getProductId(),
+                        order.getToLocationId(), order.getBatchNo(), order.getToQuality())
+                .orElseGet(() -> {
+                    Inventory fresh = new Inventory();
+                    fresh.setTenantId(tenantId);
+                    fresh.setCustomerId(order.getCustomerId());
+                    fresh.setWarehouseId(order.getWarehouseId());
+                    fresh.setProductId(order.getProductId());
+                    fresh.setLocationId(order.getToLocationId());
+                    fresh.setBatchNo(order.getBatchNo());
+                    fresh.setExpiryDate(order.getExpiryDate());
+                    fresh.setQuality(order.getToQuality());
+                    fresh.setCreatedBy(operator);
+                    return fresh;
+                });
+        int[] before = snapshot(target);
+        target.setQtyTotal(target.getQtyTotal() + order.getQty());
+        target.setQtyAvailable(target.getQtyAvailable() + order.getQty());
+        target.setUpdatedBy(operator);
+        Inventory saved = inventoryRepository.save(target);
+        writeTx(tenantId, saved, InventoryTransaction.TxType.TRANSFER_IN,
+                "TRANSFER", order.getDocNo(), order.getQty(), order.getQty(), 0, before, operator, null);
+        order.setStatus(TransferOrder.Status.COMPLETED);
+        order.setUpdatedBy(operator);
+        return transferRepository.save(order);
+    }
+
+    // ---------------------------------------------------------------- 盘点
+
+    /**
+     * 盘点开始（§5.8 正置）：有锁定库存也允许开始；范围内库存行即时冻结
+     * （冻结行不进锁定候选、不得扣减/移库）；账面数快照进盘点行留痕。
+     */
+    @Transactional
+    public StocktakeOrder startStocktake(Long tenantId, Long customerId, Long warehouseId,
+                                         StocktakeOrder.ScopeType scopeType, Long productId, Long locationId,
+                                         String operator) {
+        List<Inventory> rows = switch (scopeType) {
+            case PRODUCT -> {
+                if (productId == null) {
+                    throw new BizException(ErrorCode.VALIDATION_FAILED, "按产品盘点必须给 productId");
+                }
+                yield inventoryRepository.findByTenantIdAndCustomerIdAndWarehouseIdAndProductId(
+                        tenantId, customerId, warehouseId, productId);
+            }
+            case LOCATION -> {
+                if (locationId == null) {
+                    throw new BizException(ErrorCode.VALIDATION_FAILED, "按库位盘点必须给 locationId");
+                }
+                yield inventoryRepository.findByTenantIdAndCustomerIdAndWarehouseIdAndLocationId(
+                        tenantId, customerId, warehouseId, locationId);
+            }
+        };
+        if (rows.isEmpty()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "盘点范围内无库存");
+        }
+        for (Inventory row : rows) {
+            if (row.getStocktakeId() != null) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "范围内已有进行中的盘点（inventory=" + row.getId() + "）");
+            }
+        }
+        StocktakeOrder order = new StocktakeOrder();
+        order.setTenantId(tenantId);
+        order.setScopeType(scopeType);
+        order.setCustomerId(customerId);
+        order.setWarehouseId(warehouseId);
+        order.setProductId(productId);
+        order.setLocationId(locationId);
+        order.setStatus(StocktakeOrder.Status.IN_PROGRESS);
+        order.setCreatedBy(operator);
+        StocktakeOrder saved = stocktakeRepository.save(order);
+        for (Inventory row : rows) {
+            StocktakeLine line = new StocktakeLine();
+            line.setTenantId(tenantId);
+            line.setStocktakeId(saved.getId());
+            line.setInventoryId(row.getId());
+            line.setBookQty(row.getQtyTotal());
+            line.setCreatedBy(operator);
+            stocktakeLineRepository.save(line);
+            row.setStocktakeId(saved.getId());
+            row.setUpdatedBy(operator);
+            inventoryRepository.save(row);
+        }
+        return saved;
+    }
+
+    /**
+     * 盘点提交：差异即时落账（盘亏 = 盘亏出库流水、盘盈 = 盘盈入库流水，同步可见，TC-WP03-009），
+     * 差异留痕于盘点行；提交后解冻。盘亏超过可用量（被锁定占用）时拒绝并提示先处理锁定单据。
+     */
+    @Transactional
+    public StocktakeOrder submitStocktake(Long tenantId, Long stocktakeId,
+                                          Map<Long, Integer> countedByInventoryId, String operator) {
+        StocktakeOrder order = stocktakeRepository.findByTenantIdAndId(tenantId, stocktakeId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "盘点单不存在: " + stocktakeId));
+        if (order.getStatus() != StocktakeOrder.Status.IN_PROGRESS) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "只有进行中的盘点单可提交，当前状态: " + order.getStatus());
+        }
+        List<StocktakeLine> lines = stocktakeLineRepository.findByTenantIdAndStocktakeId(tenantId, stocktakeId);
+        for (StocktakeLine line : lines) {
+            Integer counted = countedByInventoryId.get(line.getInventoryId());
+            if (counted == null || counted < 0) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "缺合法实盘数（inventory=" + line.getInventoryId() + "）");
+            }
+            Inventory row = getRowForUpdate(tenantId, line.getInventoryId());
+            int diff = counted - line.getBookQty();
+            if (diff != 0) {
+                if (row.getQtyAvailable() + diff < 0) {
+                    throw new BizException(ErrorCode.VALIDATION_FAILED,
+                            "盘亏超过可用库存（部分被锁定占用），请先处理锁定单据（inventory=" + row.getId() + "）");
+                }
+                int[] before = snapshot(row);
+                row.setQtyTotal(row.getQtyTotal() + diff);
+                row.setQtyAvailable(row.getQtyAvailable() + diff);
+                writeTx(tenantId, row, diff < 0
+                                ? InventoryTransaction.TxType.STOCKTAKE_LOSS : InventoryTransaction.TxType.STOCKTAKE_GAIN,
+                        "STOCKTAKE", "ST-" + stocktakeId, diff, diff, 0, before, operator, null);
+            }
+            line.setCountedQty(counted);
+            line.setDiffQty(diff);
+            line.setUpdatedBy(operator);
+            stocktakeLineRepository.save(line);
+            row.setStocktakeId(null);
+            row.setUpdatedBy(operator);
+            inventoryRepository.save(row);
+        }
+        order.setStatus(StocktakeOrder.Status.COMPLETED);
+        order.setUpdatedBy(operator);
+        return stocktakeRepository.save(order);
+    }
+
+    /** 盘点取消：解冻全部范围内行，不落账。 */
+    @Transactional
+    public StocktakeOrder cancelStocktake(Long tenantId, Long stocktakeId, String operator) {
+        StocktakeOrder order = stocktakeRepository.findByTenantIdAndId(tenantId, stocktakeId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "盘点单不存在: " + stocktakeId));
+        if (order.getStatus() != StocktakeOrder.Status.IN_PROGRESS) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "只有进行中的盘点单可取消，当前状态: " + order.getStatus());
+        }
+        for (StocktakeLine line : stocktakeLineRepository.findByTenantIdAndStocktakeId(tenantId, stocktakeId)) {
+            Inventory row = getRowForUpdate(tenantId, line.getInventoryId());
+            row.setStocktakeId(null);
+            row.setUpdatedBy(operator);
+            inventoryRepository.save(row);
+        }
+        order.setStatus(StocktakeOrder.Status.CANCELLED);
+        order.setUpdatedBy(operator);
+        return stocktakeRepository.save(order);
+    }
+
+    // ---------------------------------------------------------------- 次品出仓
+
+    /** 次品销毁（库存动作层；二次确认/审批/审计在单据层，规格 §10.2 #10，流水即留痕）。 */
+    @Transactional
+    public Inventory destroyDefective(Long tenantId, Long inventoryId, int qty, String docNo, String operator) {
+        return defectiveOut(tenantId, inventoryId, qty, docNo,
+                InventoryTransaction.TxType.DEFECTIVE_DESTROY, "DESTRUCTION", operator);
+    }
+
+    /** 次品处置（退回/转售等出仓处理）。 */
+    @Transactional
+    public Inventory disposeDefective(Long tenantId, Long inventoryId, int qty, String docNo, String operator) {
+        return defectiveOut(tenantId, inventoryId, qty, docNo,
+                InventoryTransaction.TxType.DEFECTIVE_DISPOSE, "DISPOSAL", operator);
+    }
+
+    private Inventory defectiveOut(Long tenantId, Long inventoryId, int qty, String docNo,
+                                   InventoryTransaction.TxType type, String docType, String operator) {
+        if (qty <= 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "数量必须为正: " + qty);
+        }
+        Inventory row = getRowForUpdate(tenantId, inventoryId);
+        if (row.getQuality() != Inventory.Quality.DEFECTIVE) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "仅次品库存可销毁/处置（inventory=" + inventoryId + "）");
+        }
+        if (row.getQtyAvailable() < qty) {
+            throw new BizException(ErrorCode.INSUFFICIENT_STOCK,
+                    "次品可用库存不足：可用 " + row.getQtyAvailable() + "，需 " + qty);
+        }
+        int[] before = snapshot(row);
+        row.setQtyTotal(row.getQtyTotal() - qty);
+        row.setQtyAvailable(row.getQtyAvailable() - qty);
+        row.setUpdatedBy(operator);
+        Inventory saved = inventoryRepository.save(row);
+        writeTx(tenantId, saved, type, docType, docNo, -qty, -qty, 0, before, operator, null);
+        return saved;
+    }
+
+    // ---------------------------------------------------------------- 内部
+
+    private Inventory getRowForUpdate(Long tenantId, Long inventoryId) {
+        return inventoryRepository.findByTenantIdAndIdLocked(tenantId, inventoryId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "库存行不存在: " + inventoryId));
+    }
+
+    private int[] snapshot(Inventory row) {
+        return new int[]{row.getQtyTotal(), row.getQtyAvailable(), row.getQtyLocked()};
+    }
+
+    /** 落流水：before 为变更前快照，after 取变更后行值；时间双存 UTC + 仓库时区（规格 §2.3/§4.2）。 */
+    private void writeTx(Long tenantId, Inventory row, InventoryTransaction.TxType type,
+                         String docType, String docNo, int deltaTotal, int deltaAvailable, int deltaLocked,
+                         int[] before, String operator, String remark) {
+        InventoryTransaction tx = new InventoryTransaction();
+        tx.setTenantId(tenantId);
+        tx.setInventoryId(row.getId());
+        tx.setCustomerId(row.getCustomerId());
+        tx.setWarehouseId(row.getWarehouseId());
+        tx.setProductId(row.getProductId());
+        tx.setType(type);
+        tx.setDocType(docType);
+        tx.setDocNo(docNo);
+        tx.setDeltaTotal(deltaTotal);
+        tx.setDeltaAvailable(deltaAvailable);
+        tx.setDeltaLocked(deltaLocked);
+        tx.setBeforeTotal(before[0]);
+        tx.setBeforeAvailable(before[1]);
+        tx.setBeforeLocked(before[2]);
+        tx.setAfterTotal(row.getQtyTotal());
+        tx.setAfterAvailable(row.getQtyAvailable());
+        tx.setAfterLocked(row.getQtyLocked());
+        tx.setOperator(operator);
+        tx.setRemark(remark);
+        Instant now = Instant.now();
+        tx.setOccurredAt(now);
+        tx.setWarehouseLocalTime(warehouseLocalTime(tenantId, row.getWarehouseId(), now));
+        tx.setCreatedBy(operator);
+        txRepository.save(tx);
+    }
+
+    private LocalDateTime warehouseLocalTime(Long tenantId, Long warehouseId, Instant instant) {
+        Warehouse warehouse = warehouseRepository.findByTenantIdAndId(tenantId, warehouseId).orElse(null);
+        if (warehouse == null || warehouse.getTimezone() == null) {
+            return LocalDateTime.ofInstant(instant, ZoneId.of("UTC"));
+        }
+        return LocalDateTime.ofInstant(instant, ZoneId.of(warehouse.getTimezone()));
+    }
+}
