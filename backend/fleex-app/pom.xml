@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.fleexspace</groupId>
+        <artifactId>fleexspace-system</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+    <artifactId>fleex-app</artifactId>
+    <name>fleex-app</name>
+    <description>应用装配模块：Spring Boot 启动、健康检查、集成测试</description>
+    <dependencies>
+        <dependency>
+            <groupId>com.fleexspace</groupId>
+            <artifactId>fleex-api-omp</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.fleexspace</groupId>
+            <artifactId>fleex-api-oms</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.fleexspace</groupId>
+            <artifactId>fleex-api-wms</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.fleexspace</groupId>
+            <artifactId>fleex-inventory</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.fleexspace</groupId>
+            <artifactId>fleex-billing</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.postgresql</groupId>
+            <artifactId>postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <!-- 测试：真实 PostgreSQL 集成测试（zonky 内嵌 PG 二进制，无需 Docker） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>io.zonky.test</groupId>
+            <artifactId>embedded-postgres</artifactId>
+            <version>${zonky-embedded-postgres.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <!-- 测试专用：pgjdbc 经 Unix domain socket 连内嵌 PG。
+             本开发沙箱拦截 Java 进程的直连 TCP（仅放行出口代理），故集成测试走 Unix socket；
+             正常开发机上无此限制，生产/本地运行仍用标准 TCP 数据源（见 application.yml）。 -->
+        <dependency>
+            <groupId>com.kohlschutter.junixsocket</groupId>
+            <artifactId>junixsocket-common</artifactId>
+            <version>2.10.1</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.kohlschutter.junixsocket</groupId>
+            <artifactId>junixsocket-native-common</artifactId>
+            <version>2.10.1</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+</project>

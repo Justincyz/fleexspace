@@ -1,0 +1,27 @@
+spring:
+  application:
+    name: fleexspace-system
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/fleex_dev}
+    username: ${DB_USERNAME:fleex}
+    password: ${DB_PASSWORD:fleex}
+  jpa:
+    hibernate:
+      ddl-auto: update
+    properties:
+      hibernate:
+        format_sql: false
+    open-in-view: false
+server:
+  port: ${PORT:8080}
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+logging:
+  level:
+    com.fleexspace: INFO

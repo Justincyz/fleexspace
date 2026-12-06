@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.fleexspace</groupId>
+        <artifactId>fleexspace-system</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+    <artifactId>fleex-inventory</artifactId>
+    <name>fleex-inventory</name>
+    <description>WP-03 库存内核（占位，待后续工作包实现）</description>
+    <dependencies>
+        <dependency>
+            <groupId>com.fleexspace</groupId>
+            <artifactId>fleex-common</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.fleexspace</groupId>
+            <artifactId>fleex-masterdata</artifactId>
+        </dependency>
+    </dependencies>
+</project>

@@ -1,0 +1,5 @@
+{
+  "compilerOptions": { "jsx": "preserve", "types": ["vite/client"] },
+  "extends": "../../tsconfig.base.json",
+  "include": ["src/**/*.ts", "src/**/*.vue", "vite.config.ts"]
+}

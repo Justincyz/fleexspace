@@ -1,0 +1,17 @@
+# CODEOWNERS — 目录权责（与 AGENTS.md §4 一致）
+#
+# 现阶段定位（AGENTS.md §8 口径②）：本文件作使用。
+# 推送通道暂不支持分支/PR，审核动作由总控在本地集成环节代行把关；
+# 将来切换 GitHub 原生 PR 流程时，本文件的权责划分不变。
+# 当前仓库唯一 GitHub 账号为 @Justincyz（最终批准人）；各行注释标注的
+# Owner 是职责归属：越界修改必须经对应主负责人审核后方可合并。
+
+* @Justincyz
+/backend/ @Justincyz # 主负责人：Backend Owner（架构、API 契约、业务逻辑、DB 变更设计）
+/frontend/ @Justincyz # 主负责人：Frontend Owner（三端 UI、交互、联调）
+/database/ @Justincyz # 主负责人：Infra Owner（迁移审核、环境、CI/CD、部署）
+/qa/ @Justincyz # 主负责人：QA（独立验证，不承担主要业务开发）
+/开发文档/ @Justincyz # 全体共同维护；规格类文档修改须经总控确认
+/scripts/ @Justincyz # 主负责人：Infra Owner
+/.github/ @Justincyz # 主负责人：Infra Owner
+/AGENTS.md @Justincyz # 协作规则，修订须经用户确认（AGENTS.md §10）

@@ -1,0 +1,32 @@
+# ===== 构建产物 =====
+target/
+**/target/
+node_modules/
+dist/
+**/dist/
+build/
+
+# ===== 日志与临时产物 =====
+*.log
+logs/
+tmp/
+*.tmp
+*.bak
+
+# ===== 本地工具链与运行时数据（只在本机，禁止入库）=====
+/tools/
+*.txz
+pgdata/
+embedded-pg/
+
+# ===== 本地环境与密钥 =====
+.env
+.env.*
+!.env.example
+
+# ===== IDE / 操作系统 =====
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db

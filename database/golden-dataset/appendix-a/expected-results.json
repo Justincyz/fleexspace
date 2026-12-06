@@ -1,0 +1,1 @@
+{"_rule":"预期结果文件（试算/实扣金额）。入库后禁止原地改值；计费锚点的预期结果变更必须经用户本人批准（AGENTS.md §6.2 第 6 条）。","_template":"空模板 — 与 source-data.json 靠条目唯一 ID 一一对应；真实数据迁入须走 AGENTS.md §6.2 批准路径，本轮不填真实报价数据。","datasetId":"appendix-a","entries":[],"version":"0.0.0"}

@@ -1,0 +1,1 @@
+{"_rule":"输入参数文件。入库后禁止原地改值（AGENTS.md §6.2 第 1 条）；禁止写入任何预期金额（输入与预期分离）。","_template":"空模板 — 结构见 manifest.json；真实数据迁入须走 AGENTS.md §6.2 批准路径，本轮不填真实报价数据。","datasetId":"appendix-a","entries":[],"version":"0.0.0"}
