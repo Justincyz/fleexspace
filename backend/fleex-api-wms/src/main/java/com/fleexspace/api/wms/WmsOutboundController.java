@@ -54,6 +54,18 @@ public class WmsOutboundController {
 
     // ---------------------------------------------------------- 队列与订单
 
+    /**
+     * 出库单列表（按仓全量台账，契约 WMS v1.0.3 新增）：与入库单列表同构
+     * （warehouseId + 可选 status 按 WMS 状态筛选）；已出库页签取 status=SHIPPED。
+     * 不并入 processing-queue——队列是在途工作集语义，终态单不入队。
+     */
+    @GetMapping("/outbound-orders")
+    public ApiResponse<List<OutboundService.WmsOrderView>> listOrders(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                                      @RequestParam Long warehouseId,
+                                                                      @RequestParam(required = false) OutboundOrder.WmsStatus status) {
+        return ApiResponse.ok(outboundService.listWmsOrders(tenantId, warehouseId, status));
+    }
+
     @GetMapping("/outbound-orders/processing-queue")
     public ApiResponse<List<OutboundService.WmsOrderView>> processingQueue(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                                            @RequestParam Long warehouseId) {

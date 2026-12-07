@@ -15,6 +15,11 @@ public interface InboundOrderRepository extends JpaRepository<InboundOrder, Long
 
     List<InboundOrder> findByTenantIdAndWarehouseIdAndTrackingNo(Long tenantId, Long warehouseId, String trackingNo);
 
+    List<InboundOrder> findByTenantIdAndWarehouseIdOrderByIdDesc(Long tenantId, Long warehouseId);
+
+    List<InboundOrder> findByTenantIdAndWarehouseIdAndStatusOrderByIdDesc(Long tenantId, Long warehouseId,
+                                                                           InboundOrder.Status status);
+
     List<InboundOrder> findByTenantIdAndWarehouseIdAndStatusIn(Long tenantId, Long warehouseId,
                                                                 Collection<InboundOrder.Status> statuses);
 

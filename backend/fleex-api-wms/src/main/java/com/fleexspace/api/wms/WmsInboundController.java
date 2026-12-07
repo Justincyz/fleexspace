@@ -9,6 +9,7 @@ import com.fleexspace.inbound.domain.PutawayOrder;
 import com.fleexspace.inbound.domain.ReturnOrder;
 import com.fleexspace.inbound.service.ArrivalScanService;
 import com.fleexspace.inbound.service.ClaimService;
+import com.fleexspace.inbound.service.InboundQueryService;
 import com.fleexspace.inbound.service.InboundService;
 import com.fleexspace.inbound.service.NewProductMaintenanceService;
 import com.fleexspace.inbound.service.PutawayService;
@@ -40,20 +41,33 @@ public class WmsInboundController {
 
     private final ArrivalScanService arrivalScanService;
     private final InboundService inboundService;
+    private final InboundQueryService inboundQueryService;
     private final PutawayService putawayService;
     private final NewProductMaintenanceService newProductService;
     private final ClaimService claimService;
     private final ReturnService returnService;
 
     public WmsInboundController(ArrivalScanService arrivalScanService, InboundService inboundService,
-                                PutawayService putawayService, NewProductMaintenanceService newProductService,
+                                InboundQueryService inboundQueryService, PutawayService putawayService,
+                                NewProductMaintenanceService newProductService,
                                 ClaimService claimService, ReturnService returnService) {
         this.arrivalScanService = arrivalScanService;
         this.inboundService = inboundService;
+        this.inboundQueryService = inboundQueryService;
         this.putawayService = putawayService;
         this.newProductService = newProductService;
         this.claimService = claimService;
         this.returnService = returnService;
+    }
+
+    // ---------------------------------------------------------- 入库单列表（契约 WMS v1.0.2 新增）
+
+    /** 按仓列出入库单（可按状态筛选）：WMS 入库作业台列表页数据源，联调轮补齐。 */
+    @GetMapping("/inbound-orders")
+    public ApiResponse<List<InboundOrder>> listInboundOrders(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                               @RequestParam Long warehouseId,
+                                                               @RequestParam(required = false) InboundOrder.Status status) {
+        return ApiResponse.ok(inboundQueryService.listForWarehouse(tenantId, warehouseId, status));
     }
 
     // ---------------------------------------------------------- 到仓扫描 / 收货

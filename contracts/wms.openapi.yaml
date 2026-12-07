@@ -1,9 +1,20 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · WMS 仓库作业端 API
-  version: 1.0.1
+  version: 1.0.3
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.3（2026-12-07，联调轮·契约缺口补齐包）新增 GET /api/wms/outbound-orders
+    （按仓出库单列表，可按 WMS 状态筛选）——补前端联调登记的契约缺口（frontend/README
+    §16.3 缺口 3：已出库页签在 real 模式无从取数）。选型：不给 processing-queue 加状态
+    参数——队列是在途工作集语义（终态单不入队），加参数会让既有队列消费口径漂移；
+    新增独立列表端点与 v1.0.2 的 GET /api/wms/inbound-orders 同构（warehouseId +
+    可选 status），已出库页签取 status=SHIPPED。响应为 WmsOrderView 数组（与队列/
+    详情同构，附客户停用标记）。Backend 按 AGENTS.md §6 升版，需知会 Frontend
+    （接已出库页签数据源）与 QA（联合实跑复核）。
+    变更记录：1.0.2（2026-12-07，联调轮·后端就绪包）新增 GET /api/wms/inbound-orders
+    （按仓入库单列表，可按状态筛选）——WMS 入库作业台此前只有逐单端点、无列表端点，
+    前端联调无从取数；Backend 按 AGENTS.md §6 升版，需知会 Frontend 与 QA。
     变更记录：1.0.1（2026-12-06，接管收口轮）补入客户筛选 GET /api/wms/customers
     （WP-01/02 既有实现，1.0.0 漏记，以实现为准补入）；三端契约与实现操作数逐项
     对齐（WMS 53/53）。
@@ -31,6 +42,16 @@ paths:
       parameters:
         - $ref: '#/components/parameters/TenantId'
         - {name: includeDisabled, in: query, required: false, schema: {type: boolean, default: false}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/wms/inbound-orders:
+    get:
+      tags: [inbound]
+      summary: 入库单列表（按仓列出，可按状态筛选；联调轮 v1.0.2 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: status, in: query, required: false, schema: {type: string}}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
   /api/wms/arrival-scans:
@@ -337,6 +358,16 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+  /api/wms/outbound-orders:
+    get:
+      tags: [outbound]
+      summary: 出库单列表（按仓全量台账，可按 WMS 状态筛选；已出库取 status=SHIPPED；v1.0.3 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: status, in: query, required: false, schema: {type: string, enum: [NOT_SYNCED, PENDING, PICKING, PENDING_REVIEW, PENDING_OUTBOUND, SHIPPED, ABNORMAL_HOLD]}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
   /api/wms/outbound-orders/processing-queue:
     get:
       tags: [outbound]

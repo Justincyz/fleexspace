@@ -1,15 +1,24 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
+  ApiError,
+  customerCodeDirectory,
   feeDocState,
+  getApiClient,
+  getMachine,
+  inboundOrderFromDto,
+  INBOUND_STATUS_TO_API,
+  isRealApiMode,
+  listWmsCustomers,
+  listWmsInboundOrders,
   MOCK_DISCREPANCIES,
   MOCK_INBOUND_ORDERS,
   orderForecastQty,
   orderPutawayQty,
   orderReceivedQty,
   receivingBlockers,
-  statusLabel,
+  resolveApiConfig,
   submitReceiving,
   type DiscrepancyRecord,
   type InboundOrderRecord,
@@ -21,11 +30,75 @@ import { session } from '../session'
  * - 新品未维护 → 收货拦截，显式提示去向（新品维护门，不静默卡单）；
  * - 少收 → 差异记录 + 补收队列（与 OMS 入库单详情同源双端可见），按实收计费；
  * - 超收 → 双闸：仓库超收开关（默认关）+ 收货员二次确认。
+ *
+ * 联调轮（real 模式）：本页上方入库单列表数据源走真实端点
+ * GET /api/wms/inbound-orders?warehouseId=&status=（契约 WMS v1.0.2，联调缺口①销项），
+ * 客户代码经 GET /api/wms/customers 目录回填；状态筛选在 real 模式映射为后端枚举名
+ * 作为 status 参数下发，mock 模式为本地过滤。收货登记等作业动作本轮不接，仍走本地
+ * 口径（submitReceiving）；列表端点只回单头无行数据，real 行的预报/实收/已上架列为 0、
+ * 行录入区为空，行级接入待逐单端点。mock 模式行为不变。
  */
+const realMode = isRealApiMode()
 const orders = ref<InboundOrderRecord[]>(
-  MOCK_INBOUND_ORDERS.map((o) => ({ ...o, lines: o.lines.map((l) => ({ ...l })) })),
+  realMode ? [] : MOCK_INBOUND_ORDERS.map((o) => ({ ...o, lines: o.lines.map((l) => ({ ...l })) })),
 )
 const discrepancies = ref<DiscrepancyRecord[]>(MOCK_DISCREPANCIES.map((d) => ({ ...d })))
+
+const statusFilter = ref('')
+const STATUS_FILTER_OPTIONS = getMachine('inboundOrder').states.map((s) => ({
+  code: s.code,
+  label: s.label,
+}))
+/** mock 模式本地过滤；real 模式列表已由服务端按 status 参数筛选，直供呈现 */
+const visibleOrders = computed<InboundOrderRecord[]>(() =>
+  realMode
+    ? orders.value
+    : orders.value.filter((o) => !statusFilter.value || o.status === statusFilter.value),
+)
+
+/** 状态机内取标签；状态机外状态（后端待审核/驳回/取消等）回落原文码呈现，不硬套 */
+function inboundStatusText(status: string): string {
+  return getMachine('inboundOrder').states.find((s) => s.code === status)?.label ?? status
+}
+
+const loadError = ref('')
+async function loadOrders() {
+  const warehouseId = resolveApiConfig().context.warehouseId
+  if (warehouseId === undefined) {
+    loadError.value = '联调上下文缺失：未配置 warehouseId（VITE_WAREHOUSE_ID），无法加载入库单列表'
+    return
+  }
+  const client = getApiClient()
+  try {
+    const [dtos, customers] = await Promise.all([
+      listWmsInboundOrders(
+        client,
+        warehouseId,
+        statusFilter.value ? INBOUND_STATUS_TO_API[statusFilter.value] : undefined,
+      ),
+      listWmsCustomers(client).catch(() => []),
+    ])
+    const directory = customerCodeDirectory(customers)
+    orders.value = dtos.map((dto) =>
+      inboundOrderFromDto(dto, {
+        warehouseCode: session.currentWarehouseCode,
+        customerCodeById: directory,
+      }),
+    )
+    loadError.value = ''
+  } catch (error) {
+    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    loadError.value = `入库单列表加载失败：${text}`
+  }
+}
+
+onMounted(() => {
+  if (realMode) void loadOrders()
+})
+
+function onStatusFilterChange() {
+  if (realMode) void loadOrders()
+}
 
 const selectedCode = ref('')
 const selected = computed(() => orders.value.find((o) => o.code === selectedCode.value))
@@ -81,9 +154,36 @@ function doSubmit() {
 <template>
   <div>
     <h2 class="page-title">收货（{{ session.currentWarehouseCode }}）</h2>
+    <el-form inline class="filter-form">
+      <el-form-item label="状态筛选">
+        <el-select
+          v-model="statusFilter"
+          data-testid="wms-receiving-status-filter"
+          placeholder="全部状态"
+          clearable
+          style="width: 200px"
+          @change="onStatusFilterChange"
+        >
+          <el-option
+            v-for="opt in STATUS_FILTER_OPTIONS"
+            :key="opt.code"
+            :label="opt.label"
+            :value="opt.code"
+          />
+        </el-select>
+      </el-form-item>
+    </el-form>
+    <el-alert
+      v-if="loadError"
+      type="error"
+      :closable="false"
+      :title="loadError"
+      data-testid="wms-receiving-error"
+      class="load-error"
+    />
     <el-table
       data-testid="wms-receiving-table"
-      :data="orders"
+      :data="visibleOrders"
       border
       highlight-current-row
       @current-change="(r: InboundOrderRecord) => r && pick(r.code)"
@@ -92,7 +192,7 @@ function doSubmit() {
       <el-table-column prop="customerCode" label="客户" width="100" />
       <el-table-column prop="trackingNo" label="跟踪号" min-width="160" />
       <el-table-column label="状态" width="130">
-        <template #default="{ row }">{{ statusLabel('inboundOrder', row.status) }}</template>
+        <template #default="{ row }">{{ inboundStatusText(row.status) }}</template>
       </el-table-column>
       <el-table-column label="预报/实收/已上架" width="170">
         <template #default="{ row }">
@@ -182,6 +282,12 @@ function doSubmit() {
 }
 .detail {
   margin-top: 8px;
+}
+.filter-form {
+  margin-bottom: 4px;
+}
+.load-error {
+  margin-bottom: 12px;
 }
 .gate-form {
   margin-top: 14px;

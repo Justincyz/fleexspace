@@ -12,6 +12,13 @@ public interface OutboundOrderRepository extends JpaRepository<OutboundOrder, Lo
 
     List<OutboundOrder> findByTenantIdAndCustomerId(Long tenantId, Long customerId);
 
+    /** OMS 出库单列表（客户维度 + OMS 状态筛选，联调轮契约缺口补齐）。 */
+    List<OutboundOrder> findByTenantIdAndCustomerIdAndOmsStatus(Long tenantId, Long customerId,
+                                                                OutboundOrder.OmsStatus omsStatus);
+
+    /** WMS 出库单列表（按仓全量，联调轮契约缺口补齐；状态筛选走下方 WmsStatus 版）。 */
+    List<OutboundOrder> findByTenantIdAndWarehouseId(Long tenantId, Long warehouseId);
+
     /** 规则波次候选：本仓 WMS 待处理订单（截单硬排除在服务层按状态位再筛）。 */
     List<OutboundOrder> findByTenantIdAndWarehouseIdAndWmsStatus(Long tenantId, Long warehouseId,
                                                                  OutboundOrder.WmsStatus wmsStatus);

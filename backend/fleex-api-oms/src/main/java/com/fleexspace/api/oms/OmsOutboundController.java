@@ -45,6 +45,17 @@ public class OmsOutboundController {
                                         OutboundOrder.AddressType addressType, List<LineRequest> lines) {
     }
 
+    /**
+     * 出库单列表（客户维度，契约 OMS v1.0.2 新增）：范围由账号归属客户决定，
+     * status 可按 OMS 状态筛选；客户只能见自己的单。
+     */
+    @GetMapping
+    public ApiResponse<List<OutboundOrder>> list(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                 @RequestParam String account,
+                                                 @RequestParam(required = false) OutboundOrder.OmsStatus status) {
+        return ApiResponse.ok(outboundService.listOmsOrders(tenantId, account, status));
+    }
+
     @PostMapping
     public ApiResponse<OutboundOrder> create(@RequestHeader("X-Tenant-Id") Long tenantId,
                                              @RequestParam String account,

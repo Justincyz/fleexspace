@@ -1,9 +1,16 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMS 客户端 API
-  version: 1.0.1
+  version: 1.0.2
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.2（2026-12-07，联调轮·契约缺口补齐包）新增 GET /api/oms/outbound-orders
+    （出库单列表，客户维度）——补前端联调登记的契约缺口（frontend/README §16.3 缺口 2：
+    此前只有建单/详情/异常/可选产品，real 模式出库列表无从取数）。口径：客户范围由
+    query 参数 account 的账号归属决定（服务端解析账号→客户），不接受自报 customerId；
+    status 可选，按 OMS 状态（OmsStatus）筛选；响应为 OutboundOrder 数组。只读列表不
+    要求下单权限（下单权限为写路径口径，D0004）。账号不存在返回 404 ACCOUNT_NOT_FOUND。
+    Backend 按 AGENTS.md §6 升版，需知会 Frontend（接列表数据源）与 QA（联合实跑复核）。
     变更记录：1.0.1（2026-12-06，接管收口轮）补入个人中心 GET /api/oms/profile
     （WP-01/02 既有实现，1.0.0 漏记，以实现为准补入）；三端契约与实现操作数逐项
     对齐（OMS 33/33）。
@@ -181,6 +188,16 @@ paths:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
   /api/oms/outbound-orders:
+    get:
+      tags: [outbound]
+      summary: 出库单列表（客户维度由账号归属定，可按 OMS 状态筛选；v1.0.2 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+        - {name: status, in: query, required: false, schema: {type: string, enum: [DRAFT, PENDING_SUBMIT, WAREHOUSE_PROCESSING, SHIPPED, ABNORMAL, CANCELLED]}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
     post:
       tags: [outbound]
       summary: 新建出库单（账号↔客户归属服务端校验；addressType 落库供地址类附加费判定）

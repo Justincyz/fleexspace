@@ -55,6 +55,19 @@
             <artifactId>postgresql</artifactId>
             <scope>runtime</scope>
         </dependency>
+        <!-- 联调轮（2026-12-07）：Flyway 正式接通——dev profile 下启动时跑 database/migrations 全链。
+             主配置默认关闭（spring.flyway.enabled=false），仅 application-dev.yml 打开，
+             集成测试仍走 Hibernate create-drop，不受影响。 -->
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-core</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-database-postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
         <!-- 测试：真实 PostgreSQL 集成测试（zonky 内嵌 PG 二进制，无需 Docker） -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
@@ -74,20 +87,20 @@
             <version>${zonky-postgres-binaries.version}</version>
             <scope>test</scope>
         </dependency>
-        <!-- 测试专用：pgjdbc 经 Unix domain socket 连内嵌 PG。
-             本开发沙箱拦截 Java 进程的直连 TCP（仅放行出口代理），故集成测试走 Unix socket；
-             正常开发机上无此限制，生产/本地运行仍用标准 TCP 数据源（见 application.yml）。 -->
+        <!-- pgjdbc 经 Unix domain socket 连 PG（联调轮起转 runtime：dev profile 数据源同样走 socket）。
+             本开发沙箱拦截 Java 进程的直连 TCP（仅放行出口代理），故测试与本机 dev 运行都走 Unix socket；
+             正常开发机上无此限制，数据源 URL 不带 socketFactory 参数时 junixsocket 不介入，仍是标准 TCP。 -->
         <dependency>
             <groupId>com.kohlschutter.junixsocket</groupId>
             <artifactId>junixsocket-common</artifactId>
             <version>2.10.1</version>
-            <scope>test</scope>
+            <scope>runtime</scope>
         </dependency>
         <dependency>
             <groupId>com.kohlschutter.junixsocket</groupId>
             <artifactId>junixsocket-native-common</artifactId>
             <version>2.10.1</version>
-            <scope>test</scope>
+            <scope>runtime</scope>
         </dependency>
     </dependencies>
     <build>

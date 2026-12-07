@@ -1,25 +1,38 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
+  ApiError,
   cancelOutboundOrder,
   channelName,
+  confirmOutboundTruncation,
+  createOutboundOrder,
   formatMoney,
+  getApiClient,
+  isRealApiMode,
+  listOmsOutboundOrders,
+  listSelectableProducts,
   maskRecipientAddress,
   maskRecipientName,
   MOCK_CHANNELS,
   MOCK_CUSTOMERS,
   MOCK_OUTBOUND_EXCEPTIONS,
   MOCK_OUTBOUND_ORDERS,
+  OMS_STATUS_TO_API,
+  outboundOrderFromDto,
   outboundSelectableProducts,
   requestInterception,
+  resolveApiConfig,
   statusLabel,
   submitOutbound,
+  submitOutboundOrder,
   trialForDraft,
   type AddressType,
   type ChannelTypeCode,
   type OutboundExceptionRecord,
+  type OutboundOrderDto,
   type OutboundOrderRecord,
+  type SelectableProductDto,
 } from '@fleex/shared'
 import { session } from '../session'
 
@@ -29,19 +42,39 @@ import { session } from '../session'
  *   费用试算区（与实扣同源、无包材行）、超量实时提示（不静默截断）；
  * - 提交：截断确认双值明示 → 校验失败落异常（不锁定）→ D0007 两错误码文案透传；
  * - 详情：状态时间线、费用详情页签、收件信息脱敏、包裹维度。
+ *
+ * 联调轮（real 模式）：建单走 POST /api/oms/outbound-orders、提交走 POST /{id}/submit
+ * （account 查询参数由会话账号提供；customerId/warehouseId 数值上下文来自 API 配置，
+ * 联调期由 VITE_CUSTOMER_ID / VITE_WAREHOUSE_ID 注入，真实登录接入后由会话提供）。
+ * 提交被 D0007 门槛拦截时，后端错误码与明示文案（含试算金额与可下单/限额数字）经
+ * ApiError 透传，在页内错误区（oms-outbound-submit-error）与消息条双通道明示，不笼统化。
+ * 列表走 GET /api/oms/outbound-orders（OMS 契约 v1.0.2，联调缺口②销项）：客户范围由
+ * 账号归属在服务端定；页签即状态筛选——切页签按 OMS 状态枚举名作为 status 参数重新
+ * 拉取，页签计数另取不带 status 的全量；账号不存在（404 ACCOUNT_NOT_FOUND）等加载
+ * 失败落页内错误区（oms-outbound-list-error）明示。列表 DTO 无行数据，real 行明细列
+ * 为空（行级接入待逐单端点含行时再接，与 WMS 入库列表同一口径）。mock 模式行为不变。
  */
+const realMode = isRealApiMode()
+const apiContext = resolveApiConfig().context
+const account = computed(() => session.result?.profile.account ?? '')
 const customerCode = computed(() => session.result?.profile.customerCode ?? '')
 const customer = computed(() => MOCK_CUSTOMERS.find((c) => c.code === customerCode.value))
 const warehouseCode = computed(() => session.currentWarehouseCode)
 
 const orders = ref<OutboundOrderRecord[]>(
-  MOCK_OUTBOUND_ORDERS.map((o) => ({
-    ...o,
-    lines: o.lines.map((l) => ({ ...l })),
-    parcels: o.parcels.map((p) => ({ ...p })),
-  })),
+  realMode
+    ? []
+    : MOCK_OUTBOUND_ORDERS.map((o) => ({
+        ...o,
+        lines: o.lines.map((l) => ({ ...l })),
+        parcels: o.parcels.map((p) => ({ ...p })),
+      })),
 )
-const exceptions = ref<OutboundExceptionRecord[]>(MOCK_OUTBOUND_EXCEPTIONS.map((e) => ({ ...e })))
+const exceptions = ref<OutboundExceptionRecord[]>(
+  realMode ? [] : MOCK_OUTBOUND_EXCEPTIONS.map((e) => ({ ...e })),
+)
+/** real 模式提交门槛错误明示区（D0007 两错误码 + 金额文案原文） */
+const submitError = ref('')
 const myOrders = computed(() => orders.value.filter((o) => o.customerCode === customerCode.value))
 
 const tab = ref('all')
@@ -54,12 +87,63 @@ const TABS = [
   { key: 'shipped', label: '已出库' },
   { key: 'cancelled', label: '已取消' },
 ] as const
+/** real 模式页签计数源：不带 status 拉到的全量（展示列表按页签服务端筛选，计数不随之缩水） */
+const countOrders = ref<OutboundOrderRecord[]>([])
+const countSource = computed(() =>
+  (realMode ? countOrders.value : orders.value).filter(
+    (o) => o.customerCode === customerCode.value,
+  ),
+)
 const tabCounts = computed(() => {
-  const counts: Record<string, number> = { all: myOrders.value.length }
+  const counts: Record<string, number> = { all: countSource.value.length }
   for (const t of TABS.slice(1)) {
-    counts[t.key] = myOrders.value.filter((o) => o.omsStatus === t.key).length
+    counts[t.key] = countSource.value.filter((o) => o.omsStatus === t.key).length
   }
   return counts
+})
+
+/** real 模式列表加载失败明示区（404 ACCOUNT_NOT_FOUND 等错误码 + 后端文案原文） */
+const listError = ref('')
+function mapListDto(dto: OutboundOrderDto): OutboundOrderRecord {
+  return outboundOrderFromDto(dto, {
+    customerCode: customerCode.value,
+    warehouseCode: warehouseCode.value,
+    lines: [],
+  })
+}
+
+async function loadRealOrders() {
+  if (!account.value) return
+  try {
+    const status = tab.value === 'all' ? undefined : OMS_STATUS_TO_API[tab.value]
+    const dtos = await listOmsOutboundOrders(getApiClient(), account.value, status)
+    orders.value = dtos.map(mapListDto)
+    listError.value = ''
+  } catch (error) {
+    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    listError.value = `出库单列表加载失败：${text}`
+  }
+}
+
+/** 计数全量刷新（建单/提交改变状态分布后调用；失败不阻断列表呈现，计数保持上次值） */
+async function loadRealCounts() {
+  if (!account.value) return
+  try {
+    const dtos = await listOmsOutboundOrders(getApiClient(), account.value)
+    countOrders.value = dtos.map(mapListDto)
+  } catch {
+    // 计数源拉取失败静默：展示列表与错误区不受影响
+  }
+}
+
+onMounted(() => {
+  if (!realMode) return
+  void loadRealOrders()
+  void loadRealCounts()
+})
+
+watch(tab, () => {
+  if (realMode) void loadRealOrders()
 })
 const visibleOrders = computed(() =>
   tab.value === 'all' ? myOrders.value : myOrders.value.filter((o) => o.omsStatus === tab.value),
@@ -74,7 +158,58 @@ function replaceOrder(next: OutboundOrderRecord) {
 }
 
 // --- 提交（含截断确认协议与两错误码透传） --------------------------------------
+/** real 模式提交：服务端 D0007 门槛校验，错误码与金额文案经 ApiError 明示 */
+async function doSubmitReal(order: OutboundOrderRecord) {
+  submitError.value = ''
+  const client = getApiClient()
+  try {
+    const res = await submitOutboundOrder(client, account.value, order.id)
+    if (res.outcome === 'TRUNCATION_CONFIRMATION_REQUIRED') {
+      const details = res.truncations
+        .map((t) => `${t.sku}：请求 ${t.requestedQty}，可用 ${t.availableQty}`)
+        .join('；')
+      try {
+        await ElMessageBox.confirm(
+          `${res.message}${details ? `（${details}）` : ''}。确认后按可用量成单，是否继续？`,
+          '超量截断确认（双值明示）',
+          { confirmButtonText: '确认截断并提交', cancelButtonText: '取消' },
+        )
+      } catch {
+        return // 取消：不成单、不锁定
+      }
+      const confirmed = await confirmOutboundTruncation(client, account.value, order.id)
+      replaceOrder(
+        outboundOrderFromDto(confirmed, {
+          customerCode: order.customerCode,
+          warehouseCode: order.warehouseCode,
+          lines: order.lines,
+        }),
+      )
+      ElMessage.success('已按可用量截断并提交')
+      void loadRealCounts()
+      return
+    }
+    if (res.outcome === 'VALIDATION_FAILED_ABNORMAL') {
+      order.omsStatus = 'exception'
+      ElMessage.warning(res.message)
+      void loadRealCounts()
+      return
+    }
+    order.omsStatus = 'warehouse_processing'
+    order.wmsStatus = 'pending'
+    ElMessage.success(res.message)
+    void loadRealCounts()
+  } catch (error) {
+    // D0007：ORDERABLE_INSUFFICIENT / ORDER_LIMIT_EXCEEDED 等业务错误——
+    // 错误码 + 后端明示文案（含试算金额与可下单/限额数字）双通道呈现，不收敛为笼统失败
+    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    submitError.value = text
+    ElMessage.error(text)
+  }
+}
+
 async function doSubmit(order: OutboundOrderRecord, confirmTruncation = false) {
+  if (realMode) return doSubmitReal(order)
   if (!customer.value) return
   const trial = trialForDraft({
     channelCode: order.channelCode,
@@ -149,7 +284,29 @@ const form = reactive({
 const selectable = computed(() =>
   outboundSelectableProducts(customerCode.value, warehouseCode.value),
 )
-const selectedProduct = computed(() => selectable.value.find((r) => r.sku === form.sku))
+/** real 模式可选产品（GET selectable-products：只列有可用库存的正品，含数值 productId） */
+const realProducts = ref<SelectableProductDto[]>([])
+const selectedProduct = computed(() =>
+  realMode
+    ? realProducts.value.find((r) => r.sku === form.sku)
+    : selectable.value.find((r) => r.sku === form.sku),
+)
+
+async function loadRealProducts() {
+  if (apiContext.customerId === undefined || apiContext.warehouseId === undefined) return
+  try {
+    realProducts.value = await listSelectableProducts(
+      getApiClient(),
+      apiContext.customerId,
+      apiContext.warehouseId,
+    )
+  } catch (error) {
+    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    ElMessage.error(`可选产品加载失败：${text}`)
+  }
+}
+
+if (realMode) void loadRealProducts()
 const overAvailable = computed(
   () => !!selectedProduct.value && form.qty > selectedProduct.value.availableQty,
 )
@@ -185,7 +342,54 @@ function openCreate() {
   dialogVisible.value = true
 }
 
+/** real 模式建单：POST /api/oms/outbound-orders（数值 ID 上下文 + account 归属校验在服务端） */
+async function submitCreateReal() {
+  if (!form.sku) return ElMessage.error('请选择产品（选择器只列有可用库存的 SKU）')
+  if (form.channelType === 'UPLOAD_LABEL' && !form.labelFileRef.trim()) {
+    return ElMessage.error('上传物流面单渠道：面单文件必填')
+  }
+  if (!form.recipientZip.trim()) return ElMessage.error('收件邮编必填（分区校验依据）')
+  const product = realProducts.value.find((r) => r.sku === form.sku)
+  if (!product) return ElMessage.error('所选产品不在服务端可选清单内，请刷新后重选')
+  if (apiContext.customerId === undefined || apiContext.warehouseId === undefined) {
+    return ElMessage.error(
+      '联调上下文缺失：未配置 customerId / warehouseId（VITE_CUSTOMER_ID / VITE_WAREHOUSE_ID），无法建单',
+    )
+  }
+  try {
+    const dto = await createOutboundOrder(getApiClient(), account.value, {
+      customerId: apiContext.customerId,
+      warehouseId: apiContext.warehouseId,
+      channelCode: form.channelCode,
+      channelType: form.channelType,
+      recipientName: form.recipientName || undefined,
+      recipientCountry: form.recipientCountry || undefined,
+      recipientState: form.recipientState || undefined,
+      recipientCity: form.recipientCity || undefined,
+      recipientAddress: form.recipientAddress || undefined,
+      recipientZip: form.recipientZip.trim(),
+      currency: 'USD',
+      labelFileRef: form.channelType === 'UPLOAD_LABEL' ? form.labelFileRef.trim() : undefined,
+      addressType: form.addressType,
+      lines: [{ productId: product.productId, qty: form.qty }],
+    })
+    const created = outboundOrderFromDto(dto, {
+      customerCode: customerCode.value,
+      warehouseCode: warehouseCode.value,
+      lines: [{ sku: form.sku, qty: form.qty, lockedQty: 0 }],
+    })
+    orders.value.unshift(created)
+    countOrders.value.unshift(created)
+    dialogVisible.value = false
+    ElMessage.success(`出库单 ${dto.docNo} 已创建（待提交），可在列表提交`)
+  } catch (error) {
+    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    ElMessage.error(text)
+  }
+}
+
 function submitCreate() {
+  if (realMode) return submitCreateReal()
   if (!form.sku) return ElMessage.error('请选择产品（选择器只列有可用库存的 SKU）')
   if (form.channelType === 'UPLOAD_LABEL' && !form.labelFileRef.trim()) {
     return ElMessage.error('上传物流面单渠道：面单文件必填')
@@ -235,6 +439,24 @@ function submitCreate() {
     <el-button type="primary" data-testid="oms-outbound-create" @click="openCreate"
       >新建出库单</el-button
     >
+    <el-alert
+      v-if="submitError"
+      :title="submitError"
+      type="error"
+      show-icon
+      class="submit-error"
+      data-testid="oms-outbound-submit-error"
+      @close="submitError = ''"
+    />
+    <el-alert
+      v-if="listError"
+      :title="listError"
+      type="error"
+      show-icon
+      class="submit-error"
+      data-testid="oms-outbound-list-error"
+      @close="listError = ''"
+    />
     <el-tabs v-model="tab" class="tabs" data-testid="oms-outbound-tabs">
       <el-tab-pane
         v-for="t in TABS"
@@ -458,7 +680,7 @@ function submitCreate() {
             data-testid="oms-outbound-product-select"
           >
             <el-option
-              v-for="r in selectable"
+              v-for="r in realMode ? realProducts : selectable"
               :key="r.sku"
               :label="`${r.sku}（可用 ${r.availableQty}）`"
               :value="r.sku"
@@ -518,6 +740,9 @@ function submitCreate() {
   margin: 18px 0 10px;
 }
 .tabs {
+  margin-top: 12px;
+}
+.submit-error {
   margin-top: 12px;
 }
 .detail {

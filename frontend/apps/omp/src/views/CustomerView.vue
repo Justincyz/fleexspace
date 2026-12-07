@@ -1,20 +1,61 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
+  ApiError,
   canCustomerTransition,
+  customerFromDto,
   filterCustomers,
   formatMoney,
   generateCustomerCode,
+  getApiClient,
+  isRealApiMode,
   MOCK_CUSTOMERS,
   MOCK_WAREHOUSE_RECORDS,
+  pageOmpCustomers,
   type CustomerRecord,
   type CustomerStatus,
 } from '@fleex/shared'
 
+/**
+ * 客户管理（联调轮）：real 模式列表走服务端分页 GET /api/omp/customers?page=&size=
+ * （契约 v1.0.4 分页变体，联调登记项销项）：page 0 起、分页控件接服务端 total；
+ * 参数非法 400 等加载失败落页内错误区（omp-customer-error）明示（错误码 + 后端文案）。
+ * 工具栏筛选在 real 模式只作用于当前页（服务端筛选未在契约内，不自创参数）；
+ * 新建/编辑/状态流转等写动作仍为本地口径（作用于当前页行集，写端点接入留下轮）。
+ * mock 模式：分页控件对本地全量做本地分页，行为口径与 real 一致。
+ */
+const realMode = isRealApiMode()
 const customers = ref<CustomerRecord[]>(
-  MOCK_CUSTOMERS.map((c) => ({ ...c, balances: { ...c.balances } })),
+  realMode ? [] : MOCK_CUSTOMERS.map((c) => ({ ...c, balances: { ...c.balances } })),
 )
+
+// --- 分页（real 服务端分页 / mock 本地分页，控件共用） ---------------------------
+const currentPage = ref(1)
+const pageSize = ref(20)
+const serverTotal = ref(0)
+const loadError = ref('')
+
+async function loadRealPage() {
+  try {
+    const page = await pageOmpCustomers(getApiClient(), currentPage.value - 1, pageSize.value)
+    customers.value = page.items.map((dto) => customerFromDto(dto))
+    serverTotal.value = page.total
+    loadError.value = ''
+  } catch (error) {
+    const message = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    loadError.value = `客户列表加载失败：${message}`
+    ElMessage.error(loadError.value)
+  }
+}
+
+onMounted(() => {
+  if (realMode) void loadRealPage()
+})
+
+watch([currentPage, pageSize], () => {
+  if (realMode) void loadRealPage()
+})
 const warehouseOptions = MOCK_WAREHOUSE_RECORDS.map((w) => ({ code: w.code, name: w.name }))
 
 // --- 多维筛选 ---------------------------------------------------------------
@@ -24,6 +65,25 @@ const filters = reactive<{ keyword: string; status: CustomerStatus | ''; warehou
   warehouseCode: '',
 })
 const filtered = computed(() => filterCustomers(customers.value, filters))
+
+/** 表格行集：mock 对筛选结果本地分页切片；real 模式服务端已分页，筛选只作用于当前页行集 */
+const pagedRows = computed(() =>
+  realMode
+    ? filtered.value
+    : filtered.value.slice(
+        (currentPage.value - 1) * pageSize.value,
+        currentPage.value * pageSize.value,
+      ),
+)
+/** 分页控件 total：real 接服务端 total；mock 为本地筛选后总数 */
+const paginationTotal = computed(() => (realMode ? serverTotal.value : filtered.value.length))
+
+watch(
+  () => [filters.keyword, filters.status, filters.warehouseCode],
+  () => {
+    currentPage.value = 1
+  },
+)
 
 function statusTagType(status: CustomerStatus): 'success' | 'info' | 'warning' {
   if (status === '可用') return 'success'
@@ -170,7 +230,17 @@ function saveCustomer() {
       >
     </div>
 
-    <el-table :data="filtered" border data-testid="omp-customer-table">
+    <el-alert
+      v-if="loadError"
+      :title="loadError"
+      type="error"
+      show-icon
+      class="load-error"
+      data-testid="omp-customer-error"
+      @close="loadError = ''"
+    />
+
+    <el-table :data="pagedRows" border data-testid="omp-customer-table">
       <el-table-column prop="code" label="客户代码" width="100" />
       <el-table-column prop="name" label="客户名称" min-width="150" />
       <el-table-column prop="adminAccount" label="管理员账号" width="130" />
@@ -241,6 +311,15 @@ function saveCustomer() {
         </template>
       </el-table-column>
     </el-table>
+    <el-pagination
+      v-model:current-page="currentPage"
+      v-model:page-size="pageSize"
+      :total="paginationTotal"
+      :page-sizes="[10, 20, 50, 100]"
+      layout="total, sizes, prev, pager, next"
+      class="pagination"
+      data-testid="omp-customer-pagination"
+    />
     <p class="note">
       金额按内部未舍入值存储、展示 4 位小数（规格 §2.3）；停用不冻结 WMS 在途作业（§8.3）。
     </p>
@@ -347,6 +426,12 @@ function saveCustomer() {
   color: #8492a6;
   font-size: 13px;
   margin-top: 10px;
+}
+.load-error {
+  margin-bottom: 12px;
+}
+.pagination {
+  margin-top: 12px;
 }
 .hint {
   color: #8492a6;

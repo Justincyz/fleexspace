@@ -1,9 +1,17 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMP 管理后台 API
-  version: 1.0.3
+  version: 1.0.4
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.4（2026-12-07，联调轮·契约缺口补齐包）GET /api/omp/customers 增
+    服务端分页变体——补前端联调登记的缺口（frontend/README §16.2：客户列表已接真实
+    API 但契约无分页参数、服务端分页未接）。口径：page（0 起）与 size（1~200）成对
+    提供时分页，响应 data 为 {items, total, page, size}（total 与全量列表同口径：
+    排除软删，按 id 升序稳定翻页）；不带参数时行为不变，仍回全量 Customer 数组
+    （向后兼容，前端现行接法不破）。参数非法返回 400 VALIDATION_FAILED 并明示。
+    本仓库此前无分页口径，本变体即列表端点分页的统一口径（page/size + total）。
+    Backend 按 AGENTS.md §6 升版，需知会 Frontend（接服务端分页）与 QA（联合实跑复核）。
     变更记录：1.0.3（2026-12-06，P0005 实现轮）物流费配置面扩展（规格 §7.4/§7.6，
     补丁 P0005 已批准并入）：ZoneRow 增 matchType（RANGE/PREFIX/LIST）与 listValues；
     FreightTemplateSave / FreightCreate 增计费重管线参数（volumetricTriggerMode 触发四选一、
@@ -115,10 +123,14 @@ paths:
         '400': {$ref: '#/components/responses/Error'}
     get:
       tags: [masterdata]
-      summary: 客户列表
-      parameters: [$ref: '#/components/parameters/TenantId']
+      summary: 客户列表（不带参数回全量数组；带 page+size 回分页对象 {items, total, page, size}，v1.0.4 分页变体）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: page, in: query, required: false, schema: {type: integer, minimum: 0, default: 0}}
+        - {name: size, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 200}}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
   /api/omp/customers/{id}:
     get:
       tags: [masterdata]

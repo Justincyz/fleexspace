@@ -56,9 +56,9 @@ function doComplete() {
     </el-radio-group>
     <el-table :data="lines" border class="tbl" data-testid="wms-picking-table">
       <el-table-column label="确认" width="70">
-        <template #default="{ $index }">
+        <template #default="{ row, $index }">
           <el-checkbox
-            :data-testid="`wms-picking-row-confirm-${$index}`"
+            :data-testid="`wms-picking-row-confirm-${row.orderCodes[0]}-${row.sku}-${row.locationCode}`"
             :model-value="checked[$index] ?? false"
             @change="(v: boolean) => toggle($index, v)"
           />

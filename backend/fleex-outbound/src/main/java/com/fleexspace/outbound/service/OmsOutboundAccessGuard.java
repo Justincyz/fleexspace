@@ -31,6 +31,16 @@ public class OmsOutboundAccessGuard {
         this.permissionCatalog = permissionCatalog;
     }
 
+    /**
+     * 只读解析账号 → 归属客户（不校验下单权限）：OMS 列表类读端点以账号定客户维度，
+     * 客户只能见自己的单——范围由账号归属决定，不接受客户端自报 customerId 扩权。
+     * 账号不存在抛 ACCOUNT_NOT_FOUND（OmsAccountService.getAccount 口径）。
+     */
+    @Transactional(readOnly = true)
+    public OmsAccount resolveAccount(Long tenantId, String account) {
+        return accountService.getAccount(tenantId, account);
+    }
+
     /** 校验账号可下单并返回账号（供调用方核对账号归属客户）。 */
     @Transactional(readOnly = true)
     public OmsAccount assertCanPlaceOrder(Long tenantId, String account) {

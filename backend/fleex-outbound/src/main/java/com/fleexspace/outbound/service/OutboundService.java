@@ -664,6 +664,36 @@ public class OutboundService {
     }
 
     /**
+     * OMS 出库单列表（客户维度，联调轮契约缺口补齐，契约 OMS v1.0.2）：
+     * 客户范围由登录账号归属决定（accessGuard.resolveAccount），不接受自报 customerId——
+     * 客户只能见自己的单；status 非空时按 OMS 状态筛选。只读列表不要求下单权限
+     * （下单权限是写路径口径，D0004），子账号可见范围与既有 OMS 读端点一致（客户维度）。
+     */
+    @Transactional(readOnly = true)
+    public List<OutboundOrder> listOmsOrders(Long tenantId, String account, OutboundOrder.OmsStatus status) {
+        var acc = accessGuard.resolveAccount(tenantId, account);
+        if (status == null) {
+            return orderRepository.findByTenantIdAndCustomerId(tenantId, acc.getCustomerId());
+        }
+        return orderRepository.findByTenantIdAndCustomerIdAndOmsStatus(tenantId, acc.getCustomerId(), status);
+    }
+
+    /**
+     * WMS 出库单列表（按仓，联调轮契约缺口补齐，契约 WMS v1.0.3）：与入库单列表
+     * GET /api/wms/inbound-orders 同构（warehouseId + 可选 status）；status 按 WMS 状态
+     * 筛选，已出库页签取 status=SHIPPED。不并入 processing-queue：队列是在途工作集
+     * 语义（终态单不入队），列表是全量台账语义，两者分开避免前端既有队列消费口径漂移。
+     * 返回 WmsOrderView 与队列/详情同构（附客户停用标记）。
+     */
+    @Transactional(readOnly = true)
+    public List<WmsOrderView> listWmsOrders(Long tenantId, Long warehouseId, OutboundOrder.WmsStatus status) {
+        List<OutboundOrder> orders = status == null
+                ? orderRepository.findByTenantIdAndWarehouseId(tenantId, warehouseId)
+                : orderRepository.findByTenantIdAndWarehouseIdAndWmsStatus(tenantId, warehouseId, status);
+        return orders.stream().map(this::toWmsView).toList();
+    }
+
+    /**
      * OMS 异常队列（客户维度）：本客户全部**待处置**（OPEN）可见异常单（§10.1 队列落点）。
      * 队列语义 = 待办：已出清（RESOLVED/CANCELLED）的异常单退出队列，历史经
      * {@link #getOmsView} 的 exceptions 全量可见，不丢失。（WP-06 修正：WP-05 初版未按

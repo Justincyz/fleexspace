@@ -10,6 +10,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
@@ -56,6 +57,17 @@ public class CustomerController {
     @GetMapping
     public ApiResponse<List<Customer>> list(@RequestHeader("X-Tenant-Id") Long tenantId) {
         return ApiResponse.ok(customerService.listCustomers(tenantId));
+    }
+
+    /**
+     * 客户列表服务端分页（契约 OMP v1.0.4 新增）：page/size 成对提供时走本变体，
+     * 响应 {items, total, page, size}；不带参数仍走上方全量列表，前端现行接法不变。
+     */
+    @GetMapping(params = {"page", "size"})
+    public ApiResponse<CustomerService.CustomerPage> listPaged(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                               @RequestParam int page,
+                                                               @RequestParam int size) {
+        return ApiResponse.ok(customerService.pageCustomers(tenantId, page, size));
     }
 
     @GetMapping("/{id}")

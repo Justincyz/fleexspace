@@ -623,14 +623,14 @@ QA 待接：第 5 波覆盖复核 + S3-1 正式销项；后续待总控派单：
 - **属性**：统一用 `data-testid`，不使用 id/class 作自动化定位（id 留给语义/无障碍，class 随样式变）。
 - **命名**：`<端>-<页面>-<元素>`，全小写连字符。端 = `omp` / `oms` / `wms`；页面 = 路由页 slug（如 `outbound`、`fee-documents`、`weigh-pack`）；元素 = 简短英文作用名（如 `submit`、`keyword-input`、`status-select`、`table`、`dialog-confirm`）。示例：`oms-outbound-submit`、`wms-wave-create-confirm`、`omp-bill-writeoff`。
 - **稳定性**：testid 不随文案、样式、语言（locale）变化；页面内静态 testid 唯一；重构页面时 testid 跟随元素语义迁移，不轻易改名——改名须同步更新本清单与已写步骤定义。
-- **打标范围（只打关键交互元素，不滥打）**：提交/确认/取消按钮、表单输入与下拉、搜索/筛选控件、数据表格本体、行内动作、弹窗本体及其确认/取消、页签、分页器（现各页均无 el-pagination，无此项）、触发拦截/警告的关键按钮。纯展示元素（标题、文本、统计数字、描述列表）不打。
-- **重复行元素（动态模式）**：v-for 渲染的行内元素用动态绑定并带稳定业务键，清单中记为模式，如 `` `omp-customer-row-edit-${row.code}` ``；步骤定义按实际业务键拼完整值定位。个别行模板只有序号可用处（如拣货行确认，用 `${$index}`）已在清单对应页注明。
+- **打标范围（只打关键交互元素，不滥打）**：提交/确认/取消按钮、表单输入与下拉、搜索/筛选控件、数据表格本体、行内动作、弹窗本体及其确认/取消、页签、分页器（联调轮起 OMP 客户页有 el-pagination，已打标）、触发拦截/警告的关键按钮。纯展示元素（标题、文本、统计数字、描述列表）不打。
+- **重复行元素（动态模式）**：v-for 渲染的行内元素用动态绑定并带稳定业务键，清单中记为模式，如 `` `omp-customer-row-edit-${row.code}` ``；步骤定义按实际业务键拼完整值定位。拣货行确认原用 `${$index}`（总控在 testid 轮裁定为过渡口径），已于联调轮（§16）改为业务键（首单号-SKU-库位）。
 - **Element Plus 落法**：el-button / el-input / el-select / el-table / el-dialog / el-tabs 等组件直接把属性写在组件标签上（attrs 透传到其根元素）；原生元素直接写。属性顺序遵循 lint 规则（v-model 等指令在前，data-testid 在后），由 eslint --fix 统一。
 - **打不了的情形（如实登记，不重构模板硬凑）**：① 命令式弹窗（ElMessageBox.confirm / alert，如 OMS 首页余额预警、OMP 多处确认框）由脚本动态创建、无模板节点，未打标——自动化定位这类弹窗时走其 DOM 约定（`.el-message-box` + 按钮文案）或后续在调用处另行约定；② 纯展示页（各端 Home/Profile/Placeholder 中的纯展示页）无关键交互元素，整页不打（OMS Home 除外，其异常队列入口按钮已打）。
 
 ### 13.2 覆盖总览
 
-- 已打标文件 **51 / 59** 个文件（视图 58 + 组件 1），共 **538** 处（静态 438 + 动态模式 100）：OMP 274、OMS 117、WMS 147。（2026-12-06 P0005 配置轮增：FreightSetupView +21、PricingView +11，含管线表单组件两实例的 14 个参数化 testid。）
+- 已打标文件 **51 / 59** 个文件（视图 58 + 组件 1），共 **550** 处（静态 450 + 动态模式 100）：OMP 281、OMS 119、WMS 150。（2026-12-06 P0005 配置轮增：FreightSetupView +21、PricingView +11，含管线表单组件两实例的 14 个参数化 testid。2026-12-07 联调轮增：WarningMessagesView +5、OMS OutboundView +1；PickingView 拣货行动态模式由 `${$index}` 改为业务键，计数不变。2026-12-07 联调轮·WMS 入库列表接线增：ReceivingView +2。2026-12-07 联调轮·三项缺口接线增：CustomerView +2、OMS OutboundView +1、OutboundPendingView +1。）
 - 未打标 8 个文件均为纯展示页：OMP Home/Profile/Placeholder、OMS Profile/Placeholder、WMS Home/Profile/Placeholder（无按钮/输入/表格/弹窗）。
 
 ### 13.3 逐页清单（按文件，源码审计生成）
@@ -657,13 +657,15 @@ QA 待接：第 5 波覆盖复核 + S3-1 正式销项；后续待总控派单：
 
 - `omp-cost-reconcile-table`
 
-### apps/omp/src/views/CustomerView.vue（静态 19 + 动态 5 = 24）
+### apps/omp/src/views/CustomerView.vue（静态 21 + 动态 5 = 26）
 
 - `omp-customer-keyword-input`
 - `omp-customer-status-select`
 - `omp-customer-warehouse-select`
 - `omp-customer-create`
+- `omp-customer-error`
 - `omp-customer-table`
+- `omp-customer-pagination`
 - `omp-customer-dialog`
 - `omp-customer-code-input`
 - `omp-customer-name-input`
@@ -950,9 +952,14 @@ QA 待接：第 5 波覆盖复核 + S3-1 正式销项；后续待总控派单：
 - 动态模式 `omp-warehouse-zone-row-enabled-${row.code}`
 - 动态模式 `omp-warehouse-location-row-enabled-${row.code}`
 
-### apps/omp/src/views/WarningMessagesView.vue（静态 1 + 动态 1 = 2）
+### apps/omp/src/views/WarningMessagesView.vue（静态 6 + 动态 1 = 7）
 
 - `omp-warnings-table`
+- `omp-warnings-customer-filter`
+- `omp-warnings-type-select`
+- `omp-warnings-handled-select`
+- `omp-warnings-filter-apply`
+- `omp-warnings-error`
 - 动态模式 `omp-warnings-row-handle-${row.id}`
 
 ### apps/oms/src/views/AccountAssetsView.vue（静态 2 + 动态 0 = 2）
@@ -1048,9 +1055,11 @@ QA 待接：第 5 波覆盖复核 + S3-1 正式销项；后续待总控派单：
 - 动态模式 `oms-outbound-exceptions-row-change-channel-${row.outboundCode}`
 - 动态模式 `oms-outbound-exceptions-row-cancel-${row.outboundCode}`
 
-### apps/oms/src/views/OutboundView.vue（静态 20 + 动态 4 = 24）
+### apps/oms/src/views/OutboundView.vue（静态 22 + 动态 4 = 26）
 
 - `oms-outbound-create`
+- `oms-outbound-submit-error`
+- `oms-outbound-list-error`
 - `oms-outbound-tabs`
 - `oms-outbound-table`
 - `oms-outbound-detail-table`
@@ -1181,8 +1190,9 @@ QA 待接：第 5 波覆盖复核 + S3-1 正式销项；后续待总控派单：
 - `wms-new-product-weight-input`
 - `wms-new-product-submit`
 
-### apps/wms/src/views/OutboundPendingView.vue（静态 5 + 动态 1 = 6）
+### apps/wms/src/views/OutboundPendingView.vue（静态 6 + 动态 1 = 7）
 
+- `wms-outbound-pending-error`
 - `wms-outbound-pending-tabs`
 - `wms-outbound-pending-customer-filter`
 - `wms-outbound-pending-channel-select`
@@ -1196,7 +1206,7 @@ QA 待接：第 5 波覆盖复核 + S3-1 正式销项；后续待总控派单：
 - `wms-picking-mode`
 - `wms-picking-table`
 - `wms-picking-complete`
-- 动态模式 `wms-picking-row-confirm-${$index}`
+- 动态模式 `wms-picking-row-confirm-${row.orderCodes[0]}-${row.sku}-${row.locationCode}`（联调轮改业务键，原 `${$index}` 为过渡口径）
 
 ### apps/wms/src/views/PutawayView.vue（静态 4 + 动态 3 = 7）
 
@@ -1214,8 +1224,10 @@ QA 待接：第 5 波覆盖复核 + S3-1 正式销项；后续待总控派单：
 - `wms-quick-outbound-table`
 - 动态模式 `wms-quick-outbound-row-submit-${row.code}`
 
-### apps/wms/src/views/ReceivingView.vue（静态 6 + 动态 1 = 7）
+### apps/wms/src/views/ReceivingView.vue（静态 8 + 动态 1 = 9）
 
+- `wms-receiving-status-filter`
+- `wms-receiving-error`
 - `wms-receiving-table`
 - `wms-receiving-lines-table`
 - `wms-receiving-overage-switch`
@@ -1365,8 +1377,70 @@ QA 待接：第 5 波覆盖复核 + S3-1 正式销项；后续待总控派单：
 ### 14.5 接续点
 
 - **QA** 接：按 P5-01~P5-13 转 TC 核验前端侧（shared 断言 + 组件测试复跑）；**联调轮** 接：配置页接真实 REST 后端点级复验（含校验侧覆盖派生对字母前缀/非 5 位清单值的已知限制，见后端 §15）。
+
 ## 15. 测试超时配置 · QA 第 17 轮 S3-2 销项（2026-12-06，分支 feat/frontend-test-timeout）
 
 - 背景：QA 第 17 轮发现 OMP 重挂载组件测试在整树并发高负载下偶发 Vitest 默认 5000ms 超时假红（失败例逐轮漂移、无断言失败，空闲单跑全绿），与功能无关。
 - 处理：四个 workspace 的 `vitest.config.ts` 统一加 `testTimeout: 15000`——`apps/omp`、`apps/oms`、`apps/wms`、`packages/shared`。仅放宽超时上限，不改任何测试断言与业务代码。
 - 验证：改后前端全量回归见本轮交付单（数字以交付单原文为准）。
+
+## 16. 联调轮 · 前端接真实 API 第一批（2026-12-07，分支 feat/frontend-real-api）
+
+### 16.1 API 客户端层（packages/shared/src/api.ts）
+
+- 类型化 fetch 客户端：统一响应信封 ApiResponse{code, message, data} 解析，code ≠ "0" 抛 `ApiError`（错误码 + 后端明示文案 + HTTP 状态透传到页面层）；每请求带 `X-Tenant-Id` 头（骨架期口径，正式 token 鉴权为后续安全轮）。
+- 模式开关：`VITE_API_MODE`（mock 默认 | real）、`VITE_API_BASE`、`VITE_TENANT_ID`（默认 1，平台单运营方 D0009）、`VITE_CUSTOMER_ID` / `VITE_WAREHOUSE_ID`（联调期数值 ID 上下文，真实登录接入后由会话提供）；测试注入走 `configureApi` / `resetApiConfig`。**默认 mock：未配置页面行为与 Mock 种子完全一致，既有测试零改动全绿。**
+- DTO 与后端实体逐字对齐（WarningEvent / Customer / OutboundOrder / WmsOrderView / SubmitResult / SelectableProduct），DTO → 页面 Record 的映射收口在本层（状态枚举映射、BigDecimal 数值 → 金额字符串、客户/仓库目录回填）；页面不直接消费 DTO。
+
+### 16.2 本轮接真实 API 的页面（real 模式；mock 模式行为不变）
+
+| 页面         | 端点（契约）                                                                                     | 说明                                                                                                                    |
+| ------------ | ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| OMP 预警消息 | GET /api/omp/warnings（customerId/warningType/handled 筛选）+ POST /{id}/handle（OMP v1.0.2 起） | 新增筛选控件（客户代码经客户目录解析为 ID）；客户列经 GET /api/omp/customers 目录回填代码；服务端错误码透传到页内错误区 |
+| OMP 客户列表 | GET /api/omp/customers（OMP v1.0.3）                                                             | 契约无分页参数，服务端分页未接；新建/编辑/状态流转等写动作本轮仍为本地口径                                              |
+
+> §16.2 客户行登记项已于 2026-12-07 销项：OMP 契约 v1.0.4 增分页变体后，客户列表已切换为服务端分页，见 §16.7。
+> | OMS 出库建单 + 提交 | POST /api/oms/outbound-orders、POST /{id}/submit、POST /{id}/confirm-truncation、GET selectable-products（OMS v1.0.1） | D0007：提交拦截时 ORDERABLE_INSUFFICIENT / ORDER_LIMIT_EXCEEDED 错误码 + 后端文案（含试算金额与可下单/限额数字）经页内错误区（`oms-outbound-submit-error`）+ 消息条双通道明示；截断确认双值明示（请求量/可用量）后走 confirm-truncation |
+> | WMS 出库待处理列表 | GET /api/wms/outbound-orders/processing-queue?warehouseId=（WMS v1.0.1） | 客户代码经 GET /api/wms/customers 目录回填；停用标记/提示原文服务端透传；ABNORMAL_HOLD 落「异常挂起」标记；批量建波等作业动作本轮不接（real 模式按钮禁用） |
+
+### 16.3 契约缺口（报 Backend，前端不自创口径）
+
+1. **WMS 无入库单列表端点**：WMS 契约只有 receive/receive-box/finish-receiving/topup 等动作端点与 putaway-orders 子列表，没有按仓查询入库单列表的 GET。建议补 `GET /api/wms/inbound-orders?warehouseId=&status=` 并升版 wms 契约；端点落地后接 ReceivingView 的订单列表数据源（该页为作业动作页，其列表部分即接入点）。**（已销项 2026-12-07：后端就绪包已补端点并升版 WMS 契约 v1.0.2，前端接入见 §16.6。）**
+2. **OMS 无出库单列表端点**：只有 POST 建单、GET /{id} 详情、GET exceptions、GET selectable-products。real 模式出库列表只含本页经 API 建出的单；建议补 `GET /api/oms/outbound-orders?account=`（客户维度）并升版 oms 契约。**（已销项 2026-12-07：后端契约缺口补齐包已补端点并升版 OMS 契约 v1.0.2，前端接入见 §16.7。）**
+3. **WMS 无已出库列表端点**：processing-queue 只含在途状态，OutboundPendingView 的已出库页签在 real 模式为空；建议随缺口 2 一并评估（或队列端点加状态参数）。**（已销项 2026-12-07：后端契约缺口补齐包新增独立列表端点并升版 WMS 契约 v1.0.3——未给 processing-queue 加状态参数，前端接入见 §16.7。）**
+4. **数值 ID 目录**：多处 DTO 只带 customerId/warehouseId 数值 ID，页面呈现需 id→code 目录；本轮以各端既有目录端点（OMP/WMS 客户列表）回填客户代码，仓库代码目录随仓库列表页接真实 API 时补齐（客户页 usableWarehouses 在目录缺失时如实呈现 `ID:<id>`）。
+
+### 16.4 testid 变更
+
+- 新增 6 处静态：`omp-warnings-customer-filter`、`omp-warnings-type-select`、`omp-warnings-handled-select`、`omp-warnings-filter-apply`、`omp-warnings-error`、`oms-outbound-submit-error`；总数 538 → **544**（静态 444 + 动态 100），§13.2/§13.3 已同步。
+- WMS 拣货行确认 testid 由 `${$index}` 改为业务键 `` `wms-picking-row-confirm-${row.orderCodes[0]}-${row.sku}-${row.locationCode}` ``（§13.1 过渡口径销项；汇总/按单两模式下均唯一）。
+
+### 16.5 测试
+
+- 新增：shared api.test.ts 11 例（配置/信封/错误透传/端点路径参数/DTO 映射）；OMP real-api.test.ts 4 例（预警拉取+目录回填+筛选参数+handle 回显、错误透传、客户列表映射）；OMS outbound-real-api.test.ts 5 例（建单请求形状、两错误码金额明示、截断确认、提交成功）；WMS outbound-real-api.test.ts 2 例（队列拉取+停用标记、异常挂起）。
+- 全量：shared 197 + OMP 54 + OMS 25 + WMS 19 = **295 例全绿**（基线 273，只增不减）；lint / typecheck / build / format:check 全过（README 既存 1 处 prettier 差异为 main 既有状态，本轮顺带修复）。
+- 与真后端的联合实跑不在本轮：由 QA 下一轮在后端联调就绪包合入后执行（含 D0007 两错误码端到端复验，QA 第 15 轮方案②）。
+
+### 16.6 联调轮 · WMS 入库列表接线（2026-12-07，分支 feat/frontend-inbound-list）
+
+- **缺口①销项**：§16.3 缺口 1（WMS 无入库单列表端点）已由后端就绪包补齐（WMS 契约 v1.0.2 新增 `GET /api/wms/inbound-orders`，按仓列表 + 状态筛选），本轮完成前端侧接入——ReceivingView 上方入库单列表在 real 模式走该端点（warehouseId 取 API 配置上下文，客户代码经 GET /api/wms/customers 目录回填），缺口①前后端两侧闭环。
+- 接线口径：shared api.ts 新增 `listWmsInboundOrders` / `inboundOrderFromDto` 与状态双向映射（六态与前端入库单状态机对齐；后端 PENDING_REVIEW/REJECTED/CANCELLING/CANCELLED 前端状态机无对应值，不硬套——保留小写原文码、页面标签回落原文呈现，与出库 ABNORMAL_HOLD 同一处理原则）。状态筛选控件两模式共用：real 模式映射为后端枚举名作为 status 参数重新拉取，mock 模式本地过滤（默认全部，种子行为不变）。加载失败落页内错误区（`wms-receiving-error`，错误码 + 后端文案明示）。
+- 范围边界：只接列表数据源；收货登记/超收双闸/差异队列等作业动作仍走本地口径（页头注释已注明）。已知限制：列表端点只回单头无行数据，real 行的预报/实收/已上架列为 0、行录入区为空；箱唛/预计到仓日单头无字段置空串，preCharge 快照不在列表口径内置 false——行级接入待后端逐单端点（含行）时再接。
+- testid：新增 2 处静态（`wms-receiving-status-filter`、`wms-receiving-error`），总数 544 → **546**（静态 446 + 动态 100），WMS 147 → 149，§13.2/§13.3 已同步。
+- 测试：新增 shared api.test.ts 3 例（列表端点路径/参数、DTO 映射、状态双向映射与状态机外状态不硬套）+ WMS inbound-real-api.test.ts 3 例（列表拉取与渲染/目录回填、状态筛选映射重拉、错误落页内错误区）。全量：shared 200 + OMP 54 + OMS 25 + WMS 22 = **301 例全绿**（基线 295，只增不减）；lint / typecheck / build / format:check 全过。
+- 与真后端的联合实跑仍不在本轮：由 QA 下一轮联合实跑时一并复核本接线（含状态筛选与目录回填）。
+
+### 16.7 联调轮 · 三项缺口接线（2026-12-07，分支 feat/frontend-gap-wiring）
+
+后端契约缺口补齐包（backend/README §17）落地的三项端点，本轮完成前端侧接线——**§16.3 缺口 2、缺口 3 与 §16.2 客户分页登记项三项前端侧全部销项**，§16.3 四缺口至此只剩缺口 4（数值 ID 目录，前端目录回填口径、非端点缺口）。
+
+| #   | 页面             | 端点（契约）                                                           | 接线口径                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| --- | ---------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 1   | OMS 出库单列表   | GET /api/oms/outbound-orders?account=&status=（OMS v1.0.2）            | real 模式列表改走该端点（不再只含本页经 API 建出的单）：客户范围由账号归属在服务端定，页面以会话账号下发 account；页签即状态筛选——切页签将前端状态码经 `OMS_STATUS_TO_API` 映射为枚举名作为 status 参数重新拉取；页签计数另取不带 status 的全量（建单/提交后刷新），不随筛选缩水。账号不存在 404 `ACCOUNT_NOT_FOUND` 等加载失败落页内错误区（`oms-outbound-list-error`，错误码 + 后端文案明示）。列表 DTO 无行数据，real 行明细列为空（行级接入待逐单端点含行，与 WMS 入库列表同一口径）。 |
+| 2   | WMS 已出库页签   | GET /api/wms/outbound-orders?warehouseId=&status=SHIPPED（WMS v1.0.3） | 已出库页签 real 模式走该端点（此前为空）：响应与 processing-queue 同构（WmsOrderView），共用 `wmsQueueRowFromDto` 映射，客户代码经客户目录回填、停用标记与提示原文透传口径与队列页一致。加载失败落页内错误区（`wms-outbound-pending-error`）。                                                                                                                                                                                                                                             |
+| 3   | OMP 客户列表分页 | GET /api/omp/customers?page=&size=（OMP v1.0.4 分页变体）              | real 模式切换为服务端分页：`pageOmpCustomers` 下发 page（页面 1 起 → API 0 起换算）/ size（默认 20），分页控件（`omp-customer-pagination`）接服务端 total，翻页/改页大小按新参数重新拉取。参数非法 400 等加载失败落页内错误区（`omp-customer-error`，走预警页错误区口径）。mock 模式同一控件对本地筛选结果做本地分页。已知限制：工具栏筛选在 real 模式只作用于当前页行集（服务端筛选参数不在契约内，不自创）；写动作仍为本地口径、作用于当前页行集。                                       |
+
+- shared api.ts 新增：`listOmsOutboundOrders` / `OMS_STATUS_TO_API`、`listWmsOutboundOrders` / `WMS_STATUS_TO_API`、`pageOmpCustomers` / `CustomerPageDto`；文件头契约版本口径同步为 OMP v1.0.4 / OMS v1.0.2 / WMS v1.0.3。DTO → Record 映射全部复用既有函数（`outboundOrderFromDto` / `wmsQueueRowFromDto` / `customerFromDto`），页面不直接消费 DTO。
+- testid：新增 4 处静态（`oms-outbound-list-error`、`wms-outbound-pending-error`、`omp-customer-error`、`omp-customer-pagination`），总数 546 → **550**（静态 450 + 动态 100；OMP 279 → 281、OMS 118 → 119、WMS 149 → 150），§13.1 分页器注记、§13.2 总览与 §13.3 三页清单已同步（源码机械计数核对一致）。
+- 测试：新增 shared api.test.ts 4 例（OMS 列表路径/参数、WMS 列表路径/参数、OMP 分页路径/参数与响应解包、出库状态双向映射往返）；OMS 新增 outbound-list-real-api.test.ts 3 例（列表拉取渲染 + 计数取全量、页签 status 筛选重拉、404 ACCOUNT_NOT_FOUND 落错误区）；WMS outbound-real-api.test.ts 增 2 例（已出库拉取 + 停用标记透传、加载失败落错误区）；OMP real-api.test.ts 增 2 例（分页控件接 total + 翻页重拉、400 落错误区），另既有客户页一例的打桩按 v1.0.4 分页变体形状对齐（断言改为分页请求路径，映射渲染意图不变）。全量：shared 204 + OMP 56 + OMS 28 + WMS 24 = **312 例全绿**（基线 301，只增不减）；lint / typecheck / build / format:check 全过。
+- 与真后端的联合实跑不在本轮：由 QA 下一轮联合实跑时复核三项接线（列表筛选、停用标记、分页翻页）。

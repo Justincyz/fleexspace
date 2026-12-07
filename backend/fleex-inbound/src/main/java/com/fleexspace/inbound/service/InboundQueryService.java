@@ -29,6 +29,19 @@ public class InboundQueryService {
         this.lineRepository = lineRepository;
     }
 
+    /**
+     * WMS 入库单列表（联调轮新增，契约 WMS v1.0.2）：按仓列出入库单，可按状态筛选。
+     * WMS 作业台的入库列表此前只有逐单端点（收货/上架），无列表端点，前端联调无从取数，
+     * 本方法补齐读口径——只读查询，不改变任何状态口径。
+     */
+    @Transactional(readOnly = true)
+    public List<InboundOrder> listForWarehouse(Long tenantId, Long warehouseId, InboundOrder.Status status) {
+        if (status == null) {
+            return orderRepository.findByTenantIdAndWarehouseIdOrderByIdDesc(tenantId, warehouseId);
+        }
+        return orderRepository.findByTenantIdAndWarehouseIdAndStatusOrderByIdDesc(tenantId, warehouseId, status);
+    }
+
     @Transactional(readOnly = true)
     public InboundOrder.Status statusOf(Long tenantId, Long orderId) {
         return orderRepository.findByTenantIdAndId(tenantId, orderId)

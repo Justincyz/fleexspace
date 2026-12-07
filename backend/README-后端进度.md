@@ -861,3 +861,81 @@ QA 第 17 轮对 P0005「有条件通过」附 S3-1：TC-P5-13 名义含「窄�
 - 定点首跑即绿，未暴露实现缺陷，无停手事项。
 - **测试数字原文**：定点 `mvn test -o -pl fleex-billing -am -Dtest=FreightP0005Test` → `Tests run: 14, Failures: 0, Errors: 0, Skipped: 0`（13 → +1），BUILD SUCCESS。全量回归 `mvn -B -s /home/hatch/.m2/settings.xml -Dmaven.repo.local=/home/hatch/.m2/repository test -o`（backend/，JDK21）→ fleex-inventory 18 + fleex-inbound 22 + fleex-outbound 43 + **fleex-billing 103（102 → +1）** + fleex-app 77 = **263 例全过，Failures: 0, Errors: 0, Skipped: 0，BUILD SUCCESS**（基线 262，只增不减）。
 - **需要谁接什么**：**QA** 接——复核本提交（定点复跑 FreightP0005Test 应 14/14 + 全量 263），确认后将第 17 轮 S3-1 正式销项、P0005 转「通过」；**总控** 接——QA 销项后将 feat/backend-zone-narrow-assertion 合入 main 的集成安排。
+
+## 16. 联调轮·后端就绪包记录（2026-12-07，分支 feat/backend-integration-readiness）
+
+目标：三端 REST 第一次以真实服务形态跑起来，供前端联调。本节全部命令均从零实跑验证（吸取第 1 轮 G2 教训：没跑通的命令不写）。
+
+### 16.1 可启动口径（dev profile）
+
+- 新增 `application-dev.yml`（fleex-app）：固定端口 **8080**；数据源 = 本机 PG 16.4（端口 15457、库 `fleex_dev`、Unix socket 连接——本沙箱拦截 Java 直连 TCP，`DEV_DB_URL` 可覆盖为普通 TCP）；**Flyway 启动时跑 `database/migrations` 全链**；调度总开关保持关；Redis 无依赖不需要；鉴权维持骨架口径（X-Tenant-Id 头 + OMS 账号参数），正式 token 鉴权属后续安全轮。
+- 主 `application.yml` 显式 `spring.flyway.enabled=false`：只有 dev profile 打开 Flyway，集成测试仍走 Hibernate create-drop，互不干扰。
+- fleex-app pom 新增 runtime 依赖 `flyway-core` + `flyway-database-postgresql`（Boot 3.3.5 管理版本 **10.10.0**，经代理自 Maven Central 拉取入库）；junixsocket 两件套由 test 转 runtime（dev 数据源走 socket 需要；URL 不带 socketFactory 参数时不介入）。
+
+### 16.2 启动 / 种子 / 冒烟命令（照抄可跑）
+
+```bash
+# 1) 数据库（首次自动解压 zonky PG 16.4.0 二进制 + initdb + 建库 fleex_dev；幂等）
+scripts/dev-db.sh start        # status / stop / reset（清库重装）
+# 2) 服务（构建 + 后台启动 + 等健康检查 UP；日志 /tmp/fleex-dev-app.log）
+scripts/dev-up.sh              # 不带种子
+scripts/dev-up.sh --seed       # 带 devseed profile 装载演示种子（见 16.3）
+scripts/dev-up.sh --stop
+# 3) REST 冒烟（对运行中服务发真实 curl，需先 --seed）
+scripts/dev-smoke.sh
+```
+
+实跑证据（2026-12-07，空库 reset 后全链重走）：Flyway `flyway_schema_history` 10 支全部 `success=t`（20261206133618 → 20261206231652）；种子装载日志 `[devseed] 装载完成：tenant=1 customer=5PAE001(1) customer2=5PAE002(2) warehouse=1 plan=DEV-QS-001 inbound=1`；`dev-smoke.sh` 输出 **SMOKE ALL PASS**（11 项断言，含两条 D0007 明示文案原文：「本单试算金额 112.0000 USD 超过限制下单金额 100.000000，已拦截提交」「可下单金额 10.000000 不足以覆盖本单试算金额 34.0000 USD（提交时按试算金额校验，D0007 口径），已拦截提交」）。
+
+### 16.3 演示种子（database/seed + DevSeedRunner）
+
+- 执行体 `com.fleexspace.app.dev.DevSeedRunner`（仅 devseed profile），定义与清单见 `database/seed/dev-demo-dataset.md`：租户 FLEEXDEV、自营仓 DEVWH01、客户 5PAE001（余额 100 + 授信 50 + 限制下单 100 + 预警余额 200，装载即落 1 条真实 BALANCE 预警）、客户二 5PAE002（低余额 10，D0007 可下单拦截坐标）、两产品、已审核 QS 式方案 DEV-QS-001/002（含 USPS 物流费段价）、库存（SKU×20 / HEAVY×10 / 客户二 HEAVY×5）、已提交入库单 1 张。
+- 全部经正式服务层/仓储层落库（与 WP-09 黄金锚点同源构成），不写裸 SQL；与黄金数据集严格分离（AGENTS.md §7）。幂等以租户 code 为锚：已种则整包跳过，重装走 `dev-db.sh reset`。
+- 关键 ID 写 `/tmp/fleex-dev-seed.env` 供冒烟脚本与前端联调取用。
+
+### 16.4 REST 级冒烟（自动化）
+
+新增 `IntegrationSmokeTest`（fleex-app，MockMvc 真实 HTTP 语义，夹具经服务层装配）6 例全过：OMP 客户列表/详情、OMP 预警列表+POST handle、OMS 建单→提交成功（试算 6.5）、**D0007 两错误码端到端**（ORDERABLE_INSUFFICIENT：试算 34 > 可下单 10，HTTP 400 + 文案含 34/10；ORDER_LIMIT_EXCEEDED：试算 6.5 > 限制 5，文案含 6.5）、WMS 入库单列表+状态筛选、WMS 出库处理队列含已提交单。定位：联调冒烟（非用例库条目）；D0007 服务层口径由 TC-WP06-003/004 钉死，本类验 REST 透传。
+
+### 16.5 契约变更（AGENTS.md §6 升版，需知会 Frontend / QA）
+
+- **WMS 契约 v1.0.1 → v1.0.2**：新增 `GET /api/wms/inbound-orders`（按仓入库单列表，`warehouseId` 必填、`status` 可选筛选）。原因：WMS 入库作业台此前只有逐单端点（收货/上架/认领），无列表端点，前端联调无从取数。实现：`InboundQueryService.listForWarehouse` + `WmsInboundController` 新端点 + 仓储层两个查询方法。OMP / OMS 契约不变（仍 v1.0.3 / v1.0.1）。
+
+### 16.6 发现与登记（非阻塞）
+
+1. **WP-01/WP-02 的 21 张表尚无 Flyway 迁移**：迁移全链只覆盖 66 表（WP-03 起）；platform_*（8）、md_*（9）、oms_*（4）共 21 表不在任何迁移内。dev profile 当前以 `ddl-auto=update` 补齐这 21 表后服务完整可用——这是 dev 便利口径，不是生产建库策略。**建议后续批次**：由 Backend 出一支基线迁移草案（21 表，按实体转写）、Infra 按 §8 审核落定，届时 dev/prod 均可切 `ddl-auto=none/validate`。本轮未擅自写迁移（§8 提议/审核分离）。
+2. **提交管线顺序实证**：分区/称重校验先于 D0007 试算门——计费重超渠道上限（70kg）的单先落 VALIDATION_FAILED_ABNORMAL 异常单（如 140kg 单），到不了试算门。属 F1「先校验」既定口径、非缺陷；种子 D0007 可下单场景因此改用低余额客户二演示（数据集文档已注记）。
+3. scripts/DbTool.java：zonky PG 二进制包不含 psql，dev-db.sh 以此小工具（单文件源码程序 + pgjdbc/junixsocket）完成建库与巡检查询。
+
+### 16.7 测试数字
+
+- 定点：`mvn test -o -pl fleex-app -am -Dtest=IntegrationSmokeTest` → `Tests run: 6, Failures: 0, Errors: 0, Skipped: 0`。
+- 全量回归：`mvn -B -s /home/hatch/.m2/settings.xml -Dmaven.repo.local=/home/hatch/.m2/repository test -o`（backend/，JDK21，运行前确认无其他 surefire 进程）→ fleex-inventory 18 + fleex-inbound 22 + fleex-outbound 43 + fleex-billing 103 + fleex-app **83**（77 → +6 本轮冒烟）= **269 例全过，Failures: 0, Errors: 0, Skipped: 0，BUILD SUCCESS**（基线 263，只增不减）。
+
+### 16.8 需要谁接什么
+
+- **QA**：联合实跑核验——前置条件：本分支合入后在 QA 环境照 16.2 命令从零执行（dev-db reset → dev-up --seed → dev-smoke 应 ALL PASS），并独立复跑 IntegrationSmokeTest 与全量 269；另核 WMS v1.0.2 新端点与契约文件一致性。
+- **Frontend**：联调接入——服务按 16.2 起，种子坐标在 /tmp/fleex-dev-seed.env；注意 WMS 契约升至 v1.0.2（新增入库单列表端点）。
+- **Infra**：接 16.6 第 1 条——21 表基线迁移的审核排期（草案由 Backend 后续批次提出）。
+- **总控**：本分支集成把关；正式 token 鉴权（安全轮）与部署口径（ddl-auto 策略、调度总开关）仍待后续批次/决策。
+
+## 17. 联调轮·契约缺口补齐包记录（2026-12-07，分支 feat/backend-contract-gaps）
+
+承接前端联调登记的契约缺口（frontend/README §16.3；缺口 1「WMS 入库单列表」已由 §16 就绪包补齐），本轮补其余三项，全部按 AGENTS.md §6 由 Backend 升版契约并知会 Frontend/QA。
+
+### 17.1 三项补齐（端点签名原文）
+
+1. **OMS 出库单列表**（§16.3 缺口 2）——`GET /api/oms/outbound-orders`，query：`account`（必填）、`status`（可选，OmsStatus 枚举）；响应 `ApiResponse<List<OutboundOrder>>`。口径：客户范围由账号归属决定——新增 `OmsOutboundAccessGuard.resolveAccount`（只读解析账号→客户，不校验下单权限；下单权限是写路径口径 D0004），服务层 `OutboundService.listOmsOrders(tenantId, account, status)` 按账号所属客户过滤，不接受自报 customerId 扩权；账号不存在 404 `ACCOUNT_NOT_FOUND`。OMS 契约 **v1.0.1 → v1.0.2**。
+2. **WMS 已出库列表**（§16.3 缺口 3）——`GET /api/wms/outbound-orders`，query：`warehouseId`（必填）、`status`（可选，WmsStatus 枚举）；响应 `ApiResponse<List<WmsOrderView>>`（与队列/详情同构，附客户停用标记）。**选型：新增独立列表端点，不给 processing-queue 加状态参数**——队列是在途工作集语义（PENDING/PICKING/PENDING_REVIEW/PENDING_OUTBOUND/ABNORMAL_HOLD，终态单不入队），加参数会让前端既有队列消费口径漂移；新端点与 v1.0.2 的 `GET /api/wms/inbound-orders` 同构（warehouseId + 可选 status），已出库页签取 `status=SHIPPED`。服务层 `OutboundService.listWmsOrders(tenantId, warehouseId, status)`，status 为空回本仓全量台账。WMS 契约 **v1.0.2 → v1.0.3**。
+3. **OMP 客户列表服务端分页**（§16.2 登记）——`GET /api/omp/customers` 增分页变体：`page`（0 起）与 `size`（1~200）成对提供时命中分页变体，响应 `ApiResponse<CustomerPage{items, total, page, size}>`；不带参数仍走全量列表（`List<Customer>`），前端现行接法不破。实现：`CustomerService.pageCustomers` + 仓储层 `findByTenantIdAndDeletedFalse(tenantId, Pageable)`（分页下推数据库，按 id 升序稳定翻页，total 与全量同口径排除软删）；参数非法 400 `VALIDATION_FAILED` 并明示（不静默钳制）。本仓库此前无分页口径，本变体即列表端点分页统一口径。OMP 契约 **v1.0.3 → v1.0.4**（操作数不变，仍 76；OMS 33→34、WMS 54→55）。
+
+### 17.2 测试数字
+
+- 定点：`OutboundListQueryTest`（fleex-outbound，服务层）→ `Tests run: 3, Failures: 0, Errors: 0, Skipped: 0`；`ContractGapEndpointsTest`（fleex-app，MockMvc REST 级）→ `Tests run: 3, Failures: 0, Errors: 0, Skipped: 0`。
+- 全量回归：`mvn -B -s /home/hatch/.m2/settings.xml -Dmaven.repo.local=/home/hatch/.m2/repository test -o`（backend/，JDK21，运行前确认无其他 surefire 进程）→ fleex-inventory 18 + fleex-inbound 22 + fleex-outbound **46**（43 → +3）+ fleex-billing 103 + fleex-app **86**（83 → +3）= **275 例全过，Failures: 0, Errors: 0, Skipped: 0，BUILD SUCCESS**（基线 269，只增不减）。
+
+### 17.3 需要谁接什么
+
+- **Frontend**：接三项接线——OMS 出库列表页接 `GET /api/oms/outbound-orders?account=&status=`（OMS v1.0.2）；WMS 已出库页签接 `GET /api/wms/outbound-orders?warehouseId=&status=SHIPPED`（WMS v1.0.3）；OMP 客户列表接服务端分页 `?page=&size=`（OMP v1.0.4，不带参全量口径保留）。
+- **QA**：联合实跑复核——独立复跑全量 275 与两个新测试类，并核三份契约与实现逐项一致（端点/参数/响应结构/错误码）。
+- **总控**：本分支集成把关。§16.3 缺口 4（数值 ID 目录）为前端目录回填口径，不在本包范围。

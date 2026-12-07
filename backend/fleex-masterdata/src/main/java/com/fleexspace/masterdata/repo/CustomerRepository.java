@@ -1,6 +1,8 @@
 package com.fleexspace.masterdata.repo;
 
 import com.fleexspace.masterdata.domain.Customer;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 import java.util.List;
@@ -15,6 +17,9 @@ public interface CustomerRepository extends JpaRepository<Customer, Long> {
     List<Customer> findByTenantId(Long tenantId);
     /** 业务列表口径：排除软删 */
     List<Customer> findByTenantIdAndDeletedFalse(Long tenantId);
+
+    /** 服务端分页版（契约 OMP v1.0.4）：与列表版同口径（排除软删），分页下推数据库。 */
+    Page<Customer> findByTenantIdAndDeletedFalse(Long tenantId, Pageable pageable);
     List<Customer> findByTenantIdAndStatusNot(Long tenantId, Customer.Status status);
     /** WMS 筛选口径：排除软删 + 按状态过滤 */
     List<Customer> findByTenantIdAndDeletedFalseAndStatusNot(Long tenantId, Customer.Status status);

@@ -8,6 +8,9 @@ import com.fleexspace.masterdata.repo.CustomerApiKeyRepository;
 import com.fleexspace.masterdata.repo.CustomerRepository;
 import com.fleexspace.platform.service.AuditService;
 import com.fleexspace.platform.service.OmsAccountService;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -203,6 +206,26 @@ public class CustomerService {
     @Transactional(readOnly = true)
     public List<Customer> listCustomers(Long tenantId) {
         return customerRepository.findByTenantIdAndDeletedFalse(tenantId);
+    }
+
+    /** 分页响应（契约 OMP v1.0.4）：items 为本页客户，total 为同口径总数（排除软删）。 */
+    public record CustomerPage(List<Customer> items, long total, int page, int size) {
+    }
+
+    /**
+     * 客户列表服务端分页（联调轮契约缺口补齐）：page 0 起、size 1~200，按 id 升序
+     * （创建序）稳定翻页；总数与 {@link #listCustomers} 同口径。参数非法直接拒绝，
+     * 不静默钳制——前端传错要能见错。
+     */
+    @Transactional(readOnly = true)
+    public CustomerPage pageCustomers(Long tenantId, int page, int size) {
+        if (page < 0 || size < 1 || size > 200) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "分页参数非法：page 须 ≥ 0、size 须在 1~200 之间（收到 page=" + page + ", size=" + size + "）");
+        }
+        Page<Customer> result = customerRepository.findByTenantIdAndDeletedFalse(tenantId,
+                PageRequest.of(page, size, Sort.by("id").ascending()));
+        return new CustomerPage(result.getContent(), result.getTotalElements(), page, size);
     }
 
     /** WMS 客户筛选口径：默认隐藏停用客户（实测），勾选「展示停用」才包含；软删恒不展示。 */
