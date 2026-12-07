@@ -16,7 +16,7 @@ const selectable = computed(() => omsSelectableStockProducts(customerCode.value)
 <template>
   <div>
     <h2 class="page-title">产品库存</h2>
-    <el-table :data="rows" border>
+    <el-table :data="rows" border data-testid="oms-product-stock-table">
       <el-table-column prop="sku" label="SKU" min-width="200" />
       <el-table-column prop="productName" label="产品名" min-width="160" />
       <el-table-column prop="availableQty" label="可用" width="90" />
@@ -29,7 +29,11 @@ const selectable = computed(() => omsSelectableStockProducts(customerCode.value)
     <p class="note">总库存 = 可用 + 锁定，不含在途；在途 = Σ(预报−实收) + Σ(实收−已上架)。</p>
 
     <h3 class="section-title">产品选择器（口径演示：只列可用库存 &gt; 0）</h3>
-    <el-select placeholder="选择产品" style="width: 320px">
+    <el-select
+      placeholder="选择产品"
+      style="width: 320px"
+      data-testid="oms-product-stock-product-select"
+    >
       <el-option
         v-for="r in selectable"
         :key="r.sku"

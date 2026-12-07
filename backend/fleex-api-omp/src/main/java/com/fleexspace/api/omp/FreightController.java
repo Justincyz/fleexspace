@@ -64,7 +64,10 @@ public class FreightController {
 
     // ---------------------------------------------------------- 分区方案
 
-    public record ZoneRowRequest(String zoneCode, String zipFrom, String zipTo) {
+    /** 分区行请求（P0005 三方式）：RANGE 用 zipFrom/zipTo；PREFIX 时 zipFrom = 前缀；LIST 时 listValues = 邮编枚举。 */
+    public record ZoneRowRequest(String zoneCode, String zipFrom, String zipTo,
+                                 com.fleexspace.billing.freight.domain.ZoneMatchType matchType,
+                                 List<String> listValues) {
     }
 
     public record SaveZoneSchemeRequest(Long schemeId, @NotBlank String name, String country,
@@ -98,7 +101,11 @@ public class FreightController {
     public record SaveTemplateRequest(Long templateId, @NotBlank String name, FreightMethod method,
                                       WeightUnit unitSystem, int divisor, boolean weightCarry,
                                       Long zoneSchemeId, BigDecimal overageUnitPrice,
-                                      BigDecimal overageMaxWeight) {
+                                      BigDecimal overageMaxWeight,
+                                      com.fleexspace.billing.freight.domain.VolumetricTriggerMode volumetricTriggerMode,
+                                      BigDecimal volumetricVolumeThreshold, BigDecimal volumetricMultipleThreshold,
+                                      BigDecimal volumetricActualThreshold,
+                                      BigDecimal carryStep, BigDecimal minBillingWeight) {
     }
 
     @PostMapping("/templates")
@@ -106,7 +113,9 @@ public class FreightController {
                                                      @RequestBody SaveTemplateRequest req) {
         FreightTemplateService.TemplateInput input = new FreightTemplateService.TemplateInput(
                 req.name(), req.method(), req.unitSystem(), req.divisor(), req.weightCarry(),
-                req.zoneSchemeId(), req.overageUnitPrice(), req.overageMaxWeight());
+                req.zoneSchemeId(), req.overageUnitPrice(), req.overageMaxWeight(),
+                req.volumetricTriggerMode(), req.volumetricVolumeThreshold(), req.volumetricMultipleThreshold(),
+                req.volumetricActualThreshold(), req.carryStep(), req.minBillingWeight());
         return ApiResponse.ok(templateService.save(tenantId, req.templateId(), input, "omp-admin"));
     }
 
@@ -125,7 +134,11 @@ public class FreightController {
     public record CreateFreightRequest(@NotBlank String name, @NotBlank String channelCode,
                                        FreightMethod method, WeightUnit unitSystem,
                                        Integer divisor, Boolean weightCarry, BigDecimal overageUnitPrice,
-                                       BigDecimal overageMaxWeight) {
+                                       BigDecimal overageMaxWeight,
+                                       com.fleexspace.billing.freight.domain.VolumetricTriggerMode volumetricTriggerMode,
+                                       BigDecimal volumetricVolumeThreshold, BigDecimal volumetricMultipleThreshold,
+                                       BigDecimal volumetricActualThreshold,
+                                       BigDecimal carryStep, BigDecimal minBillingWeight) {
     }
 
     @PostMapping("/freights/from-template")
@@ -155,6 +168,14 @@ public class FreightController {
         }
         freight.setOverageUnitPrice(req.overageUnitPrice());
         freight.setOverageMaxWeight(req.overageMaxWeight());
+        if (req.volumetricTriggerMode() != null) {
+            freight.setVolumetricTriggerMode(req.volumetricTriggerMode());
+        }
+        freight.setVolumetricVolumeThreshold(req.volumetricVolumeThreshold());
+        freight.setVolumetricMultipleThreshold(req.volumetricMultipleThreshold());
+        freight.setVolumetricActualThreshold(req.volumetricActualThreshold());
+        freight.setCarryStep(req.carryStep());
+        freight.setMinBillingWeight(req.minBillingWeight());
         return ApiResponse.ok(freightService.createDirect(tenantId, freight, "omp-admin"));
     }
 
@@ -230,6 +251,7 @@ public class FreightController {
                                        Integer mutexSeq, FreightSurcharge.MutexMode mutexMode,
                                        FreightSurcharge.RateSource rateSource, Long rateTableId,
                                        BigDecimal discountFactor, int sortOrder, Boolean enabled,
+                                       BigDecimal minBillingWeight,
                                        List<SurchargeWindowRequest> windows,
                                        List<ProvinceRateRequest> provinceRates) {
     }
@@ -261,6 +283,7 @@ public class FreightController {
         surcharge.setRateSource(req.rateSource());
         surcharge.setRateTableId(req.rateTableId());
         surcharge.setDiscountFactor(req.discountFactor());
+        surcharge.setMinBillingWeight(req.minBillingWeight());
         surcharge.setSortOrder(req.sortOrder());
         if (req.enabled() != null) {
             surcharge.setEnabled(req.enabled());
@@ -357,7 +380,8 @@ public class FreightController {
             return List.of();
         }
         return rows.stream()
-                .map(r -> new ZoneSchemeService.RowInput(r.zoneCode(), r.zipFrom(), r.zipTo()))
+                .map(r -> new ZoneSchemeService.RowInput(r.zoneCode(), r.zipFrom(), r.zipTo(),
+                        r.matchType(), r.listValues()))
                 .toList();
     }
 

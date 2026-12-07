@@ -83,7 +83,7 @@ function runReject() {
   <div>
     <h2>充值审核</h2>
     <h3>待审核</h3>
-    <el-table :data="pending" border>
+    <el-table :data="pending" border data-testid="omp-recharge-audit-pending-table">
       <el-table-column prop="docNo" label="充值单号" min-width="140" />
       <el-table-column prop="customerCode" label="客户" width="100" />
       <el-table-column label="币种" width="80">
@@ -96,16 +96,33 @@ function runReject() {
       <el-table-column prop="createdAtIso" label="提交时间" min-width="180" />
       <el-table-column label="操作" width="240" fixed="right">
         <template #default="{ row }">
-          <el-button size="small" @click="openCorrect(row)">更正</el-button>
-          <el-button size="small" type="primary" @click="runApprove(row)">通过入账</el-button>
-          <el-button size="small" type="danger" @click="openReject(row)">驳回</el-button>
+          <el-button
+            size="small"
+            :data-testid="`omp-recharge-audit-row-correct-${row.docNo}`"
+            @click="openCorrect(row)"
+            >更正</el-button
+          >
+          <el-button
+            size="small"
+            type="primary"
+            :data-testid="`omp-recharge-audit-row-approve-${row.docNo}`"
+            @click="runApprove(row)"
+            >通过入账</el-button
+          >
+          <el-button
+            size="small"
+            type="danger"
+            :data-testid="`omp-recharge-audit-row-reject-${row.docNo}`"
+            @click="openReject(row)"
+            >驳回</el-button
+          >
         </template>
       </el-table-column>
     </el-table>
     <el-empty v-if="pending.length === 0" description="暂无待审核充值" />
 
     <h3 style="margin-top: 24px">已处理</h3>
-    <el-table :data="processed" border>
+    <el-table :data="processed" border data-testid="omp-recharge-audit-processed-table">
       <el-table-column prop="docNo" label="充值单号" min-width="140" />
       <el-table-column prop="customerCode" label="客户" width="100" />
       <el-table-column label="金额" width="120" align="right">
@@ -123,26 +140,58 @@ function runReject() {
       <el-table-column prop="auditNote" label="审核备注" min-width="200" />
     </el-table>
 
-    <el-dialog v-model="correctVisible" title="审核前更正" width="460px">
+    <el-dialog
+      v-model="correctVisible"
+      title="审核前更正"
+      width="460px"
+      data-testid="omp-recharge-audit-correct-dialog"
+    >
       <el-form label-width="80px">
         <el-form-item label="金额">
-          <el-input v-model="correctForm.amount" />
+          <el-input v-model="correctForm.amount" data-testid="omp-recharge-audit-amount-input" />
         </el-form-item>
         <el-form-item label="流水号">
-          <el-input v-model="correctForm.serialNo" />
+          <el-input v-model="correctForm.serialNo" data-testid="omp-recharge-audit-serial-input" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="correctVisible = false">取消</el-button>
-        <el-button type="primary" @click="runCorrect">保存更正</el-button>
+        <el-button
+          data-testid="omp-recharge-audit-correct-dialog-cancel"
+          @click="correctVisible = false"
+          >取消</el-button
+        >
+        <el-button
+          type="primary"
+          data-testid="omp-recharge-audit-correct-dialog-confirm"
+          @click="runCorrect"
+          >保存更正</el-button
+        >
       </template>
     </el-dialog>
 
-    <el-dialog v-model="rejectVisible" title="驳回充值" width="420px">
-      <el-input v-model="rejectNote" placeholder="驳回原因（如 凭证不清晰）" />
+    <el-dialog
+      v-model="rejectVisible"
+      title="驳回充值"
+      width="420px"
+      data-testid="omp-recharge-audit-reject-dialog"
+    >
+      <el-input
+        v-model="rejectNote"
+        placeholder="驳回原因（如 凭证不清晰）"
+        data-testid="omp-recharge-audit-reject-note-input"
+      />
       <template #footer>
-        <el-button @click="rejectVisible = false">取消</el-button>
-        <el-button type="danger" @click="runReject">确认驳回</el-button>
+        <el-button
+          data-testid="omp-recharge-audit-reject-dialog-cancel"
+          @click="rejectVisible = false"
+          >取消</el-button
+        >
+        <el-button
+          type="danger"
+          data-testid="omp-recharge-audit-reject-dialog-confirm"
+          @click="runReject"
+          >确认驳回</el-button
+        >
       </template>
     </el-dialog>
   </div>

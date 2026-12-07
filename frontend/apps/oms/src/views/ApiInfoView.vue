@@ -14,7 +14,7 @@ const credentials = computed(() =>
     <h2 class="page-title">API 信息</h2>
     <el-card>
       <template #header>开放接口凭证</template>
-      <el-table :data="credentials" border empty-text="暂无凭证">
+      <el-table :data="credentials" border empty-text="暂无凭证" data-testid="oms-api-info-table">
         <el-table-column prop="appKey" label="App Key" min-width="220" />
         <el-table-column label="App Secret" min-width="220">
           <template #default="{ row }">

@@ -51,20 +51,34 @@ function onCommand(command: string) {
         <div class="brand-name">飞思博物流管理体系</div>
         <div class="brand-sub">OMP 管理后台</div>
       </div>
-      <el-menu :default-active="activePath" class="menu" @select="onMenuSelect">
+      <el-menu
+        :default-active="activePath"
+        class="menu"
+        data-testid="omp-shell-menu"
+        @select="onMenuSelect"
+      >
         <template v-for="node in menus" :key="node.code">
-          <el-sub-menu v-if="node.children && node.children.length" :index="node.code">
+          <el-sub-menu
+            v-if="node.children && node.children.length"
+            :index="node.code"
+            :data-testid="`omp-shell-submenu-${node.code}`"
+          >
             <template #title>{{ node.title }}</template>
             <el-menu-item
               v-for="child in node.children"
               :key="child.code"
               :index="child.path ?? ''"
+              :data-testid="`omp-shell-menu-item-${child.code}`"
             >
               {{ child.title }}
               <span v-if="child.locked" class="locked-tag">套餐锁定</span>
             </el-menu-item>
           </el-sub-menu>
-          <el-menu-item v-else :index="node.path ?? ''">
+          <el-menu-item
+            v-else
+            :index="node.path ?? ''"
+            :data-testid="`omp-shell-menu-item-${node.code}`"
+          >
             {{ node.title }}
             <span v-if="node.locked" class="locked-tag">套餐锁定</span>
           </el-menu-item>
@@ -77,6 +91,7 @@ function onCommand(command: string) {
           <span class="header-label">仓库</span>
           <el-select
             v-model="session.currentWarehouseCode"
+            data-testid="omp-shell-warehouse-select"
             class="switcher"
             @change="updateContext"
           >
@@ -88,7 +103,12 @@ function onCommand(command: string) {
             />
           </el-select>
           <span class="header-label">客户</span>
-          <el-select v-model="session.currentCustomerCode" class="switcher" @change="updateContext">
+          <el-select
+            v-model="session.currentCustomerCode"
+            class="switcher"
+            data-testid="omp-shell-customer-select"
+            @change="updateContext"
+          >
             <el-option
               v-for="c in customers"
               :key="c.code"
@@ -97,12 +117,16 @@ function onCommand(command: string) {
             />
           </el-select>
         </div>
-        <el-dropdown @command="onCommand">
+        <el-dropdown data-testid="omp-shell-user-dropdown" @command="onCommand">
           <span class="user"> {{ profile?.displayName }}（{{ profile?.roleName }}） </span>
           <template #dropdown>
             <el-dropdown-menu>
-              <el-dropdown-item command="profile">个人中心</el-dropdown-item>
-              <el-dropdown-item command="logout">退出登录</el-dropdown-item>
+              <el-dropdown-item command="profile" data-testid="omp-shell-profile"
+                >个人中心</el-dropdown-item
+              >
+              <el-dropdown-item command="logout" data-testid="omp-shell-logout"
+                >退出登录</el-dropdown-item
+              >
             </el-dropdown-menu>
           </template>
         </el-dropdown>

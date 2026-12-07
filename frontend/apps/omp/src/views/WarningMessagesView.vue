@@ -27,7 +27,7 @@ function handle(id: number) {
       预警消息
       <el-badge :value="unhandled" :hidden="unhandled === 0" type="danger" />
     </h2>
-    <el-table :data="warnings" border>
+    <el-table :data="warnings" border data-testid="omp-warnings-table">
       <el-table-column prop="warningType" label="类型" width="140" />
       <el-table-column prop="customerCode" label="客户" width="110">
         <template #default="{ row }">{{ row.customerCode ?? '—' }}</template>
@@ -43,7 +43,11 @@ function handle(id: number) {
       </el-table-column>
       <el-table-column label="操作" width="110">
         <template #default="{ row }">
-          <el-button size="small" :disabled="row.handled" @click="handle(row.id)"
+          <el-button
+            size="small"
+            :disabled="row.handled"
+            :data-testid="`omp-warnings-row-handle-${row.id}`"
+            @click="handle(row.id)"
             >标记处理</el-button
           >
         </template>

@@ -72,7 +72,12 @@ function doRemoveParcel(parcelNo: number) {
 <template>
   <div>
     <h2 class="page-title">{{ props.mode === 'split' ? '拆包打包' : '称重打包' }}</h2>
-    <el-select v-model="selectedCode" placeholder="选择待称重/打包订单" style="width: 260px">
+    <el-select
+      v-model="selectedCode"
+      placeholder="选择待称重/打包订单"
+      style="width: 260px"
+      data-testid="wms-weigh-pack-order-select"
+    >
       <el-option v-for="o in candidates" :key="o.code" :label="o.code" :value="o.code" />
     </el-select>
     <div v-if="selected" class="station">
@@ -83,26 +88,56 @@ function doRemoveParcel(parcelNo: number) {
         >
       </p>
       <div v-if="props.mode === 'weigh'" class="row">
-        <el-input-number v-model="weightInput" :min="0.001" :max="9999.999" :precision="3" />
-        <el-button type="primary" @click="doWeigh">提交称重</el-button>
+        <el-input-number
+          v-model="weightInput"
+          :min="0.001"
+          :max="9999.999"
+          :precision="3"
+          data-testid="wms-weigh-pack-weight-input"
+        />
+        <el-button type="primary" data-testid="wms-weigh-pack-submit" @click="doWeigh"
+          >提交称重</el-button
+        >
         <span class="note">称重值域 0.001–9999.999（后端校验同口径）</span>
       </div>
       <div v-else class="row">
         <div v-for="(b, i) in boxes" :key="i" class="box-row">
           <span>箱 {{ i + 1 }}</span>
-          <el-input-number v-model="b.weightKg" :min="0.001" :precision="3" />
-          <el-input-number v-model="b.lengthCm" :min="0.1" />
-          <el-input-number v-model="b.widthCm" :min="0.1" />
-          <el-input-number v-model="b.heightCm" :min="0.1" />
+          <el-input-number
+            v-model="b.weightKg"
+            :min="0.001"
+            :precision="3"
+            :data-testid="`wms-weigh-pack-box-weight-input-${i}`"
+          />
+          <el-input-number
+            v-model="b.lengthCm"
+            :min="0.1"
+            :data-testid="`wms-weigh-pack-box-length-input-${i}`"
+          />
+          <el-input-number
+            v-model="b.widthCm"
+            :min="0.1"
+            :data-testid="`wms-weigh-pack-box-width-input-${i}`"
+          />
+          <el-input-number
+            v-model="b.heightCm"
+            :min="0.1"
+            :data-testid="`wms-weigh-pack-box-height-input-${i}`"
+          />
         </div>
-        <el-button @click="boxes.push({ weightKg: 0.5, lengthCm: 10, widthCm: 8, heightCm: 5 })">
+        <el-button
+          data-testid="wms-weigh-pack-add-box"
+          @click="boxes.push({ weightKg: 0.5, lengthCm: 10, widthCm: 8, heightCm: 5 })"
+        >
           增加一箱
         </el-button>
-        <el-button type="primary" @click="doPack">拆包提交</el-button>
+        <el-button type="primary" data-testid="wms-weigh-pack-pack-submit" @click="doPack"
+          >拆包提交</el-button
+        >
         <span class="note">逐箱重量与尺寸必填；包裹序号在既有包裹后续排</span>
       </div>
       <h4 class="section-title">包裹</h4>
-      <el-table :data="selected.parcels" border>
+      <el-table :data="selected.parcels" border data-testid="wms-weigh-pack-table">
         <el-table-column prop="parcelNo" label="序号" width="70" />
         <el-table-column prop="weightKg" label="重量(kg)" width="110" />
         <el-table-column label="尺寸(cm)" width="170">
@@ -121,6 +156,7 @@ function doRemoveParcel(parcelNo: number) {
           <template #default="{ row }">
             <el-button
               v-if="row.status === 'packed'"
+              :data-testid="`wms-weigh-pack-row-remove-${row.parcelNo}`"
               size="small"
               type="danger"
               @click="doRemoveParcel(row.parcelNo)"

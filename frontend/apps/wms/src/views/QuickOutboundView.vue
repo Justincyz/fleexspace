@@ -69,10 +69,19 @@ async function runQuick(codes: string[]) {
 <template>
   <div>
     <h2 class="page-title">快捷出库</h2>
-    <el-button type="primary" @click="runQuick(selectedCodes)"
+    <el-button
+      type="primary"
+      data-testid="wms-quick-outbound-batch-submit"
+      @click="runQuick(selectedCodes)"
       >批量快捷出库（已选 {{ selectedCodes.length }}）</el-button
     >
-    <el-table :data="candidates" border class="tbl" @selection-change="onSelectionChange">
+    <el-table
+      :data="candidates"
+      border
+      class="tbl"
+      data-testid="wms-quick-outbound-table"
+      @selection-change="onSelectionChange"
+    >
       <el-table-column type="selection" width="46" />
       <el-table-column prop="code" label="出库单号" width="160" />
       <el-table-column prop="customerCode" label="客户" width="110" />
@@ -89,7 +98,13 @@ async function runQuick(codes: string[]) {
       </el-table-column>
       <el-table-column label="操作" width="130">
         <template #default="{ row }">
-          <el-button size="small" type="primary" @click="runQuick([row.code])">快捷出库</el-button>
+          <el-button
+            size="small"
+            type="primary"
+            :data-testid="`wms-quick-outbound-row-submit-${row.code}`"
+            @click="runQuick([row.code])"
+            >快捷出库</el-button
+          >
         </template>
       </el-table-column>
     </el-table>

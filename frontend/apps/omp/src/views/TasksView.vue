@@ -23,11 +23,19 @@ function download(task: AsyncTaskRecord) {
 <template>
   <div>
     <h2>任务中心</h2>
-    <el-tabs v-model="tab">
-      <el-tab-pane :label="`成功（${success.length}）`" name="SUCCESS" />
-      <el-tab-pane :label="`失败（${failed.length}）`" name="FAILED" />
+    <el-tabs v-model="tab" data-testid="omp-tasks-tabs">
+      <el-tab-pane
+        :label="`成功（${success.length}）`"
+        name="SUCCESS"
+        data-testid="omp-tasks-tab-success"
+      />
+      <el-tab-pane
+        :label="`失败（${failed.length}）`"
+        name="FAILED"
+        data-testid="omp-tasks-tab-failed"
+      />
     </el-tabs>
-    <el-table :data="current" border>
+    <el-table :data="current" border data-testid="omp-tasks-table">
       <el-table-column prop="id" label="任务号" width="90" />
       <el-table-column label="类型" width="150">
         <template #default="{ row }">
@@ -50,7 +58,14 @@ function download(task: AsyncTaskRecord) {
       <el-table-column v-if="tab === 'SUCCESS'" label="文件" min-width="280">
         <template #default="{ row }">
           <span>{{ row.fileName ?? '—' }}</span>
-          <el-button v-if="row.fileName" size="small" link type="primary" @click="download(row)">
+          <el-button
+            v-if="row.fileName"
+            size="small"
+            link
+            type="primary"
+            :data-testid="`omp-tasks-row-download-${row.id}`"
+            @click="download(row)"
+          >
             下载
           </el-button>
         </template>

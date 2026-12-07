@@ -78,7 +78,11 @@ onMounted(async () => {
       <el-col :span="8">
         <el-card header="异常订单">
           <p>待处置异常：{{ dash.openExceptionCount }} 单</p>
-          <el-button type="primary" @click="router.push('/service/exceptions')">
+          <el-button
+            type="primary"
+            data-testid="oms-home-exceptions-button"
+            @click="router.push('/service/exceptions')"
+          >
             前往异常队列处置
           </el-button>
         </el-card>

@@ -90,6 +90,14 @@ public class FreightSurcharge extends BaseEntity {
     @Column(name = "mutex_seq")
     private Integer mutexSeq;
 
+    /**
+     * 本项携带的最低计费重（规格 §7.4，补丁 P0005；可空 = 不携带）：本项命中时在计费重管线 ② 生效——
+     * 互斥组场景以裁决胜出项携带值为准，被裁项不生效（美系 AHS 类附加的核心机制）。
+     * 只改写计费重下限，不改变本项金额计算（金额层与计费重层互不改写，见规格 §7.4 注）。
+     */
+    @Column(name = "min_billing_weight", precision = 12, scale = 3)
+    private BigDecimal minBillingWeight;
+
     /** 组级裁决方式（组内各项须一致，保存时校验）。 */
     @Enumerated(EnumType.STRING)
     @Column(name = "mutex_mode", length = 16)
@@ -140,6 +148,8 @@ public class FreightSurcharge extends BaseEntity {
     public void setMutexGroup(String v) { this.mutexGroup = v; }
     public Integer getMutexSeq() { return mutexSeq; }
     public void setMutexSeq(Integer v) { this.mutexSeq = v; }
+    public BigDecimal getMinBillingWeight() { return minBillingWeight; }
+    public void setMinBillingWeight(BigDecimal v) { this.minBillingWeight = v; }
     public MutexMode getMutexMode() { return mutexMode; }
     public void setMutexMode(MutexMode v) { this.mutexMode = v; }
     public RateSource getRateSource() { return rateSource; }

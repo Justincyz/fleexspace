@@ -128,7 +128,11 @@ function openDetail(bill: BillRecord) {
     <el-card shadow="never" style="margin-bottom: 16px">
       <template #header>生成账单（勾选已计费费用单汇集，生成即转已出账）</template>
       <div style="display: flex; gap: 12px; margin-bottom: 12px">
-        <el-select v-model="genForm.customerCode" style="width: 200px">
+        <el-select
+          v-model="genForm.customerCode"
+          style="width: 200px"
+          data-testid="omp-bill-customer-select"
+        >
           <el-option
             v-for="c in MOCK_CUSTOMERS"
             :key="c.code"
@@ -136,10 +140,23 @@ function openDetail(bill: BillRecord) {
             :value="c.code"
           />
         </el-select>
-        <el-input v-model="genForm.docNo" style="width: 200px" placeholder="账单号" />
-        <el-button type="primary" @click="runGenerate">生成账单</el-button>
+        <el-input
+          v-model="genForm.docNo"
+          style="width: 200px"
+          placeholder="账单号"
+          data-testid="omp-bill-docno-input"
+        />
+        <el-button type="primary" data-testid="omp-bill-generate" @click="runGenerate"
+          >生成账单</el-button
+        >
       </div>
-      <el-table :data="billable" border size="small" @selection-change="onSelectionChange">
+      <el-table
+        :data="billable"
+        border
+        size="small"
+        data-testid="omp-bill-billable-table"
+        @selection-change="onSelectionChange"
+      >
         <el-table-column type="selection" width="45" />
         <el-table-column prop="docNo" label="费用单号" min-width="170" />
         <el-table-column prop="businessDate" label="业务日期" width="110" />
@@ -149,7 +166,7 @@ function openDetail(bill: BillRecord) {
       </el-table>
     </el-card>
 
-    <el-table :data="bills" border>
+    <el-table :data="bills" border data-testid="omp-bill-table">
       <el-table-column prop="docNo" label="账单号" min-width="170" />
       <el-table-column prop="customerCode" label="客户" width="100" />
       <el-table-column label="账期" min-width="180">
@@ -171,13 +188,24 @@ function openDetail(bill: BillRecord) {
       </el-table-column>
       <el-table-column label="操作" width="300" fixed="right">
         <template #default="{ row }">
-          <el-button size="small" @click="openDetail(row)">详情</el-button>
-          <el-button size="small" :disabled="row.status !== 'UNRECONCILED'" @click="runAudit(row)">
+          <el-button
+            size="small"
+            :data-testid="`omp-bill-row-view-${row.docNo}`"
+            @click="openDetail(row)"
+            >详情</el-button
+          >
+          <el-button
+            size="small"
+            :disabled="row.status !== 'UNRECONCILED'"
+            :data-testid="`omp-bill-row-audit-${row.docNo}`"
+            @click="runAudit(row)"
+          >
             审核
           </el-button>
           <el-button
             size="small"
             :disabled="row.status !== 'RECONCILED'"
+            :data-testid="`omp-bill-row-writeoff-${row.docNo}`"
             @click="openWriteOff(row)"
           >
             核销
@@ -185,16 +213,22 @@ function openDetail(bill: BillRecord) {
           <el-button
             size="small"
             :disabled="row.status !== 'UNRECONCILED' && row.status !== 'RECONCILING'"
+            :data-testid="`omp-bill-row-discard-${row.docNo}`"
             @click="runDiscard(row)"
           >
             废弃
           </el-button>
-          <el-button size="small" @click="runExport(row)">导出</el-button>
+          <el-button
+            size="small"
+            :data-testid="`omp-bill-row-export-${row.docNo}`"
+            @click="runExport(row)"
+            >导出</el-button
+          >
         </template>
       </el-table-column>
     </el-table>
 
-    <el-dialog v-model="detailVisible" title="账单详情" width="640px">
+    <el-dialog v-model="detailVisible" title="账单详情" width="640px" data-testid="omp-bill-dialog">
       <template v-if="detail">
         <p>
           {{ detail.docNo }} · {{ detail.customerCode }} · {{ BILL_STATUS_LABELS[detail.status] }} ·
@@ -224,15 +258,31 @@ function openDetail(bill: BillRecord) {
       </template>
     </el-dialog>
 
-    <el-dialog v-model="writeOffVisible" title="核销账单" width="420px">
+    <el-dialog
+      v-model="writeOffVisible"
+      title="核销账单"
+      width="420px"
+      data-testid="omp-bill-writeoff-dialog"
+    >
       <el-form label-width="90px">
         <el-form-item label="核销金额">
-          <el-input v-model="writeOffForm.amount" placeholder="可部分核销，超额拦截" />
+          <el-input
+            v-model="writeOffForm.amount"
+            placeholder="可部分核销，超额拦截"
+            data-testid="omp-bill-writeoff-amount-input"
+          />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="writeOffVisible = false">取消</el-button>
-        <el-button type="primary" @click="runWriteOff">确认核销</el-button>
+        <el-button data-testid="omp-bill-writeoff-dialog-cancel" @click="writeOffVisible = false"
+          >取消</el-button
+        >
+        <el-button
+          type="primary"
+          data-testid="omp-bill-writeoff-dialog-confirm"
+          @click="runWriteOff"
+          >确认核销</el-button
+        >
       </template>
     </el-dialog>
   </div>

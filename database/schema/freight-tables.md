@@ -37,6 +37,8 @@
 | zone_code | varchar(32) 非空 | 分区编码（如 Z2 / Z8） |
 | zip_from / zip_to | varchar(32) | 邮编段 [起, 止]；**双空 = 无范围行：禁止通配、不参与匹配**（领星批次 O「空行全国通配 + 行序首命中」缺陷的复刻修正，保存时应用层报警）；哨兵段 `00000-00000` 是合法普通行，只命中字面邮编 00000，不再承担占位通配语义 |
 | sort_order | integer 非空 | 行序；匹配按**最具体优先**（段宽最小）裁决，不按行序首命中（应用层 ZoneMatcher） |
+| match_type | varchar(8) 非空，默认 `RANGE` + CHECK `ck_bl_zone_row_match_type`（RANGE / PREFIX / LIST） | 行匹配方式（P0005 扩展，见文末节）：RANGE 区间（现行）/ PREFIX 前缀（前缀存 zip_from，不区分大小写、空前缀永不命中）/ LIST 清单（值集存 match_values）；同方案内可混用，命中优先级 清单精确 > 前缀（长者优先）> 区间（窄者优先）> 无范围行 |
+| match_values | text | LIST 时的邮编枚举值集：换行分隔存储（解析兼容逗号/分号），须承载千行级清单（如偏远/岛屿邮编表）；非 LIST 时为空 |
 
 ## bl_freight_template — 运费模板
 
@@ -52,6 +54,12 @@
 | zone_scheme_id | bigint | 引用的分区方案（可空） |
 | overage_unit_price | numeric(19,6) | 段总价方式的超段续重单价（/单位重）：计费重超最大段时，基础运费 = 最大段价 +（计费重 − 最大段结束重量）× 本单价 |
 | overage_max_weight | numeric(12,3) | 超段续重的计费重上限：超过即超段，校验落异常 |
+| volumetric_trigger_mode | varchar(24) 非空，默认 `ALWAYS` + CHECK `ck_bl_freight_template_volumetric_trigger_mode`（四值） | 体积重触发模式（P0005 扩展，见文末节）：ALWAYS 总是取大（现行口径）/ VOLUME_THRESHOLD 体积阈值 / MULTIPLE_THRESHOLD 倍数阈值 / ACTUAL_WEIGHT_THRESHOLD 实重阈值 |
+| volumetric_volume_threshold | numeric(19,3) | 体积阈值（模式 = VOLUME_THRESHOLD 时）：单位随本模板体积单位（KG 制 cm³ / LB 制 in³），包裹体积 > 本值才计算体积重并取大 |
+| volumetric_multiple_threshold | numeric(19,6) | 倍数阈值（模式 = MULTIPLE_THRESHOLD 时）：体积重 ≥ 实重 × 本倍数（临界含等号）才按体积重计（云途新西兰式机制） |
+| volumetric_actual_threshold | numeric(12,3) | 实重阈值（模式 = ACTUAL_WEIGHT_THRESHOLD 时）：单位随本模板重量单位，实重 > 本值（不含等号）才与体积重取大 |
+| carry_step | numeric(12,3) | 进位步长（本模板重量单位，如 1 / 0.5 / 0.1 / 0.001 克级）：非空时以步长 CEILING 取整为准、覆盖二值开关；为空沿用 weight_carry 二值口径 |
+| min_billing_weight | numeric(12,3) | 模板级最低计费重（空 = 不设）：计费重管线 ② 生效，与命中附加费携带值一并取大 |
 
 与物流费是**快照关系**：模板改动不传播到已建物流费；物流费侧提供差异提示与一键同步显式对齐。
 
@@ -64,6 +72,7 @@
 | name | varchar(128) 非空 | 物流费名 |
 | channel_code | varchar(64) 非空 | 绑定渠道编码；建置顺序上物流费新建须先选渠道 |
 | method / unit_system / divisor / weight_carry | 同模板 | 由模板建置时深拷贝，此后独立演进 |
+| volumetric_trigger_mode / volumetric_volume_threshold / volumetric_multiple_threshold / volumetric_actual_threshold / carry_step / min_billing_weight | 同模板（P0005 六参数，CHECK 为 `ck_bl_freight_volumetric_trigger_mode`） | 由模板建置时深拷贝；触发判定、各阶段重量、进位步长与最低来源逐步写入费用单 calc_trace；非 ALWAYS 模式未配对应阈值时回落总是取大并在 trace 注明（不静默按 0） |
 | source_template_id | bigint | 来源模板（快照出处；手工建置为空） |
 | source_zone_scheme_id | bigint | 来源分区方案（「引入分区规则」出处；分区行本身是本物流费的快照，见 bl_freight_zone_row） |
 | overage_unit_price / overage_max_weight | 同模板 | 快照拷贝 |
@@ -72,7 +81,7 @@
 
 ## bl_freight_zone_row — 物流费分区行快照
 
-索引 `idx_bl_freight_zone_row_freight`（tenant_id + freight_id，§11.4 指定）。字段与 bl_zone_row 同构（freight_id 替代 scheme_id）：由「引入分区规则」从分区方案深拷贝，此后独立于方案演进；匹配口径相同（无范围行不通配、最具体优先、哨兵段字面命中）。
+索引 `idx_bl_freight_zone_row_freight`（tenant_id + freight_id，§11.4 指定）。字段与 bl_zone_row 同构（freight_id 替代 scheme_id）：由「引入分区规则」从分区方案深拷贝，此后独立于方案演进；匹配口径相同（无范围行不通配、最具体优先、哨兵段字面命中）。P0005 扩展同 bl_zone_row：`match_type`（varchar(8) 非空，默认 `RANGE`，CHECK `ck_bl_freight_zone_row_match_type`）与 `match_values`（text）随行深拷贝（见文末节）。
 
 ## bl_freight_band — 重量段
 
@@ -126,6 +135,7 @@
 | rate_source | varchar(16) | 燃油费率来源（category = FUEL 时有效）：FIXED 固定费率 / EXTERNAL 外挂费率 |
 | rate_table_id | bigint | 外挂费率表（rate_source = EXTERNAL 时） |
 | discount_factor | numeric(19,6) | 折扣系数（如官网费率打八折 = 0.8） |
+| min_billing_weight | numeric(12,3) | 附加费携带最低计费重（P0005 扩展，见文末节；空 = 不携带）：仅当本项**命中且在互斥裁决中胜出**、且携带值高于物流费级最低时承载——作废第一遍结果、以生效最低重跑计费重管线（trace 留「最低计费重改写」与来源附加费名）；只改写计费重下限，不改变本项金额计算（金额层与重量层互不改写） |
 | sort_order | integer 非空 | 计费时序：一般附加费 → 互斥裁决 → 燃油 → 税费（同类内按行序） |
 | enabled | boolean 非空 | 启用开关 |
 
@@ -182,3 +192,21 @@
 | 字段 | 类型 | 口径 |
 |---|---|---|
 | address_type | varchar(16)，可空 + CHECK `ck_out_outbound_order_address_type`（RESIDENTIAL / COMMERCIAL） | 收件地址类型（住宅 / 商业）：区分商住附加费（bl_freight_surcharge.condition_type = ADDRESS_TYPE）的来源字段；OMS 建单未区分时为空，空值按附加费「不区分」口径计费。存量行为空、语义无损，无需回填默认。回滚：drop 该 CHECK 后 drop 列 |
+
+## P0005 扩展：计费重三缺与分区匹配（存量五表加列）
+
+> 对应迁移：`database/migrations/V20261206231652__add_p0005_billing_weight_fields.sql`（本仓库第十支迁移）
+> 结构来源：fleex-billing freight 包实体 P0005 新字段（Backend 设计说明见 `backend/README-后端进度.md` §15，分支 feat/backend-p0005-billing-weights @ 63697ae、已合入 main @ 9086870），Infra 评审 2026-12-06。
+> 口径依据：完整开发规格 §7.4 / §7.6、补丁 P0005（用户 2026-12-06 批准并入）。
+> 状态：**Infra 已评审、空库验证通过，已落定（2026-12-06，QA 第 17 轮 P0005 通过，总控确认落定）**（落定前不应用于任何共享环境）。
+
+| 表 | 新增列 | 口径要点 |
+|---|---|---|
+| bl_freight / bl_freight_template | volumetric_trigger_mode + 三阈值 + carry_step + min_billing_weight（各 6 列） | 计费重四步管线（①触发取大 → ②最低计费重 → ③步长进位 → ④落段/代入）参数面；字段口径见两表字段表新增行 |
+| bl_freight_surcharge | min_billing_weight | 附加费携带最低计费重，命中且互斥胜出才承载（见该表字段行） |
+| bl_zone_row / bl_freight_zone_row | match_type + match_values | 行匹配三方式（区间/前缀/清单），同方案可混用（见 bl_zone_row 字段行） |
+
+- **存量语义**：两 NOT NULL 列带 DB DEFAULT（`volumetric_trigger_mode = 'ALWAYS'`、`match_type = 'RANGE'`）回填存量行，与实体 Java 默认值逐值相同，存量行即旧语义（无条件取大 + 区间匹配 + 无步长/最低），无数据回填。此为「存量表加 NOT NULL 列」既定例外（同 WP-07 / WP-09 先例），Flyway 双向 diff 时勿误判为实体漂移；可空数值列不带 DEFAULT（实体 null 默认）。
+- **枚举 CHECK 判断**：两个新枚举列均落列举式 CHECK（`ck_bl_freight_volumetric_trigger_mode` / `ck_bl_freight_template_volumetric_trigger_mode` 四值、`ck_bl_zone_row_match_type` / `ck_bl_freight_zone_row_match_type` 三值）——与同表 method / unit_system 的 WP-08 既有 CHECK 同形，且 WP-05 / WP-09 两轮教训表明本仓枚举以 CHECK 列举为常态；后续枚举扩值须随新迁移 ALTER 换约束。
+- **未落 DB 的语义**：「阈值与模式配套」条件必填不落跨列 CHECK——非 ALWAYS 未配阈值时引擎按设计回落总是取大并 trace 注明，跨列 CHECK 与回落语义相悖，前端表单必填兜底；新数值列不加非负 CHECK（度量列既定口径）。
+- **回滚**：先 drop 四条新 CHECK，再按逆序 drop 全部新列；无数据迁移，但会丢失已写入的新参数值。

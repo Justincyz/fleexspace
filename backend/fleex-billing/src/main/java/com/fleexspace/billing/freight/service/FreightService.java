@@ -97,6 +97,7 @@ public class FreightService {
         freight.setUnitSystem(template.getUnitSystem());
         freight.setDivisor(template.getDivisor());
         freight.setWeightCarry(template.isWeightCarry());
+        copyPipelineParams(template, freight);
         freight.setOverageUnitPrice(template.getOverageUnitPrice());
         freight.setOverageMaxWeight(template.getOverageMaxWeight());
         freight.setSourceTemplateId(template.getId());
@@ -133,8 +134,15 @@ public class FreightService {
             row.setTenantId(tenantId);
             row.setFreightId(freightId);
             row.setZoneCode(input.zoneCode());
-            row.setZipFrom(input.zipFrom() == null || input.zipFrom().isBlank() ? null : input.zipFrom().trim());
-            row.setZipTo(input.zipTo() == null || input.zipTo().isBlank() ? null : input.zipTo().trim());
+            row.setMatchType(input.matchType());
+            switch (input.matchType()) {
+                case RANGE -> {
+                    row.setZipFrom(blankToNull(input.zipFrom()));
+                    row.setZipTo(blankToNull(input.zipTo()));
+                }
+                case PREFIX -> row.setZipFrom(blankToNull(input.zipFrom()));
+                case LIST -> row.setListValues(input.listValues());
+            }
             row.setSortOrder(sort++);
             row.setCreatedBy(operator);
             row.setUpdatedBy(operator);
@@ -163,6 +171,19 @@ public class FreightService {
         }
         if (freight.isWeightCarry() != template.isWeightCarry()) {
             diffs.add("重量进位");
+        }
+        if (freight.getVolumetricTriggerMode() != template.getVolumetricTriggerMode()
+                || !eq(freight.getVolumetricVolumeThreshold(), template.getVolumetricVolumeThreshold())
+                || !eq(freight.getVolumetricMultipleThreshold(), template.getVolumetricMultipleThreshold())
+                || !eq(freight.getVolumetricActualThreshold(), template.getVolumetricActualThreshold())) {
+            diffs.add("体积重触发模式");
+        }
+        if (!eq(BillingWeights.effectiveCarryStep(freight.isWeightCarry(), freight.getCarryStep()),
+                BillingWeights.effectiveCarryStep(template.isWeightCarry(), template.getCarryStep()))) {
+            diffs.add("进位步长");
+        }
+        if (!eq(freight.getMinBillingWeight(), template.getMinBillingWeight())) {
+            diffs.add("最低计费重");
         }
         if (freight.getUnitSystem() != template.getUnitSystem()) {
             diffs.add("单位制");
@@ -197,6 +218,7 @@ public class FreightService {
         freight.setUnitSystem(template.getUnitSystem());
         freight.setDivisor(template.getDivisor());
         freight.setWeightCarry(template.isWeightCarry());
+        copyPipelineParams(template, freight);
         freight.setSourceZoneSchemeId(template.getZoneSchemeId());
         freight.setOverageUnitPrice(template.getOverageUnitPrice());
         freight.setOverageMaxWeight(template.getOverageMaxWeight());
@@ -308,11 +330,31 @@ public class FreightService {
             row.setZoneCode(source.getZoneCode());
             row.setZipFrom(source.getZipFrom());
             row.setZipTo(source.getZipTo());
+            row.setMatchType(source.getMatchType());
+            row.setMatchValues(source.getMatchValues());
             row.setSortOrder(source.getSortOrder());
             row.setCreatedBy(operator);
             row.setUpdatedBy(operator);
             freightRowRepository.save(row);
         }
+    }
+
+    /** P0005 计费重管线参数的模板 → 物流费拷贝（触发模式/三阈值/进位步长/最低计费重）。 */
+    private static void copyPipelineParams(FreightTemplate template, Freight freight) {
+        freight.setVolumetricTriggerMode(template.getVolumetricTriggerMode());
+        freight.setVolumetricVolumeThreshold(template.getVolumetricVolumeThreshold());
+        freight.setVolumetricMultipleThreshold(template.getVolumetricMultipleThreshold());
+        freight.setVolumetricActualThreshold(template.getVolumetricActualThreshold());
+        freight.setCarryStep(template.getCarryStep());
+        freight.setMinBillingWeight(template.getMinBillingWeight());
+    }
+
+    private static boolean eq(java.math.BigDecimal a, java.math.BigDecimal b) {
+        return a == null ? b == null : b != null && a.compareTo(b) == 0;
+    }
+
+    private static String blankToNull(String s) {
+        return s == null || s.isBlank() ? null : s.trim();
     }
 
     private void copyBands(Long tenantId, FreightBand.OwnerType fromType, Long fromId,

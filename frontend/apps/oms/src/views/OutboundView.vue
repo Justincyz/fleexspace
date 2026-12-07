@@ -232,18 +232,22 @@ function submitCreate() {
 <template>
   <div>
     <h2 class="page-title">一件代发出库</h2>
-    <el-button type="primary" @click="openCreate">新建出库单</el-button>
-    <el-tabs v-model="tab" class="tabs">
+    <el-button type="primary" data-testid="oms-outbound-create" @click="openCreate"
+      >新建出库单</el-button
+    >
+    <el-tabs v-model="tab" class="tabs" data-testid="oms-outbound-tabs">
       <el-tab-pane
         v-for="t in TABS"
         :key="t.key"
         :name="t.key"
         :label="`${t.label}（${tabCounts[t.key] ?? 0}）`"
+        :data-testid="`oms-outbound-tab-${t.key}`"
       />
     </el-tabs>
     <el-table
       :data="visibleOrders"
       border
+      data-testid="oms-outbound-table"
       highlight-current-row
       @current-change="(r: OutboundOrderRecord) => (selectedCode = r?.code ?? '')"
     >
@@ -280,6 +284,7 @@ function submitCreate() {
             v-if="row.omsStatus === 'pending_submit'"
             size="small"
             type="primary"
+            :data-testid="`oms-outbound-row-submit-${row.code}`"
             @click="doSubmit(row)"
           >
             提交
@@ -287,6 +292,7 @@ function submitCreate() {
           <el-button
             v-if="row.omsStatus === 'draft' || row.omsStatus === 'pending_submit'"
             size="small"
+            :data-testid="`oms-outbound-row-cancel-${row.code}`"
             @click="doCancel(row)"
           >
             取消
@@ -295,6 +301,7 @@ function submitCreate() {
             v-if="row.omsStatus === 'warehouse_processing' && row.interceptionStatus === 'NONE'"
             size="small"
             type="warning"
+            :data-testid="`oms-outbound-row-interception-${row.code}`"
             @click="doRequestInterception(row)"
           >
             发起截单
@@ -341,7 +348,12 @@ function submitCreate() {
         }}</el-descriptions-item>
         <el-descriptions-item label="波次">{{ selected?.waveCode ?? '-' }}</el-descriptions-item>
       </el-descriptions>
-      <el-table :data="selected?.lines ?? []" border class="tbl">
+      <el-table
+        :data="selected?.lines ?? []"
+        border
+        class="tbl"
+        data-testid="oms-outbound-detail-table"
+      >
         <el-table-column prop="sku" label="SKU" min-width="200" />
         <el-table-column prop="qty" label="数量" width="90" />
         <el-table-column prop="lockedQty" label="已锁定" width="90" />
@@ -353,7 +365,7 @@ function submitCreate() {
         {{ selected?.feeDocCode ?? '未生成' }}（费用以 OMP 费用单为唯一事实源，试算与实扣同源）
       </p>
       <h4 class="section-title">包裹维度</h4>
-      <el-table :data="selected?.parcels ?? []" border>
+      <el-table :data="selected?.parcels ?? []" border data-testid="oms-outbound-parcels-table">
         <el-table-column prop="parcelNo" label="包裹序号" width="90" />
         <el-table-column prop="weightKg" label="重量(kg)" width="100" />
         <el-table-column label="分区" width="90">
@@ -373,10 +385,15 @@ function submitCreate() {
       </el-table>
     </div>
 
-    <el-dialog v-model="dialogVisible" title="新建出库单" width="640px">
+    <el-dialog
+      v-model="dialogVisible"
+      title="新建出库单"
+      width="640px"
+      data-testid="oms-outbound-dialog"
+    >
       <el-form :model="form" label-width="110px">
         <el-form-item label="物流渠道">
-          <el-select v-model="form.channelCode">
+          <el-select v-model="form.channelCode" data-testid="oms-outbound-channel-select">
             <el-option
               v-for="c in channelsForWarehouse"
               :key="c.code"
@@ -386,32 +403,60 @@ function submitCreate() {
           </el-select>
         </el-form-item>
         <el-form-item label="渠道类型">
-          <el-select v-model="form.channelType">
+          <el-select v-model="form.channelType" data-testid="oms-outbound-channel-type-select">
             <el-option label="仓库面单" value="WAREHOUSE_LABEL" />
             <el-option label="上传物流面单" value="UPLOAD_LABEL" />
             <el-option label="无需物流服务" value="NO_SERVICE" />
           </el-select>
         </el-form-item>
         <el-form-item v-if="form.channelType === 'UPLOAD_LABEL'" label="面单文件">
-          <el-input v-model="form.labelFileRef" placeholder="面单文件必填（引用）" />
+          <el-input
+            v-model="form.labelFileRef"
+            placeholder="面单文件必填（引用）"
+            data-testid="oms-outbound-label-file-input"
+          />
         </el-form-item>
-        <el-form-item label="收件人"><el-input v-model="form.recipientName" /></el-form-item>
+        <el-form-item label="收件人"
+          ><el-input v-model="form.recipientName" data-testid="oms-outbound-recipient-name-input"
+        /></el-form-item>
         <el-form-item label="国家/州/城市">
-          <el-input v-model="form.recipientCountry" style="width: 100px" />
-          <el-input v-model="form.recipientState" style="width: 100px; margin-left: 8px" />
-          <el-input v-model="form.recipientCity" style="width: 140px; margin-left: 8px" />
+          <el-input
+            v-model="form.recipientCountry"
+            style="width: 100px"
+            data-testid="oms-outbound-recipient-country-input"
+          />
+          <el-input
+            v-model="form.recipientState"
+            style="width: 100px; margin-left: 8px"
+            data-testid="oms-outbound-recipient-state-input"
+          />
+          <el-input
+            v-model="form.recipientCity"
+            style="width: 140px; margin-left: 8px"
+            data-testid="oms-outbound-recipient-city-input"
+          />
         </el-form-item>
-        <el-form-item label="地址"><el-input v-model="form.recipientAddress" /></el-form-item>
-        <el-form-item label="邮编"><el-input v-model="form.recipientZip" /></el-form-item>
+        <el-form-item label="地址"
+          ><el-input
+            v-model="form.recipientAddress"
+            data-testid="oms-outbound-recipient-address-input"
+        /></el-form-item>
+        <el-form-item label="邮编"
+          ><el-input v-model="form.recipientZip" data-testid="oms-outbound-recipient-zip-input"
+        /></el-form-item>
         <el-form-item label="地址类型">
-          <el-select v-model="form.addressType">
+          <el-select v-model="form.addressType" data-testid="oms-outbound-address-type-select">
             <el-option label="住宅" value="RESIDENTIAL" />
             <el-option label="商业" value="COMMERCIAL" />
           </el-select>
           <span class="note">区分商住附加费的计费依据（TC-WP08-024）</span>
         </el-form-item>
         <el-form-item label="产品">
-          <el-select v-model="form.sku" placeholder="只列有可用库存的 SKU">
+          <el-select
+            v-model="form.sku"
+            placeholder="只列有可用库存的 SKU"
+            data-testid="oms-outbound-product-select"
+          >
             <el-option
               v-for="r in selectable"
               :key="r.sku"
@@ -421,7 +466,7 @@ function submitCreate() {
           </el-select>
         </el-form-item>
         <el-form-item label="数量">
-          <el-input-number v-model="form.qty" :min="1" />
+          <el-input-number v-model="form.qty" :min="1" data-testid="oms-outbound-qty-input" />
           <span v-if="selectedProduct" class="note"
             >可用库存 {{ selectedProduct.availableQty }}</span
           >
@@ -452,8 +497,12 @@ function submitCreate() {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="submitCreate">创建（待提交）</el-button>
+        <el-button data-testid="oms-outbound-dialog-cancel" @click="dialogVisible = false"
+          >取消</el-button
+        >
+        <el-button type="primary" data-testid="oms-outbound-dialog-confirm" @click="submitCreate"
+          >创建（待提交）</el-button
+        >
       </template>
     </el-dialog>
   </div>

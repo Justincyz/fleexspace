@@ -47,17 +47,18 @@ function doComplete() {
 <template>
   <div class="picking">
     <h2 class="page-title">拣货</h2>
-    <el-select v-model="waveCode" style="width: 220px">
+    <el-select v-model="waveCode" style="width: 220px" data-testid="wms-picking-wave-select">
       <el-option v-for="w in waves" :key="w.code" :label="w.code" :value="w.code" />
     </el-select>
-    <el-radio-group v-model="mode" style="margin-left: 12px">
+    <el-radio-group v-model="mode" style="margin-left: 12px" data-testid="wms-picking-mode">
       <el-radio-button value="SUMMARY">汇总单</el-radio-button>
       <el-radio-button value="PER_ORDER">按单</el-radio-button>
     </el-radio-group>
-    <el-table :data="lines" border class="tbl">
+    <el-table :data="lines" border class="tbl" data-testid="wms-picking-table">
       <el-table-column label="确认" width="70">
         <template #default="{ $index }">
           <el-checkbox
+            :data-testid="`wms-picking-row-confirm-${$index}`"
             :model-value="checked[$index] ?? false"
             @change="(v: boolean) => toggle($index, v)"
           />
@@ -72,7 +73,9 @@ function doComplete() {
     </el-table>
     <div class="bottom-bar">
       <span class="note">逐行勾选确认后方可完成拣货；截单处理中订单不被推进至待复核</span>
-      <el-button type="primary" size="large" @click="doComplete">完成拣货</el-button>
+      <el-button type="primary" size="large" data-testid="wms-picking-complete" @click="doComplete"
+        >完成拣货</el-button
+      >
     </div>
   </div>
 </template>

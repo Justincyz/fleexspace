@@ -78,12 +78,14 @@ const locations = computed<LocationRecord[]>(() => listLocations(selectedWarehou
 <template>
   <div>
     <h2 class="page-title">仓库管理</h2>
-    <el-tabs v-model="activeTab">
-      <el-tab-pane label="仓库列表" name="warehouses">
+    <el-tabs v-model="activeTab" data-testid="omp-warehouse-tabs">
+      <el-tab-pane label="仓库列表" name="warehouses" data-testid="omp-warehouse-tab-warehouses">
         <div class="toolbar">
-          <el-button type="primary" @click="openCreate">新建仓库</el-button>
+          <el-button type="primary" data-testid="omp-warehouse-create" @click="openCreate"
+            >新建仓库</el-button
+          >
         </div>
-        <el-table :data="warehouses" border>
+        <el-table :data="warehouses" border data-testid="omp-warehouse-table">
           <el-table-column prop="code" label="仓库编码" width="150" />
           <el-table-column prop="name" label="仓库名称" min-width="170" />
           <el-table-column prop="type" label="类型" width="90" />
@@ -92,22 +94,35 @@ const locations = computed<LocationRecord[]>(() => listLocations(selectedWarehou
           <el-table-column prop="address" label="发货地址" min-width="180" />
           <el-table-column label="启用" width="80">
             <template #default="{ row }">
-              <el-switch v-model="row.enabled" />
+              <el-switch
+                v-model="row.enabled"
+                :data-testid="`omp-warehouse-row-enabled-${row.code}`"
+              />
             </template>
           </el-table-column>
           <el-table-column label="操作" width="90">
             <template #default="{ row }">
-              <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+              <el-button
+                link
+                type="primary"
+                :data-testid="`omp-warehouse-row-edit-${row.code}`"
+                @click="openEdit(row)"
+                >编辑</el-button
+              >
             </template>
           </el-table-column>
         </el-table>
         <p class="note">仓库编码与结算币种为创建后不可改字段（规格 §4.1 ★）。</p>
       </el-tab-pane>
 
-      <el-tab-pane label="库区/库位" name="locations">
+      <el-tab-pane label="库区/库位" name="locations" data-testid="omp-warehouse-tab-locations">
         <div class="toolbar">
           <span class="muted">仓库</span>
-          <el-select v-model="selectedWarehouse" class="warehouse-select">
+          <el-select
+            v-model="selectedWarehouse"
+            class="warehouse-select"
+            data-testid="omp-warehouse-location-warehouse-select"
+          >
             <el-option
               v-for="w in warehouses"
               :key="w.code"
@@ -117,7 +132,7 @@ const locations = computed<LocationRecord[]>(() => listLocations(selectedWarehou
           </el-select>
         </div>
         <h3 class="section-title">库区</h3>
-        <el-table :data="zones" border>
+        <el-table :data="zones" border data-testid="omp-warehouse-zones-table">
           <el-table-column prop="code" label="库区编码" width="170" />
           <el-table-column prop="name" label="库区名称" min-width="160" />
           <el-table-column prop="type" label="类型" width="100" />
@@ -128,12 +143,16 @@ const locations = computed<LocationRecord[]>(() => listLocations(selectedWarehou
           </el-table-column>
           <el-table-column label="启用" width="80">
             <template #default="{ row }">
-              <el-switch v-model="row.enabled" :disabled="row.system" />
+              <el-switch
+                v-model="row.enabled"
+                :disabled="row.system"
+                :data-testid="`omp-warehouse-zone-row-enabled-${row.code}`"
+              />
             </template>
           </el-table-column>
         </el-table>
         <h3 class="section-title">库位</h3>
-        <el-table :data="locations" border>
+        <el-table :data="locations" border data-testid="omp-warehouse-locations-table">
           <el-table-column prop="code" label="库位编码" width="190" />
           <el-table-column prop="zoneCode" label="所属库区" width="170" />
           <el-table-column label="标记" width="110">
@@ -143,7 +162,11 @@ const locations = computed<LocationRecord[]>(() => listLocations(selectedWarehou
           </el-table-column>
           <el-table-column label="启用" width="80">
             <template #default="{ row }">
-              <el-switch v-model="row.enabled" :disabled="row.system" />
+              <el-switch
+                v-model="row.enabled"
+                :disabled="row.system"
+                :data-testid="`omp-warehouse-location-row-enabled-${row.code}`"
+              />
             </template>
           </el-table-column>
         </el-table>
@@ -153,31 +176,40 @@ const locations = computed<LocationRecord[]>(() => listLocations(selectedWarehou
 
     <el-dialog
       v-model="dialogVisible"
+      data-testid="omp-warehouse-dialog"
       :title="editingCode === null ? '新建仓库' : '编辑仓库'"
       width="520px"
     >
       <el-form :model="form" label-width="90px">
         <el-form-item label="仓库编码">
-          <el-input v-model="form.code" :disabled="editingCode !== null" />
+          <el-input
+            v-model="form.code"
+            :disabled="editingCode !== null"
+            data-testid="omp-warehouse-code-input"
+          />
         </el-form-item>
         <el-form-item label="仓库名称">
-          <el-input v-model="form.name" />
+          <el-input v-model="form.name" data-testid="omp-warehouse-name-input" />
         </el-form-item>
         <el-form-item label="类型">
-          <el-select v-model="form.type">
+          <el-select v-model="form.type" data-testid="omp-warehouse-type-select">
             <el-option label="自营仓" value="自营仓" />
             <el-option label="代理仓" value="代理仓" />
           </el-select>
         </el-form-item>
         <el-form-item label="结算币种">
-          <el-select v-model="form.currency" :disabled="editingCode !== null">
+          <el-select
+            v-model="form.currency"
+            :disabled="editingCode !== null"
+            data-testid="omp-warehouse-currency-select"
+          >
             <el-option label="USD" value="USD" />
             <el-option label="EUR" value="EUR" />
             <el-option label="CNY" value="CNY" />
           </el-select>
         </el-form-item>
         <el-form-item label="时区">
-          <el-select v-model="form.timeZone">
+          <el-select v-model="form.timeZone" data-testid="omp-warehouse-timezone-select">
             <el-option label="America/Los_Angeles" value="America/Los_Angeles" />
             <el-option label="America/New_York" value="America/New_York" />
             <el-option label="Europe/Berlin" value="Europe/Berlin" />
@@ -185,15 +217,19 @@ const locations = computed<LocationRecord[]>(() => listLocations(selectedWarehou
           </el-select>
         </el-form-item>
         <el-form-item label="发货地址">
-          <el-input v-model="form.address" />
+          <el-input v-model="form.address" data-testid="omp-warehouse-address-input" />
         </el-form-item>
         <el-form-item label="启用">
-          <el-switch v-model="form.enabled" />
+          <el-switch v-model="form.enabled" data-testid="omp-warehouse-enabled-switch" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="saveWarehouse">保存</el-button>
+        <el-button data-testid="omp-warehouse-dialog-cancel" @click="dialogVisible = false"
+          >取消</el-button
+        >
+        <el-button type="primary" data-testid="omp-warehouse-dialog-confirm" @click="saveWarehouse"
+          >保存</el-button
+        >
       </template>
     </el-dialog>
   </div>

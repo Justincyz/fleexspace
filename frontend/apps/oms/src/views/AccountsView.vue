@@ -108,12 +108,14 @@ const roleSummary = computed(() =>
 <template>
   <div>
     <h2 class="page-title">账号管理</h2>
-    <el-tabs v-model="activeTab">
-      <el-tab-pane label="子账号" name="accounts">
+    <el-tabs v-model="activeTab" data-testid="oms-accounts-tabs">
+      <el-tab-pane label="子账号" name="accounts" data-testid="oms-accounts-tab-accounts">
         <div class="toolbar">
-          <el-button type="primary" @click="openCreate">新建子账号</el-button>
+          <el-button type="primary" data-testid="oms-accounts-create" @click="openCreate"
+            >新建子账号</el-button
+          >
         </div>
-        <el-table :data="subAccounts" border>
+        <el-table :data="subAccounts" border data-testid="oms-accounts-table">
           <el-table-column prop="account" label="账号" width="150" />
           <el-table-column prop="name" label="姓名" min-width="150" />
           <el-table-column label="角色" width="160">
@@ -138,8 +140,20 @@ const roleSummary = computed(() =>
           </el-table-column>
           <el-table-column label="操作" width="160">
             <template #default="{ row }">
-              <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-              <el-button link type="primary" @click="resetPassword(row)">重置密码</el-button>
+              <el-button
+                link
+                type="primary"
+                :data-testid="`oms-accounts-row-edit-${row.account}`"
+                @click="openEdit(row)"
+                >编辑</el-button
+              >
+              <el-button
+                link
+                type="primary"
+                :data-testid="`oms-accounts-row-reset-password-${row.account}`"
+                @click="resetPassword(row)"
+                >重置密码</el-button
+              >
             </template>
           </el-table-column>
         </el-table>
@@ -150,8 +164,8 @@ const roleSummary = computed(() =>
         </p>
       </el-tab-pane>
 
-      <el-tab-pane label="角色管理" name="roles">
-        <el-table :data="roleSummary" border>
+      <el-tab-pane label="角色管理" name="roles" data-testid="oms-accounts-tab-roles">
+        <el-table :data="roleSummary" border data-testid="oms-accounts-roles-table">
           <el-table-column label="角色名称" min-width="170">
             <template #default="{ row }">{{ row.role.name }}</template>
           </el-table-column>
@@ -181,22 +195,31 @@ const roleSummary = computed(() =>
       v-model="dialogVisible"
       :title="editingAccount === null ? '新建子账号' : '编辑子账号'"
       width="560px"
+      data-testid="oms-accounts-dialog"
     >
       <el-form :model="form" label-width="100px">
         <el-form-item label="账号">
-          <el-input v-model="form.account" :disabled="editingAccount !== null" />
+          <el-input
+            v-model="form.account"
+            :disabled="editingAccount !== null"
+            data-testid="oms-accounts-account-input"
+          />
         </el-form-item>
         <el-form-item label="姓名">
-          <el-input v-model="form.name" />
+          <el-input v-model="form.name" data-testid="oms-accounts-name-input" />
         </el-form-item>
         <el-form-item label="本人邮箱">
-          <el-input v-model="form.email" />
+          <el-input v-model="form.email" data-testid="oms-accounts-email-input" />
         </el-form-item>
         <el-form-item label="本人电话">
-          <el-input v-model="form.phone" />
+          <el-input v-model="form.phone" data-testid="oms-accounts-phone-input" />
         </el-form-item>
         <el-form-item label="角色">
-          <el-select v-model="form.roleId" class="full-width">
+          <el-select
+            v-model="form.roleId"
+            class="full-width"
+            data-testid="oms-accounts-role-select"
+          >
             <el-option v-for="r in roles" :key="r.id" :label="r.name" :value="r.id" />
           </el-select>
         </el-form-item>
@@ -206,6 +229,7 @@ const roleSummary = computed(() =>
             multiple
             class="full-width"
             placeholder="不选 = 全部仓库"
+            data-testid="oms-accounts-warehouse-scope-select"
           >
             <el-option
               v-for="w in warehouseOptions"
@@ -216,15 +240,19 @@ const roleSummary = computed(() =>
           </el-select>
         </el-form-item>
         <el-form-item label="状态">
-          <el-select v-model="form.status">
+          <el-select v-model="form.status" data-testid="oms-accounts-status-select">
             <el-option label="启用" value="启用" />
             <el-option label="停用" value="停用" />
           </el-select>
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="saveSubAccount">保存</el-button>
+        <el-button data-testid="oms-accounts-dialog-cancel" @click="dialogVisible = false"
+          >取消</el-button
+        >
+        <el-button type="primary" data-testid="oms-accounts-dialog-confirm" @click="saveSubAccount"
+          >保存</el-button
+        >
       </template>
     </el-dialog>
   </div>

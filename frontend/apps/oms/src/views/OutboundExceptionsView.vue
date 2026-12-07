@@ -101,7 +101,7 @@ function doCancel(row: OutboundExceptionRecord) {
       校验失败的出库单落在此（F1：落异常、不锁定，修正后可重提）；分区称重校验 =
       收件邮编超出物流渠道的分区范围，订单不进 WMS、无费用单、不锁库存。
     </p>
-    <el-table :data="queue" border>
+    <el-table :data="queue" border data-testid="oms-outbound-exceptions-table">
       <el-table-column prop="outboundCode" label="出库单号" width="160" />
       <el-table-column prop="type" label="异常类型" width="150" />
       <el-table-column prop="reason" label="异常原因" min-width="280" />
@@ -113,30 +113,72 @@ function doCancel(row: OutboundExceptionRecord) {
       <el-table-column prop="createdAtIso" label="产生时间" width="190" />
       <el-table-column label="处置" width="280">
         <template #default="{ row }">
-          <el-button size="small" @click="openZip(row)">改址重提</el-button>
-          <el-button size="small" @click="openChannel(row)">改渠道重提</el-button>
-          <el-button size="small" type="danger" @click="doCancel(row)">取消订单</el-button>
+          <el-button
+            size="small"
+            :data-testid="`oms-outbound-exceptions-row-change-zip-${row.outboundCode}`"
+            @click="openZip(row)"
+            >改址重提</el-button
+          >
+          <el-button
+            size="small"
+            :data-testid="`oms-outbound-exceptions-row-change-channel-${row.outboundCode}`"
+            @click="openChannel(row)"
+            >改渠道重提</el-button
+          >
+          <el-button
+            size="small"
+            type="danger"
+            :data-testid="`oms-outbound-exceptions-row-cancel-${row.outboundCode}`"
+            @click="doCancel(row)"
+            >取消订单</el-button
+          >
         </template>
       </el-table-column>
     </el-table>
     <el-empty v-if="queue.length === 0" description="暂无待处置异常订单" />
 
-    <el-dialog v-model="zipDialog.visible" title="改址重提" width="420px">
+    <el-dialog
+      v-model="zipDialog.visible"
+      title="改址重提"
+      width="420px"
+      data-testid="oms-outbound-exceptions-zip-dialog"
+    >
       <el-form label-width="90px">
         <el-form-item label="新邮编">
-          <el-input v-model="zipDialog.newZip" placeholder="如 90210（须落在渠道分区内）" />
+          <el-input
+            v-model="zipDialog.newZip"
+            placeholder="如 90210（须落在渠道分区内）"
+            data-testid="oms-outbound-exceptions-zip-input"
+          />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="zipDialog.visible = false">取消</el-button>
-        <el-button type="primary" @click="submitZip">重提校验</el-button>
+        <el-button
+          data-testid="oms-outbound-exceptions-zip-dialog-cancel"
+          @click="zipDialog.visible = false"
+          >取消</el-button
+        >
+        <el-button
+          type="primary"
+          data-testid="oms-outbound-exceptions-zip-dialog-confirm"
+          @click="submitZip"
+          >重提校验</el-button
+        >
       </template>
     </el-dialog>
 
-    <el-dialog v-model="channelDialog.visible" title="改渠道重提" width="460px">
+    <el-dialog
+      v-model="channelDialog.visible"
+      title="改渠道重提"
+      width="460px"
+      data-testid="oms-outbound-exceptions-channel-dialog"
+    >
       <el-form label-width="90px">
         <el-form-item label="物流渠道">
-          <el-select v-model="channelDialog.channelCode">
+          <el-select
+            v-model="channelDialog.channelCode"
+            data-testid="oms-outbound-exceptions-channel-select"
+          >
             <el-option
               v-for="c in MOCK_CHANNELS.filter((x) => x.enabled)"
               :key="c.code"
@@ -146,19 +188,35 @@ function doCancel(row: OutboundExceptionRecord) {
           </el-select>
         </el-form-item>
         <el-form-item label="渠道类型">
-          <el-select v-model="channelDialog.channelType">
+          <el-select
+            v-model="channelDialog.channelType"
+            data-testid="oms-outbound-exceptions-channel-type-select"
+          >
             <el-option label="仓库面单" value="WAREHOUSE_LABEL" />
             <el-option label="上传物流面单" value="UPLOAD_LABEL" />
             <el-option label="无需物流服务" value="NO_SERVICE" />
           </el-select>
         </el-form-item>
         <el-form-item v-if="channelDialog.channelType === 'UPLOAD_LABEL'" label="面单文件">
-          <el-input v-model="channelDialog.labelFileRef" placeholder="面单文件必填" />
+          <el-input
+            v-model="channelDialog.labelFileRef"
+            placeholder="面单文件必填"
+            data-testid="oms-outbound-exceptions-label-file-input"
+          />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="channelDialog.visible = false">取消</el-button>
-        <el-button type="primary" @click="submitChannel">重提校验</el-button>
+        <el-button
+          data-testid="oms-outbound-exceptions-channel-dialog-cancel"
+          @click="channelDialog.visible = false"
+          >取消</el-button
+        >
+        <el-button
+          type="primary"
+          data-testid="oms-outbound-exceptions-channel-dialog-confirm"
+          @click="submitChannel"
+          >重提校验</el-button
+        >
       </template>
     </el-dialog>
   </div>

@@ -21,6 +21,11 @@ import java.util.List;
  *      重量上限 = 该物流费段表最大结束重量换算 kg（段总价方式；公式/首续重无段上限 → 不限，
  *      超段续重配置时上限 = 续重封顶重量）；体积除数 = 物流费除数的 kg 等效值。
  * 真实分区自此进入提交校验：未配分区/邮编出界 → 提交落「分区称重校验」异常（与计费侧同源）。
+ *
+ * <p>P0005 三方式派生（校验段是区间模型，只能承接可区间化的行）：区间行照旧；
+ * **数字前缀行**按 5 位邮编补 0/9 展开为区间（如前缀 900 → [90000, 90099]）；
+ * **清单行**的 5 位数字值逐值成单点段。字母前缀（如英邮编 IV）与非 5 位清单值无法区间化，
+ * 不派生段——这类目的地的提交校验暂仍以过渡表为准（计费侧匹配不受影响，见 README §15 未做项）。
  */
 @Primary
 @Component
@@ -47,9 +52,27 @@ public class FreightCoverageSource implements ChannelCoverageSource {
         for (Freight freight : freightRepository.findByTenantIdAndChannelCode(tenantId, channelCode)) {
             BigDecimal maxWeightKg = maxBillingWeightKg(tenantId, freight);
             int divisorKg = BillingWeights.divisorKgEquivalent(freight.getUnitSystem(), freight.getDivisor());
-            zoneRowRepository.findByTenantIdAndFreightIdOrderBySortOrderAsc(tenantId, freight.getId()).stream()
-                    .filter(r -> r.getZipFrom() != null && r.getZipTo() != null)
-                    .forEach(r -> segments.add(new Segment(r.getZipFrom(), r.getZipTo(), maxWeightKg, divisorKg)));
+            for (var row : zoneRowRepository.findByTenantIdAndFreightIdOrderBySortOrderAsc(tenantId, freight.getId())) {
+                switch (row.getMatchType()) {
+                    case RANGE -> {
+                        if (row.getZipFrom() != null && row.getZipTo() != null) {
+                            segments.add(new Segment(row.getZipFrom(), row.getZipTo(), maxWeightKg, divisorKg));
+                        }
+                    }
+                    case PREFIX -> {
+                        String prefix = row.getZipFrom();
+                        if (prefix != null && prefix.chars().allMatch(Character::isDigit)
+                                && prefix.length() <= 5) {
+                            String pad = "0".repeat(5 - prefix.length());
+                            String pad9 = "9".repeat(5 - prefix.length());
+                            segments.add(new Segment(prefix + pad, prefix + pad9, maxWeightKg, divisorKg));
+                        }
+                    }
+                    case LIST -> row.listValues().stream()
+                            .filter(v -> v.length() == 5 && v.chars().allMatch(Character::isDigit))
+                            .forEach(v -> segments.add(new Segment(v, v, maxWeightKg, divisorKg)));
+                }
+            }
         }
         return segments;
     }

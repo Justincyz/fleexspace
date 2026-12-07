@@ -613,3 +613,760 @@ QA 待接：第 4 波覆盖矩阵复核、S3-1/S3-2 两项正式销项确认（�
 分支 `feat/frontend-wave5` 已提交本地；`npm test` 应为 253 全绿。**一期前端六波全部完成。**
 QA 待接：第 5 波覆盖复核 + S3-1 正式销项；后续待总控派单：Mock → contracts v1.0.1
 真实 REST 联调（含 warnings 端点补齐后对接）、Element Plus zh locale 细项（未排期）。
+
+## 13. 前端可测性标记 · data-testid 约定与逐页清单（2026-12-06，分支 feat/frontend-testid）
+
+> 用户 2026-12-06 定规矩：前端元素预先打好定位标记/ID，供自动化（Cucumber/Playwright）快速、稳定定位。本节为该规矩的前端落法约定与全部已建页面的标记清单，Cucumber 步骤定义直接引用本清单的 testid，不再另写脆弱的层级/文案选择器。
+
+### 13.1 约定
+
+- **属性**：统一用 `data-testid`，不使用 id/class 作自动化定位（id 留给语义/无障碍，class 随样式变）。
+- **命名**：`<端>-<页面>-<元素>`，全小写连字符。端 = `omp` / `oms` / `wms`；页面 = 路由页 slug（如 `outbound`、`fee-documents`、`weigh-pack`）；元素 = 简短英文作用名（如 `submit`、`keyword-input`、`status-select`、`table`、`dialog-confirm`）。示例：`oms-outbound-submit`、`wms-wave-create-confirm`、`omp-bill-writeoff`。
+- **稳定性**：testid 不随文案、样式、语言（locale）变化；页面内静态 testid 唯一；重构页面时 testid 跟随元素语义迁移，不轻易改名——改名须同步更新本清单与已写步骤定义。
+- **打标范围（只打关键交互元素，不滥打）**：提交/确认/取消按钮、表单输入与下拉、搜索/筛选控件、数据表格本体、行内动作、弹窗本体及其确认/取消、页签、分页器（现各页均无 el-pagination，无此项）、触发拦截/警告的关键按钮。纯展示元素（标题、文本、统计数字、描述列表）不打。
+- **重复行元素（动态模式）**：v-for 渲染的行内元素用动态绑定并带稳定业务键，清单中记为模式，如 `` `omp-customer-row-edit-${row.code}` ``；步骤定义按实际业务键拼完整值定位。个别行模板只有序号可用处（如拣货行确认，用 `${$index}`）已在清单对应页注明。
+- **Element Plus 落法**：el-button / el-input / el-select / el-table / el-dialog / el-tabs 等组件直接把属性写在组件标签上（attrs 透传到其根元素）；原生元素直接写。属性顺序遵循 lint 规则（v-model 等指令在前，data-testid 在后），由 eslint --fix 统一。
+- **打不了的情形（如实登记，不重构模板硬凑）**：① 命令式弹窗（ElMessageBox.confirm / alert，如 OMS 首页余额预警、OMP 多处确认框）由脚本动态创建、无模板节点，未打标——自动化定位这类弹窗时走其 DOM 约定（`.el-message-box` + 按钮文案）或后续在调用处另行约定；② 纯展示页（各端 Home/Profile/Placeholder 中的纯展示页）无关键交互元素，整页不打（OMS Home 除外，其异常队列入口按钮已打）。
+
+### 13.2 覆盖总览
+
+- 已打标文件 **51 / 59** 个文件（视图 58 + 组件 1），共 **538** 处（静态 438 + 动态模式 100）：OMP 274、OMS 117、WMS 147。（2026-12-06 P0005 配置轮增：FreightSetupView +21、PricingView +11，含管线表单组件两实例的 14 个参数化 testid。）
+- 未打标 8 个文件均为纯展示页：OMP Home/Profile/Placeholder、OMS Profile/Placeholder、WMS Home/Profile/Placeholder（无按钮/输入/表格/弹窗）。
+
+### 13.3 逐页清单（按文件，源码审计生成）
+
+### apps/omp/src/views/BillsView.vue（静态 10 + 动态 5 = 15）
+
+- `omp-bill-customer-select`
+- `omp-bill-docno-input`
+- `omp-bill-generate`
+- `omp-bill-billable-table`
+- `omp-bill-table`
+- `omp-bill-dialog`
+- `omp-bill-writeoff-dialog`
+- `omp-bill-writeoff-amount-input`
+- `omp-bill-writeoff-dialog-cancel`
+- `omp-bill-writeoff-dialog-confirm`
+- 动态模式 `omp-bill-row-view-${row.docNo}`
+- 动态模式 `omp-bill-row-audit-${row.docNo}`
+- 动态模式 `omp-bill-row-writeoff-${row.docNo}`
+- 动态模式 `omp-bill-row-discard-${row.docNo}`
+- 动态模式 `omp-bill-row-export-${row.docNo}`
+
+### apps/omp/src/views/CostReconcileView.vue（静态 1 + 动态 0 = 1）
+
+- `omp-cost-reconcile-table`
+
+### apps/omp/src/views/CustomerView.vue（静态 19 + 动态 5 = 24）
+
+- `omp-customer-keyword-input`
+- `omp-customer-status-select`
+- `omp-customer-warehouse-select`
+- `omp-customer-create`
+- `omp-customer-table`
+- `omp-customer-dialog`
+- `omp-customer-code-input`
+- `omp-customer-name-input`
+- `omp-customer-company-input`
+- `omp-customer-country-input`
+- `omp-customer-admin-account-input`
+- `omp-customer-warehouses-select`
+- `omp-customer-review-exempt-switch`
+- `omp-customer-credit-limit-input`
+- `omp-customer-credit-expiry-picker`
+- `omp-customer-warning-balance-input`
+- `omp-customer-order-limit-input`
+- `omp-customer-dialog-cancel`
+- `omp-customer-dialog-confirm`
+- 动态模式 `omp-customer-row-edit-${row.code}`
+- 动态模式 `omp-customer-row-disable-${row.code}`
+- 动态模式 `omp-customer-row-enable-${row.code}`
+- 动态模式 `omp-customer-row-jump-oms-${row.code}`
+- 动态模式 `omp-customer-row-reset-password-${row.code}`
+
+### apps/omp/src/views/EmployeesView.vue（静态 12 + 动态 1 = 13）
+
+- `omp-employees-create`
+- `omp-employees-table`
+- `omp-employees-dialog`
+- `omp-employees-account-input`
+- `omp-employees-name-input`
+- `omp-employees-role-select`
+- `omp-employees-wms-warehouses-select`
+- `omp-employees-omp-warehouses-select`
+- `omp-employees-customers-select`
+- `omp-employees-status-select`
+- `omp-employees-dialog-cancel`
+- `omp-employees-dialog-confirm`
+- 动态模式 `omp-employees-row-edit-${row.account}`
+
+### apps/omp/src/views/FeeDocumentsView.vue（静态 16 + 动态 3 = 19）
+
+- `omp-fee-documents-customer-select`
+- `omp-fee-documents-status-select`
+- `omp-fee-documents-table`
+- `omp-fee-documents-dialog`
+- `omp-fee-documents-dialog-tabs`
+- `omp-fee-documents-tab-receivable`
+- `omp-fee-documents-receivable-table`
+- `omp-fee-documents-tab-cost`
+- `omp-fee-documents-cost-table`
+- `omp-fee-documents-adjust-dialog`
+- `omp-fee-documents-adjust-fee-item-select`
+- `omp-fee-documents-adjust-qty-input`
+- `omp-fee-documents-adjust-name-input`
+- `omp-fee-documents-adjust-amount-input`
+- `omp-fee-documents-adjust-dialog-cancel`
+- `omp-fee-documents-adjust-dialog-confirm`
+- 动态模式 `omp-fee-documents-row-view-${row.docNo}`
+- 动态模式 `omp-fee-documents-row-adjust-${row.docNo}`
+- 动态模式 `omp-fee-documents-row-recalculate-${row.docNo}`
+
+### apps/omp/src/views/FreightSetupView.vue（静态 31 + 动态 6 = 37）
+
+- `omp-freight-setup-tabs`
+- `omp-freight-setup-tab-fuel`
+- `omp-freight-setup-fuel-table`
+- `omp-freight-setup-tab-zones`
+- `omp-freight-setup-zone-scheme-select`
+- `omp-freight-setup-zones-table`
+- `omp-freight-setup-tab-surcharges`
+- `omp-freight-setup-surcharges-table`
+- `omp-freight-setup-tab-templates`
+- `omp-freight-setup-template-select`
+- `omp-freight-setup-import`
+- `omp-freight-setup-template-table`
+- `omp-freight-setup-dialog`
+- `omp-freight-setup-import-input`
+- `omp-freight-setup-dialog-cancel`
+- `omp-freight-setup-dialog-confirm`
+- `omp-freight-setup-zone-list-dialog`
+- `omp-freight-setup-zone-list-input`
+- `omp-freight-setup-zone-list-dialog-cancel`
+- `omp-freight-setup-zone-list-dialog-confirm`
+- `omp-freight-setup-surcharge-dialog`
+- `omp-freight-setup-surcharge-min-weight-input`
+- `omp-freight-setup-surcharge-dialog-cancel`
+- `omp-freight-setup-surcharge-dialog-confirm`
+- 管线表单组件实例（前缀 `omp-freight-setup-template-pipeline`，见组件节）：`-trigger-mode-select`、`-volume-threshold-input`、`-multiple-threshold-input`、`-actual-threshold-input`、`-fallback-hint`、`-carry-step-select`、`-min-weight-input`（后四者按模式/状态条件渲染）
+- 动态模式 `omp-freight-setup-zone-row-match-type-${$index}`
+- 动态模式 `omp-freight-setup-zone-row-from-${$index}`
+- 动态模式 `omp-freight-setup-zone-row-to-${$index}`
+- 动态模式 `omp-freight-setup-zone-row-prefix-${$index}`
+- 动态模式 `omp-freight-setup-zone-row-list-edit-${$index}`
+- 动态模式 `omp-freight-setup-surcharge-row-edit-${row.id}`
+
+### apps/omp/src/components/BillingWeightPipelineForm.vue（组件，testid 由调用方前缀参数化）
+
+- 管线参数表单组件（物流费/模板共用）：testid 形如 `${prefix}-trigger-mode-select` 等 7 个（trigger-mode-select / volume-threshold-input / multiple-threshold-input / actual-threshold-input / fallback-hint / carry-step-select / min-weight-input）；当前两个实例前缀：`omp-freight-setup-template-pipeline`（FreightSetupView）、`omp-pricing-freight-pipeline`（PricingView），逐页清单记在各调用页节内。
+
+### apps/omp/src/views/GlobalOrdersView.vue（静态 2 + 动态 1 = 3）
+
+- `omp-global-orders-table`
+- `omp-global-orders-dialog`
+- 动态模式 `omp-global-orders-row-view-${row.code}`
+
+### apps/omp/src/views/LoginView.vue（静态 3 + 动态 1 = 4）
+
+- `omp-login-username-input`
+- `omp-login-password-input`
+- `omp-login-submit`
+- 动态模式 `omp-login-demo-${item.username}`
+
+### apps/omp/src/views/LogisticsView.vue（静态 21 + 动态 3 = 24）
+
+- `omp-logistics-tabs`
+- `omp-logistics-tab-carriers`
+- `omp-logistics-carrier-create`
+- `omp-logistics-carriers-table`
+- `omp-logistics-tab-channels`
+- `omp-logistics-channel-create`
+- `omp-logistics-channels-table`
+- `omp-logistics-carrier-dialog`
+- `omp-logistics-carrier-code-input`
+- `omp-logistics-carrier-name-input`
+- `omp-logistics-carrier-kind-select`
+- `omp-logistics-carrier-dialog-cancel`
+- `omp-logistics-carrier-dialog-confirm`
+- `omp-logistics-channel-dialog`
+- `omp-logistics-channel-code-input`
+- `omp-logistics-channel-name-input`
+- `omp-logistics-channel-carrier-select`
+- `omp-logistics-channel-warehouses-select`
+- `omp-logistics-channel-freight-select`
+- `omp-logistics-channel-dialog-cancel`
+- `omp-logistics-channel-dialog-confirm`
+- 动态模式 `omp-logistics-carrier-row-enabled-${row.code}`
+- 动态模式 `omp-logistics-channel-row-enabled-${row.code}`
+- 动态模式 `omp-logistics-channel-row-edit-${row.code}`
+
+### apps/omp/src/views/PricingView.vue（静态 44 + 动态 13 = 57）
+
+- `omp-pricing-tabs`
+- `omp-pricing-tab-plans`
+- `omp-pricing-type-filter`
+- `omp-pricing-plan-create`
+- `omp-pricing-plans-table`
+- `omp-pricing-tab-fees`
+- `omp-pricing-fee-create`
+- `omp-pricing-fees-table`
+- `omp-pricing-tab-freight`
+- `omp-pricing-freight-table`
+- `omp-pricing-fee-dialog`
+- `omp-pricing-fee-name-input`
+- `omp-pricing-fee-category-select`
+- `omp-pricing-fee-billing-variable-select`
+- `omp-pricing-fee-condition-variables-select`
+- `omp-pricing-fee-weight-unit-select`
+- `omp-pricing-fee-weight-basis-select`
+- `omp-pricing-fee-tier-add`
+- `omp-pricing-fee-all-channels-checkbox`
+- `omp-pricing-fee-channels-select`
+- `omp-pricing-fee-dialog-cancel`
+- `omp-pricing-fee-dialog-confirm`
+- `omp-pricing-plan-dialog`
+- `omp-pricing-plan-name-input`
+- `omp-pricing-plan-type-radio`
+- `omp-pricing-plan-customer-select`
+- `omp-pricing-plan-warehouse-select`
+- `omp-pricing-plan-valid-from-picker`
+- `omp-pricing-plan-valid-to-picker`
+- `omp-pricing-plan-fee-items-select`
+- `omp-pricing-plan-freights-select`
+- `omp-pricing-plan-fuel-input`
+- `omp-pricing-plan-dialog-cancel`
+- `omp-pricing-plan-dialog-confirm`
+- `omp-pricing-freight-dialog`
+- `omp-pricing-freight-dialog-cancel`
+- `omp-pricing-freight-dialog-confirm`
+- 管线表单组件实例（前缀 `omp-pricing-freight-pipeline`，见组件节）：`-trigger-mode-select`、`-volume-threshold-input`、`-multiple-threshold-input`、`-actual-threshold-input`、`-fallback-hint`、`-carry-step-select`、`-min-weight-input`（后四者按模式/状态条件渲染）
+- 动态模式 `omp-pricing-freight-row-edit-${row.id}`
+- 动态模式 `omp-pricing-plan-row-edit-${row.code}`
+- 动态模式 `omp-pricing-plan-row-submit-${row.code}`
+- 动态模式 `omp-pricing-plan-row-audit-${row.code}`
+- 动态模式 `omp-pricing-plan-row-discard-${row.code}`
+- 动态模式 `omp-pricing-fee-row-enabled-${row.id}`
+- 动态模式 `omp-pricing-fee-row-edit-${row.id}`
+- 动态模式 `omp-pricing-freight-row-sync-${row.id}`
+- 动态模式 `omp-pricing-fee-tier-upto-${i}`
+- 动态模式 `omp-pricing-fee-tier-price-${i}`
+- 动态模式 `omp-pricing-fee-tier-delete-${i}`
+- 动态模式 `omp-pricing-plan-adjustment-type-${fid}`
+- 动态模式 `omp-pricing-plan-adjustment-value-${fid}`
+
+### apps/omp/src/views/ProductReviewView.vue（静态 6 + 动态 2 = 8）
+
+- `omp-product-review-table`
+- `omp-product-review-reviewed-table`
+- `omp-product-review-dialog`
+- `omp-product-review-reason-input`
+- `omp-product-review-dialog-cancel`
+- `omp-product-review-dialog-confirm`
+- 动态模式 `omp-product-review-row-approve-${row.sku}`
+- 动态模式 `omp-product-review-row-reject-${row.sku}`
+
+### apps/omp/src/views/RechargeAuditView.vue（静态 11 + 动态 3 = 14）
+
+- `omp-recharge-audit-pending-table`
+- `omp-recharge-audit-processed-table`
+- `omp-recharge-audit-correct-dialog`
+- `omp-recharge-audit-amount-input`
+- `omp-recharge-audit-serial-input`
+- `omp-recharge-audit-correct-dialog-cancel`
+- `omp-recharge-audit-correct-dialog-confirm`
+- `omp-recharge-audit-reject-dialog`
+- `omp-recharge-audit-reject-note-input`
+- `omp-recharge-audit-reject-dialog-cancel`
+- `omp-recharge-audit-reject-dialog-confirm`
+- 动态模式 `omp-recharge-audit-row-correct-${row.docNo}`
+- 动态模式 `omp-recharge-audit-row-approve-${row.docNo}`
+- 动态模式 `omp-recharge-audit-row-reject-${row.docNo}`
+
+### apps/omp/src/views/RolesView.vue（静态 4 + 动态 0 = 4）
+
+- `omp-roles-table`
+- `omp-roles-omp-tree`
+- `omp-roles-wms-tree`
+- `omp-roles-save`
+
+### apps/omp/src/views/ShellView.vue（静态 6 + 动态 3 = 9）
+
+- `omp-shell-menu`
+- `omp-shell-warehouse-select`
+- `omp-shell-customer-select`
+- `omp-shell-user-dropdown`
+- `omp-shell-profile`
+- `omp-shell-logout`
+- 动态模式 `omp-shell-submenu-${node.code}`
+- 动态模式 `omp-shell-menu-item-${child.code}`
+- 动态模式 `omp-shell-menu-item-${node.code}`
+
+### apps/omp/src/views/TasksView.vue（静态 4 + 动态 1 = 5）
+
+- `omp-tasks-tabs`
+- `omp-tasks-tab-success`
+- `omp-tasks-tab-failed`
+- `omp-tasks-table`
+- 动态模式 `omp-tasks-row-download-${row.id}`
+
+### apps/omp/src/views/TrialView.vue（静态 13 + 动态 0 = 13）
+
+- `omp-trial-plan-select`
+- `omp-trial-freight-select`
+- `omp-trial-country-input`
+- `omp-trial-zip-input`
+- `omp-trial-weight-input`
+- `omp-trial-length-input`
+- `omp-trial-width-input`
+- `omp-trial-height-input`
+- `omp-trial-qty-input`
+- `omp-trial-date-picker`
+- `omp-trial-submit`
+- `omp-trial-freight-table`
+- `omp-trial-operation-table`
+
+### apps/omp/src/views/WarehouseView.vue（静态 18 + 动态 4 = 22）
+
+- `omp-warehouse-tabs`
+- `omp-warehouse-tab-warehouses`
+- `omp-warehouse-create`
+- `omp-warehouse-table`
+- `omp-warehouse-tab-locations`
+- `omp-warehouse-location-warehouse-select`
+- `omp-warehouse-zones-table`
+- `omp-warehouse-locations-table`
+- `omp-warehouse-dialog`
+- `omp-warehouse-code-input`
+- `omp-warehouse-name-input`
+- `omp-warehouse-type-select`
+- `omp-warehouse-currency-select`
+- `omp-warehouse-timezone-select`
+- `omp-warehouse-address-input`
+- `omp-warehouse-enabled-switch`
+- `omp-warehouse-dialog-cancel`
+- `omp-warehouse-dialog-confirm`
+- 动态模式 `omp-warehouse-row-enabled-${row.code}`
+- 动态模式 `omp-warehouse-row-edit-${row.code}`
+- 动态模式 `omp-warehouse-zone-row-enabled-${row.code}`
+- 动态模式 `omp-warehouse-location-row-enabled-${row.code}`
+
+### apps/omp/src/views/WarningMessagesView.vue（静态 1 + 动态 1 = 2）
+
+- `omp-warnings-table`
+- 动态模式 `omp-warnings-row-handle-${row.id}`
+
+### apps/oms/src/views/AccountAssetsView.vue（静态 2 + 动态 0 = 2）
+
+- `oms-account-currency-select`
+- `oms-account-table`
+
+### apps/oms/src/views/AccountsView.vue（静态 16 + 动态 2 = 18）
+
+- `oms-accounts-tabs`
+- `oms-accounts-tab-accounts`
+- `oms-accounts-create`
+- `oms-accounts-table`
+- `oms-accounts-tab-roles`
+- `oms-accounts-roles-table`
+- `oms-accounts-dialog`
+- `oms-accounts-account-input`
+- `oms-accounts-name-input`
+- `oms-accounts-email-input`
+- `oms-accounts-phone-input`
+- `oms-accounts-role-select`
+- `oms-accounts-warehouse-scope-select`
+- `oms-accounts-status-select`
+- `oms-accounts-dialog-cancel`
+- `oms-accounts-dialog-confirm`
+- 动态模式 `oms-accounts-row-edit-${row.account}`
+- 动态模式 `oms-accounts-row-reset-password-${row.account}`
+
+### apps/oms/src/views/ApiInfoView.vue（静态 1 + 动态 0 = 1）
+
+- `oms-api-info-table`
+
+### apps/oms/src/views/ClaimsView.vue（静态 1 + 动态 1 = 2）
+
+- `oms-claims-table`
+- 动态模式 `oms-claims-row-claim-${row.code}`
+
+### apps/oms/src/views/HomeView.vue（静态 1 + 动态 0 = 1）
+
+- `oms-home-exceptions-button`
+
+### apps/oms/src/views/InboundView.vue（静态 12 + 动态 2 = 14）
+
+- `oms-inbound-create`
+- `oms-inbound-table`
+- `oms-inbound-detail-table`
+- `oms-inbound-discrepancy-table`
+- `oms-inbound-dialog`
+- `oms-inbound-tracking-input`
+- `oms-inbound-box-mark-input`
+- `oms-inbound-expected-arrival-picker`
+- `oms-inbound-product-select`
+- `oms-inbound-qty-input`
+- `oms-inbound-dialog-cancel`
+- `oms-inbound-dialog-confirm`
+- 动态模式 `oms-inbound-row-confirm-shortage-${row.id}`
+- 动态模式 `oms-inbound-row-confirm-overage-${row.id}`
+
+### apps/oms/src/views/LoginView.vue（静态 3 + 动态 1 = 4）
+
+- `oms-login-username-input`
+- `oms-login-password-input`
+- `oms-login-submit`
+- 动态模式 `oms-login-demo-account-${item.username}`
+
+### apps/oms/src/views/OmsBillsView.vue（静态 1 + 动态 1 = 2）
+
+- `oms-bill-table`
+- 动态模式 `oms-bill-row-confirm-${row.docNo}`
+
+### apps/oms/src/views/OmsRechargeView.vue（静态 5 + 动态 0 = 5）
+
+- `oms-recharge-currency-select`
+- `oms-recharge-amount-input`
+- `oms-recharge-serial-input`
+- `oms-recharge-submit`
+- `oms-recharge-table`
+
+### apps/oms/src/views/OutboundExceptionsView.vue（静态 11 + 动态 3 = 14）
+
+- `oms-outbound-exceptions-table`
+- `oms-outbound-exceptions-zip-dialog`
+- `oms-outbound-exceptions-zip-input`
+- `oms-outbound-exceptions-zip-dialog-cancel`
+- `oms-outbound-exceptions-zip-dialog-confirm`
+- `oms-outbound-exceptions-channel-dialog`
+- `oms-outbound-exceptions-channel-select`
+- `oms-outbound-exceptions-channel-type-select`
+- `oms-outbound-exceptions-label-file-input`
+- `oms-outbound-exceptions-channel-dialog-cancel`
+- `oms-outbound-exceptions-channel-dialog-confirm`
+- 动态模式 `oms-outbound-exceptions-row-change-zip-${row.outboundCode}`
+- 动态模式 `oms-outbound-exceptions-row-change-channel-${row.outboundCode}`
+- 动态模式 `oms-outbound-exceptions-row-cancel-${row.outboundCode}`
+
+### apps/oms/src/views/OutboundView.vue（静态 20 + 动态 4 = 24）
+
+- `oms-outbound-create`
+- `oms-outbound-tabs`
+- `oms-outbound-table`
+- `oms-outbound-detail-table`
+- `oms-outbound-parcels-table`
+- `oms-outbound-dialog`
+- `oms-outbound-channel-select`
+- `oms-outbound-channel-type-select`
+- `oms-outbound-label-file-input`
+- `oms-outbound-recipient-name-input`
+- `oms-outbound-recipient-country-input`
+- `oms-outbound-recipient-state-input`
+- `oms-outbound-recipient-city-input`
+- `oms-outbound-recipient-address-input`
+- `oms-outbound-recipient-zip-input`
+- `oms-outbound-address-type-select`
+- `oms-outbound-product-select`
+- `oms-outbound-qty-input`
+- `oms-outbound-dialog-cancel`
+- `oms-outbound-dialog-confirm`
+- 动态模式 `oms-outbound-tab-${t.key}`
+- 动态模式 `oms-outbound-row-submit-${row.code}`
+- 动态模式 `oms-outbound-row-cancel-${row.code}`
+- 动态模式 `oms-outbound-row-interception-${row.code}`
+
+### apps/oms/src/views/ProductStockView.vue（静态 2 + 动态 0 = 2）
+
+- `oms-product-stock-table`
+- `oms-product-stock-product-select`
+
+### apps/oms/src/views/ProductsView.vue（静态 17 + 动态 2 = 19）
+
+- `oms-products-keyword-input`
+- `oms-products-status-select`
+- `oms-products-create`
+- `oms-products-table`
+- `oms-products-dialog`
+- `oms-products-sku-input`
+- `oms-products-barcode-input`
+- `oms-products-name-input`
+- `oms-products-length-input`
+- `oms-products-width-input`
+- `oms-products-height-input`
+- `oms-products-weight-input`
+- `oms-products-declared-price-input`
+- `oms-products-origin-input`
+- `oms-products-type-select`
+- `oms-products-dialog-cancel`
+- `oms-products-dialog-confirm`
+- 动态模式 `oms-products-row-edit-${row.sku}`
+- 动态模式 `oms-products-row-delete-${row.sku}`
+
+### apps/oms/src/views/ShellView.vue（静态 6 + 动态 3 = 9）
+
+- `oms-shell-menu`
+- `oms-shell-warehouse-select`
+- `oms-shell-user-dropdown`
+- `oms-shell-user-profile`
+- `oms-shell-user-api-info`
+- `oms-shell-user-logout`
+- 动态模式 `oms-shell-submenu-${node.code}`
+- 动态模式 `oms-shell-menu-item-${child.code}`
+- 动态模式 `oms-shell-menu-item-${node.code}`
+
+### apps/wms/src/views/ArrivalScanView.vue（静态 15 + 动态 0 = 15）
+
+- `wms-arrival-scan-scan-input`
+- `wms-arrival-scan-scan-submit`
+- `wms-arrival-scan-manual-submit`
+- `wms-arrival-scan-create-claim`
+- `wms-arrival-scan-table`
+- `wms-arrival-scan-claim-dialog`
+- `wms-arrival-scan-claim-tracking-input`
+- `wms-arrival-scan-claim-type-select`
+- `wms-arrival-scan-claim-customer-input`
+- `wms-arrival-scan-claim-expiry-input`
+- `wms-arrival-scan-claim-location-select`
+- `wms-arrival-scan-claim-image-count-input`
+- `wms-arrival-scan-claim-remark-input`
+- `wms-arrival-scan-dialog-cancel`
+- `wms-arrival-scan-dialog-confirm`
+
+### apps/wms/src/views/DestroyView.vue（静态 7 + 动态 2 = 9）
+
+- `wms-destroy-sku-input`
+- `wms-destroy-qty-input`
+- `wms-destroy-location-select`
+- `wms-destroy-reason-input`
+- `wms-destroy-confirm-checkbox`
+- `wms-destroy-submit`
+- `wms-destroy-table`
+- 动态模式 `wms-destroy-row-approve-${row.code}`
+- 动态模式 `wms-destroy-row-reject-${row.code}`
+
+### apps/wms/src/views/InterceptionView.vue（静态 6 + 动态 2 = 8）
+
+- `wms-interception-table`
+- `wms-interception-returns-table`
+- `wms-interception-reject-dialog`
+- `wms-interception-reject-reason-input`
+- `wms-interception-dialog-cancel`
+- `wms-interception-dialog-confirm`
+- 动态模式 `wms-interception-row-confirm-${row.id}`
+- 动态模式 `wms-interception-row-reject-${row.id}`
+
+### apps/wms/src/views/LoginView.vue（静态 3 + 动态 1 = 4）
+
+- `wms-login-username-input`
+- `wms-login-password-input`
+- `wms-login-submit`
+- 动态模式 `wms-login-demo-account-${item.username}`
+
+### apps/wms/src/views/MasterDataView.vue（静态 7 + 动态 0 = 7）
+
+- `wms-master-data-tabs`
+- `wms-master-data-tab-zones`
+- `wms-master-data-zones-table`
+- `wms-master-data-tab-locations`
+- `wms-master-data-locations-table`
+- `wms-master-data-tab-products`
+- `wms-master-data-products-table`
+
+### apps/wms/src/views/NewProductView.vue（静态 6 + 动态 0 = 6）
+
+- `wms-new-product-table`
+- `wms-new-product-length-input`
+- `wms-new-product-width-input`
+- `wms-new-product-height-input`
+- `wms-new-product-weight-input`
+- `wms-new-product-submit`
+
+### apps/wms/src/views/OutboundPendingView.vue（静态 5 + 动态 1 = 6）
+
+- `wms-outbound-pending-tabs`
+- `wms-outbound-pending-customer-filter`
+- `wms-outbound-pending-channel-select`
+- `wms-outbound-pending-batch-wave`
+- `wms-outbound-pending-table`
+- 动态模式 `wms-outbound-pending-tab-${t.key}`
+
+### apps/wms/src/views/PickingView.vue（静态 4 + 动态 1 = 5）
+
+- `wms-picking-wave-select`
+- `wms-picking-mode`
+- `wms-picking-table`
+- `wms-picking-complete`
+- 动态模式 `wms-picking-row-confirm-${$index}`
+
+### apps/wms/src/views/PutawayView.vue（静态 4 + 动态 3 = 7）
+
+- `wms-putaway-table`
+- `wms-putaway-lines-table`
+- `wms-putaway-row-sku-input`
+- `wms-putaway-add-line`
+- 动态模式 `wms-putaway-row-location-select-${row.sku}`
+- 动态模式 `wms-putaway-row-qty-input-${row.sku}`
+- 动态模式 `wms-putaway-row-submit-${row.sku}`
+
+### apps/wms/src/views/QuickOutboundView.vue（静态 2 + 动态 1 = 3）
+
+- `wms-quick-outbound-batch-submit`
+- `wms-quick-outbound-table`
+- 动态模式 `wms-quick-outbound-row-submit-${row.code}`
+
+### apps/wms/src/views/ReceivingView.vue（静态 6 + 动态 1 = 7）
+
+- `wms-receiving-table`
+- `wms-receiving-lines-table`
+- `wms-receiving-overage-switch`
+- `wms-receiving-overage-confirm`
+- `wms-receiving-submit`
+- `wms-receiving-discrepancy-table`
+- 动态模式 `wms-receiving-row-qty-input-${row.sku}`
+
+### apps/wms/src/views/ReturnsView.vue（静态 7 + 动态 5 = 12）
+
+- `wms-returns-tabs`
+- `wms-returns-tab-receiving`
+- `wms-returns-receiving-table`
+- `wms-returns-tab-counting`
+- `wms-returns-counting-table`
+- `wms-returns-tab-putaway`
+- `wms-returns-putaway-table`
+- 动态模式 `wms-returns-row-register-${row.code}`
+- 动态模式 `wms-returns-row-good-qty-input-${row.code}`
+- 动态模式 `wms-returns-row-defective-qty-input-${row.code}`
+- 动态模式 `wms-returns-row-count-${row.code}`
+- 动态模式 `wms-returns-row-putaway-${row.code}`
+
+### apps/wms/src/views/ReviewView.vue（静态 6 + 动态 0 = 6）
+
+- `wms-review-order-select`
+- `wms-review-scan-input`
+- `wms-review-scan-submit`
+- `wms-review-manual-submit`
+- `wms-review-inspect`
+- `wms-review-table`
+
+### apps/wms/src/views/ShellView.vue（静态 5 + 动态 4 = 9）
+
+- `wms-shell-menu`
+- `wms-shell-warehouse-select`
+- `wms-shell-user-dropdown`
+- `wms-shell-profile`
+- `wms-shell-logout`
+- 动态模式 `wms-shell-menu-group-${node.code}`
+- 动态模式 `wms-shell-menu-item-${child.code}`
+- 动态模式 `wms-shell-menu-item-${node.code}`
+- 动态模式 `wms-shell-topbar-${entry.code}`
+
+### apps/wms/src/views/StockView.vue（静态 7 + 动态 0 = 7）
+
+- `wms-stock-tabs`
+- `wms-stock-tab-products`
+- `wms-stock-products-table`
+- `wms-stock-tab-locations`
+- `wms-stock-locations-table`
+- `wms-stock-tab-flows`
+- `wms-stock-flows-table`
+
+### apps/wms/src/views/TransshipmentView.vue（静态 7 + 动态 3 = 10）
+
+- `wms-transshipment-tabs`
+- `wms-transshipment-tab-receiving`
+- `wms-transshipment-receiving-table`
+- `wms-transshipment-tab-picking`
+- `wms-transshipment-picking-table`
+- `wms-transshipment-tab-outbound`
+- `wms-transshipment-outbound-table`
+- 动态模式 `wms-transshipment-row-receive-${row.code}`
+- 动态模式 `wms-transshipment-row-pick-${row.code}`
+- 动态模式 `wms-transshipment-row-outbound-${row.code}`
+
+### apps/wms/src/views/WavesView.vue（静态 15 + 动态 0 = 15）
+
+- `wms-wave-create`
+- `wms-wave-table`
+- `wms-wave-pick-mode`
+- `wms-wave-lines-table`
+- `wms-wave-complete-picking`
+- `wms-wave-abnormal-order-select`
+- `wms-wave-abnormal-action-select`
+- `wms-wave-abnormal-reason-input`
+- `wms-wave-abnormal-submit`
+- `wms-wave-create-dialog`
+- `wms-wave-create-capacity-input`
+- `wms-wave-create-allow-partial-switch`
+- `wms-wave-create-picker-select`
+- `wms-wave-create-cancel`
+- `wms-wave-create-confirm`
+
+### apps/wms/src/views/WeighPackView.vue（静态 6 + 动态 5 = 11）
+
+- `wms-weigh-pack-order-select`
+- `wms-weigh-pack-weight-input`
+- `wms-weigh-pack-submit`
+- `wms-weigh-pack-add-box`
+- `wms-weigh-pack-pack-submit`
+- `wms-weigh-pack-table`
+- 动态模式 `wms-weigh-pack-box-weight-input-${i}`
+- 动态模式 `wms-weigh-pack-box-length-input-${i}`
+- 动态模式 `wms-weigh-pack-box-width-input-${i}`
+- 动态模式 `wms-weigh-pack-box-height-input-${i}`
+- 动态模式 `wms-weigh-pack-row-remove-${row.parcelNo}`
+
+## 14. P0005 配置轮 · 物流费配置页接新字段（2026-12-06，分支 feat/frontend-p0005-config）
+
+后端 P0005 实现轮已落码并升契约 v1.0.3（FreightController 四个请求记录新字段），本轮前端接齐配置面与试算口径，与后端 BillingWeights / ZoneMatcher 同口径（机制清单 P5-01~P5-13）。
+
+### 14.1 做了什么
+
+- **shared `pricing.ts` 口径扩展**：
+  - 计费重管线：新增 `BillingWeightParams`（触发模式四选一 + 三阈值 + carryStep + minBillingWeight）、`decideVolumetricTrigger`（临界口径与后端逐字一致：体积阈值 > 不含等号、倍数阈值 ≥ 含等号、实重阈值 > 不含等号；非「总是」模式未配阈值回落总是取大并注记）、`applyCarryStep`（CEILING 到步长倍数）、`runBillingWeightPipeline`（①触发取大 → ②最低计费重 → ③步长进位，逐步 steps）。`Freight` / `FreightTemplate` 同步携带六参数（缺省 = 存量语义，行为零变化）；`syncFreightFromTemplate` 同步携带管线参数（P5-12）。
+  - 分区三方式：`ZoneRow` 增 `matchType`（区间/前缀/清单）与 `listValues`；`matchZone` 重写为统一优先级 **清单精确 > 前缀（长者优先）> 区间（窄者优先）> 无范围行**，前缀不区分大小写、空前缀永不命中，哨兵段只命中字面 00000（原「永不命中」按后端 P5-13 对齐为字面命中，60601 等既有断言不变）；`ZoneMatch` 增 `matchType`/`matchedValue`；`validateZoneScheme` 增前缀为空/清单为空保存报警；新增 `parseZoneListImport`（逗号/分号/换行分隔、去重，整体替换语义）。
+  - `SurchargeDef` 增 `minBillingWeight`（承载字段）；`trialFreight` 改走管线四步：steps 逐步呈现管线与分区命中方式/命中值，`TrialResult` 增 `matchType`/`matchedValue`；附加费最低计费重两遍承载——胜出项携带更高最低时留「最低计费重改写」trace、重跑管线 ②③ 并改写落段（P5-06/07）。
+  - 演示种子（不绑既有方案、不扰动既有锚点）：三方式方案 `zs-p0005`、倍数阈值物流费 `fr-p0005-multiple`（云途新西兰式机制参数，除数 6000/倍数 2/步长 0.1）、携带最低计费重 40 的 AHS 示例附加费 `sur-ahs-demo`。
+- **OMP 页面**：
+  - 新增共用组件 `apps/omp/src/components/BillingWeightPipelineForm.vue`（触发模式选择器 + 按模式显隐的阈值输入 + 未配阈值回落提示 + 进位步长选择（沿用二值/1/0.5/0.1/克级）+ 物流费级最低计费重输入），testid 按调用方前缀参数化。
+  - FreightSetupView：分区页签改为**行编辑器**（方式切换、区间起止、前缀值 + 长者优先提示、清单计数预览 + 批量导入弹窗整体替换）；模板页签增管线参数表单；附加费页签增「携带最低计费重」列与编辑弹窗（承载口径注记：仅命中且互斥胜出时生效）。
+  - PricingView：物流费页签增「编辑配置」弹窗接同一管线表单。
+  - TrialView：结果标题显性呈现命中方式与命中值，steps 区逐步呈现管线 trace（§7.6）。
+- **testid**：新增元素按 §13 约定同步打标并更新 §13.3 清单与 §13.2 总览（538 处）。
+
+### 14.2 测试
+
+- shared 新增 14 例（管线触发四态/步长五态/最低来源/回落注记、三方式优先级与报警、试算承载双向、试算 trace 同源）；OMP 新增组件测试 6 例（分区编辑器渲染/清单整体替换/空前缀报警、模板管线表单显隐与回落提示、附加费承载编辑回显、物流费弹窗回显）。
+- 全量：前端 273 例全绿（基线 253，只增不减）；lint / typecheck / build / format:check 全绿。既有锚点（辰狮三值、FedEx 燃油 2.9479、一单到底 6.5000 等）在新管线下逐值回归，偏差 0（缺省参数 = 存量语义）。
+
+### 14.3 覆盖矩阵（对后端机制清单 P5-xx）
+
+| 机制                             | 前端落点                                                        | 评级                               |
+| -------------------------------- | --------------------------------------------------------------- | ---------------------------------- |
+| P5-01 倍数阈值临界（含等号）     | decideVolumetricTrigger + 管线断言三态                          | 全覆盖                             |
+| P5-02 体积阈值双制               | 体积阈值判定（cm³ 口径断言；in³ 同式由单位参数承载）            | 全覆盖（前端体积按物流费单位直算） |
+| P5-03 实重阈值（不含等号）       | 判定断言两态                                                    | 全覆盖                             |
+| P5-04 进位步长五态               | applyCarryStep + 管线断言                                       | 全覆盖                             |
+| P5-05 物流费级最低计费重         | 管线②断言 + 来源注记                                            | 全覆盖                             |
+| P5-06 附加费携带最低（改写跳段） | trialFreight 两遍承载断言 + trace                               | 全覆盖                             |
+| P5-07 互斥承载双向               | 取大/优先级两组断言                                             | 全覆盖                             |
+| P5-08 分区前缀（含字母前缀）     | matchZone 断言四态                                              | 全覆盖                             |
+| P5-09 分区清单三级回落           | matchZone 断言                                                  | 全覆盖                             |
+| P5-10 试算同源 trace             | trialFreight steps 断言（触发模式/管线四步/命中方式）           | 全覆盖                             |
+| P5-11 管理面三方式保存/报警/导入 | 分区编辑器组件测试（渲染/整体替换/空前缀报警）                  | 全覆盖（组件级）                   |
+| P5-12 管理面模板快照/同步        | syncFreightFromTemplate 携带参数断言（同步状态提示沿用第 2 波） | 全覆盖                             |
+| P5-13 纯单元优先级全序           | matchZone/管线直测                                              | 全覆盖                             |
+
+### 14.4 未做与阻塞
+
+- 页面仍跑 shared Mock 种子，真实 REST 联调时按契约 v1.0.3 请求结构（ZoneRow.listValues 数组、FreightCreate/FreightTemplateSave/SurchargeSave 新字段）替换数据源，字段名已对齐。
+- 分区行编辑器未做增删行（本轮范围为三方式编辑与清单导入；增删行随联调轮按需补）。
+- 阻塞：无。
+
+### 14.5 接续点
+
+- **QA** 接：按 P5-01~P5-13 转 TC 核验前端侧（shared 断言 + 组件测试复跑）；**联调轮** 接：配置页接真实 REST 后端点级复验（含校验侧覆盖派生对字母前缀/非 5 位清单值的已知限制，见后端 §15）。
+## 15. 测试超时配置 · QA 第 17 轮 S3-2 销项（2026-12-06，分支 feat/frontend-test-timeout）
+
+- 背景：QA 第 17 轮发现 OMP 重挂载组件测试在整树并发高负载下偶发 Vitest 默认 5000ms 超时假红（失败例逐轮漂移、无断言失败，空闲单跑全绿），与功能无关。
+- 处理：四个 workspace 的 `vitest.config.ts` 统一加 `testTimeout: 15000`——`apps/omp`、`apps/oms`、`apps/wms`、`packages/shared`。仅放宽超时上限，不改任何测试断言与业务代码。
+- 验证：改后前端全量回归见本轮交付单（数字以交付单原文为准）。

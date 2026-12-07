@@ -97,8 +97,11 @@ function doMarkAbnormal() {
 <template>
   <div>
     <h2 class="page-title">波次管理</h2>
-    <el-button type="primary" @click="openGenerate">生成波次（规则）</el-button>
+    <el-button type="primary" data-testid="wms-wave-create" @click="openGenerate"
+      >生成波次（规则）</el-button
+    >
     <el-table
+      data-testid="wms-wave-table"
       :data="myWaves"
       border
       highlight-current-row
@@ -128,11 +131,11 @@ function doMarkAbnormal() {
 
     <div v-if="selectedWave" class="detail">
       <h3 class="section-title">波次详情 · {{ selectedWave.code }}</h3>
-      <el-radio-group v-model="pickMode">
+      <el-radio-group v-model="pickMode" data-testid="wms-wave-pick-mode">
         <el-radio-button value="SUMMARY">汇总拣货单</el-radio-button>
         <el-radio-button value="PER_ORDER">按单拣货单</el-radio-button>
       </el-radio-group>
-      <el-table :data="pickLines" border class="tbl">
+      <el-table :data="pickLines" border class="tbl" data-testid="wms-wave-lines-table">
         <el-table-column label="订单" width="180">
           <template #default="{ row }">{{ row.orderCodes.join('、') }}</template>
         </el-table-column>
@@ -141,44 +144,77 @@ function doMarkAbnormal() {
         <el-table-column prop="qty" label="应拣数量（预填）" width="130" />
       </el-table>
       <div class="actions">
-        <el-button type="primary" @click="doCompletePicking">完成拣货</el-button>
+        <el-button type="primary" data-testid="wms-wave-complete-picking" @click="doCompletePicking"
+          >完成拣货</el-button
+        >
         <span class="note">截单处理中订单不被推进（completePicking 硬排除）</span>
       </div>
       <h4 class="section-title">标记异常订单</h4>
-      <el-select v-model="abnormal.orderCode" placeholder="选择波内订单" style="width: 220px">
+      <el-select
+        v-model="abnormal.orderCode"
+        placeholder="选择波内订单"
+        style="width: 220px"
+        data-testid="wms-wave-abnormal-order-select"
+      >
         <el-option v-for="o in waveOrders" :key="o.code" :label="o.code" :value="o.code" />
       </el-select>
-      <el-select v-model="abnormal.action" style="width: 170px; margin-left: 8px">
+      <el-select
+        v-model="abnormal.action"
+        style="width: 170px; margin-left: 8px"
+        data-testid="wms-wave-abnormal-action-select"
+      >
         <el-option label="移除异常（回待处理）" value="remove" />
         <el-option label="确认异常（冻结待处置）" value="confirm" />
       </el-select>
       <el-input
         v-model="abnormal.reason"
+        data-testid="wms-wave-abnormal-reason-input"
         placeholder="确认异常时原因必填（落 OMS 异常队列）"
         style="width: 300px; margin-left: 8px"
       />
-      <el-button style="margin-left: 8px" @click="doMarkAbnormal">提交标记</el-button>
+      <el-button
+        style="margin-left: 8px"
+        data-testid="wms-wave-abnormal-submit"
+        @click="doMarkAbnormal"
+        >提交标记</el-button
+      >
     </div>
 
-    <el-dialog v-model="dialog.visible" title="生成波次" width="440px">
+    <el-dialog
+      v-model="dialog.visible"
+      title="生成波次"
+      width="440px"
+      data-testid="wms-wave-create-dialog"
+    >
       <el-form label-width="110px">
         <el-form-item label="容量（单）">
-          <el-input-number v-model="dialog.capacity" :min="1" />
+          <el-input-number
+            v-model="dialog.capacity"
+            :min="1"
+            data-testid="wms-wave-create-capacity-input"
+          />
         </el-form-item>
         <el-form-item label="允许部分锁定">
-          <el-switch v-model="dialog.allowPartial" />
+          <el-switch
+            v-model="dialog.allowPartial"
+            data-testid="wms-wave-create-allow-partial-switch"
+          />
           <span class="note">关闭时：锁定量不足整波失败并报真实可拣数</span>
         </el-form-item>
         <el-form-item label="分配拣货员">
-          <el-select v-model="dialog.picker">
+          <el-select v-model="dialog.picker" data-testid="wms-wave-create-picker-select">
             <el-option label="仓库操作员A" value="仓库操作员A" />
             <el-option label="仓库操作员B" value="仓库操作员B" />
           </el-select>
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialog.visible = false">取消</el-button>
-        <el-button type="primary" @click="submitGenerate">生成</el-button>
+        <el-button data-testid="wms-wave-create-cancel" @click="dialog.visible = false"
+          >取消</el-button
+        >
+        <el-button type="primary" data-testid="wms-wave-create-confirm" @click="submitGenerate"
+          >生成</el-button
+        >
       </template>
     </el-dialog>
   </div>

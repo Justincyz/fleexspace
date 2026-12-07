@@ -13,7 +13,11 @@
  * - §7.4 物流费：计费方式三选一（段总价 / 公式型 / 首续重，P0001）；模板与物流费是快照关系，
  *   模板变更不传播、须差异提示 + 一键同步（TC-WP08-009 ★）；分区最具体优先匹配，
  *   空邮编范围行禁止通配抢先命中（TC-WP08-007 ★）；段表导入整文件原子校验
- *   （结束重量 ≤3 位小数、段不连续拦截，TC-WP08-010/011）。
+ *   （结束重量 ≤3 位小数、段不连续拦截，TC-WP08-010/011）；
+ *   计费重管线四步（触发取大 → 最低计费重 → 步长进位 → 落段/代入）、体积重触发四选一、
+ *   进位步长、最低计费重双承载、分区行三方式匹配（清单 > 前缀 > 区间 > 无范围行）
+ *   为补丁 P0005 口径（2026-12-06 用户批准并入规格 §7.4/§7.6；与后端 BillingWeights /
+ *   ZoneMatcher 同口径，机制清单 P5-01~P5-13）。
  * - §7.5 附加费：生效日期窗（P0002）、互斥组取大/优先级（P0002）、燃油外挂费率（P0002）、
  *   税费按附加费类目处理（D0005）；燃油基数「运费（含附加费）」= 基础运费 + 全部其他附加费。
  * - §7.6 试算：覆盖运费 + 操作费（复刻要求，领星只试运费）；仓租只给估算口径说明；
@@ -24,7 +28,7 @@
  */
 
 import { formatMoney, microToString, moneyToMicro } from './money'
-import { billableWeightKg, billableWeightLb, volumetricWeightKg, volumetricWeightLb } from './units'
+import { volumetricWeightKg, volumetricWeightLb } from './units'
 
 // ---------------------------------------------------------------------------
 // 物流商 / 物流渠道（启动文档第 2 波 #13 物流管理）
@@ -141,13 +145,23 @@ export function channelName(code: string): string {
 // 分区方案（规格 §7.4）
 // ---------------------------------------------------------------------------
 
+/** 分区行匹配方式（规格 §7.4 P0005：行级三选一，同方案可混用） */
+export type ZoneMatchType = '区间' | '前缀' | '清单'
+
 export interface ZoneRow {
   zone: string
   country: string
-  /** 邮编段起（null = 无邮编范围，仅国家行） */
+  /**
+   * 区间行 = 邮编段起（null = 无邮编范围，仅国家行）；
+   * 前缀行 = 邮编前缀（存于 zipFrom，zipTo 忽略，契约 ZoneRow 同口径）。
+   */
   zipFrom: string | null
-  /** 邮编段止 */
+  /** 邮编段止（仅区间行） */
   zipTo: string | null
+  /** 匹配方式（缺省 = 区间，存量行零迁移；契约 matchType RANGE/PREFIX/LIST） */
+  matchType?: ZoneMatchType
+  /** 清单行 = 邮编枚举（一行一值，精确命中；契约 listValues） */
+  listValues?: string[]
 }
 
 export interface ZoneScheme {
@@ -162,6 +176,11 @@ function isSentinelRow(row: ZoneRow): boolean {
   return row.zipFrom === SENTINEL && row.zipTo === SENTINEL
 }
 
+/** 行的匹配方式（未标注的存量行按区间行处理） */
+export function zoneRowMatchType(row: ZoneRow): ZoneMatchType {
+  return row.matchType ?? '区间'
+}
+
 /** 分区行的具体度：有邮编段 > 仅国家行；段越窄越具体（TC-WP08-007 最具体优先） */
 export function zoneRowSpecificity(row: ZoneRow): number {
   if (row.zipFrom === null || row.zipTo === null || isSentinelRow(row)) return 0
@@ -169,46 +188,311 @@ export function zoneRowSpecificity(row: ZoneRow): number {
   return 1_000_000 - (Number.isFinite(span) ? span : 999_999)
 }
 
+/** 命中方式（试算/费用单 trace 列明：区间/前缀/清单/无范围行，规格 §7.6） */
+export type ZoneHitKind = '清单' | '前缀' | '区间' | '无范围行'
+
 export interface ZoneMatch {
   row: ZoneRow
   /** 是否仅靠「无邮编范围行」兜底命中（具体段未命中） */
   fallbackOnly: boolean
+  /** 本次命中的方式 */
+  matchType: ZoneHitKind
+  /** 命中值（清单 = 命中的枚举值；前缀 = 命中的前缀；区间 = 段；无范围行 = null） */
+  matchedValue: string | null
 }
 
 /**
- * 分区匹配（规格 §7.4 复刻修正）：最具体范围优先——
- * 有邮编段的行按段宽升序取最窄命中；无邮编范围行只作最后兜底，
- * 不得按行序抢先通配命中（领星原行为按行序首命中，30301 被空行吞掉误计低价）。
- * 哨兵段 00000-00000 永不命中（TC-WP08-008）。
+ * 分区匹配（规格 §7.4：最具体优先，P0005 扩展为三方式统一优先级，与后端 ZoneMatcher 同口径）：
+ * 清单精确命中 > 前缀命中（前缀长者优先）> 区间命中（范围窄者优先）> 无邮编范围行。
+ * 前缀不区分大小写（英邮编字母前缀可用）、空前缀永不命中；
+ * 哨兵段 00000-00000 只命中字面邮编 00000 本身，不作兜底（TC-WP08-008）；
+ * 无邮编范围行只作最后兜底，不得抢先通配命中（领星原行为按行序首命中，30301 被空行吞掉误计低价）。
  */
 export function matchZone(scheme: ZoneScheme, country: string, zip: string): ZoneMatch | null {
   const candidates = scheme.rows.filter((r) => r.country === country || r.country === '')
+  const listHit = candidates.find(
+    (r) => zoneRowMatchType(r) === '清单' && (r.listValues ?? []).some((v) => v === zip),
+  )
+  if (listHit) return { row: listHit, fallbackOnly: false, matchType: '清单', matchedValue: zip }
+  const upperZip = zip.toUpperCase()
+  const prefixHits = candidates
+    .filter(
+      (r) =>
+        zoneRowMatchType(r) === '前缀' &&
+        r.zipFrom !== null &&
+        r.zipFrom !== '' &&
+        upperZip.startsWith((r.zipFrom as string).toUpperCase()),
+    )
+    .sort((a, b) => (b.zipFrom as string).length - (a.zipFrom as string).length)
+  if (prefixHits.length) {
+    return {
+      row: prefixHits[0],
+      fallbackOnly: false,
+      matchType: '前缀',
+      matchedValue: prefixHits[0].zipFrom,
+    }
+  }
   const ranged = candidates
-    .filter((r) => r.zipFrom !== null && r.zipTo !== null && !isSentinelRow(r))
+    .filter((r) => zoneRowMatchType(r) === '区间' && r.zipFrom !== null && r.zipTo !== null)
     .filter((r) => zip >= (r.zipFrom as string) && zip <= (r.zipTo as string))
     .sort((a, b) => zoneRowSpecificity(b) - zoneRowSpecificity(a))
-  if (ranged.length) return { row: ranged[0], fallbackOnly: false }
-  const fallback = candidates.find((r) => r.zipFrom === null || isSentinelRow(r))
-  // 哨兵行不是兜底：只有真正的无范围行才兜底
-  if (fallback && fallback.zipFrom === null) return { row: fallback, fallbackOnly: true }
+  if (ranged.length) {
+    const row = ranged[0]
+    return {
+      row,
+      fallbackOnly: false,
+      matchType: '区间',
+      matchedValue: `${row.zipFrom}~${row.zipTo}`,
+    }
+  }
+  const fallback = candidates.find((r) => zoneRowMatchType(r) === '区间' && r.zipFrom === null)
+  if (fallback)
+    return { row: fallback, fallbackOnly: true, matchType: '无范围行', matchedValue: null }
   return null
 }
 
-/** 分区方案保存校验：无邮编范围行会作全国兜底，须报警确认（规格 §7.4） */
+/**
+ * 分区方案保存校验（规格 §7.4）：无邮编范围行会作全国兜底，须报警确认；
+ * 前缀行为空 / 清单行为空同样报警（与后端保存报警同口径：这类行永不命中，多为漏配）。
+ */
 export function validateZoneScheme(scheme: ZoneScheme): string[] {
   const warnings: string[] = []
   for (const row of scheme.rows) {
-    if (row.zipFrom === null) {
+    const kind = zoneRowMatchType(row)
+    if (kind === '前缀' && (row.zipFrom === null || row.zipFrom === '')) {
+      warnings.push(`分区 ${row.zone} 前缀为空：前缀行未填邮编前缀将永不命中，保存前请确认`)
+      continue
+    }
+    if (kind === '清单' && !(row.listValues ?? []).length) {
+      warnings.push(`分区 ${row.zone} 清单为空：清单行未录入任何邮编将永不命中，保存前请确认`)
+      continue
+    }
+    if (kind === '区间' && row.zipFrom === null) {
       warnings.push(
         `分区 ${row.zone} 无邮编范围：将作为 ${row.country || '全部国家'} 的兜底行，` +
           '只在无具体邮编段命中时生效，保存前请确认',
       )
     }
-    if (row.zipFrom !== null && row.zipTo !== null && row.zipFrom > row.zipTo) {
+    if (kind === '区间' && row.zipFrom !== null && row.zipTo !== null && row.zipFrom > row.zipTo) {
       warnings.push(`分区 ${row.zone} 邮编段起止颠倒（${row.zipFrom} > ${row.zipTo}）`)
     }
   }
   return warnings
+}
+
+/** 清单批量导入解析：逗号/分号/换行分隔，去空白与重复（整体替换语义由调用方执行，P5-11） */
+export function parseZoneListImport(text: string): string[] {
+  const values = text
+    .split(/[,，;；\r\n]+/)
+    .map((v) => v.trim())
+    .filter((v) => v.length > 0)
+  return [...new Set(values)]
+}
+
+// ---------------------------------------------------------------------------
+// 计费重管线（规格 §7.4 P0005：物流费级，顺序固定，与后端 BillingWeights.pipeline 同口径）
+// ① 触发取大 → ② 最低计费重 → ③ 步长进位 → ④ 落段/代入（在计价处）
+// ---------------------------------------------------------------------------
+
+/** 体积重触发模式四选一（契约 volumetricTriggerMode：ALWAYS/VOLUME_THRESHOLD/MULTIPLE_THRESHOLD/ACTUAL_WEIGHT_THRESHOLD） */
+export type VolumetricTriggerMode = '总是' | '体积阈值' | '倍数阈值' | '实重阈值'
+
+/** 计费重管线参数（物流费级；模板同名字段经快照同步携带，契约 v1.0.3） */
+export interface BillingWeightParams {
+  /** 体积重触发模式（空 = 总是） */
+  volumetricTriggerMode?: VolumetricTriggerMode | null
+  /** 体积阈值（物流费体积单位：kg 制 cm³ / lb 制 in³） */
+  volumetricVolumeThreshold?: number | null
+  /** 倍数阈值（体积重 ≥ 实重 × 倍数才取大） */
+  volumetricMultipleThreshold?: number | null
+  /** 实重阈值（物流费重量单位；实重 > 阈值才取大） */
+  volumetricActualThreshold?: number | null
+  /** 进位步长（1 / 0.5 / 0.1 / 克级 0.001；空 = 沿用二值 carry 开关，设置后覆盖之） */
+  carryStep?: number | null
+  /** 物流费级最低计费重（空 = 不设） */
+  minBillingWeight?: number | null
+}
+
+export interface VolumetricTriggerDecision {
+  mode: VolumetricTriggerMode
+  /** 是否触发体积重取大 */
+  triggered: boolean
+  /** 非「总是」模式未配对应阈值 → 回落总是取大（配置缺失不静默按 0，后端同口径） */
+  thresholdMissing: boolean
+  note: string
+}
+
+/**
+ * 体积重触发判定（规格 §7.4 P0005；临界口径与后端逐字一致）：
+ * 体积阈值 = 包裹体积 > 阈值（不含等号）；倍数阈值 = 体积重 ≥ 实重 × 倍数（含等号，
+ * 云途新西兰式「体积重达实重 2 倍才按体积重」即此模式）；实重阈值 = 实重 > 阈值（不含等号）。
+ * 未达触发条件时计费重候选 = 实重（仍继续管线 ②③）。
+ */
+export function decideVolumetricTrigger(
+  params: BillingWeightParams,
+  actualWeight: number,
+  volumetricWeight: number,
+  volume: number,
+): VolumetricTriggerDecision {
+  const mode = params.volumetricTriggerMode ?? '总是'
+  switch (mode) {
+    case '总是':
+      return {
+        mode,
+        triggered: true,
+        thresholdMissing: false,
+        note: '触发模式=总是：体积重与实重取大',
+      }
+    case '体积阈值': {
+      const t = params.volumetricVolumeThreshold
+      if (t === null || t === undefined) {
+        return {
+          mode,
+          triggered: true,
+          thresholdMissing: true,
+          note: '触发模式=体积阈值：未配体积阈值，回落总是取大',
+        }
+      }
+      const triggered = volume > t
+      return {
+        mode,
+        triggered,
+        thresholdMissing: false,
+        note: `触发模式=体积阈值：体积 ${volume} ${triggered ? '>' : '≤'} 阈值 ${t} → ${triggered ? '与实重取大' : '按实重'}`,
+      }
+    }
+    case '倍数阈值': {
+      const m = params.volumetricMultipleThreshold
+      if (m === null || m === undefined) {
+        return {
+          mode,
+          triggered: true,
+          thresholdMissing: true,
+          note: '触发模式=倍数阈值：未配倍数阈值，回落总是取大',
+        }
+      }
+      const line = actualWeight * m
+      const triggered = volumetricWeight >= line
+      return {
+        mode,
+        triggered,
+        thresholdMissing: false,
+        note:
+          `触发模式=倍数阈值：体积重 ${volumetricWeight} ${triggered ? '≥' : '<'} 实重 ${actualWeight} × ${m} = ${line}` +
+          ` → ${triggered ? '按体积重' : '按实重'}`,
+      }
+    }
+    case '实重阈值': {
+      const t = params.volumetricActualThreshold
+      if (t === null || t === undefined) {
+        return {
+          mode,
+          triggered: true,
+          thresholdMissing: true,
+          note: '触发模式=实重阈值：未配实重阈值，回落总是取大',
+        }
+      }
+      const triggered = actualWeight > t
+      return {
+        mode,
+        triggered,
+        thresholdMissing: false,
+        note: `触发模式=实重阈值：实重 ${actualWeight} ${triggered ? '>' : '≤'} 阈值 ${t} → ${triggered ? '与体积重取大' : '按实重'}`,
+      }
+    }
+  }
+}
+
+/** 按步长向上进位（CEILING 到步长倍数；步长 1/0.5/0.1/0.001 同式，后端同口径） */
+export function applyCarryStep(weight: number, step: number): number {
+  return Number((Math.ceil(weight / step - 1e-9) * step).toFixed(6))
+}
+
+export interface BillingWeightPipelineResult {
+  decision: VolumetricTriggerDecision
+  /** ① 触发取大后的候选计费重 */
+  afterTrigger: number
+  /** ② 生效的最低计费重（null = 无下限生效） */
+  effectiveMinBillingWeight: number | null
+  /** 最低计费重来源：'物流费级' 或胜出附加费名 */
+  minSource: string | null
+  /** ② 适用最低计费重后的重量 */
+  afterMin: number
+  /** ③ 生效步长（null = 不进位；carryStep 优先于二值开关，二值开 = 步长 1） */
+  appliedStep: number | null
+  /** 管线产出计费重（③ 之后，④ 落段/代入在计价处） */
+  billableWeight: number
+  /** 逐步说明（calc_trace 前端对应物，试算页逐步呈现，规格 §7.6） */
+  steps: string[]
+}
+
+/**
+ * 计费重管线 ①②③（规格 §7.4）：触发取大 → 最低计费重 → 步长进位。
+ * ② 取 max（当前计费重，物流费级最低，命中且互斥胜出的附加费携带最低）——
+ * 附加费承载由调用方在附加费裁决后以 surchargeMin 传入（两遍计算，后端同口径：
+ * 先以物流费级最低算出胜出集，胜出项携带更高最低时以其重跑 ②③，trace 留改写痕）。
+ */
+export function runBillingWeightPipeline(args: {
+  actualWeight: number
+  volumetricWeight: number
+  /** 包裹体积（物流费体积单位：kg 制 cm³ / lb 制 in³） */
+  volume: number
+  unit: 'kg' | 'lb'
+  /** 二值进位开关（carryStep 为空时生效） */
+  carry: boolean
+  params: BillingWeightParams
+  /** 互斥胜出附加费携带的最低计费重（第二遍传入） */
+  surchargeMin?: { value: number; source: string } | null
+}): BillingWeightPipelineResult {
+  const { unit, params } = args
+  const steps: string[] = []
+  const decision = decideVolumetricTrigger(
+    params,
+    args.actualWeight,
+    args.volumetricWeight,
+    args.volume,
+  )
+  const afterTrigger = decision.triggered
+    ? Math.max(args.actualWeight, args.volumetricWeight)
+    : args.actualWeight
+  steps.push(
+    `管线①触发取大：实重 ${args.actualWeight}${unit}，体积重 ${args.volumetricWeight}${unit}；${decision.note} → ${afterTrigger}${unit}`,
+  )
+  const freightMin = params.minBillingWeight ?? null
+  let effectiveMin = freightMin
+  let minSource: string | null = freightMin !== null ? '物流费级' : null
+  if (args.surchargeMin && (effectiveMin === null || args.surchargeMin.value > effectiveMin)) {
+    effectiveMin = args.surchargeMin.value
+    minSource = args.surchargeMin.source
+  }
+  const afterMin = effectiveMin !== null ? Math.max(afterTrigger, effectiveMin) : afterTrigger
+  steps.push(
+    effectiveMin !== null
+      ? `管线②最低计费重：max(${afterTrigger}, ${effectiveMin}) = ${afterMin}${unit}（来源：${minSource}）`
+      : `管线②最低计费重：未设下限 → ${afterMin}${unit}`,
+  )
+  const appliedStep =
+    params.carryStep !== null && params.carryStep !== undefined
+      ? params.carryStep
+      : args.carry
+        ? 1
+        : null
+  const billableWeight = appliedStep !== null ? applyCarryStep(afterMin, appliedStep) : afterMin
+  steps.push(
+    appliedStep !== null
+      ? `管线③步长进位：步长 ${appliedStep}${unit} 向上进位 → ${billableWeight}${unit}`
+      : `管线③步长进位：不进位 → ${billableWeight}${unit}`,
+  )
+  return {
+    decision,
+    afterTrigger,
+    effectiveMinBillingWeight: effectiveMin,
+    minSource,
+    afterMin,
+    appliedStep,
+    billableWeight,
+    steps,
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -222,7 +506,7 @@ export interface BandRow {
   price: number
 }
 
-export interface FreightTemplate {
+export interface FreightTemplate extends BillingWeightParams {
   id: string
   name: string
   unit: 'kg' | 'lb'
@@ -340,14 +624,14 @@ export interface FreightZoneParam {
   firstContinued?: FirstContinuedParams
 }
 
-export interface Freight {
+export interface Freight extends BillingWeightParams {
   id: string
   name: string
   channelCode: string
   method: FreightMethod
   unit: 'kg' | 'lb'
   divisor: number
-  /** 重量进位二值开关（规格 §7.4） */
+  /** 重量进位二值开关（规格 §7.4；carryStep 非空时被步长覆盖，见管线③） */
   carry: boolean
   zoneSchemeId: string
   templateId: string
@@ -371,11 +655,17 @@ export function freightSyncStatus(
   return freight.templateSyncedAt >= template.updatedAt ? '已同步' : '模板已变更未同步'
 }
 
-/** 一键同步：把模板段表复制进物流费快照（分区与重量段两页签能力对称） */
+/** 一键同步：把模板段表与计费重管线六参数复制进物流费快照（后端快照同步同口径，P5-12） */
 export function syncFreightFromTemplate(freight: Freight, template: FreightTemplate): Freight {
   return {
     ...freight,
     bands: template.bands.map((b) => ({ ...b })),
+    volumetricTriggerMode: template.volumetricTriggerMode ?? null,
+    volumetricVolumeThreshold: template.volumetricVolumeThreshold ?? null,
+    volumetricMultipleThreshold: template.volumetricMultipleThreshold ?? null,
+    volumetricActualThreshold: template.volumetricActualThreshold ?? null,
+    carryStep: template.carryStep ?? null,
+    minBillingWeight: template.minBillingWeight ?? null,
     templateSyncedAt: template.updatedAt,
   }
 }
@@ -448,6 +738,11 @@ export interface SurchargeDef {
   mutexGroup?: string
   mutexMode?: '取大' | '优先级'
   mutexOrder?: number
+  /**
+   * 携带的最低计费重（规格 §7.4 P0005，契约 SurchargeSave.minBillingWeight）：
+   * 仅当本项命中且在互斥裁决中胜出时，在计费重管线②生效；被裁项携带的不生效。
+   */
+  minBillingWeight?: number | null
 }
 
 /** 附加费在计费日期是否生效（日期窗含首尾；未配窗 = 长期生效；TC-WP08-034/035） */
@@ -848,13 +1143,17 @@ export interface TrialLine {
 export interface TrialResult {
   matched: boolean
   zone: string | null
+  /** 分区命中方式（规格 §7.6：试算须列明命中行与匹配方式） */
+  matchType: ZoneHitKind | null
+  /** 分区命中值（清单值 / 前缀 / 区间段） */
+  matchedValue: string | null
   volumetricWeight: number
   billableWeight: number
   baseFreight: string
   lines: TrialLine[]
   /** 被互斥裁掉的命中项（留痕展示） */
   dropped: SurchargeLine[]
-  /** 逐步计算说明（calc_trace 的前端对应物） */
+  /** 逐步计算说明（calc_trace 的前端对应物：管线四步逐步呈现，规格 §7.6） */
   steps: string[]
   total: string
   warning: string | null
@@ -888,9 +1187,11 @@ export function bandPriceFor(
 }
 
 /**
- * 运费试算（与实扣同源同算法）：计费重 = max(实重, 体积重) 后按进位开关处理；
+ * 运费试算（与实扣同源同算法）：计费重走 §7.4 管线四步（触发取大 → 最低计费重 →
+ * 步长进位 → 落段/代入），逐步写入 steps（规格 §7.6：试算须逐步展示管线与分区命中方式）；
  * 基础运费按物流费方式（段总价/公式型/首续重）代入，公式与参数逐项列明（TC-WP08-033）；
- * 附加费走日期窗 + 互斥裁决；燃油按规则基数或方案级 %。
+ * 附加费走日期窗 + 互斥裁决；燃油按规则基数或方案级 %；
+ * 附加费携带最低计费重按两遍计算承载（胜出项携带更高最低时重跑管线 ②③ 并改写落段，P5-06/07）。
  * 未匹配分区：warning 明示、金额 0、不拦截（订单将入异常队列，规格 §7.4）。
  */
 export function trialFreight(input: TrialInput): TrialResult {
@@ -900,22 +1201,26 @@ export function trialFreight(input: TrialInput): TrialResult {
     freight.unit === 'kg'
       ? volumetricWeightKg(input.length, input.width, input.height, freight.divisor)
       : volumetricWeightLb(input.length, input.width, input.height, freight.divisor)
-  const rawBillable = Math.max(input.actualWeight, volumetric)
-  const billable =
-    freight.unit === 'kg'
-      ? billableWeightKg(rawBillable, freight.carry)
-      : billableWeightLb(rawBillable, freight.carry)
-  steps.push(
-    `计费重：实重 ${input.actualWeight}${freight.unit}，体积重 ${volumetric.toFixed(4)}${freight.unit}` +
-      `（除数 ${freight.divisor}），取大 ${rawBillable.toFixed(4)}，进位${freight.carry ? '开' : '关'} → ${billable}${freight.unit}`,
-  )
+  const volume = input.length * input.width * input.height
+  const pipelineArgs = {
+    actualWeight: input.actualWeight,
+    volumetricWeight: volumetric,
+    volume,
+    unit: freight.unit,
+    carry: freight.carry,
+    params: freight as BillingWeightParams,
+  }
+  let pipeline = runBillingWeightPipeline(pipelineArgs)
+  steps.push(...pipeline.steps)
   const match = matchZone(scheme, input.country, input.zip)
   if (!match) {
     return {
       matched: false,
       zone: null,
+      matchType: null,
+      matchedValue: null,
       volumetricWeight: volumetric,
-      billableWeight: billable,
+      billableWeight: pipeline.billableWeight,
       baseFreight: '0.000000',
       lines: [],
       dropped: [],
@@ -928,36 +1233,119 @@ export function trialFreight(input: TrialInput): TrialResult {
   steps.push(
     match.fallbackOnly
       ? `分区命中：${zone}（无邮编范围行兜底）`
-      : `分区命中：${zone}（邮编 ${input.zip}，最具体优先）`,
+      : `分区命中：${zone}（匹配方式=${match.matchType}，命中值=${match.matchedValue ?? '—'}，邮编 ${input.zip}）`,
   )
-  let base: number | null = null
-  if (freight.method === '段总价') {
-    base = bandPriceFor(freight, zone, billable)
-    steps.push(`方式=段总价：分区 ${zone} 计费重 ${billable}${freight.unit} 落段价 ${base ?? '—'}`)
-  } else if (freight.method === '公式型') {
-    const params = freight.zoneParams.find((p) => p.zone === zone)?.formula
-    if (params) {
-      const formulaValue = params.baseFee + params.perUnitPrice * billable
-      base = params.minCharge !== null ? Math.max(formulaValue, params.minCharge) : formulaValue
-      steps.push(
-        `方式=公式型：max(基础费 ${params.baseFee} + 单价 ${params.perUnitPrice} × 计费重 ${billable}, ` +
-          `最低收费 ${params.minCharge ?? '不设'}) = ${base}`,
-      )
+
+  /** 管线④：按计费重落段/代入公式，返回基础运费与说明（与实扣同源） */
+  const computeBase = (billable: number): { base: number | null; step: string } => {
+    if (freight.method === '段总价') {
+      const base = bandPriceFor(freight, zone, billable)
+      return {
+        base,
+        step: `管线④落段：方式=段总价，分区 ${zone} 计费重 ${billable}${freight.unit} 落段价 ${base ?? '—'}`,
+      }
     }
-  } else {
+    if (freight.method === '公式型') {
+      const params = freight.zoneParams.find((p) => p.zone === zone)?.formula
+      if (!params) return { base: null, step: '' }
+      const formulaValue = params.baseFee + params.perUnitPrice * billable
+      const base =
+        params.minCharge !== null ? Math.max(formulaValue, params.minCharge) : formulaValue
+      return {
+        base,
+        step:
+          `管线④代入：方式=公式型，max(基础费 ${params.baseFee} + 单价 ${params.perUnitPrice} × 计费重 ${billable}, ` +
+          `最低收费 ${params.minCharge ?? '不设'}) = ${base}`,
+      }
+    }
     const params = freight.zoneParams.find((p) => p.zone === zone)?.firstContinued
-    if (params) {
-      base = params.firstPrice + params.continuedPrice * Math.max(billable - params.firstWeight, 0)
-      steps.push(
-        `方式=首续重：首重 ${params.firstWeight}${freight.unit} 价 ${params.firstPrice} + ` +
-          `续重单价 ${params.continuedPrice} × max(${billable} − ${params.firstWeight}, 0) = ${base}`,
-      )
+    if (!params) return { base: null, step: '' }
+    const base =
+      params.firstPrice + params.continuedPrice * Math.max(billable - params.firstWeight, 0)
+    return {
+      base,
+      step:
+        `管线④代入：方式=首续重，首重 ${params.firstWeight}${freight.unit} 价 ${params.firstPrice} + ` +
+        `续重单价 ${params.continuedPrice} × max(${billable} − ${params.firstWeight}, 0) = ${base}`,
     }
   }
-  if (base === null) {
+
+  /** 附加费 + 燃油 + 税费一遍裁决（附加费基数含燃油时按「附加费 → 燃油 → 税费」序） */
+  const resolveCharges = (
+    billable: number,
+    base: number,
+  ): {
+    lines: TrialLine[]
+    dropped: SurchargeLine[]
+    traceSteps: string[]
+    winners: SurchargeDef[]
+  } => {
+    const lines: TrialLine[] = []
+    const traceSteps: string[] = []
+    const nonTax = input.surcharges.filter((s) => s.category !== '税费')
+    const taxes = input.surcharges.filter((s) => s.category === '税费')
+    const surRes = resolveSurcharges(nonTax, {
+      date: input.date,
+      baseFreight: base,
+      billableWeight: billable,
+      state: input.state,
+      insuredAmount: input.insuredAmount,
+    })
+    for (const t of surRes.trace) traceSteps.push(`附加费：${t}`)
+    for (const l of surRes.lines) lines.push({ label: l.name, amount: l.amount, note: l.note })
+    const surchargeTotal = sumAmounts(surRes.lines.map((l) => l.amount))
+    let fuelAmount = '0.000000'
+    if (input.fuelRule) {
+      const rate = fuelRateOn(input.fuelRule, input.date)
+      if (rate !== null) {
+        const baseAmount =
+          input.fuelRule.base === '运费（含附加费）'
+            ? Number(sumAmounts([toAmount(base), surchargeTotal]))
+            : base
+        fuelAmount = toAmount((baseAmount * rate) / 100)
+        lines.push({
+          label: `燃油附加费（${input.fuelRule.name}）`,
+          amount: fuelAmount,
+          note: `费率 ${rate}% × 基数 ${input.fuelRule.base} ${formatMoney(baseAmount)}`,
+        })
+        traceSteps.push(`燃油：${input.fuelRule.name} 费率 ${rate}%，基数=${input.fuelRule.base}`)
+      }
+    } else if (input.planFuelPercent) {
+      fuelAmount = toAmount((base * input.planFuelPercent) / 100)
+      lines.push({
+        label: '燃油附加费（方案级）',
+        amount: fuelAmount,
+        note: `基础运费 × ${input.planFuelPercent}%`,
+      })
+    }
+    const dropped = [...surRes.dropped]
+    const winnerIds = new Set(surRes.lines.map((l) => l.id))
+    if (taxes.length) {
+      const taxRes = resolveSurcharges(taxes, {
+        date: input.date,
+        baseFreight: base,
+        billableWeight: billable,
+        state: input.state,
+        insuredAmount: input.insuredAmount,
+        fuelAmount: Number(fuelAmount),
+        otherSurchargesTotal: Number(surchargeTotal),
+      })
+      for (const l of taxRes.lines) lines.push({ label: l.name, amount: l.amount, note: l.note })
+      for (const l of taxRes.lines) winnerIds.add(l.id)
+      dropped.push(...taxRes.dropped)
+    }
+    const winners = input.surcharges.filter((s) => winnerIds.has(s.id))
+    return { lines, dropped, traceSteps, winners }
+  }
+
+  let billable = pipeline.billableWeight
+  let baseCalc = computeBase(billable)
+  if (baseCalc.base === null) {
     return {
       matched: false,
       zone,
+      matchType: match.matchType,
+      matchedValue: match.matchedValue,
       volumetricWeight: volumetric,
       billableWeight: billable,
       baseFreight: '0.000000',
@@ -968,68 +1356,48 @@ export function trialFreight(input: TrialInput): TrialResult {
       warning: `分区 ${zone} 无可用价格（段表/参数未配置），试算金额为 0`,
     }
   }
-  const lines: TrialLine[] = [{ label: '基础运费', amount: toAmount(base) }]
-  // 附加费（税费基数含燃油时需先算燃油——此处按「附加费（不含税费）→ 燃油 → 税费」序计算）
-  const nonTax = input.surcharges.filter((s) => s.category !== '税费')
-  const taxes = input.surcharges.filter((s) => s.category === '税费')
-  const surRes = resolveSurcharges(nonTax, {
-    date: input.date,
-    baseFreight: base,
-    billableWeight: billable,
-    state: input.state,
-    insuredAmount: input.insuredAmount,
-  })
-  for (const t of surRes.trace) steps.push(`附加费：${t}`)
-  for (const l of surRes.lines) lines.push({ label: l.name, amount: l.amount, note: l.note })
-  const surchargeTotal = sumAmounts(surRes.lines.map((l) => l.amount))
-  // 燃油
-  let fuelAmount = '0.000000'
-  if (input.fuelRule) {
-    const rate = fuelRateOn(input.fuelRule, input.date)
-    if (rate !== null) {
-      const baseAmount =
-        input.fuelRule.base === '运费（含附加费）'
-          ? Number(sumAmounts([toAmount(base), surchargeTotal]))
-          : base
-      fuelAmount = toAmount((baseAmount * rate) / 100)
-      lines.push({
-        label: `燃油附加费（${input.fuelRule.name}）`,
-        amount: fuelAmount,
-        note: `费率 ${rate}% × 基数 ${input.fuelRule.base} ${formatMoney(baseAmount)}`,
-      })
-      steps.push(`燃油：${input.fuelRule.name} 费率 ${rate}%，基数=${input.fuelRule.base}`)
+  let charges = resolveCharges(billable, baseCalc.base)
+  // 最低计费重第二遍（P5-06/07）：胜出附加费携带更高最低 → 改写下限、重跑管线 ②③ 与落段
+  const carrier = charges.winners.reduce<{ value: number; source: string } | null>(
+    (acc, def) =>
+      def.minBillingWeight !== null &&
+      def.minBillingWeight !== undefined &&
+      (acc === null || def.minBillingWeight > acc.value)
+        ? { value: def.minBillingWeight, source: def.name }
+        : acc,
+    null,
+  )
+  if (
+    carrier &&
+    (pipeline.effectiveMinBillingWeight === null ||
+      carrier.value > pipeline.effectiveMinBillingWeight)
+  ) {
+    steps.push(
+      `最低计费重改写：附加费「${carrier.source}」命中且互斥胜出，携带最低计费重 ${carrier.value}${freight.unit}（来源：${carrier.source}），重跑管线②③`,
+    )
+    pipeline = runBillingWeightPipeline({ ...pipelineArgs, surchargeMin: carrier })
+    steps.push(...pipeline.steps.slice(1))
+    billable = pipeline.billableWeight
+    const rerunBase = computeBase(billable)
+    if (rerunBase.base !== null) {
+      baseCalc = rerunBase
+      charges = resolveCharges(billable, rerunBase.base)
     }
-  } else if (input.planFuelPercent) {
-    fuelAmount = toAmount((base * input.planFuelPercent) / 100)
-    lines.push({
-      label: '燃油附加费（方案级）',
-      amount: fuelAmount,
-      note: `基础运费 × ${input.planFuelPercent}%`,
-    })
   }
-  // 税费（基数可含附加费与燃油）
-  if (taxes.length) {
-    const taxRes = resolveSurcharges(taxes, {
-      date: input.date,
-      baseFreight: base,
-      billableWeight: billable,
-      state: input.state,
-      insuredAmount: input.insuredAmount,
-      fuelAmount: Number(fuelAmount),
-      otherSurchargesTotal: Number(surchargeTotal),
-    })
-    for (const l of taxRes.lines) lines.push({ label: l.name, amount: l.amount, note: l.note })
-    surRes.dropped.push(...taxRes.dropped)
-  }
+  const base = baseCalc.base as number
+  steps.push(baseCalc.step, ...charges.traceSteps)
+  const lines: TrialLine[] = [{ label: '基础运费', amount: toAmount(base) }, ...charges.lines]
   const total = sumAmounts(lines.map((l) => l.amount))
   return {
     matched: true,
     zone,
+    matchType: match.matchType,
+    matchedValue: match.matchedValue,
     volumetricWeight: volumetric,
     billableWeight: billable,
     baseFreight: toAmount(base),
     lines,
-    dropped: surRes.dropped,
+    dropped: charges.dropped,
     steps,
     total,
     warning: null,
@@ -1123,6 +1491,25 @@ export const MOCK_ZONE_SCHEMES: ZoneScheme[] = [
       { zone: 'Z8', country: 'US', zipFrom: '10000', zipTo: '34299' },
     ],
   },
+  {
+    // P0005 三方式混用示例：区间 + 数字前缀 + 字母前缀 + 清单（命中优先级 清单 > 前缀 > 区间）
+    id: 'zs-p0005',
+    name: 'P0005三方式示例分区',
+    rows: [
+      { zone: 'Z2', country: 'US', zipFrom: '90000', zipTo: '99999' },
+      { zone: 'Z8', country: 'US', zipFrom: '10000', zipTo: '34299' },
+      { zone: 'Z8', country: 'US', zipFrom: '303', zipTo: null, matchType: '前缀' },
+      {
+        zone: 'Z9',
+        country: 'US',
+        zipFrom: null,
+        zipTo: null,
+        matchType: '清单',
+        listValues: ['60601', '60602'],
+      },
+      { zone: 'Z5', country: 'GB', zipFrom: 'IV', zipTo: null, matchType: '前缀' },
+    ],
+  },
 ]
 
 export const MOCK_FREIGHT_TEMPLATES: FreightTemplate[] = [
@@ -1209,6 +1596,17 @@ export const MOCK_SURCHARGES: SurchargeDef[] = [
     taxBase: '基础运费',
     condition: '全部',
     dateWindows: [],
+  },
+  {
+    // P0005 承载示例：命中且互斥胜出时，其携带的最低计费重在管线②生效（未绑物流费，仅作配置演示）
+    id: 'sur-ahs-demo',
+    name: 'AHS超大件附加费（示例·携带最低计费重）',
+    category: '附加费',
+    calcType: '固定金额',
+    amount: 10,
+    condition: '全部',
+    dateWindows: [],
+    minBillingWeight: 40,
   },
 ]
 
@@ -1329,6 +1727,28 @@ export const MOCK_FREIGHTS: Freight[] = [
     fuelRuleId: null,
     surchargeIds: [],
     templateSyncedAt: '2026-11-21',
+    enabled: true,
+  },
+  {
+    // P0005 机制示例：倍数阈值触发（云途新西兰式「体积重 ≥ 实重 × 2 才按体积重」，仅借机制参数、不钉价格）
+    id: 'fr-p0005-multiple',
+    name: 'P0005示例-倍数阈值物流费',
+    channelCode: 'ch-yuntu-line',
+    method: '段总价',
+    unit: 'kg',
+    divisor: 6000,
+    carry: false,
+    carryStep: 0.1,
+    volumetricTriggerMode: '倍数阈值',
+    volumetricMultipleThreshold: 2,
+    zoneSchemeId: 'zs-musetest',
+    templateId: 'tpl-musetest',
+    bands: [{ zone: 'Z1', endWeight: 40, price: 30 }],
+    overagePerUnit: null,
+    zoneParams: [],
+    fuelRuleId: null,
+    surchargeIds: [],
+    templateSyncedAt: '2026-12-06',
     enabled: true,
   },
   {

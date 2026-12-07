@@ -20,10 +20,13 @@ import {
   planEffectiveStatus,
   syncFreightFromTemplate,
   validateFeeItem,
+  type BillingWeightParams,
   type FeeItem,
+  type Freight,
   type PlanAdjustment,
   type PricingPlan,
 } from '@fleex/shared'
+import BillingWeightPipelineForm from '../components/BillingWeightPipelineForm.vue'
 
 const props = defineProps<{ tab?: 'freight' | 'fees' | 'plans' }>()
 const activeTab = ref(props.tab ?? 'plans')
@@ -42,6 +45,31 @@ function syncFreight(row: (typeof freights.value)[number]) {
   if (!t) return
   Object.assign(row, syncFreightFromTemplate(row, t))
   ElMessage.success(`「${row.name}」已同步模板段表`)
+}
+
+// --- 物流费计费重管线配置（规格 §7.4 P0005，契约 FreightCreate 六参数） -------------
+const freightDialog = ref(false)
+const freightTarget = ref<Freight | null>(null)
+const freightPipelineForm = reactive<BillingWeightParams>({})
+
+function openFreightEdit(row: Freight) {
+  freightTarget.value = row
+  Object.assign(freightPipelineForm, {
+    volumetricTriggerMode: row.volumetricTriggerMode ?? null,
+    volumetricVolumeThreshold: row.volumetricVolumeThreshold ?? null,
+    volumetricMultipleThreshold: row.volumetricMultipleThreshold ?? null,
+    volumetricActualThreshold: row.volumetricActualThreshold ?? null,
+    carryStep: row.carryStep ?? null,
+    minBillingWeight: row.minBillingWeight ?? null,
+  })
+  freightDialog.value = true
+}
+
+function saveFreightPipeline() {
+  if (!freightTarget.value) return
+  Object.assign(freightTarget.value, { ...freightPipelineForm })
+  freightDialog.value = false
+  ElMessage.success(`「${freightTarget.value.name}」计费重管线参数已保存`)
 }
 
 // --- 计费项管理（操作费） -------------------------------------------------------
@@ -307,17 +335,19 @@ async function discardPlan(row: PricingPlan) {
 <template>
   <div>
     <h2 class="page-title">报价设置</h2>
-    <el-tabs v-model="activeTab">
-      <el-tab-pane label="总报价方案" name="plans">
+    <el-tabs v-model="activeTab" data-testid="omp-pricing-tabs">
+      <el-tab-pane label="总报价方案" name="plans" data-testid="omp-pricing-tab-plans">
         <div class="toolbar">
-          <el-radio-group v-model="typeFilter">
+          <el-radio-group v-model="typeFilter" data-testid="omp-pricing-type-filter">
             <el-radio-button value="全部">全部</el-radio-button>
             <el-radio-button value="应收">应收</el-radio-button>
             <el-radio-button value="应付">应付</el-radio-button>
           </el-radio-group>
-          <el-button type="primary" @click="openPlanCreate">新建方案</el-button>
+          <el-button type="primary" data-testid="omp-pricing-plan-create" @click="openPlanCreate"
+            >新建方案</el-button
+          >
         </div>
-        <el-table :data="filteredPlans" border>
+        <el-table :data="filteredPlans" border data-testid="omp-pricing-plans-table">
           <el-table-column prop="code" label="方案编号" width="130" />
           <el-table-column prop="name" label="方案名称" min-width="190" />
           <el-table-column prop="type" label="类型" width="70" />
@@ -335,13 +365,19 @@ async function discardPlan(row: PricingPlan) {
           </el-table-column>
           <el-table-column label="操作" width="220">
             <template #default="{ row }">
-              <el-button link type="primary" @click="openPlanEdit(row)">
+              <el-button
+                link
+                type="primary"
+                :data-testid="`omp-pricing-plan-row-edit-${row.code}`"
+                @click="openPlanEdit(row)"
+              >
                 {{ row.status === '已审核' ? '更新' : '编辑' }}
               </el-button>
               <el-button
                 v-if="row.status === '草稿'"
                 link
                 type="primary"
+                :data-testid="`omp-pricing-plan-row-submit-${row.code}`"
                 @click="advancePlan(row, '待审核')"
               >
                 提交审核
@@ -350,6 +386,7 @@ async function discardPlan(row: PricingPlan) {
                 v-if="row.status === '待审核'"
                 link
                 type="primary"
+                :data-testid="`omp-pricing-plan-row-audit-${row.code}`"
                 @click="advancePlan(row, '已审核')"
               >
                 审核
@@ -358,6 +395,7 @@ async function discardPlan(row: PricingPlan) {
                 v-if="row.status !== '已废弃'"
                 link
                 type="danger"
+                :data-testid="`omp-pricing-plan-row-discard-${row.code}`"
                 @click="discardPlan(row)"
               >
                 废弃
@@ -371,11 +409,13 @@ async function discardPlan(row: PricingPlan) {
         </p>
       </el-tab-pane>
 
-      <el-tab-pane label="操作费（计费项）" name="fees">
+      <el-tab-pane label="操作费（计费项）" name="fees" data-testid="omp-pricing-tab-fees">
         <div class="toolbar">
-          <el-button type="primary" @click="openFeeCreate">新建费用项</el-button>
+          <el-button type="primary" data-testid="omp-pricing-fee-create" @click="openFeeCreate"
+            >新建费用项</el-button
+          >
         </div>
-        <el-table :data="feeItems" border>
+        <el-table :data="feeItems" border data-testid="omp-pricing-fees-table">
           <el-table-column prop="name" label="费用项名称" min-width="210" />
           <el-table-column prop="category" label="分类" width="110" />
           <el-table-column prop="billingVariable" label="计费变量" width="100" />
@@ -387,12 +427,21 @@ async function discardPlan(row: PricingPlan) {
           </el-table-column>
           <el-table-column label="启用" width="80">
             <template #default="{ row }">
-              <el-switch v-model="row.enabled" />
+              <el-switch
+                v-model="row.enabled"
+                :data-testid="`omp-pricing-fee-row-enabled-${row.id}`"
+              />
             </template>
           </el-table-column>
           <el-table-column label="操作" width="90">
             <template #default="{ row }">
-              <el-button link type="primary" @click="openFeeEdit(row)">编辑</el-button>
+              <el-button
+                link
+                type="primary"
+                :data-testid="`omp-pricing-fee-row-edit-${row.id}`"
+                @click="openFeeEdit(row)"
+                >编辑</el-button
+              >
             </template>
           </el-table-column>
         </el-table>
@@ -401,8 +450,8 @@ async function discardPlan(row: PricingPlan) {
         </p>
       </el-tab-pane>
 
-      <el-tab-pane label="物流费" name="freight">
-        <el-table :data="freights" border>
+      <el-tab-pane label="物流费" name="freight" data-testid="omp-pricing-tab-freight">
+        <el-table :data="freights" border data-testid="omp-pricing-freight-table">
           <el-table-column prop="name" label="物流费名称" min-width="220" />
           <el-table-column label="渠道" min-width="170">
             <template #default="{ row }">{{ channelName(row.channelCode) }}</template>
@@ -418,12 +467,21 @@ async function discardPlan(row: PricingPlan) {
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="110">
+          <el-table-column label="操作" width="170">
             <template #default="{ row }">
+              <el-button
+                link
+                type="primary"
+                :data-testid="`omp-pricing-freight-row-edit-${row.id}`"
+                @click="openFreightEdit(row)"
+              >
+                编辑配置
+              </el-button>
               <el-button
                 v-if="syncStatusOf(row) !== '已同步'"
                 link
                 type="primary"
+                :data-testid="`omp-pricing-freight-row-sync-${row.id}`"
                 @click="syncFreight(row)"
               >
                 一键同步
@@ -433,29 +491,69 @@ async function discardPlan(row: PricingPlan) {
         </el-table>
         <p class="note">
           物流费是模板的快照：模板改价不自动传播，须在此一键同步（规格 §7.4，防价格事故）。
+          计费重管线参数（触发模式/进位步长/最低计费重）留在物流费级，同仓不同渠道可不同（规格
+          §7.4）。
         </p>
       </el-tab-pane>
     </el-tabs>
 
+    <!-- 物流费计费重管线配置 -->
+    <el-dialog
+      v-model="freightDialog"
+      title="物流费配置 · 计费重管线"
+      width="620px"
+      data-testid="omp-pricing-freight-dialog"
+    >
+      <el-form label-width="100px">
+        <el-form-item label="物流费">
+          <span>
+            {{ freightTarget?.name }}（{{ freightTarget?.unit }} / 除数
+            {{ freightTarget?.divisor }}）
+          </span>
+        </el-form-item>
+        <BillingWeightPipelineForm
+          v-if="freightTarget"
+          v-model="freightPipelineForm"
+          :unit="freightTarget.unit"
+          testid-prefix="omp-pricing-freight-pipeline"
+        />
+      </el-form>
+      <template #footer>
+        <el-button data-testid="omp-pricing-freight-dialog-cancel" @click="freightDialog = false"
+          >取消</el-button
+        >
+        <el-button
+          type="primary"
+          data-testid="omp-pricing-freight-dialog-confirm"
+          @click="saveFreightPipeline"
+          >保存</el-button
+        >
+      </template>
+    </el-dialog>
+
     <!-- 费用项编辑 -->
     <el-dialog
       v-model="feeDialog"
+      data-testid="omp-pricing-fee-dialog"
       :title="editingFeeId === null ? '新建费用项' : '编辑费用项'"
       width="640px"
     >
       <el-form :model="feeForm" label-width="100px">
         <el-form-item label="名称">
-          <el-input v-model="feeForm.name" />
+          <el-input v-model="feeForm.name" data-testid="omp-pricing-fee-name-input" />
         </el-form-item>
         <el-form-item label="分类">
-          <el-select v-model="feeForm.category">
+          <el-select v-model="feeForm.category" data-testid="omp-pricing-fee-category-select">
             <el-option label="入库操作费" value="入库操作费" />
             <el-option label="出库操作费" value="出库操作费" />
             <el-option label="增值服务" value="增值服务" />
           </el-select>
         </el-form-item>
         <el-form-item label="计费变量">
-          <el-select v-model="feeForm.billingVariable">
+          <el-select
+            v-model="feeForm.billingVariable"
+            data-testid="omp-pricing-fee-billing-variable-select"
+          >
             <el-option label="件数" value="件数" />
             <el-option label="票数" value="票数" />
             <el-option label="票总重" value="票总重" />
@@ -465,6 +563,7 @@ async function discardPlan(row: PricingPlan) {
         <el-form-item label="条件变量">
           <el-select
             v-model="feeForm.conditionVariables"
+            data-testid="omp-pricing-fee-condition-variables-select"
             multiple
             :multiple-limit="3"
             @change="refreshFeeWarnings"
@@ -478,11 +577,19 @@ async function discardPlan(row: PricingPlan) {
           </el-select>
         </el-form-item>
         <el-form-item label="重量口径">
-          <el-select v-model="feeForm.weightUnit" style="width: 110px">
+          <el-select
+            v-model="feeForm.weightUnit"
+            style="width: 110px"
+            data-testid="omp-pricing-fee-weight-unit-select"
+          >
             <el-option label="kg" value="kg" />
             <el-option label="lb" value="lb" />
           </el-select>
-          <el-select v-model="feeForm.weightBasis" style="width: 190px; margin-left: 8px">
+          <el-select
+            v-model="feeForm.weightBasis"
+            style="width: 190px; margin-left: 8px"
+            data-testid="omp-pricing-fee-weight-basis-select"
+          >
             <el-option label="实重" value="实重" />
             <el-option label="实重与体积重取大" value="实重与体积重取大" />
           </el-select>
@@ -490,19 +597,46 @@ async function discardPlan(row: PricingPlan) {
         <el-form-item label="分档价格">
           <div v-for="(tier, i) in feeForm.tiers" :key="i" class="tier-row">
             <span>≤</span>
-            <el-input-number v-model="tier.upTo" :min="0" placeholder="以上" />
+            <el-input-number
+              v-model="tier.upTo"
+              :min="0"
+              placeholder="以上"
+              :data-testid="`omp-pricing-fee-tier-upto-${i}`"
+            />
             <span>{{ feeForm.weightUnit }}：</span>
-            <el-input-number v-model="tier.price" :min="0" :step="0.05" />
-            <el-button link type="danger" @click="feeForm.tiers.splice(i, 1)">删</el-button>
+            <el-input-number
+              v-model="tier.price"
+              :min="0"
+              :step="0.05"
+              :data-testid="`omp-pricing-fee-tier-price-${i}`"
+            />
+            <el-button
+              link
+              type="danger"
+              :data-testid="`omp-pricing-fee-tier-delete-${i}`"
+              @click="feeForm.tiers.splice(i, 1)"
+              >删</el-button
+            >
           </div>
-          <el-button link type="primary" @click="feeForm.tiers.push({ upTo: null, price: 0 })">
+          <el-button
+            link
+            type="primary"
+            data-testid="omp-pricing-fee-tier-add"
+            @click="feeForm.tiers.push({ upTo: null, price: 0 })"
+          >
             加一档
           </el-button>
         </el-form-item>
         <el-form-item label="适用渠道">
-          <el-checkbox v-model="feeAllChannels" @change="refreshFeeWarnings">全部渠道</el-checkbox>
+          <el-checkbox
+            v-model="feeAllChannels"
+            data-testid="omp-pricing-fee-all-channels-checkbox"
+            @change="refreshFeeWarnings"
+            >全部渠道</el-checkbox
+          >
           <el-select
             v-model="feeChannelList"
+            data-testid="omp-pricing-fee-channels-select"
             multiple
             :disabled="feeAllChannels"
             placeholder="选择适用渠道（必填）"
@@ -522,34 +656,46 @@ async function discardPlan(row: PricingPlan) {
         class="warn"
       />
       <template #footer>
-        <el-button @click="feeDialog = false">取消</el-button>
-        <el-button type="primary" @click="saveFeeItem">保存</el-button>
+        <el-button data-testid="omp-pricing-fee-dialog-cancel" @click="feeDialog = false"
+          >取消</el-button
+        >
+        <el-button type="primary" data-testid="omp-pricing-fee-dialog-confirm" @click="saveFeeItem"
+          >保存</el-button
+        >
       </template>
     </el-dialog>
 
     <!-- 方案编辑 -->
     <el-dialog
       v-model="planDialog"
+      data-testid="omp-pricing-plan-dialog"
       :title="editingPlanId === null ? '新建报价方案' : '编辑报价方案'"
       width="680px"
     >
       <el-form :model="planForm" label-width="100px">
         <el-form-item label="方案名称">
-          <el-input v-model="planForm.name" />
+          <el-input v-model="planForm.name" data-testid="omp-pricing-plan-name-input" />
         </el-form-item>
         <el-form-item label="类型">
-          <el-radio-group v-model="planForm.type">
+          <el-radio-group v-model="planForm.type" data-testid="omp-pricing-plan-type-radio">
             <el-radio value="应收">应收</el-radio>
             <el-radio value="应付">应付</el-radio>
           </el-radio-group>
         </el-form-item>
         <el-form-item label="客户">
-          <el-select v-model="planForm.customerCode" placeholder="只列无重叠生效应收方案的客户">
+          <el-select
+            v-model="planForm.customerCode"
+            placeholder="只列无重叠生效应收方案的客户"
+            data-testid="omp-pricing-plan-customer-select"
+          >
             <el-option v-for="code in eligibleCustomers" :key="code" :label="code" :value="code" />
           </el-select>
         </el-form-item>
         <el-form-item label="仓库">
-          <el-select v-model="planForm.warehouseCode">
+          <el-select
+            v-model="planForm.warehouseCode"
+            data-testid="omp-pricing-plan-warehouse-select"
+          >
             <el-option
               v-for="w in MOCK_WAREHOUSE_RECORDS"
               :key="w.code"
@@ -561,6 +707,7 @@ async function discardPlan(row: PricingPlan) {
         <el-form-item label="有效期">
           <el-date-picker
             v-model="planForm.validFrom"
+            data-testid="omp-pricing-plan-valid-from-picker"
             type="date"
             value-format="YYYY-MM-DD"
             placeholder="起"
@@ -568,34 +715,60 @@ async function discardPlan(row: PricingPlan) {
           <span class="sep">~</span>
           <el-date-picker
             v-model="planForm.validTo"
+            data-testid="omp-pricing-plan-valid-to-picker"
             type="date"
             value-format="YYYY-MM-DD"
             placeholder="止"
           />
         </el-form-item>
         <el-form-item label="费用项">
-          <el-select v-model="planForm.feeItemIds" multiple style="width: 100%">
+          <el-select
+            v-model="planForm.feeItemIds"
+            multiple
+            style="width: 100%"
+            data-testid="omp-pricing-plan-fee-items-select"
+          >
             <el-option v-for="i in feeItems" :key="i.id" :label="i.name" :value="i.id" />
           </el-select>
         </el-form-item>
         <el-form-item label="物流费">
-          <el-select v-model="planForm.freightIds" multiple style="width: 100%">
+          <el-select
+            v-model="planForm.freightIds"
+            multiple
+            style="width: 100%"
+            data-testid="omp-pricing-plan-freights-select"
+          >
             <el-option v-for="f in freights" :key="f.id" :label="f.name" :value="f.id" />
           </el-select>
         </el-form-item>
         <el-form-item label="方案级燃油">
-          <el-input-number v-model="planForm.fuelPercent" :min="0" :step="1" placeholder="不设" />
+          <el-input-number
+            v-model="planForm.fuelPercent"
+            :min="0"
+            :step="1"
+            placeholder="不设"
+            data-testid="omp-pricing-plan-fuel-input"
+          />
           <span class="muted">%（与附加费式燃油二选一）</span>
         </el-form-item>
         <el-form-item label="方案调整">
           <div v-for="fid in planForm.feeItemIds" :key="fid" class="adj-row">
             <span class="adj-name">{{ feeItems.find((i) => i.id === fid)?.name }}</span>
-            <el-select v-model="adjustmentFor(fid).type" style="width: 90px">
+            <el-select
+              v-model="adjustmentFor(fid).type"
+              style="width: 90px"
+              :data-testid="`omp-pricing-plan-adjustment-type-${fid}`"
+            >
               <el-option label="加" value="加" />
               <el-option label="减" value="减" />
               <el-option label="乘" value="乘" />
             </el-select>
-            <el-input-number v-model="adjustmentFor(fid).value" :step="0.1" style="width: 130px" />
+            <el-input-number
+              v-model="adjustmentFor(fid).value"
+              :step="0.1"
+              style="width: 130px"
+              :data-testid="`omp-pricing-plan-adjustment-value-${fid}`"
+            />
             <span class="adj-note">
               {{ adjustmentExplanation(adjustmentFor(fid), feeBasePrice(fid)) }}
             </span>
@@ -606,8 +779,12 @@ async function discardPlan(row: PricingPlan) {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="planDialog = false">取消</el-button>
-        <el-button type="primary" @click="savePlan">保存</el-button>
+        <el-button data-testid="omp-pricing-plan-dialog-cancel" @click="planDialog = false"
+          >取消</el-button
+        >
+        <el-button type="primary" data-testid="omp-pricing-plan-dialog-confirm" @click="savePlan"
+          >保存</el-button
+        >
       </template>
     </el-dialog>
   </div>

@@ -3,7 +3,11 @@ package com.fleexspace.billing.freight.domain;
 import com.fleexspace.common.domain.BaseEntity;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.Table;
+
+import java.util.List;
 
 /**
  * 分区行（规格 §7.4）：zone + 邮编段 [zipFrom, zipTo]。
@@ -27,6 +31,15 @@ public class ZoneRow extends BaseEntity {
     @Column(name = "zip_to", length = 32)
     private String zipTo;
 
+    /** 匹配方式（规格 §7.4，补丁 P0005）：RANGE = 现行区间段；PREFIX 时前缀存 zipFrom；LIST 时值集存 matchValues。 */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "match_type", nullable = false, length = 8)
+    private ZoneMatchType matchType = ZoneMatchType.RANGE;
+
+    /** 清单值集（匹配方式 = LIST 时）：换行分隔的邮编枚举，须承载千行级清单（如偏远/岛屿邮编表）。 */
+    @Column(name = "match_values", columnDefinition = "TEXT")
+    private String matchValues;
+
     @Column(name = "sort_order", nullable = false)
     private int sortOrder;
 
@@ -40,9 +53,31 @@ public class ZoneRow extends BaseEntity {
     public void setZipTo(String v) { this.zipTo = v; }
     public int getSortOrder() { return sortOrder; }
     public void setSortOrder(int v) { this.sortOrder = v; }
+    public ZoneMatchType getMatchType() { return matchType; }
+    public void setMatchType(ZoneMatchType v) { this.matchType = v; }
+    public String getMatchValues() { return matchValues; }
+    public void setMatchValues(String v) { this.matchValues = v; }
 
     /** 是否有邮编范围（无范围行不参与匹配，见类注释）。 */
     public boolean hasRange() {
         return zipFrom != null && zipTo != null;
+    }
+
+    /** 清单值集解析（匹配方式 = LIST 时）：按换行/逗号拆分、去空白与空值。 */
+    public List<String> listValues() {
+        return parseListValues(matchValues);
+    }
+
+    public void setListValues(List<String> values) {
+        this.matchValues = values == null ? null
+                : String.join("\n", values.stream().map(String::trim).filter(v -> !v.isEmpty()).toList());
+    }
+
+    public static List<String> parseListValues(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        return List.of(raw.split("[\\n,;]+")).stream()
+                .map(String::trim).filter(v -> !v.isEmpty()).toList();
     }
 }

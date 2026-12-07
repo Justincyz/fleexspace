@@ -95,6 +95,7 @@ function addLine() {
   <div>
     <h2 class="page-title">上架（{{ session.currentWarehouseCode }}）</h2>
     <el-table
+      data-testid="wms-putaway-table"
       :data="putaways"
       border
       highlight-current-row
@@ -124,10 +125,15 @@ function addLine() {
       <h3 class="section-title">
         上架明细 · {{ selected.code }}（入库单 {{ selected.inboundOrderCode }}）
       </h3>
-      <el-table :data="selected.lines" border>
+      <el-table :data="selected.lines" border data-testid="wms-putaway-lines-table">
         <el-table-column label="SKU" min-width="200">
           <template #default="{ row }">
-            <el-input v-if="!row.sku" v-model="row.sku" placeholder="输入 SKU 添加成行" />
+            <el-input
+              v-if="!row.sku"
+              v-model="row.sku"
+              placeholder="输入 SKU 添加成行"
+              data-testid="wms-putaway-row-sku-input"
+            />
             <span v-else>{{ row.sku }}</span>
           </template>
         </el-table-column>
@@ -135,23 +141,38 @@ function addLine() {
         <el-table-column prop="putawayQty" label="已上架" width="90" />
         <el-table-column label="库位" width="200">
           <template #default="{ row }">
-            <el-select v-model="row.locationCode">
+            <el-select
+              v-model="row.locationCode"
+              :data-testid="`wms-putaway-row-location-select-${row.sku}`"
+            >
               <el-option v-for="l in locations" :key="l.id" :label="l.code" :value="l.code" />
             </el-select>
           </template>
         </el-table-column>
         <el-table-column label="本次上架" width="170">
           <template #default="{ row }">
-            <el-input-number v-model="inputs[row.sku]" :min="0" />
+            <el-input-number
+              v-model="inputs[row.sku]"
+              :min="0"
+              :data-testid="`wms-putaway-row-qty-input-${row.sku}`"
+            />
           </template>
         </el-table-column>
         <el-table-column label="操作" width="110">
           <template #default="{ row }">
-            <el-button type="primary" size="small" @click="submitLine(row.sku)">上架</el-button>
+            <el-button
+              type="primary"
+              size="small"
+              :data-testid="`wms-putaway-row-submit-${row.sku}`"
+              @click="submitLine(row.sku)"
+              >上架</el-button
+            >
           </template>
         </el-table-column>
       </el-table>
-      <el-button class="add-btn" @click="addLine">添加一行</el-button>
+      <el-button class="add-btn" data-testid="wms-putaway-add-line" @click="addLine"
+        >添加一行</el-button
+      >
       <el-alert
         v-if="fee"
         class="fee-note"

@@ -307,6 +307,20 @@ WP-02（10 例）：全覆盖 5 / 部分 4 / 阻塞 1。
 - WP-04 接入点：BoxTypeReferenceChecker / ProductReferenceChecker 的入库引用实现、入库导入逐行报错、TC-WP02-007 预报单号同源、TC-WP01-011 单据接管落点（与 WP-05 共同）。
 - WP-05 接入点：TC-WP01-006 下单三路被拒（菜单/直链/接口层已备：OmsReportController 的服务端校验模式可复用）。
 - WP-07/09 接入点：TC-WP01-013 授信与 EUR 方案计费、TC-WP01-015 余额预警触发源（WarningEventService.record 已备）。
+
+### 7.6 权限目录种子名清理（2026-12-06，分支 feat/backend-seed-name-cleanup；QA 第 6 轮 S3-1 / 第 16 轮收官清单遗留）
+
+QA 第 6 轮点名 4 个种子节点名混入枚举注记（机械生成时把枚举者的计数/消歧/说明文字带进了名称，将直接呈现于角色授权 UI）。本轮逐名对照《权限树完整清单》原文清理，**只改显示名：节点总数保持 1,275（OMP 418 = 15/58/345、WMS 509 = 14/75/420、OMS 348 = 17/50/281，机械复核一致），code（位置序号制）与层级结构未动**；全仓 grep 确认无 Java 代码/测试按旧名引用，无断言需同步修改。差异清单（旧名 → 新名）：
+
+| # | 树/层级 | 旧名 | 新名 | 依据 |
+|---|---|---|---|---|
+| 1 | OMP 按钮级（应收报价 > 库内操作费组） | 批量绑定物流渠道，9，含重复的启用/禁用表述 | 批量绑定物流渠道 | 源清单该组列名原文混入计数「9」与注记；QA 第 6 轮点名应落为「批量绑定物流渠道」 |
+| 2 | WMS 按钮级（出库 > 一件代发出库组） | 打印发货清单（第2个同名） | 打印发货清单 | 源清单同组已有同名按钮在前，此为枚举者消歧注记；同名靠 code/path 区分 |
+| 3 | WMS 按钮级（FBA退货换标 > FBA退货库存管理组） | 搜索（第2个同名） | 搜索 | 同上，消歧注记混入名称 |
+| 4 | OMS 按钮级（平台订单规则管理 > 删除规则组） | 按钮文案显示为「更新规则状态」 | 更新规则状态 | 源清单原文：该按钮页面文案本身即显示「更新规则状态」（领星文案错位实测，源清单注「页面原样，疑似文案错位」）；节点名落为页面文案本身，错位说明保留于 tsv 头注释 |
+
+全量复核（不止 QA 点名 4 个）：对种子全部 1,275 个名称按注记形态（全角标点 ，、：；/引号「」/括号注记/计数混入）机械扫描 + 人工过目，仅上述 4 个属注记污染。另两处经复核**保留不改**并已在 tsv 头注释留痕：① WMS 二级占位名「(未命名组)」——源清单该组本无组名（仅列按钮 保存/更新/详情/删除/启用/禁用），属结构占位非注记污染，其取舍不确定性仍挂 QA 第 6 轮矛盾 ② 待领星复核；② WMS「签收称重(扫描单号)」「签收称重(提交)」——源清单页面原文即如此，非注记。
+
 ## 8. WP-04 轮记录（2026-12-06，分支 feat/wp-04-inbound）
 
 ### 8.1 实现要点（规格第 5 章状态机 / §6.1 在途口径，模块 fleex-inbound）
@@ -799,3 +813,51 @@ WP-10 后端装配轮：REST 接口 + 三端 OpenAPI 契约 + 应用装配收口
 - **过程留痕**：首轮定点跑曾因主树另一 Agent 的后端测试同号内嵌 PG 端口（15439）并发冲突出现 2 例 Errors（CannotCreateTransactionException，连不上库，与本轮实现无关）；按错峰纪律等其全量跑结束后独占时段复跑，定点与全量均一次全绿。
 - **未做与阻塞**：无数据库变更（WarningEvent 表 WP-01 已落），Infra 无待办；前端预警页真实数据对接为 Frontend 接续（页面与字段已就绪，只换数据源）。阻塞：无。
 - **需要谁接什么**：**Frontend** 接——预警页按 contracts v1.0.2 对接真实端点（列表筛选 + 标记已处理）；**QA** 接——按 v1.0.2 独立复核（定点复跑 WarningsEndpointTest 2 例 + 契约↔实现操作集比对，OMP 应为 76）；**总控** 接——本分支集成把关。
+
+## 15. P0005 实现轮记录（2026-12-06，分支 feat/backend-p0005-billing-weights）
+
+补丁 P0005（计费重三缺与分区匹配扩展，用户 2026-12-06 批准并入规格 §7.4/§7.6）落码轮。在 WP-08 接缝（BillingWeights / ZoneMatcher）上扩展，未配置新参数的物流费行为与 WP-08 逐值一致，既有锚点全量回归偏差 0。
+
+- **做了什么**：
+  1. **计费重管线**（规格 §7.4）：BillingWeights 新增 `pipeline(...)` 四步管线——①触发取大 → ②最低计费重 → ③步长进位 → ④落段/代入（在引擎）；每步结果与判定原因写入 calc_trace（触发模式/触发判定/各阶段重量/进位步长/最低来源）。旧 `billingWeight/applyCarry(boolean)` 保留为管线特例（ALWAYS + 物流费级最低为空 + 二值步长），WP-08 调用点行为不变。
+  2. **体积重触发四选一**（物流费级，落 Freight/FreightTemplate 实体新字段）：`volumetricTriggerMode`（ALWAYS / VOLUME_THRESHOLD / MULTIPLE_THRESHOLD / ACTUAL_WEIGHT_THRESHOLD）+ 三个阈值字段。口径：体积阈值按物流费体积单位比较（KG 制 cm³ / LB 制 in³）、倍数阈值「体积重 ≥ 实重 × 倍数」临界含等号、实重阈值「实重 > 阈值」不含等号；非 ALWAYS 模式未配对应阈值时回落总是取大并在 trace 注明（配置缺失不当场拦截的取舍，与规格「阈值与模式配套」由前端表单必填约束兜底，后端不静默按 0 处理）。
+  3. **进位步长**：`carryStep`（物流费级，可空）：非空时覆盖二值开关（步长 1 / 0.5 / 0.1 / 克级 0.001 均走同式 CEILING 向上取整到步长倍数）；为空时沿用 weightCarry 二值口径（进位=步长 1、不进位=无），旧数据零迁移。
+  4. **最低计费重两承载**：物流费级 `minBillingWeight` 在管线②直接生效；附加费级 `minBillingWeight`（FreightSurcharge 新字段）仅当该附加费**命中且在互斥裁决中胜出**时承载。实现为两遍计算：先以物流费级最低算出附加费命中与互斥胜出集 → 若胜出项携带最低高于物流费级，作废第一遍结果、以生效最低（来源=胜出附加费名）重跑管线②起全量并在 trace 留「最低计费重改写」痕。金额层裁决决定重量层承载、两层不互相改写（规格 §7.4 注）。
+  5. **分区行三方式**：ZoneRow / FreightZoneRow 新增 `matchType`（RANGE / PREFIX / LIST，默认 RANGE）+ `matchValues`（TEXT，清单枚举以换行存储）。ZoneMatcher 统一优先级：清单精确 > 前缀（长者优先）> 区间（窄者优先）> 无范围行；哨兵 00000-00000 仍只命中字面；无范围行永不兜底；前缀不区分大小写（英邮编字母前缀可用），空前缀永不命中。trace 增记命中方式与命中值（段/前缀/清单值）。分区方案服务：RowInput 扩三方式构造（旧三参构造兼容）、前缀为空/清单为空保存报警、新增 `importListValues` 清单批量导入（逗号/分号/换行分隔，整体替换该分区清单行、其余行保留）。
+  6. **模板快照与同步**：FreightTemplate 同步携带管线六参数与行型；`createFromTemplate/syncFromTemplate` 深拷贝；`syncStatus` 增三项差异检出（体积重触发模式/进位步长按生效步长比较/最低计费重）。
+  7. **校验覆盖派生**（FreightCoverageSource）：数字前缀行按 5 位邮编补 0/9 派生段、5 位清单值派生点段，校验侧可识别前缀/清单覆盖；字母前缀与非 5 位清单值不派生（校验侧已知限制，计费侧匹配不受影响）。
+  8. **REST 与契约**：FreightController 的 ZoneRowRequest / SaveTemplateRequest / CreateFreightRequest / SaveSurchargeRequest 增新字段（全可空，旧请求兼容）；contracts/omp.openapi.yaml **v1.0.2 → v1.0.3**（ZoneRow、FreightTemplateSave、FreightCreate、SurchargeSave 结构扩展，端点数不变 76；变更记录含知会对象 Frontend/QA）。
+  9. **试算同源**：BillingTrialService 走同一 FreightCalculationService，管线步骤与命中方式在试算 trace 同步可见（P5-10 断言）。
+- **测试数字原文**：新增 `FreightP0005Test` 13 例先行落码后全绿（定点：`Tests run: 13, Failures: 0, Errors: 0, Skipped: 0`）。全量回归 `mvn -B -s /home/hatch/.m2/settings.xml -Dmaven.repo.local=/home/hatch/.m2/repository test -o`（backend/，JDK21）→ fleex-inventory 18 + fleex-inbound 22 + fleex-outbound 43 + **fleex-billing 102（89 → +13）** + fleex-app 77 = **262 例全过，Failures: 0, Errors: 0, Skipped: 0，BUILD SUCCESS**（基线 249，只增不减；WP-08 全部锚点——辰狮三值/0.454kg 双表对/鲸达通四线/FedEx 四票/公式型/首续重——在 102 例内逐值回归，偏差 0）。过程留痕：首轮定点跑 1 例 Errors 为夹具仓库代码撞名（本轮测试内问题，已改名修复）；跑测试前按错峰纪律等种子名清理轮 surefire 结束（其进程退出后独占时段运行，无端口冲突）。
+- **机制覆盖清单（P5-xx，供 QA 转 TC 核验）**：
+  - P5-01 倍数阈值临界：除数 6000、倍数 2.0（云途新西兰式口径，仅借机制参数不钉价格）——体积重 1.999 不触发 / 恰 2.000 触发 / 体积重 6 < 实重 5×2 不触发，三态逐值断言 + trace 含触发判定。
+  - P5-02 体积阈值双制：KG 制 cm³ 阈值 100000 临界两侧（99999 不触发、100001 触发取大 20.0002）；LB 制 1728in³ 经管线直测（28300cm³ 不触发 / 28333cm³ 触发）。
+  - P5-03 实重阈值：阈值 3kg——实重恰 3 不触发（体积重 10 不参与）/ 3.5 触发取大 10。
+  - P5-04 进位步长：0.5（1.2→1.5）、0.1（1.23→1.3）、0.001 克级（1.2345→1.235）、步长 1 覆盖二值关（1.2→2）、旧口径无步长+关=不进位（1.2 原值）五态。
+  - P5-05 物流费级最低计费重：最低 40 使 10kg 票计费重 40 并落高段，trace 标来源「物流费级」。
+  - P5-06 附加费携带最低计费重：AHS 式固定附加费携带 40——10lb 票管线改写至 40、段价随之跳段、合计逐值断言，trace 含「最低计费重改写」与来源附加费名。
+  - P5-07 互斥承载：取大组胜出项（$10/携带 40）生效、被裁项（$6/携带 90）不生效（计费重 40 非 90）；优先级组序号 1 胜出（$6/携带 90）→ 计费重 90。双向断言。
+  - P5-08 分区前缀：前缀 > 区间、长前缀（902）> 短前缀（90）、字母前缀（IV）命中英邮编、无命中回落区间，四态逐值 + trace 命中方式。
+  - P5-09 分区清单：清单精确（60601）> 前缀（606）> 区间（60000-60999）三级回落逐值 + trace 命中值。
+  - P5-10 试算同源：试算 trace 含触发模式/管线逐步/命中方式，试算值 = 实扣值。
+  - P5-11 管理面方案：三方式行保存与读回、前缀/清单为空双报警、清单批量导入替换与保留其余行、二次导入覆盖。
+  - P5-12 管理面模板：快照携带六参数与前缀行型、同步状态 SYNCED、改模板触发参数后 OUT_OF_SYNC 点名「体积重触发模式」、一键同步后对齐。
+  - P5-13 纯单元：ZoneMatcher 优先级全序（清单 > 前缀 > 窄区间 > 宽区间）、哨兵字面、无范围行不命中；管线克级/0.5 步长直测。
+- **未做与阻塞**：
+  - **迁移草案（交 Infra 落库，本轮未改 database/）**：`bl_freight` 与 `bl_freight_template` 各加 6 列——`volumetric_trigger_mode varchar(24) NOT NULL DEFAULT 'ALWAYS'`、`volumetric_volume_threshold numeric(19,3) NULL`、`volumetric_multiple_threshold numeric(19,6) NULL`、`volumetric_actual_threshold numeric(12,3) NULL`、`carry_step numeric(12,3) NULL`、`min_billing_weight numeric(12,3) NULL`；`bl_freight_surcharge` 加 `min_billing_weight numeric(12,3) NULL`；`bl_zone_row` 与 `bl_freight_zone_row` 各加 `match_type varchar(8) NOT NULL DEFAULT 'RANGE'`、`match_values text NULL`。存量行靠 DEFAULT 即旧语义（RANGE + ALWAYS + 无步长/最低），无数据回填。Hibernate ddl-auto=validate 依赖列名与上一致（实体已按此命名）。
+  - 校验侧覆盖派生对字母前缀/非 5 位清单值不派生段（FreightCoverageSource 已注记）——OMS 建单校验对这类邮编只能走「未覆盖」提示，计费侧匹配不受影响；如需精确化，另开小轮以 ZoneMatcher 直查替代段派生。
+  - 前端物流费配置页未接新字段（触发模式四选一/步长/最低计费重/分区行三方式编辑器）——Frontend 接续轮（契约 v1.0.3 已备）。
+  - 黄金数据集 mechanisms/ 中 BW 条件触发、ZONE 前缀/清单各卷面条目仍为待钉状态——本轮机制已实现并自测，条目钉值待数据集批准流程（用户暂缓中），不在本轮改动。
+  - 阻塞：无。
+- **需要谁接什么**：**QA** 接——第 17 轮将 P5-01~P5-13 转 TC 用例独立核验（定点复跑 FreightP0005Test 13 例 + 锚点回归抽查）；**Infra** 接——按上方草案出 Flyway 时间戳迁移并在空库链验证（66 表 → 新增列无表数变化）；**Frontend** 接——物流费/模板配置页按 contracts v1.0.3 接新字段与分区行三方式编辑；**总控** 接——本分支集成把关与下一批推送攒批。
+
+### 15.1 QA 第 17 轮 S3-1 销项小轮（2026-12-06，分支 feat/backend-zone-narrow-assertion）
+
+QA 第 17 轮对 P0005「有条件通过」附 S3-1：TC-P5-13 名义含「窄区间 > 宽区间」优先级，但既有夹具（p5_13）中邮编 90211 被前缀行 ZP 完全遮蔽、90210 被清单行命中，无任何断言实际走到「双区间竞争、窄区间胜出」分支。本轮**只补一例测试、零实现改动**（ZoneMatcher 段宽升序比较器口径经 QA 读源码属实）：
+
+- **新增** `FreightP0005Test#p5_13b_zoneNarrowRange_beatsWideRange_noPrefixOrListShadowing`，两段断言：
+  1. **纯单元**：仅宽（90000-99999，行序 0）/窄（90200-90299，行序 1）两条 RANGE 行——宽行行序更小，若按行序定胜负应宽行赢；邮编 90210 同时落入两行，`matchDetail` 断言命中行 = 窄行 ZN、命中方式 = RANGE、命中值 = 90210 本身；对照邮编 90500（仅落宽行）仍命中宽行 ZW。
+  2. **引擎层逐值**：物流费双区间行 + 段表（ZW 段价 100 / ZN 段价 25），邮编 90210 计算断言 zoneCode = ZN、合计 = 25.0000（窄行价）、calc_trace 含「命中分区 ZN」「匹配方式=RANGE」「段 90200-90299」；对照邮编 90500 按宽行计费（ZW / 100.0000）。
+- 定点首跑即绿，未暴露实现缺陷，无停手事项。
+- **测试数字原文**：定点 `mvn test -o -pl fleex-billing -am -Dtest=FreightP0005Test` → `Tests run: 14, Failures: 0, Errors: 0, Skipped: 0`（13 → +1），BUILD SUCCESS。全量回归 `mvn -B -s /home/hatch/.m2/settings.xml -Dmaven.repo.local=/home/hatch/.m2/repository test -o`（backend/，JDK21）→ fleex-inventory 18 + fleex-inbound 22 + fleex-outbound 43 + **fleex-billing 103（102 → +1）** + fleex-app 77 = **263 例全过，Failures: 0, Errors: 0, Skipped: 0，BUILD SUCCESS**（基线 262，只增不减）。
+- **需要谁接什么**：**QA** 接——复核本提交（定点复跑 FreightP0005Test 应 14/14 + 全量 263），确认后将第 17 轮 S3-1 正式销项、P0005 转「通过」；**总控** 接——QA 销项后将 feat/backend-zone-narrow-assertion 合入 main 的集成安排。

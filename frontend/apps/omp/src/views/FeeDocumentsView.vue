@@ -103,7 +103,13 @@ function runRecalculate(doc: FeeDocumentRecord) {
   <div>
     <h2>业务费用</h2>
     <div style="display: flex; gap: 12px; margin-bottom: 12px">
-      <el-select v-model="customerFilter" placeholder="全部客户" clearable style="width: 200px">
+      <el-select
+        v-model="customerFilter"
+        placeholder="全部客户"
+        clearable
+        style="width: 200px"
+        data-testid="omp-fee-documents-customer-select"
+      >
         <el-option
           v-for="c in MOCK_CUSTOMERS"
           :key="c.code"
@@ -111,7 +117,13 @@ function runRecalculate(doc: FeeDocumentRecord) {
           :value="c.code"
         />
       </el-select>
-      <el-select v-model="statusFilter" placeholder="全部状态" clearable style="width: 160px">
+      <el-select
+        v-model="statusFilter"
+        placeholder="全部状态"
+        clearable
+        style="width: 160px"
+        data-testid="omp-fee-documents-status-select"
+      >
         <el-option
           v-for="(label, code) in FEE_DOCUMENT_STATUS_LABELS"
           :key="code"
@@ -121,7 +133,7 @@ function runRecalculate(doc: FeeDocumentRecord) {
       </el-select>
     </div>
 
-    <el-table :data="filtered" border>
+    <el-table :data="filtered" border data-testid="omp-fee-documents-table">
       <el-table-column prop="docNo" label="费用单号" min-width="170" />
       <el-table-column prop="sourceDocNo" label="来源单号" min-width="150" />
       <el-table-column prop="customerCode" label="客户" width="100" />
@@ -150,24 +162,53 @@ function runRecalculate(doc: FeeDocumentRecord) {
       </el-table-column>
       <el-table-column label="操作" width="240" fixed="right">
         <template #default="{ row }">
-          <el-button size="small" @click="openDetail(row)">详情</el-button>
-          <el-button size="small" :disabled="!canAdjustFeeDocument(row)" @click="openAdjust(row)">
+          <el-button
+            size="small"
+            :data-testid="`omp-fee-documents-row-view-${row.docNo}`"
+            @click="openDetail(row)"
+            >详情</el-button
+          >
+          <el-button
+            size="small"
+            :disabled="!canAdjustFeeDocument(row)"
+            :data-testid="`omp-fee-documents-row-adjust-${row.docNo}`"
+            @click="openAdjust(row)"
+          >
             手动调整
           </el-button>
-          <el-button size="small" @click="runRecalculate(row)">重新计费</el-button>
+          <el-button
+            size="small"
+            :data-testid="`omp-fee-documents-row-recalculate-${row.docNo}`"
+            @click="runRecalculate(row)"
+            >重新计费</el-button
+          >
         </template>
       </el-table-column>
     </el-table>
 
-    <el-dialog v-model="detailVisible" title="费用单详情" width="760px">
+    <el-dialog
+      v-model="detailVisible"
+      title="费用单详情"
+      width="760px"
+      data-testid="omp-fee-documents-dialog"
+    >
       <template v-if="detail">
         <p>
           {{ detail.docNo }} · {{ detail.customerCode }} · {{ detail.businessDate }} · 方案
           {{ detail.planCode ?? '无（未找到对应的方案）' }}
         </p>
-        <el-tabs v-model="detailTab">
-          <el-tab-pane label="费用详情" name="receivable">
-            <el-table :data="receivableLines" border size="small">
+        <el-tabs v-model="detailTab" data-testid="omp-fee-documents-dialog-tabs">
+          <el-tab-pane
+            label="费用详情"
+            name="receivable"
+            data-testid="omp-fee-documents-tab-receivable"
+          >
+            <el-table
+              :data="receivableLines"
+              border
+              size="small"
+              data-testid="omp-fee-documents-receivable-table"
+            >
               <el-table-column prop="feeItemName" label="费用项" min-width="200" />
               <el-table-column prop="qty" label="数量" width="70" />
               <el-table-column label="金额" width="110" align="right">
@@ -183,7 +224,7 @@ function runRecalculate(doc: FeeDocumentRecord) {
               <span v-if="detail.adjusted">（含手动调整，{{ ADJUSTMENT_WARNING }}）</span>
             </p>
           </el-tab-pane>
-          <el-tab-pane label="成本详情" name="cost">
+          <el-tab-pane label="成本详情" name="cost" data-testid="omp-fee-documents-tab-cost">
             <el-alert
               v-if="detail.costStatus === 'NOT_CALCULATED'"
               type="warning"
@@ -191,7 +232,12 @@ function runRecalculate(doc: FeeDocumentRecord) {
               :title="detail.costNote ?? '未计成本'"
               style="margin-bottom: 12px"
             />
-            <el-table :data="costLines" border size="small">
+            <el-table
+              :data="costLines"
+              border
+              size="small"
+              data-testid="omp-fee-documents-cost-table"
+            >
               <el-table-column prop="feeItemName" label="成本项" min-width="200" />
               <el-table-column prop="qty" label="数量" width="70" />
               <el-table-column label="金额" width="110" align="right">
@@ -208,7 +254,12 @@ function runRecalculate(doc: FeeDocumentRecord) {
       </template>
     </el-dialog>
 
-    <el-dialog v-model="adjustVisible" title="手动调整" width="520px">
+    <el-dialog
+      v-model="adjustVisible"
+      title="手动调整"
+      width="520px"
+      data-testid="omp-fee-documents-adjust-dialog"
+    >
       <el-alert
         type="warning"
         :closable="false"
@@ -219,30 +270,47 @@ function runRecalculate(doc: FeeDocumentRecord) {
         <el-form-item label="增值服务勾选">
           <el-select
             v-model="adjustForm.feeItemId"
+            data-testid="omp-fee-documents-adjust-fee-item-select"
             placeholder="不勾选"
             clearable
             style="width: 260px"
           >
             <el-option v-for="f in valueAddedItems" :key="f.id" :label="f.name" :value="f.id" />
           </el-select>
-          <el-input-number v-model="adjustForm.qty" :min="1" style="margin-left: 8px" />
+          <el-input-number
+            v-model="adjustForm.qty"
+            :min="1"
+            style="margin-left: 8px"
+            data-testid="omp-fee-documents-adjust-qty-input"
+          />
         </el-form-item>
         <el-form-item label="人工增减行">
           <el-input
             v-model="adjustForm.name"
+            data-testid="omp-fee-documents-adjust-name-input"
             placeholder="名称（如 燃油差额补收）"
             style="width: 200px"
           />
           <el-input
             v-model="adjustForm.amount"
+            data-testid="omp-fee-documents-adjust-amount-input"
             placeholder="金额（可负）"
             style="width: 130px; margin-left: 8px"
           />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="adjustVisible = false">取消</el-button>
-        <el-button type="primary" @click="submitAdjust">确认调整</el-button>
+        <el-button
+          data-testid="omp-fee-documents-adjust-dialog-cancel"
+          @click="adjustVisible = false"
+          >取消</el-button
+        >
+        <el-button
+          type="primary"
+          data-testid="omp-fee-documents-adjust-dialog-confirm"
+          @click="submitAdjust"
+          >确认调整</el-button
+        >
       </template>
     </el-dialog>
   </div>

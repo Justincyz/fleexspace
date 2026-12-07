@@ -37,25 +37,40 @@ async function onSubmit() {
       <p class="subtitle">OMS 客户端 · 第 0 波（Mock 接口层）</p>
       <el-form label-position="top" @submit.prevent="onSubmit">
         <el-form-item label="账号">
-          <el-input v-model="form.username" autocomplete="username" />
+          <el-input
+            v-model="form.username"
+            autocomplete="username"
+            data-testid="oms-login-username-input"
+          />
         </el-form-item>
         <el-form-item label="密码">
           <el-input
             v-model="form.password"
+            data-testid="oms-login-password-input"
             type="password"
             show-password
             autocomplete="current-password"
             @keyup.enter="onSubmit"
           />
         </el-form-item>
-        <el-button type="primary" :loading="loading" class="submit" @click="onSubmit">
+        <el-button
+          type="primary"
+          :loading="loading"
+          class="submit"
+          data-testid="oms-login-submit"
+          @click="onSubmit"
+        >
           登录
         </el-button>
       </el-form>
       <div class="demo">
         <p>演示账号（密码统一 mock1234）：</p>
         <p v-for="item in demoAccounts" :key="item.username">
-          <el-link type="primary" @click="form.username = item.username">
+          <el-link
+            type="primary"
+            :data-testid="`oms-login-demo-account-${item.username}`"
+            @click="form.username = item.username"
+          >
             {{ item.username }}
           </el-link>
           —— {{ item.note }}

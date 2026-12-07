@@ -46,6 +46,7 @@ function submit() {
       title="首入仓产品须在此录入实测尺寸/重量，仅一次、提交后不可改；未维护的产品在收货时被拦截，入库单停在已提交并显式排队提示。"
     />
     <el-table
+      data-testid="wms-new-product-table"
       :data="pending"
       border
       class="tbl"
@@ -70,19 +71,31 @@ function submit() {
 
     <el-form :model="form" label-width="110px" class="maintain-form">
       <el-form-item label="实测长 (cm)"
-        ><el-input-number v-model="form.lengthCm" :min="0"
+        ><el-input-number
+          v-model="form.lengthCm"
+          :min="0"
+          data-testid="wms-new-product-length-input"
       /></el-form-item>
       <el-form-item label="实测宽 (cm)"
-        ><el-input-number v-model="form.widthCm" :min="0"
+        ><el-input-number v-model="form.widthCm" :min="0" data-testid="wms-new-product-width-input"
       /></el-form-item>
       <el-form-item label="实测高 (cm)"
-        ><el-input-number v-model="form.heightCm" :min="0"
+        ><el-input-number
+          v-model="form.heightCm"
+          :min="0"
+          data-testid="wms-new-product-height-input"
       /></el-form-item>
       <el-form-item label="实测重量 (kg)"
-        ><el-input-number v-model="form.weightKg" :min="0" :step="0.1"
+        ><el-input-number
+          v-model="form.weightKg"
+          :min="0"
+          :step="0.1"
+          data-testid="wms-new-product-weight-input"
       /></el-form-item>
       <el-form-item>
-        <el-button type="primary" @click="submit">提交维护（锁定不可改）</el-button>
+        <el-button type="primary" data-testid="wms-new-product-submit" @click="submit"
+          >提交维护（锁定不可改）</el-button
+        >
       </el-form-item>
     </el-form>
   </div>

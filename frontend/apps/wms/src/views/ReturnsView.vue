@@ -50,9 +50,9 @@ function putaway(row: ReturnRecord) {
 <template>
   <div>
     <h2 class="page-title">退件处理（{{ session.currentWarehouseCode }}）</h2>
-    <el-tabs v-model="activeTab">
-      <el-tab-pane label="收货登记" name="receiving">
-        <el-table :data="returns" border>
+    <el-tabs v-model="activeTab" data-testid="wms-returns-tabs">
+      <el-tab-pane label="收货登记" name="receiving" data-testid="wms-returns-tab-receiving">
+        <el-table :data="returns" border data-testid="wms-returns-receiving-table">
           <el-table-column prop="code" label="退件单号" width="160" />
           <el-table-column prop="trackingNo" label="退件跟踪号" min-width="170" />
           <el-table-column prop="customerCode" label="客户" width="100" />
@@ -74,6 +74,7 @@ function putaway(row: ReturnRecord) {
                 v-if="row.status === 'forecast'"
                 size="small"
                 type="primary"
+                :data-testid="`wms-returns-row-register-${row.code}`"
                 @click="registerReceipt(row)"
               >
                 登记到仓
@@ -82,8 +83,8 @@ function putaway(row: ReturnRecord) {
           </el-table-column>
         </el-table>
       </el-tab-pane>
-      <el-tab-pane label="清点" name="counting">
-        <el-table :data="returns" border>
+      <el-tab-pane label="清点" name="counting" data-testid="wms-returns-tab-counting">
+        <el-table :data="returns" border data-testid="wms-returns-counting-table">
           <el-table-column prop="code" label="退件单号" width="160" />
           <el-table-column label="SKU" min-width="180">
             <template #default="{ row }">{{ row.lines[0]?.sku }}</template>
@@ -93,12 +94,22 @@ function putaway(row: ReturnRecord) {
           </el-table-column>
           <el-table-column label="正品" width="150">
             <template #default="{ row }">
-              <el-input-number v-model="row.lines[0].goodQty" :min="0" size="small" />
+              <el-input-number
+                v-model="row.lines[0].goodQty"
+                :min="0"
+                size="small"
+                :data-testid="`wms-returns-row-good-qty-input-${row.code}`"
+              />
             </template>
           </el-table-column>
           <el-table-column label="次品" width="150">
             <template #default="{ row }">
-              <el-input-number v-model="row.lines[0].defectiveQty" :min="0" size="small" />
+              <el-input-number
+                v-model="row.lines[0].defectiveQty"
+                :min="0"
+                size="small"
+                :data-testid="`wms-returns-row-defective-qty-input-${row.code}`"
+              />
             </template>
           </el-table-column>
           <el-table-column label="落点" width="190">
@@ -110,6 +121,7 @@ function putaway(row: ReturnRecord) {
                 v-if="row.status === 'received'"
                 size="small"
                 type="primary"
+                :data-testid="`wms-returns-row-count-${row.code}`"
                 @click="count(row)"
               >
                 提交清点
@@ -119,8 +131,9 @@ function putaway(row: ReturnRecord) {
         </el-table>
         <p class="note">未清点退件与正品出库隔离；次品落次品区、不可出库（批次 H 实测口径）。</p>
       </el-tab-pane>
-      <el-tab-pane label="上架" name="putaway">
+      <el-tab-pane label="上架" name="putaway" data-testid="wms-returns-tab-putaway">
         <el-table
+          data-testid="wms-returns-putaway-table"
           :data="returns.filter((r) => r.status === 'counted' || r.status === 'putaway')"
           border
         >
@@ -142,6 +155,7 @@ function putaway(row: ReturnRecord) {
                 v-if="row.status === 'counted'"
                 size="small"
                 type="primary"
+                :data-testid="`wms-returns-row-putaway-${row.code}`"
                 @click="putaway(row)"
               >
                 上架

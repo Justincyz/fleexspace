@@ -33,7 +33,7 @@ const totals = computed(() => ({
       style="margin-bottom: 12px"
       :title="`汇总仅含已计成本单据 ${calculated.length} 张：应收 ${formatMoney(totals.receivable)} / 成本 ${formatMoney(totals.cost)} / 利润 ${formatMoney(totals.profit)}；未计成本单据不入利润汇总`"
     />
-    <el-table :data="docs" border>
+    <el-table :data="docs" border data-testid="omp-cost-reconcile-table">
       <el-table-column prop="docNo" label="费用单号" min-width="170" />
       <el-table-column prop="customerCode" label="客户" width="100" />
       <el-table-column label="应收" width="120" align="right">

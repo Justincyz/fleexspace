@@ -38,7 +38,7 @@ function claimIt(row: ClaimRecord) {
 <template>
   <div>
     <h2 class="page-title">入库认领</h2>
-    <el-table :data="myClaims" border>
+    <el-table :data="myClaims" border data-testid="oms-claims-table">
       <el-table-column prop="code" label="认领单号" width="150" />
       <el-table-column prop="trackingNo" label="跟踪号" min-width="170" />
       <el-table-column prop="opType" label="操作类型" width="100" />
@@ -72,6 +72,7 @@ function claimIt(row: ClaimRecord) {
             v-if="effectiveStatus(row) === 'pending' || effectiveStatus(row) === 'expired'"
             size="small"
             type="primary"
+            :data-testid="`oms-claims-row-claim-${row.code}`"
             @click="claimIt(row)"
           >
             认领

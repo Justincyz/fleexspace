@@ -82,6 +82,7 @@ function doSubmit() {
   <div>
     <h2 class="page-title">收货（{{ session.currentWarehouseCode }}）</h2>
     <el-table
+      data-testid="wms-receiving-table"
       :data="orders"
       border
       highlight-current-row
@@ -108,25 +109,33 @@ function doSubmit() {
         :closable="false"
         :title="`新品维护门：${blockers.join('、')} 首入仓未做新品维护，收货拦截（单据停在已提交）。请先到「新品维护」页录入实测尺寸/重量`"
       />
-      <el-table :data="selected.lines" border>
+      <el-table :data="selected.lines" border data-testid="wms-receiving-lines-table">
         <el-table-column prop="sku" label="SKU" min-width="200" />
         <el-table-column prop="forecastQty" label="预报数量" width="100" />
         <el-table-column label="实收数量" width="180">
           <template #default="{ row }">
-            <el-input-number v-model="inputs[row.sku]" :min="0" />
+            <el-input-number
+              v-model="inputs[row.sku]"
+              :min="0"
+              :data-testid="`wms-receiving-row-qty-input-${row.sku}`"
+            />
           </template>
         </el-table-column>
       </el-table>
       <el-form inline class="gate-form">
         <el-form-item label="仓库超收开关">
-          <el-switch v-model="overageAllowed" />
+          <el-switch v-model="overageAllowed" data-testid="wms-receiving-overage-switch" />
           <span class="note">默认关；超收须开关开启 + 二次确认（双闸）</span>
         </el-form-item>
         <el-form-item label="超收二次确认">
-          <el-checkbox v-model="secondConfirmed">已核对超收数量</el-checkbox>
+          <el-checkbox v-model="secondConfirmed" data-testid="wms-receiving-overage-confirm"
+            >已核对超收数量</el-checkbox
+          >
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" @click="doSubmit">提交收货</el-button>
+          <el-button type="primary" data-testid="wms-receiving-submit" @click="doSubmit"
+            >提交收货</el-button
+          >
         </el-form-item>
       </el-form>
       <el-alert v-if="fee" type="info" :closable="false" :title="fee.note" />
@@ -134,7 +143,7 @@ function doSubmit() {
         <h4 class="section-title">
           差异记录与队列（少收差异与补收队列 / 超收 OVERAGE 记录，与 OMS 同源双端可见）
         </h4>
-        <el-table :data="orderDiscrepancies" border>
+        <el-table :data="orderDiscrepancies" border data-testid="wms-receiving-discrepancy-table">
           <el-table-column prop="id" label="差异编号" width="180" />
           <el-table-column prop="sku" label="SKU" min-width="180" />
           <el-table-column label="类型" width="80">

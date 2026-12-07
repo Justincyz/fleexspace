@@ -79,25 +79,47 @@ function batchManualWave() {
 <template>
   <div>
     <h2 class="page-title">{{ tab === 'shipped' ? '已出库列表' : '一件代发 · 待处理' }}</h2>
-    <el-tabs v-model="tab">
+    <el-tabs v-model="tab" data-testid="wms-outbound-pending-tabs">
       <el-tab-pane
         v-for="t in TABS"
         :key="t.key"
+        :data-testid="`wms-outbound-pending-tab-${t.key}`"
         :name="t.key"
         :label="`${t.label}（${counts[t.key] ?? 0}）`"
       />
     </el-tabs>
     <div v-if="tab !== 'shipped'" class="toolbar">
-      <el-input v-model="filterCustomer" placeholder="按客户代码筛选" style="width: 180px" />
-      <el-select v-model="filterChannel" placeholder="按渠道筛选" clearable style="width: 220px">
+      <el-input
+        v-model="filterCustomer"
+        placeholder="按客户代码筛选"
+        style="width: 180px"
+        data-testid="wms-outbound-pending-customer-filter"
+      />
+      <el-select
+        v-model="filterChannel"
+        placeholder="按渠道筛选"
+        clearable
+        style="width: 220px"
+        data-testid="wms-outbound-pending-channel-select"
+      >
         <el-option label="辰狮 USPS" value="ch-chenshi-usps" />
         <el-option label="鲸达通 GOFO" value="ch-jdt-gofo" />
         <el-option label="无需物流服务" value="ch-no-service" />
       </el-select>
-      <el-button type="primary" @click="batchManualWave">批量生成手工波次</el-button>
+      <el-button
+        type="primary"
+        data-testid="wms-outbound-pending-batch-wave"
+        @click="batchManualWave"
+        >批量生成手工波次</el-button
+      >
       <span class="note">截单处理中订单硬排除：不可入波（与后端四路排除一致）</span>
     </div>
-    <el-table :data="visible" border @selection-change="onSelectionChange">
+    <el-table
+      :data="visible"
+      border
+      data-testid="wms-outbound-pending-table"
+      @selection-change="onSelectionChange"
+    >
       <el-table-column v-if="tab !== 'shipped'" type="selection" width="46" />
       <el-table-column prop="code" label="出库单号" width="160" />
       <el-table-column prop="customerCode" label="客户" width="110" />

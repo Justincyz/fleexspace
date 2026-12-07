@@ -24,9 +24,9 @@ function zoneName(zoneCode: string): string {
 <template>
   <div>
     <h2 class="page-title">基础数据（{{ warehouseCode }}）</h2>
-    <el-tabs v-model="activeTab">
-      <el-tab-pane label="库区" name="zones">
-        <el-table :data="zones" border>
+    <el-tabs v-model="activeTab" data-testid="wms-master-data-tabs">
+      <el-tab-pane label="库区" name="zones" data-testid="wms-master-data-tab-zones">
+        <el-table :data="zones" border data-testid="wms-master-data-zones-table">
           <el-table-column prop="code" label="库区编码" width="170" />
           <el-table-column prop="name" label="库区名称" min-width="160" />
           <el-table-column label="类型" width="110">
@@ -55,8 +55,8 @@ function zoneName(zoneCode: string): string {
         </el-table>
       </el-tab-pane>
 
-      <el-tab-pane label="库位" name="locations">
-        <el-table :data="locations" border>
+      <el-tab-pane label="库位" name="locations" data-testid="wms-master-data-tab-locations">
+        <el-table :data="locations" border data-testid="wms-master-data-locations-table">
           <el-table-column prop="code" label="库位编码" width="190" />
           <el-table-column label="所属库区" min-width="180">
             <template #default="{ row }"
@@ -75,8 +75,8 @@ function zoneName(zoneCode: string): string {
         <p class="note">系统虚拟库位（Virtual_Location）不可删除、不可停用（TC-WP02-009）。</p>
       </el-tab-pane>
 
-      <el-tab-pane label="产品（只读）" name="products">
-        <el-table :data="products" border>
+      <el-tab-pane label="产品（只读）" name="products" data-testid="wms-master-data-tab-products">
+        <el-table :data="products" border data-testid="wms-master-data-products-table">
           <el-table-column prop="sku" label="SKU" min-width="170" />
           <el-table-column prop="barcode" label="条码" min-width="170" />
           <el-table-column prop="name" label="产品名称" min-width="150" />

@@ -88,9 +88,11 @@ function saveEmployee() {
   <div>
     <h2 class="page-title">员工账号</h2>
     <div class="toolbar">
-      <el-button type="primary" @click="openCreate">新建员工</el-button>
+      <el-button type="primary" data-testid="omp-employees-create" @click="openCreate"
+        >新建员工</el-button
+      >
     </div>
-    <el-table :data="employees" border>
+    <el-table :data="employees" border data-testid="omp-employees-table">
       <el-table-column prop="account" label="账号" width="140" />
       <el-table-column prop="name" label="姓名" width="130" />
       <el-table-column label="角色" width="130">
@@ -112,7 +114,13 @@ function saveEmployee() {
       </el-table-column>
       <el-table-column label="操作" width="90">
         <template #default="{ row }">
-          <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+          <el-button
+            link
+            type="primary"
+            :data-testid="`omp-employees-row-edit-${row.account}`"
+            @click="openEdit(row)"
+            >编辑</el-button
+          >
         </template>
       </el-table-column>
     </el-table>
@@ -123,23 +131,37 @@ function saveEmployee() {
 
     <el-dialog
       v-model="dialogVisible"
+      data-testid="omp-employees-dialog"
       :title="editingAccount === null ? '新建员工' : '编辑员工'"
       width="620px"
     >
       <el-form :model="form" label-width="110px">
         <el-form-item label="账号">
-          <el-input v-model="form.account" :disabled="editingAccount !== null" />
+          <el-input
+            v-model="form.account"
+            :disabled="editingAccount !== null"
+            data-testid="omp-employees-account-input"
+          />
         </el-form-item>
         <el-form-item label="姓名">
-          <el-input v-model="form.name" />
+          <el-input v-model="form.name" data-testid="omp-employees-name-input" />
         </el-form-item>
         <el-form-item label="角色">
-          <el-select v-model="form.roleId" class="full-width">
+          <el-select
+            v-model="form.roleId"
+            class="full-width"
+            data-testid="omp-employees-role-select"
+          >
             <el-option v-for="r in roles" :key="r.id" :label="r.name" :value="r.id" />
           </el-select>
         </el-form-item>
         <el-form-item label="WMS 可见仓">
-          <el-select v-model="form.visibleWarehousesWms" multiple class="full-width">
+          <el-select
+            v-model="form.visibleWarehousesWms"
+            multiple
+            class="full-width"
+            data-testid="omp-employees-wms-warehouses-select"
+          >
             <el-option
               v-for="w in warehouseOptions"
               :key="w.code"
@@ -149,7 +171,12 @@ function saveEmployee() {
           </el-select>
         </el-form-item>
         <el-form-item label="OMP 可见仓">
-          <el-select v-model="form.visibleWarehousesOmp" multiple class="full-width">
+          <el-select
+            v-model="form.visibleWarehousesOmp"
+            multiple
+            class="full-width"
+            data-testid="omp-employees-omp-warehouses-select"
+          >
             <el-option
               v-for="w in warehouseOptions"
               :key="w.code"
@@ -159,7 +186,12 @@ function saveEmployee() {
           </el-select>
         </el-form-item>
         <el-form-item label="可见客户">
-          <el-select v-model="form.visibleCustomers" multiple class="full-width">
+          <el-select
+            v-model="form.visibleCustomers"
+            multiple
+            class="full-width"
+            data-testid="omp-employees-customers-select"
+          >
             <el-option
               v-for="c in customerOptions"
               :key="c.code"
@@ -169,15 +201,19 @@ function saveEmployee() {
           </el-select>
         </el-form-item>
         <el-form-item label="状态">
-          <el-select v-model="form.status">
+          <el-select v-model="form.status" data-testid="omp-employees-status-select">
             <el-option label="启用" value="启用" />
             <el-option label="停用" value="停用" />
           </el-select>
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="saveEmployee">保存</el-button>
+        <el-button data-testid="omp-employees-dialog-cancel" @click="dialogVisible = false"
+          >取消</el-button
+        >
+        <el-button type="primary" data-testid="omp-employees-dialog-confirm" @click="saveEmployee"
+          >保存</el-button
+        >
       </template>
     </el-dialog>
   </div>

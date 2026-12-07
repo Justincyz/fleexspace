@@ -2,6 +2,7 @@ package com.fleexspace.billing.freight.service;
 
 import com.fleexspace.billing.freight.domain.FreightMethod;
 import com.fleexspace.billing.freight.domain.FreightTemplate;
+import com.fleexspace.billing.freight.domain.VolumetricTriggerMode;
 import com.fleexspace.billing.freight.domain.WeightUnit;
 import com.fleexspace.billing.freight.repo.FreightTemplateRepository;
 import com.fleexspace.common.error.BizException;
@@ -20,7 +21,19 @@ public class FreightTemplateService {
 
     public record TemplateInput(String name, FreightMethod method, WeightUnit unitSystem,
                                 int divisor, boolean weightCarry, Long zoneSchemeId,
-                                BigDecimal overageUnitPrice, BigDecimal overageMaxWeight) {
+                                BigDecimal overageUnitPrice, BigDecimal overageMaxWeight,
+                                VolumetricTriggerMode volumetricTriggerMode,
+                                BigDecimal volumetricVolumeThreshold, BigDecimal volumetricMultipleThreshold,
+                                BigDecimal volumetricActualThreshold,
+                                BigDecimal carryStep, BigDecimal minBillingWeight) {
+
+        /** WP-08 兼容构造（P0005 管线参数取默认：触发 = 总是、无步长覆盖、无最低计费重）。 */
+        public TemplateInput(String name, FreightMethod method, WeightUnit unitSystem,
+                             int divisor, boolean weightCarry, Long zoneSchemeId,
+                             BigDecimal overageUnitPrice, BigDecimal overageMaxWeight) {
+            this(name, method, unitSystem, divisor, weightCarry, zoneSchemeId,
+                    overageUnitPrice, overageMaxWeight, null, null, null, null, null, null);
+        }
     }
 
     private final FreightTemplateRepository templateRepository;
@@ -43,6 +56,14 @@ public class FreightTemplateService {
         template.setZoneSchemeId(input.zoneSchemeId());
         template.setOverageUnitPrice(input.overageUnitPrice());
         template.setOverageMaxWeight(input.overageMaxWeight());
+        if (input.volumetricTriggerMode() != null) {
+            template.setVolumetricTriggerMode(input.volumetricTriggerMode());
+        }
+        template.setVolumetricVolumeThreshold(input.volumetricVolumeThreshold());
+        template.setVolumetricMultipleThreshold(input.volumetricMultipleThreshold());
+        template.setVolumetricActualThreshold(input.volumetricActualThreshold());
+        template.setCarryStep(input.carryStep());
+        template.setMinBillingWeight(input.minBillingWeight());
         template.setCreatedBy(operator);
         template.setUpdatedBy(operator);
         return templateRepository.save(template);

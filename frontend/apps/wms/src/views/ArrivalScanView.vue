@@ -96,14 +96,22 @@ function landing(c: ClaimRecord) {
       <el-form-item label="扫描/录入">
         <el-input
           v-model="scanCode"
+          data-testid="wms-arrival-scan-scan-input"
           placeholder="跟踪号 / 入库单号 / 箱唛 / 退件跟踪号"
           style="width: 320px"
           @keyup.enter="doScan('扫码枪')"
         />
       </el-form-item>
       <el-form-item>
-        <el-button type="primary" @click="doScan('扫码枪')">扫码枪通道</el-button>
-        <el-button @click="doScan('手工录入')">手工录入通道</el-button>
+        <el-button
+          type="primary"
+          data-testid="wms-arrival-scan-scan-submit"
+          @click="doScan('扫码枪')"
+          >扫码枪通道</el-button
+        >
+        <el-button data-testid="wms-arrival-scan-manual-submit" @click="doScan('手工录入')"
+          >手工录入通道</el-button
+        >
       </el-form-item>
     </el-form>
     <p class="note">
@@ -123,11 +131,17 @@ function landing(c: ClaimRecord) {
         :closable="false"
         title="全部未命中：该包裹无预报记录。可创建认领单留置（暂存库位落点），等待客户认领"
       />
-      <el-button type="primary" class="claim-btn" @click="openClaim">创建认领单</el-button>
+      <el-button
+        type="primary"
+        class="claim-btn"
+        data-testid="wms-arrival-scan-create-claim"
+        @click="openClaim"
+        >创建认领单</el-button
+      >
     </div>
 
     <h3 class="section-title">本仓认领单</h3>
-    <el-table :data="claims" border>
+    <el-table :data="claims" border data-testid="wms-arrival-scan-table">
       <el-table-column prop="code" label="认领单号" width="150" />
       <el-table-column prop="trackingNo" label="跟踪号" min-width="170" />
       <el-table-column prop="opType" label="操作类型" width="100" />
@@ -163,41 +177,69 @@ function landing(c: ClaimRecord) {
       Virtual_Location，落点永不为空。
     </p>
 
-    <el-dialog v-model="claimDialog" title="创建认领单" width="520px">
+    <el-dialog
+      v-model="claimDialog"
+      title="创建认领单"
+      width="520px"
+      data-testid="wms-arrival-scan-claim-dialog"
+    >
       <el-form :model="claimForm" label-width="100px">
         <el-form-item label="跟踪号">
-          <el-input v-model="claimForm.trackingNo" />
+          <el-input
+            v-model="claimForm.trackingNo"
+            data-testid="wms-arrival-scan-claim-tracking-input"
+          />
         </el-form-item>
         <el-form-item label="操作类型">
-          <el-select v-model="claimForm.opType">
+          <el-select v-model="claimForm.opType" data-testid="wms-arrival-scan-claim-type-select">
             <el-option label="直接创建" value="直接创建" />
             <el-option label="拆包清点" value="拆包清点" />
           </el-select>
         </el-form-item>
         <el-form-item label="指定客户">
-          <el-input v-model="claimForm.customerCode" placeholder="可空，认领时指定" />
+          <el-input
+            v-model="claimForm.customerCode"
+            placeholder="可空，认领时指定"
+            data-testid="wms-arrival-scan-claim-customer-input"
+          />
         </el-form-item>
         <el-form-item label="失效日期">
-          <el-input :model-value="defaultExpiry" disabled />
+          <el-input
+            :model-value="defaultExpiry"
+            disabled
+            data-testid="wms-arrival-scan-claim-expiry-input"
+          />
           <span class="note">默认建单日 +30 天</span>
         </el-form-item>
         <el-form-item label="暂存库位">
-          <el-select v-model="claimForm.stagingLocationCode">
+          <el-select
+            v-model="claimForm.stagingLocationCode"
+            data-testid="wms-arrival-scan-claim-location-select"
+          >
             <el-option label="MUSEKW01" value="MUSEKW01" />
             <el-option label="Virtual_Location（异常区）" value="Virtual_Location" />
           </el-select>
         </el-form-item>
         <el-form-item label="图片数量">
-          <el-input-number v-model="claimForm.imageCount" :min="0" :max="10" />
+          <el-input-number
+            v-model="claimForm.imageCount"
+            :min="0"
+            :max="10"
+            data-testid="wms-arrival-scan-claim-image-count-input"
+          />
           <span class="note">最多 10 张</span>
         </el-form-item>
         <el-form-item label="备注">
-          <el-input v-model="claimForm.remark" />
+          <el-input v-model="claimForm.remark" data-testid="wms-arrival-scan-claim-remark-input" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="claimDialog = false">取消</el-button>
-        <el-button type="primary" @click="submitClaim">创建</el-button>
+        <el-button data-testid="wms-arrival-scan-dialog-cancel" @click="claimDialog = false"
+          >取消</el-button
+        >
+        <el-button type="primary" data-testid="wms-arrival-scan-dialog-confirm" @click="submitClaim"
+          >创建</el-button
+        >
       </template>
     </el-dialog>
   </div>

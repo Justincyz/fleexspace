@@ -36,25 +36,40 @@ async function onSubmit() {
       <p class="subtitle">WMS 仓库作业端 · 第 0 波（Mock 接口层）</p>
       <el-form label-position="top" @submit.prevent="onSubmit">
         <el-form-item label="账号">
-          <el-input v-model="form.username" autocomplete="username" />
+          <el-input
+            v-model="form.username"
+            autocomplete="username"
+            data-testid="wms-login-username-input"
+          />
         </el-form-item>
         <el-form-item label="密码">
           <el-input
             v-model="form.password"
+            data-testid="wms-login-password-input"
             type="password"
             show-password
             autocomplete="current-password"
             @keyup.enter="onSubmit"
           />
         </el-form-item>
-        <el-button type="primary" :loading="loading" class="submit" @click="onSubmit">
+        <el-button
+          type="primary"
+          :loading="loading"
+          class="submit"
+          data-testid="wms-login-submit"
+          @click="onSubmit"
+        >
           登录
         </el-button>
       </el-form>
       <div class="demo">
         <p>演示账号（密码统一 mock1234）：</p>
         <p v-for="item in demoAccounts" :key="item.username">
-          <el-link type="primary" @click="form.username = item.username">
+          <el-link
+            type="primary"
+            :data-testid="`wms-login-demo-account-${item.username}`"
+            @click="form.username = item.username"
+          >
             {{ item.username }}
           </el-link>
           —— {{ item.note }}

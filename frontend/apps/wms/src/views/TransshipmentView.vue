@@ -46,9 +46,9 @@ function statusLabelOf(s: string): string {
 <template>
   <div>
     <h2 class="page-title">转运（{{ session.currentWarehouseCode }}）</h2>
-    <el-tabs v-model="activeTab">
-      <el-tab-pane label="收货" name="receiving">
-        <el-table :data="items" border>
+    <el-tabs v-model="activeTab" data-testid="wms-transshipment-tabs">
+      <el-tab-pane label="收货" name="receiving" data-testid="wms-transshipment-tab-receiving">
+        <el-table :data="items" border data-testid="wms-transshipment-receiving-table">
           <el-table-column prop="code" label="转运单号" width="160" />
           <el-table-column prop="trackingNo" label="跟踪号" min-width="170" />
           <el-table-column prop="customerCode" label="客户" width="100" />
@@ -60,13 +60,20 @@ function statusLabelOf(s: string): string {
           </el-table-column>
           <el-table-column label="操作" width="120">
             <template #default="{ row }">
-              <el-button size="small" type="primary" @click="receiveBox(row)">收箱 +1</el-button>
+              <el-button
+                size="small"
+                type="primary"
+                :data-testid="`wms-transshipment-row-receive-${row.code}`"
+                @click="receiveBox(row)"
+                >收箱 +1</el-button
+              >
             </template>
           </el-table-column>
         </el-table>
       </el-tab-pane>
-      <el-tab-pane label="拣货" name="picking">
+      <el-tab-pane label="拣货" name="picking" data-testid="wms-transshipment-tab-picking">
         <el-table
+          data-testid="wms-transshipment-picking-table"
           :data="items.filter((t) => t.status === 'received' || t.status === 'picked')"
           border
         >
@@ -81,6 +88,7 @@ function statusLabelOf(s: string): string {
                 v-if="row.status === 'received'"
                 size="small"
                 type="primary"
+                :data-testid="`wms-transshipment-row-pick-${row.code}`"
                 @click="pick(row)"
               >
                 拣货
@@ -90,8 +98,8 @@ function statusLabelOf(s: string): string {
           </el-table-column>
         </el-table>
       </el-tab-pane>
-      <el-tab-pane label="出库" name="outbound">
-        <el-table :data="items" border>
+      <el-tab-pane label="出库" name="outbound" data-testid="wms-transshipment-tab-outbound">
+        <el-table :data="items" border data-testid="wms-transshipment-outbound-table">
           <el-table-column prop="code" label="转运单号" width="160" />
           <el-table-column prop="trackingNo" label="跟踪号" min-width="170" />
           <el-table-column label="收箱进度" width="120">
@@ -110,6 +118,7 @@ function statusLabelOf(s: string): string {
                 "
                 size="small"
                 type="primary"
+                :data-testid="`wms-transshipment-row-outbound-${row.code}`"
                 @click="outbound(row)"
               >
                 出库关单

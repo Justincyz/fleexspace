@@ -34,19 +34,34 @@ function onCommand(command: string) {
         <div class="brand-name">飞思博物流管理体系</div>
         <div class="brand-sub">OMS 客户端</div>
       </div>
-      <el-menu :default-active="activePath" class="menu" @select="onMenuSelect">
+      <el-menu
+        :default-active="activePath"
+        class="menu"
+        data-testid="oms-shell-menu"
+        @select="onMenuSelect"
+      >
         <template v-for="node in menus" :key="node.code">
-          <el-sub-menu v-if="node.children && node.children.length" :index="node.code">
+          <el-sub-menu
+            v-if="node.children && node.children.length"
+            :index="node.code"
+            :data-testid="`oms-shell-submenu-${node.code}`"
+          >
             <template #title>{{ node.title }}</template>
             <el-menu-item
               v-for="child in node.children"
               :key="child.code"
               :index="child.path ?? ''"
+              :data-testid="`oms-shell-menu-item-${child.code}`"
             >
               {{ child.title }}
             </el-menu-item>
           </el-sub-menu>
-          <el-menu-item v-else :index="node.path ?? ''">{{ node.title }}</el-menu-item>
+          <el-menu-item
+            v-else
+            :index="node.path ?? ''"
+            :data-testid="`oms-shell-menu-item-${node.code}`"
+            >{{ node.title }}</el-menu-item
+          >
         </template>
       </el-menu>
     </el-aside>
@@ -57,6 +72,7 @@ function onCommand(command: string) {
           <el-select
             v-model="session.currentWarehouseCode"
             class="switcher"
+            data-testid="oms-shell-warehouse-select"
             @change="updateContext"
           >
             <el-option
@@ -70,13 +86,19 @@ function onCommand(command: string) {
             {{ profile.customerName }}（{{ profile.customerCode }}）
           </span>
         </div>
-        <el-dropdown @command="onCommand">
+        <el-dropdown data-testid="oms-shell-user-dropdown" @command="onCommand">
           <span class="user"> {{ profile?.displayName }}（{{ profile?.roleName }}） </span>
           <template #dropdown>
             <el-dropdown-menu>
-              <el-dropdown-item command="profile">个人中心</el-dropdown-item>
-              <el-dropdown-item command="api-info">API 信息</el-dropdown-item>
-              <el-dropdown-item command="logout">退出登录</el-dropdown-item>
+              <el-dropdown-item command="profile" data-testid="oms-shell-user-profile"
+                >个人中心</el-dropdown-item
+              >
+              <el-dropdown-item command="api-info" data-testid="oms-shell-user-api-info"
+                >API 信息</el-dropdown-item
+              >
+              <el-dropdown-item command="logout" data-testid="oms-shell-user-logout"
+                >退出登录</el-dropdown-item
+              >
             </el-dropdown-menu>
           </template>
         </el-dropdown>

@@ -59,7 +59,12 @@ function doInspect() {
 <template>
   <div>
     <h2 class="page-title">{{ props.mode === 'package' ? '包裹验货' : '复核' }}工作站</h2>
-    <el-select v-model="selectedCode" placeholder="选择待复核订单" style="width: 260px">
+    <el-select
+      v-model="selectedCode"
+      placeholder="选择待复核订单"
+      style="width: 260px"
+      data-testid="wms-review-order-select"
+    >
       <el-option v-for="o in candidates" :key="o.code" :label="o.code" :value="o.code" />
     </el-select>
     <div v-if="selected" class="station">
@@ -77,17 +82,27 @@ function doInspect() {
       <div class="scan-row">
         <el-input
           v-model="scanInput"
+          data-testid="wms-review-scan-input"
           placeholder="扫描/录入产品条码或 SKU（双通道同入口）"
           style="width: 340px"
           @keyup.enter="doScan('scan')"
         />
-        <el-button type="primary" @click="doScan('scan')">扫码枪通道</el-button>
-        <el-button @click="doScan('manual')">人工录入通道</el-button>
-        <el-button v-if="props.mode === 'order'" type="success" @click="doInspect">
+        <el-button type="primary" data-testid="wms-review-scan-submit" @click="doScan('scan')"
+          >扫码枪通道</el-button
+        >
+        <el-button data-testid="wms-review-manual-submit" @click="doScan('manual')"
+          >人工录入通道</el-button
+        >
+        <el-button
+          v-if="props.mode === 'order'"
+          type="success"
+          data-testid="wms-review-inspect"
+          @click="doInspect"
+        >
           验货完成（整单）
         </el-button>
       </div>
-      <el-table :data="selected.lines" border class="tbl">
+      <el-table :data="selected.lines" border class="tbl" data-testid="wms-review-table">
         <el-table-column prop="sku" label="SKU" min-width="200" />
         <el-table-column prop="qty" label="应复核" width="100" />
         <el-table-column prop="lockedQty" label="锁定量" width="100" />

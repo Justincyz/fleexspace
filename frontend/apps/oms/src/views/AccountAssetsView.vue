@@ -40,7 +40,11 @@ const chain = computed(() =>
 <template>
   <div>
     <h2>账户资产</h2>
-    <el-select v-model="currency" style="width: 140px; margin-bottom: 12px">
+    <el-select
+      v-model="currency"
+      style="width: 140px; margin-bottom: 12px"
+      data-testid="oms-account-currency-select"
+    >
       <el-option label="USD 美元" value="USD" />
       <el-option label="EUR 欧元" value="EUR" />
     </el-select>
@@ -100,7 +104,7 @@ const chain = computed(() =>
           : `流水链在 #${chain.brokenFlowId} 处断裂`
       "
     />
-    <el-table :data="flows" border>
+    <el-table :data="flows" border data-testid="oms-account-table">
       <el-table-column label="类型" width="120">
         <template #default="{ row }">
           {{ BALANCE_FLOW_TYPE_LABELS[row.type as keyof typeof BALANCE_FLOW_TYPE_LABELS] }}

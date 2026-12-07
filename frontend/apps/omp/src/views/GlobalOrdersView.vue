@@ -69,7 +69,7 @@ function openDetail(row: GlobalOrderRow) {
 <template>
   <div>
     <h2>全局订单 · {{ TITLES[props.tab] }}（只读监管）</h2>
-    <el-table :data="rows" border>
+    <el-table :data="rows" border data-testid="omp-global-orders-table">
       <el-table-column prop="code" label="单号" min-width="180" />
       <el-table-column prop="customerCode" label="客户" width="130" />
       <el-table-column prop="warehouseCode" label="仓库" width="140" />
@@ -77,13 +77,23 @@ function openDetail(row: GlobalOrderRow) {
       <el-table-column prop="createdAtIso" label="创建时间" min-width="180" />
       <el-table-column label="操作" width="100">
         <template #default="{ row }">
-          <el-button size="small" @click="openDetail(row)">详情</el-button>
+          <el-button
+            size="small"
+            :data-testid="`omp-global-orders-row-view-${row.code}`"
+            @click="openDetail(row)"
+            >详情</el-button
+          >
         </template>
       </el-table-column>
     </el-table>
     <el-empty v-if="rows.length === 0" description="暂无数据（本期无种子单据）" />
 
-    <el-dialog v-model="detailVisible" title="单据详情（只读）" width="560px">
+    <el-dialog
+      v-model="detailVisible"
+      title="单据详情（只读）"
+      width="560px"
+      data-testid="omp-global-orders-dialog"
+    >
       <template v-if="detail">
         <p>{{ detail.code }} · {{ detail.customerCode }} · {{ detail.warehouseCode }}</p>
         <el-timeline>

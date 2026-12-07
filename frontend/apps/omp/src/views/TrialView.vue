@@ -113,7 +113,7 @@ function runTrial() {
     <h2 class="page-title">费用试算</h2>
     <el-form :model="form" label-width="90px" class="trial-form">
       <el-form-item label="报价方案">
-        <el-select v-model="form.planId">
+        <el-select v-model="form.planId" data-testid="omp-trial-plan-select">
           <el-option
             v-for="p in plans"
             :key="p.id"
@@ -123,7 +123,7 @@ function runTrial() {
         </el-select>
       </el-form-item>
       <el-form-item label="物流费">
-        <el-select v-model="form.freightId">
+        <el-select v-model="form.freightId" data-testid="omp-trial-freight-select">
           <el-option
             v-for="f in planFreights"
             :key="f.id"
@@ -133,36 +133,60 @@ function runTrial() {
         </el-select>
       </el-form-item>
       <el-form-item label="目的地">
-        <el-input v-model="form.country" style="width: 90px" />
-        <el-input v-model="form.zip" style="width: 130px; margin-left: 8px" placeholder="邮编" />
+        <el-input
+          v-model="form.country"
+          style="width: 90px"
+          data-testid="omp-trial-country-input"
+        />
+        <el-input
+          v-model="form.zip"
+          style="width: 130px; margin-left: 8px"
+          placeholder="邮编"
+          data-testid="omp-trial-zip-input"
+        />
       </el-form-item>
       <el-form-item label="实重">
-        <el-input-number v-model="form.actualWeight" :min="0" :step="0.1" />
+        <el-input-number
+          v-model="form.actualWeight"
+          :min="0"
+          :step="0.1"
+          data-testid="omp-trial-weight-input"
+        />
         <span class="muted">{{ freight?.unit }}（随物流费单位）</span>
       </el-form-item>
       <el-form-item label="尺寸">
-        <el-input-number v-model="form.length" :min="0" />
+        <el-input-number v-model="form.length" :min="0" data-testid="omp-trial-length-input" />
         <span class="sep">×</span>
-        <el-input-number v-model="form.width" :min="0" />
+        <el-input-number v-model="form.width" :min="0" data-testid="omp-trial-width-input" />
         <span class="sep">×</span>
-        <el-input-number v-model="form.height" :min="0" />
+        <el-input-number v-model="form.height" :min="0" data-testid="omp-trial-height-input" />
         <span class="muted">{{ freight?.unit === 'kg' ? 'cm' : 'in' }}</span>
       </el-form-item>
       <el-form-item label="件数">
-        <el-input-number v-model="form.qty" :min="1" />
+        <el-input-number v-model="form.qty" :min="1" data-testid="omp-trial-qty-input" />
       </el-form-item>
       <el-form-item label="计费日期">
-        <el-date-picker v-model="form.date" type="date" value-format="YYYY-MM-DD" />
+        <el-date-picker
+          v-model="form.date"
+          type="date"
+          value-format="YYYY-MM-DD"
+          data-testid="omp-trial-date-picker"
+        />
       </el-form-item>
       <el-form-item>
-        <el-button type="primary" @click="runTrial">试算</el-button>
+        <el-button type="primary" data-testid="omp-trial-submit" @click="runTrial">试算</el-button>
       </el-form-item>
     </el-form>
 
     <div v-if="result" class="result">
       <el-alert v-if="result.warning" type="warning" :closable="false" :title="result.warning" />
-      <h3 class="section-title">运费构成（命中分区 {{ result.zone ?? '—' }}）</h3>
-      <el-table :data="result.lines" border>
+      <h3 class="section-title">
+        运费构成（命中分区 {{ result.zone ?? '—'
+        }}<template v-if="result.matchType">
+          · 匹配方式 {{ result.matchType }} · 命中值 {{ result.matchedValue ?? '—' }}</template
+        >）
+      </h3>
+      <el-table :data="result.lines" border data-testid="omp-trial-freight-table">
         <el-table-column prop="label" label="费用行" min-width="240" />
         <el-table-column label="金额" width="140">
           <template #default="{ row }">{{ formatMoney(row.amount) }}</template>
@@ -175,7 +199,7 @@ function runTrial() {
         }}
       </p>
       <h3 class="section-title">操作费构成</h3>
-      <el-table :data="opLines" border>
+      <el-table :data="opLines" border data-testid="omp-trial-operation-table">
         <el-table-column prop="label" label="费用行" min-width="240" />
         <el-table-column label="金额" width="140">
           <template #default="{ row }">{{ formatMoney(row.amount) }}</template>

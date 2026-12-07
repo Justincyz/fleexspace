@@ -135,17 +135,25 @@ function saveCustomer() {
     <div class="toolbar">
       <el-input
         v-model="filters.keyword"
+        data-testid="omp-customer-keyword-input"
         placeholder="代码 / 名称 / 管理员账号"
         clearable
         class="filter-keyword"
       />
-      <el-select v-model="filters.status" placeholder="状态" clearable class="filter-select">
+      <el-select
+        v-model="filters.status"
+        placeholder="状态"
+        clearable
+        class="filter-select"
+        data-testid="omp-customer-status-select"
+      >
         <el-option label="待激活" value="待激活" />
         <el-option label="可用" value="可用" />
         <el-option label="停用" value="停用" />
       </el-select>
       <el-select
         v-model="filters.warehouseCode"
+        data-testid="omp-customer-warehouse-select"
         placeholder="可用仓库"
         clearable
         class="filter-select"
@@ -157,10 +165,12 @@ function saveCustomer() {
           :value="w.code"
         />
       </el-select>
-      <el-button type="primary" @click="openCreate">新建客户</el-button>
+      <el-button type="primary" data-testid="omp-customer-create" @click="openCreate"
+        >新建客户</el-button
+      >
     </div>
 
-    <el-table :data="filtered" border>
+    <el-table :data="filtered" border data-testid="omp-customer-table">
       <el-table-column prop="code" label="客户代码" width="100" />
       <el-table-column prop="name" label="客户名称" min-width="150" />
       <el-table-column prop="adminAccount" label="管理员账号" width="130" />
@@ -189,11 +199,18 @@ function saveCustomer() {
       </el-table-column>
       <el-table-column label="操作" width="300" fixed="right">
         <template #default="{ row }">
-          <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+          <el-button
+            link
+            type="primary"
+            :data-testid="`omp-customer-row-edit-${row.code}`"
+            @click="openEdit(row)"
+            >编辑</el-button
+          >
           <el-button
             v-if="row.status === '可用'"
             link
             type="danger"
+            :data-testid="`omp-customer-row-disable-${row.code}`"
             @click="changeStatus(row, '停用')"
           >
             停用
@@ -202,12 +219,25 @@ function saveCustomer() {
             v-if="row.status !== '可用'"
             link
             type="primary"
+            :data-testid="`omp-customer-row-enable-${row.code}`"
             @click="changeStatus(row, '可用')"
           >
             启用
           </el-button>
-          <el-button link type="primary" @click="jumpToOms(row)">跳转OMS登录</el-button>
-          <el-button link type="primary" @click="resetPassword(row)">重置密码</el-button>
+          <el-button
+            link
+            type="primary"
+            :data-testid="`omp-customer-row-jump-oms-${row.code}`"
+            @click="jumpToOms(row)"
+            >跳转OMS登录</el-button
+          >
+          <el-button
+            link
+            type="primary"
+            :data-testid="`omp-customer-row-reset-password-${row.code}`"
+            @click="resetPassword(row)"
+            >重置密码</el-button
+          >
         </template>
       </el-table-column>
     </el-table>
@@ -217,27 +247,37 @@ function saveCustomer() {
 
     <el-dialog
       v-model="dialogVisible"
+      data-testid="omp-customer-dialog"
       :title="editingCode === null ? '新建客户' : '编辑客户'"
       width="620px"
     >
       <el-form :model="form" label-width="110px">
         <el-form-item label="客户代码">
-          <el-input v-model="form.code" disabled />
+          <el-input v-model="form.code" disabled data-testid="omp-customer-code-input" />
         </el-form-item>
         <el-form-item label="客户名称">
-          <el-input v-model="form.name" />
+          <el-input v-model="form.name" data-testid="omp-customer-name-input" />
         </el-form-item>
         <el-form-item label="公司">
-          <el-input v-model="form.company" />
+          <el-input v-model="form.company" data-testid="omp-customer-company-input" />
         </el-form-item>
         <el-form-item label="国家">
-          <el-input v-model="form.country" />
+          <el-input v-model="form.country" data-testid="omp-customer-country-input" />
         </el-form-item>
         <el-form-item label="管理员账号">
-          <el-input v-model="form.adminAccount" :disabled="editingCode !== null" />
+          <el-input
+            v-model="form.adminAccount"
+            :disabled="editingCode !== null"
+            data-testid="omp-customer-admin-account-input"
+          />
         </el-form-item>
         <el-form-item label="可用仓库">
-          <el-select v-model="form.usableWarehouses" multiple class="full-width">
+          <el-select
+            v-model="form.usableWarehouses"
+            multiple
+            class="full-width"
+            data-testid="omp-customer-warehouses-select"
+          >
             <el-option
               v-for="w in warehouseOptions"
               :key="w.code"
@@ -247,30 +287,41 @@ function saveCustomer() {
           </el-select>
         </el-form-item>
         <el-form-item label="产品免审">
-          <el-switch v-model="form.productReviewExempt" />
+          <el-switch
+            v-model="form.productReviewExempt"
+            data-testid="omp-customer-review-exempt-switch"
+          />
           <span class="hint">开启后该客户产品免 OMP 审核、直接生效</span>
         </el-form-item>
         <el-form-item label="授信额度">
-          <el-input v-model="form.creditLimit" />
+          <el-input v-model="form.creditLimit" data-testid="omp-customer-credit-limit-input" />
         </el-form-item>
         <el-form-item label="授信到期日">
           <el-date-picker
             v-model="form.creditExpiry"
+            data-testid="omp-customer-credit-expiry-picker"
             type="date"
             value-format="YYYY-MM-DD"
             placeholder="不设到期日"
           />
         </el-form-item>
         <el-form-item label="预警余额">
-          <el-input v-model="form.warningBalance" />
+          <el-input
+            v-model="form.warningBalance"
+            data-testid="omp-customer-warning-balance-input"
+          />
         </el-form-item>
         <el-form-item label="限制下单金额">
-          <el-input v-model="form.orderLimitAmount" />
+          <el-input v-model="form.orderLimitAmount" data-testid="omp-customer-order-limit-input" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="saveCustomer">保存</el-button>
+        <el-button data-testid="omp-customer-dialog-cancel" @click="dialogVisible = false"
+          >取消</el-button
+        >
+        <el-button type="primary" data-testid="omp-customer-dialog-confirm" @click="saveCustomer"
+          >保存</el-button
+        >
       </template>
     </el-dialog>
   </div>

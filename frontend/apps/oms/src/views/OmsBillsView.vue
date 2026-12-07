@@ -41,7 +41,7 @@ async function runConfirm(bill: BillRecord) {
 <template>
   <div>
     <h2>账单</h2>
-    <el-table :data="visible" border>
+    <el-table :data="visible" border data-testid="oms-bill-table">
       <el-table-column prop="docNo" label="账单号" min-width="170" />
       <el-table-column label="账期" min-width="180">
         <template #default="{ row }">{{ row.periodStart }} ~ {{ row.periodEnd }}</template>
@@ -68,6 +68,7 @@ async function runConfirm(bill: BillRecord) {
             v-if="row.status === 'RECONCILING'"
             size="small"
             type="primary"
+            :data-testid="`oms-bill-row-confirm-${row.docNo}`"
             @click="runConfirm(row)"
           >
             确认对账

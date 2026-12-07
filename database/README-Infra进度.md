@@ -332,3 +332,47 @@ Backend 在 worktree `feat/wp-09-billing-closeout` @ c5cb338 交付 WP-09 费用
 3. bl_freight_band 段界 DB 唯一兜底（WP-08 轮异议 1）：不变，仍待 Backend 确认口径。
 4. Flyway 接通与 CI 校验：不变（现九支迁移均已本地空库实跑通过）。
 5. counted_qty 非负口径（WP-04 轮遗留）：不变，仍待 Backend 盘点流程口径确认。
+
+## 2026-12-06 · P0005 计费重扩展五表加列迁移评审（Infra）
+
+Backend 在分支 `feat/backend-p0005-billing-weights` @ 63697ae 交付 P0005 实现轮（计费重四步管线、体积重触发四选一、进位步长、最低计费重双承载、分区行三方式匹配；已合入 main @ 9086870），其 `backend/README-后端进度.md` §15 提出五表加列迁移草案。本轮 Infra 以 **fleex-billing freight 包实体定义（main @ 9086870）为权威来源逐列比对**，落库第十支迁移。评审结论：**通过（待落定）**——Infra 已评审、空库验证通过，**已落定（2026-12-06，QA 第 17 轮 P0005 通过，总控确认落定）**（同 WP-04 ~ WP-09 落定前纪律，落定前不应用于任何共享环境；本轮不径行落定）。
+
+### 逐列比对结果
+
+五表 17 列与实体逐列核对一致：列名、类型、精度、可空性、枚举值域全部对齐——
+
+- **bl_freight / bl_freight_template**（各 6 列）：`volumetric_trigger_mode` varchar(24) 非空（实体 @Column length=24、nullable=false，Java 默认 ALWAYS；枚举 VolumetricTriggerMode 四值 ALWAYS / VOLUME_THRESHOLD / MULTIPLE_THRESHOLD / ACTUAL_WEIGHT_THRESHOLD，最长值 23 字符、长度足够）；`volumetric_volume_threshold` numeric(19,3)、`volumetric_multiple_threshold` numeric(19,6)、`volumetric_actual_threshold` numeric(12,3)、`carry_step` numeric(12,3)、`min_billing_weight` numeric(12,3)，均可空（实体 BigDecimal 无默认）。
+- **bl_freight_surcharge**（1 列）：`min_billing_weight` numeric(12,3)，可空。
+- **bl_zone_row / bl_freight_zone_row**（各 2 列）：`match_type` varchar(8) 非空（实体 length=8、nullable=false，Java 默认 RANGE；枚举 ZoneMatchType 三值 RANGE / PREFIX / LIST）；`match_values` text，可空（实体 columnDefinition="TEXT"，LIST 时换行分隔值集）。
+
+草案与实体无一处出入；Hibernate ddl-auto=validate 依赖的列名与草案一致，本支按草案原样转写。
+
+### Infra 评审追加
+
+无。本支不新增索引与唯一约束：新列均为行内计费参数（触发阈值、步长、最低、匹配方式与值集），不构成查询键；既有二级索引（idx_bl_freight_channel、idx_bl_zone_row_scheme、idx_bl_freight_zone_row_freight、idx_bl_freight_surcharge_freight）不受加列影响。
+
+### Infra 评审异议
+
+1. **（备案）存量表加 NOT NULL 列的兼容默认**：`volumetric_trigger_mode` 与 `match_type` 必须带 DB DEFAULT（'ALWAYS' / 'RANGE'）回填存量行，与 WP-07 cost_status / WP-09 adjusted 先例同形，与「Java 字段默认值不落 DB DEFAULT」约定形成已知差异（仅限存量表加列场景）；两默认值与实体 Java 默认值逐值相同，存量行靠 DEFAULT 即旧语义（无条件取大 + 区间匹配），Flyway 双向 diff 时勿误判为实体漂移。可空数值列不带 DEFAULT（实体 null 默认，同 Hibernate DDL）。
+2. **（本轮判断）两个新枚举列落列举式 CHECK**：判断依据三点——① 先例：同表 method / unit_system 已在 WP-08 落列举式 CHECK（`ck_bl_freight_method` 等），新 CHECK 与之同形（`ck_bl_freight_volumetric_trigger_mode`、`ck_bl_freight_template_volumetric_trigger_mode`、`ck_bl_zone_row_match_type`、`ck_bl_freight_zone_row_match_type`）；② 教训：WP-05（source_type）、WP-09（status / type）两轮已证存量列举式 CHECK 是本仓枚举落库常态，「实体枚举扩值 ≠ 存量 CHECK 无需扩值」，新枚举列若不落 CHECK 将与全仓口径分叉；③ Hibernate 6 DDL 对 @Enumerated(STRING) 字段本就生成同形 CHECK，validate 模式不校验 CHECK 细节，不影响对齐。冒烟实证 BOGUS 值四处均被拒（23514）。后续枚举扩值须随新迁移 ALTER 换约束（同既往先例）。
+3. **（不阻塞）「阈值与模式配套」条件必填未落 DB 约束**：非 ALWAYS 模式未配对应阈值时，引擎按设计回落总是取大并在 calc_trace 注明（Backend §15 取舍：配置缺失不当场拦截、前端表单必填兜底、不静默按 0）；跨列 CHECK（mode=X ⇒ threshold 非空）与该回落语义直接相悖，故不落，由应用层维护（全仓既定约定，口径同 WP-06 / WP-09 跨列语义处理）。
+4. **（不阻塞）新数值列不加非负 CHECK**：阈值 / 步长 / 最低计费重均为度量列，按 freight-tables.md 通用约定（金额/度量列不加非负 CHECK，同 WP-04 / WP-07 / WP-09 定案）统一不加，取值合理性由应用层校验。
+
+### 迁移脚本
+
+- 文件：`database/migrations/V20261206231652__add_p0005_billing_weight_fields.sql`（本仓库**第十支**迁移，时间戳版本号唯一，与前九支无衔接冲突）；文件头注明状态（待落定）、结构来源、评审发现与回滚方式（先 drop 四条新 CHECK、再按逆序 drop 全部新列；无数据迁移，但会丢失已写入的新参数值）。
+- schema 文档同步：`database/schema/freight-tables.md` 五表字段行补入新列口径 + 文末新增「P0005 扩展」节（存量语义、CHECK 判断、未落 DB 语义、回滚）；migrations / schema 两处 README 状态行已更新。
+- **空库验证（zonky PG 16.4.0 实跑）**：启动前查得主树有后端测试在跑（surefire + 内嵌 PG 监听 15443，系 QA 第 17 轮时段），按错峰纪律先完成案头评审与全部文件落盘，验证放最后；验证实例用独立端口 15567 + 独立 socket 目录 /tmp/pgv-p0005-sock、以 nobody 用户运行（zonky 二进制复制至独立目录后以 nobody 执行 initdb / pg_ctl，迁移应用与冒烟经 pgjdbc 42.7.4 直连，JVM 加 `-Djava.net.preferIPv4Stack=true`），与在跑测试无共享资源。全新空库按序执行十支迁移全部成功 → **66 表**（本支无新表，与九支时不变）/ **索引 179**（pg_indexes 口径，与九支时不变，本支无索引增减）/ 约束 184（public 模式 pg_constraint 口径，较 180 增 4 = 本支四条新 CHECK）→ 约束冒烟 **20/20 全过**：
+  - 存量语义回填（先于第 9 支后插入五表种子行、再应用第 10 支）：bl_freight / bl_freight_template 存量行 volumetric_trigger_mode 回填 'ALWAYS'、五个数值列为 null；bl_zone_row / bl_freight_zone_row 存量行 match_type 回填 'RANGE'、match_values 为 null；bl_freight_surcharge 存量行 min_billing_weight 为 null——存量行即旧语义，无回填脚本；
+  - 新列可写：bl_freight 全六参数写入读回逐值一致（MULTIPLE_THRESHOLD / 倍数 2.000001 / 步长 0.5 / 最低 40）；bl_freight_template 触发模式可写；附加费 min_billing_weight 更新可写；bl_zone_row LIST 行 match_values 千行级 text 换行值集原文往返一致；bl_freight_zone_row PREFIX 行可写；
+  - 枚举 CHECK：四处 BOGUS 值（两表 trigger、两表 match_type）均被拒（23514）；两 NOT NULL 列显式 NULL 均被拒（23502）。
+  验证后实例已停机清理。
+- 落定条件：QA 独立核验 P0005（第 17 轮）通过后，由总控确认、Infra 更新本文件与两处 README 及迁移文件头状态为已落定；落定前本迁移不应用于任何共享环境（与 WP-03 ~ WP-09 同纪律）。
+
+### 待办（下一轮及以后）
+
+1. P0005 落定：待 QA 第 17 轮核验结论与总控确认（见上落定条件）。
+2. 条件必填 DB 兜底（WP-06 轮异议 1）：不变，仍待总控裁定；本轮异议 3 的「阈值配套」与之同族，合并待裁。
+3. bl_freight_band 段界 DB 唯一兜底（WP-08 轮异议 1）：不变，仍待 Backend 确认口径。
+4. Flyway 接通与 CI 校验：不变（现十支迁移均已本地空库实跑通过）。
+5. counted_qty 非负口径（WP-04 轮遗留）：不变，仍待 Backend 盘点流程口径确认。

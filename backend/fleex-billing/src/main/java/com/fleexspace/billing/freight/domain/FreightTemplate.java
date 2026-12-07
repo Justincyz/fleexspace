@@ -37,6 +37,33 @@ public class FreightTemplate extends BaseEntity {
     @Column(name = "weight_carry", nullable = false)
     private boolean weightCarry;
 
+    // ---------- P0005 计费重管线参数（规格 §7.4）：与 Freight 同名同义，深拷贝快照时一并带过去 ----------
+
+    /** 体积重触发模式（四选一）；ALWAYS = 现行无条件取大。 */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "volumetric_trigger_mode", nullable = false, length = 24)
+    private VolumetricTriggerMode volumetricTriggerMode = VolumetricTriggerMode.ALWAYS;
+
+    /** 体积阈值（触发模式 = VOLUME_THRESHOLD 时）：单位随模板体积单位（LB → in³，KG → cm³）。 */
+    @Column(name = "volumetric_volume_threshold", precision = 19, scale = 3)
+    private BigDecimal volumetricVolumeThreshold;
+
+    /** 倍数阈值（触发模式 = MULTIPLE_THRESHOLD 时）：体积重 ≥ 实重 × 本倍数才按体积重计。 */
+    @Column(name = "volumetric_multiple_threshold", precision = 19, scale = 6)
+    private BigDecimal volumetricMultipleThreshold;
+
+    /** 实重阈值（触发模式 = ACTUAL_WEIGHT_THRESHOLD 时）：单位随模板重量单位。 */
+    @Column(name = "volumetric_actual_threshold", precision = 12, scale = 3)
+    private BigDecimal volumetricActualThreshold;
+
+    /** 进位步长（为空 = 沿用二值开关 weightCarry 口径；非空以步长为准）。 */
+    @Column(name = "carry_step", precision = 12, scale = 3)
+    private BigDecimal carryStep;
+
+    /** 模板级最低计费重（可空 = 不设）。 */
+    @Column(name = "min_billing_weight", precision = 12, scale = 3)
+    private BigDecimal minBillingWeight;
+
     @Column(name = "zone_scheme_id")
     private Long zoneSchemeId;
 
@@ -58,6 +85,18 @@ public class FreightTemplate extends BaseEntity {
     public void setDivisor(int v) { this.divisor = v; }
     public boolean isWeightCarry() { return weightCarry; }
     public void setWeightCarry(boolean v) { this.weightCarry = v; }
+    public VolumetricTriggerMode getVolumetricTriggerMode() { return volumetricTriggerMode; }
+    public void setVolumetricTriggerMode(VolumetricTriggerMode v) { this.volumetricTriggerMode = v; }
+    public BigDecimal getVolumetricVolumeThreshold() { return volumetricVolumeThreshold; }
+    public void setVolumetricVolumeThreshold(BigDecimal v) { this.volumetricVolumeThreshold = v; }
+    public BigDecimal getVolumetricMultipleThreshold() { return volumetricMultipleThreshold; }
+    public void setVolumetricMultipleThreshold(BigDecimal v) { this.volumetricMultipleThreshold = v; }
+    public BigDecimal getVolumetricActualThreshold() { return volumetricActualThreshold; }
+    public void setVolumetricActualThreshold(BigDecimal v) { this.volumetricActualThreshold = v; }
+    public BigDecimal getCarryStep() { return carryStep; }
+    public void setCarryStep(BigDecimal v) { this.carryStep = v; }
+    public BigDecimal getMinBillingWeight() { return minBillingWeight; }
+    public void setMinBillingWeight(BigDecimal v) { this.minBillingWeight = v; }
     public Long getZoneSchemeId() { return zoneSchemeId; }
     public void setZoneSchemeId(Long v) { this.zoneSchemeId = v; }
     public BigDecimal getOverageUnitPrice() { return overageUnitPrice; }

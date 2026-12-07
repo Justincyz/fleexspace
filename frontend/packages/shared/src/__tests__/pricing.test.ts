@@ -3,8 +3,10 @@ import {
   ALL_CHANNELS,
   adjustmentExplanation,
   applyAdjustment,
+  applyCarryStep,
   bandPriceFor,
   customersEligibleForNewPlan,
+  decideVolumetricTrigger,
   feeItemAppliesToChannel,
   findPlanOverlap,
   freightSyncStatus,
@@ -18,8 +20,10 @@ import {
   MOCK_SURCHARGES,
   MOCK_ZONE_SCHEMES,
   parseBandImport,
+  parseZoneListImport,
   planEffectiveStatus,
   resolveSurcharges,
+  runBillingWeightPipeline,
   syncFreightFromTemplate,
   trialFreight,
   trialOperationFees,
@@ -28,6 +32,7 @@ import {
   validateFeeItem,
   validateFeeItemChannels,
   validateZoneScheme,
+  type Freight,
   type SurchargeDef,
   type ZoneScheme,
 } from '../pricing'
@@ -625,5 +630,293 @@ describe('操作费试算（§7.2/§7.6）', () => {
       ticketWeight: 1,
     })
     expect(bound.lines[0].amount).toBe('0.500000')
+  })
+})
+
+describe('计费重管线（§7.4 P0005：触发四选一 / 步长 / 最低计费重）', () => {
+  const pipe = (args: Parameters<typeof runBillingWeightPipeline>[0]) =>
+    runBillingWeightPipeline({ unit: 'kg', carry: false, volume: 0, ...args })
+
+  it('P5-01 倍数阈值临界（含等号）：1.999 不触发 / 恰 2.000 触发 / 体积重 6 < 实重 5×2 不触发', () => {
+    const params = { volumetricTriggerMode: '倍数阈值' as const, volumetricMultipleThreshold: 2 }
+    expect(pipe({ actualWeight: 1, volumetricWeight: 1.999, params }).afterTrigger).toBe(1)
+    expect(pipe({ actualWeight: 1, volumetricWeight: 2, params }).afterTrigger).toBe(2)
+    expect(pipe({ actualWeight: 5, volumetricWeight: 6, params }).afterTrigger).toBe(5)
+    const hit = pipe({ actualWeight: 1, volumetricWeight: 2, params })
+    expect(hit.decision.triggered).toBe(true)
+    expect(hit.steps.join()).toContain('倍数阈值')
+  })
+
+  it('P5-02 体积阈值（不含等号）：99999 不触发 / 恰 100000 不触发 / 100001 触发取大', () => {
+    const params = { volumetricTriggerMode: '体积阈值' as const, volumetricVolumeThreshold: 100000 }
+    const base = { actualWeight: 1, volumetricWeight: 20.0002, params }
+    expect(pipe({ ...base, volume: 99999 }).afterTrigger).toBe(1)
+    expect(pipe({ ...base, volume: 100000 }).afterTrigger).toBe(1)
+    expect(pipe({ ...base, volume: 100001 }).afterTrigger).toBe(20.0002)
+  })
+
+  it('P5-03 实重阈值（不含等号）：实重恰 3 不触发 / 3.5 触发取大 10', () => {
+    const params = { volumetricTriggerMode: '实重阈值' as const, volumetricActualThreshold: 3 }
+    expect(pipe({ actualWeight: 3, volumetricWeight: 10, params }).afterTrigger).toBe(3)
+    expect(pipe({ actualWeight: 3.5, volumetricWeight: 10, params }).afterTrigger).toBe(10)
+  })
+
+  it('非「总是」模式未配对应阈值 → 回落总是取大并在 trace 注明（不静默按 0）', () => {
+    const d = decideVolumetricTrigger({ volumetricTriggerMode: '倍数阈值' }, 1, 5, 0)
+    expect(d.triggered).toBe(true)
+    expect(d.thresholdMissing).toBe(true)
+    expect(d.note).toContain('回落总是取大')
+  })
+
+  it('P5-04 进位步长：0.5 → 1.5、0.1 → 1.3、克级 0.001 → 1.235；步长 1 覆盖二值关；无步长沿用二值', () => {
+    expect(applyCarryStep(1.2, 0.5)).toBe(1.5)
+    expect(applyCarryStep(1.23, 0.1)).toBe(1.3)
+    expect(applyCarryStep(1.2345, 0.001)).toBe(1.235)
+    const base = { actualWeight: 1.2, volumetricWeight: 0 }
+    expect(pipe({ ...base, params: { carryStep: 1 } }).billableWeight).toBe(2)
+    expect(pipe({ ...base, params: {} }).billableWeight).toBe(1.2)
+    expect(pipe({ ...base, carry: true, params: {} }).billableWeight).toBe(2)
+    expect(pipe({ ...base, params: { carryStep: 0.5 } }).appliedStep).toBe(0.5)
+  })
+
+  it('P5-05 物流费级最低计费重：最低 40 使 10kg 票计费重 40，trace 标来源「物流费级」', () => {
+    const r = pipe({ actualWeight: 10, volumetricWeight: 0, params: { minBillingWeight: 40 } })
+    expect(r.billableWeight).toBe(40)
+    expect(r.minSource).toBe('物流费级')
+    expect(r.steps.join()).toContain('来源：物流费级')
+  })
+})
+
+describe('分区三方式匹配（§7.4 P0005：清单 > 前缀 > 区间 > 无范围行）', () => {
+  it('P5-08 前缀 > 区间、长前缀 > 短前缀、字母前缀命中英邮编（不区分大小写）', () => {
+    const s: ZoneScheme = {
+      id: 'p5-08',
+      name: '前缀测试',
+      rows: [
+        { zone: 'Z8', country: 'US', zipFrom: '10000', zipTo: '34299' },
+        { zone: 'Z9', country: 'US', zipFrom: '303', zipTo: null, matchType: '前缀' },
+        { zone: 'Z1', country: 'US', zipFrom: '90', zipTo: null, matchType: '前缀' },
+        { zone: 'Z2', country: 'US', zipFrom: '902', zipTo: null, matchType: '前缀' },
+      ],
+    }
+    const atl = matchZone(s, 'US', '30301')
+    expect(atl?.row.zone).toBe('Z9')
+    expect(atl?.matchType).toBe('前缀')
+    expect(atl?.matchedValue).toBe('303')
+    expect(matchZone(s, 'US', '90210')?.row.zone).toBe('Z2')
+    const uk = matchZone(scheme('zs-p0005'), 'GB', 'iv1 1aa')
+    expect(uk?.row.zone).toBe('Z5')
+    expect(uk?.matchType).toBe('前缀')
+  })
+
+  it('P5-09 清单精确 > 前缀 > 区间三级回落，trace 记命中方式与命中值', () => {
+    const s: ZoneScheme = {
+      id: 'p5-09',
+      name: '清单测试',
+      rows: [
+        { zone: 'Z7', country: 'US', zipFrom: '60000', zipTo: '60999' },
+        { zone: 'Z8', country: 'US', zipFrom: '606', zipTo: null, matchType: '前缀' },
+        {
+          zone: 'Z9',
+          country: 'US',
+          zipFrom: null,
+          zipTo: null,
+          matchType: '清单',
+          listValues: ['60601'],
+        },
+      ],
+    }
+    const exact = matchZone(s, 'US', '60601')
+    expect(exact?.row.zone).toBe('Z9')
+    expect(exact?.matchType).toBe('清单')
+    expect(exact?.matchedValue).toBe('60601')
+    expect(matchZone(s, 'US', '60602')?.row.zone).toBe('Z8')
+    expect(matchZone(s, 'US', '60701')?.row.zone).toBe('Z7')
+    expect(matchZone(scheme('zs-p0005'), 'US', '60601')?.row.zone).toBe('Z9')
+  })
+
+  it('P5-13 优先级全序与边界：哨兵只命中字面 00000、空前缀永不命中、无范围行只兜底', () => {
+    const sentinel = matchZone(scheme('zs-jdt'), 'US', '00000')
+    expect(sentinel?.matchType).toBe('区间')
+    const emptyPrefix: ZoneScheme = {
+      id: 'p5-13',
+      name: '空前缀',
+      rows: [
+        { zone: 'Z1', country: 'US', zipFrom: '', zipTo: null, matchType: '前缀' },
+        { zone: 'Z2', country: 'US', zipFrom: '90000', zipTo: '99999' },
+      ],
+    }
+    expect(matchZone(emptyPrefix, 'US', '90210')?.row.zone).toBe('Z2')
+    expect(matchZone(emptyPrefix, 'US', '60601')).toBeNull()
+  })
+
+  it('保存报警与清单导入：前缀为空 / 清单为空报警；批量导入分隔解析去重', () => {
+    const s: ZoneScheme = {
+      id: 'p5-warn',
+      name: '报警测试',
+      rows: [
+        { zone: 'Z1', country: 'US', zipFrom: '', zipTo: null, matchType: '前缀' },
+        {
+          zone: 'Z2',
+          country: 'US',
+          zipFrom: null,
+          zipTo: null,
+          matchType: '清单',
+          listValues: [],
+        },
+      ],
+    }
+    const warnings = validateZoneScheme(s)
+    expect(warnings.some((w) => w.includes('前缀为空'))).toBe(true)
+    expect(warnings.some((w) => w.includes('清单为空'))).toBe(true)
+    expect(parseZoneListImport('60601, 60602；60603\n60601')).toEqual(['60601', '60602', '60603'])
+  })
+
+  it('P5-12 模板同步携带管线参数：同步后物流费参数与模板一致', () => {
+    const template = {
+      ...MOCK_FREIGHT_TEMPLATES[0],
+      volumetricTriggerMode: '倍数阈值' as const,
+      volumetricMultipleThreshold: 2,
+      carryStep: 0.5,
+      minBillingWeight: 3,
+    }
+    const synced = syncFreightFromTemplate(freight('fr-musetest-main'), template)
+    expect(synced.volumetricTriggerMode).toBe('倍数阈值')
+    expect(synced.volumetricMultipleThreshold).toBe(2)
+    expect(synced.carryStep).toBe(0.5)
+    expect(synced.minBillingWeight).toBe(3)
+  })
+})
+
+describe('试算同源（§7.6 P0005：管线 trace 与附加费最低计费重承载）', () => {
+  const testScheme: ZoneScheme = {
+    id: 'zs-test',
+    name: '测试分区',
+    rows: [{ zone: 'Z2', country: 'US', zipFrom: '90000', zipTo: '99999' }],
+  }
+  const mkFreight = (patch: Partial<Freight> = {}): Freight => ({
+    id: 'fr-test',
+    name: '测试物流费',
+    channelCode: 'ch-test',
+    method: '段总价',
+    unit: 'lb',
+    divisor: 166,
+    carry: false,
+    zoneSchemeId: 'zs-test',
+    templateId: 'tpl-test',
+    bands: [
+      { zone: 'Z2', endWeight: 20, price: 5 },
+      { zone: 'Z2', endWeight: 100, price: 20 },
+    ],
+    overagePerUnit: null,
+    zoneParams: [],
+    fuelRuleId: null,
+    surchargeIds: [],
+    templateSyncedAt: '2026-12-06',
+    enabled: true,
+    ...patch,
+  })
+  const trialArgs = (patch: Partial<Parameters<typeof trialFreight>[0]> = {}) => ({
+    freight: mkFreight(),
+    scheme: testScheme,
+    country: 'US',
+    zip: '90210',
+    actualWeight: 10,
+    length: 1,
+    width: 1,
+    height: 1,
+    date: '2026-12-01',
+    surcharges: [] as SurchargeDef[],
+    ...patch,
+  })
+
+  it('P5-06 附加费携带最低计费重：10lb 票被改写至 40、段价随之跳段，trace 含改写与来源', () => {
+    const ahs: SurchargeDef = {
+      id: 'sur-ahs-test',
+      name: 'AHS测试附加费',
+      category: '附加费',
+      calcType: '固定金额',
+      amount: 10,
+      condition: '全部',
+      dateWindows: [],
+      minBillingWeight: 40,
+    }
+    const r = trialFreight(trialArgs({ surcharges: [ahs] }))
+    expect(r.billableWeight).toBe(40)
+    expect(r.baseFreight).toBe('20.000000')
+    expect(r.total).toBe('30.000000')
+    expect(r.steps.join()).toContain('最低计费重改写')
+    expect(r.steps.join()).toContain('AHS测试附加费')
+  })
+
+  it('P5-07 互斥承载双向：取大胜出项携带生效、被裁项不生效；优先级胜出项携带生效', () => {
+    const mk = (patch: Partial<SurchargeDef>): SurchargeDef => ({
+      id: 'x',
+      name: 'x',
+      category: '附加费',
+      calcType: '固定金额',
+      condition: '全部',
+      dateWindows: [],
+      mutexGroup: 'G',
+      ...patch,
+    })
+    const byMax = trialFreight(
+      trialArgs({
+        surcharges: [
+          mk({ id: 'a', name: '甲', amount: 10, minBillingWeight: 40, mutexMode: '取大' }),
+          mk({ id: 'b', name: '乙', amount: 6, minBillingWeight: 90, mutexMode: '取大' }),
+        ],
+      }),
+    )
+    expect(byMax.billableWeight).toBe(40)
+    const byPriority = trialFreight(
+      trialArgs({
+        surcharges: [
+          mk({
+            id: 'a',
+            name: '甲',
+            amount: 10,
+            minBillingWeight: 40,
+            mutexMode: '优先级',
+            mutexOrder: 2,
+          }),
+          mk({
+            id: 'b',
+            name: '乙',
+            amount: 6,
+            minBillingWeight: 90,
+            mutexMode: '优先级',
+            mutexOrder: 1,
+          }),
+        ],
+      }),
+    )
+    expect(byPriority.billableWeight).toBe(90)
+    expect(byPriority.dropped.map((d) => d.name)).toContain('甲')
+  })
+
+  it('P5-10 试算 trace 含触发模式 / 管线逐步 / 分区命中方式，试算值与管线一致', () => {
+    const r = trialFreight({
+      freight: freight('fr-p0005-multiple'),
+      scheme: scheme('zs-musetest'),
+      country: 'US',
+      zip: '90210',
+      actualWeight: 0.5,
+      length: 30,
+      width: 20,
+      height: 10,
+      date: '2026-12-01',
+      surcharges: [],
+    })
+    // 体积 6000cm³、除数 6000 → 体积重 1.0，恰 = 实重 0.5 × 2（含等号触发）→ 计费重 1.0
+    expect(r.billableWeight).toBe(1)
+    expect(r.total).toBe('30.000000')
+    const joined = r.steps.join()
+    expect(joined).toContain('倍数阈值')
+    expect(joined).toContain('管线①')
+    expect(joined).toContain('管线③')
+    expect(joined).toContain('管线④')
+    expect(joined).toContain('匹配方式=区间')
+    expect(r.matchType).toBe('区间')
   })
 })

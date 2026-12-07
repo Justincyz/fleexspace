@@ -77,6 +77,7 @@ function saveRole() {
         <el-card>
           <template #header>平台角色</template>
           <el-table
+            data-testid="omp-roles-table"
             :data="roles"
             border
             highlight-current-row
@@ -98,6 +99,7 @@ function saveRole() {
               <h3 class="tree-title">OMP 权限树</h3>
               <el-tree
                 ref="ompTreeRef"
+                data-testid="omp-roles-omp-tree"
                 :data="OMP_PERMISSION_TREE"
                 node-key="code"
                 show-checkbox
@@ -110,6 +112,7 @@ function saveRole() {
               <h3 class="tree-title">WMS 权限树</h3>
               <el-tree
                 ref="wmsTreeRef"
+                data-testid="omp-roles-wms-tree"
                 :data="WMS_PERMISSION_TREE"
                 node-key="code"
                 show-checkbox
@@ -120,7 +123,9 @@ function saveRole() {
             </el-col>
           </el-row>
           <div class="actions">
-            <el-button type="primary" @click="saveRole">保存权限</el-button>
+            <el-button type="primary" data-testid="omp-roles-save" @click="saveRole"
+              >保存权限</el-button
+            >
           </div>
           <p class="note">
             全量节点（OMP 418 / WMS 509，权限树口径）由后端按《权限树完整清单》建模；本页为菜单级 +

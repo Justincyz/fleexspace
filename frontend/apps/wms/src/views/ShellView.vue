@@ -37,19 +37,34 @@ function onCommand(command: string) {
         <div class="brand-name">飞思博物流管理体系</div>
         <div class="brand-sub">WMS 仓库作业端</div>
       </div>
-      <el-menu :default-active="activePath" class="menu" @select="onMenuSelect">
+      <el-menu
+        :default-active="activePath"
+        class="menu"
+        data-testid="wms-shell-menu"
+        @select="onMenuSelect"
+      >
         <template v-for="node in sidebarMenus" :key="node.code">
-          <el-sub-menu v-if="node.children && node.children.length" :index="node.code">
+          <el-sub-menu
+            v-if="node.children && node.children.length"
+            :index="node.code"
+            :data-testid="`wms-shell-menu-group-${node.code}`"
+          >
             <template #title>{{ node.title }}</template>
             <el-menu-item
               v-for="child in node.children"
               :key="child.code"
               :index="child.path ?? ''"
+              :data-testid="`wms-shell-menu-item-${child.code}`"
             >
               {{ child.title }}
             </el-menu-item>
           </el-sub-menu>
-          <el-menu-item v-else :index="node.path ?? ''">{{ node.title }}</el-menu-item>
+          <el-menu-item
+            v-else
+            :index="node.path ?? ''"
+            :data-testid="`wms-shell-menu-item-${node.code}`"
+            >{{ node.title }}</el-menu-item
+          >
         </template>
       </el-menu>
     </el-aside>
@@ -59,6 +74,7 @@ function onCommand(command: string) {
           <span class="header-label">当前仓库</span>
           <el-select
             v-model="session.currentWarehouseCode"
+            data-testid="wms-shell-warehouse-select"
             class="switcher"
             @change="updateContext"
           >
@@ -74,18 +90,23 @@ function onCommand(command: string) {
           <el-button
             v-for="entry in topbarEntries"
             :key="entry.code"
+            :data-testid="`wms-shell-topbar-${entry.code}`"
             link
             class="topbar-entry"
             @click="entry.path && onMenuSelect(entry.path)"
           >
             {{ entry.title }}
           </el-button>
-          <el-dropdown @command="onCommand">
+          <el-dropdown data-testid="wms-shell-user-dropdown" @command="onCommand">
             <span class="user"> {{ profile?.displayName }}（{{ profile?.roleName }}） </span>
             <template #dropdown>
               <el-dropdown-menu>
-                <el-dropdown-item command="profile">个人中心</el-dropdown-item>
-                <el-dropdown-item command="logout">退出登录</el-dropdown-item>
+                <el-dropdown-item command="profile" data-testid="wms-shell-profile"
+                  >个人中心</el-dropdown-item
+                >
+                <el-dropdown-item command="logout" data-testid="wms-shell-logout"
+                  >退出登录</el-dropdown-item
+                >
               </el-dropdown-menu>
             </template>
           </el-dropdown>

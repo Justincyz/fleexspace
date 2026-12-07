@@ -37,24 +37,41 @@ function runSubmit() {
     <h2>充值</h2>
     <el-form inline>
       <el-form-item label="币种（必选）">
-        <el-select v-model="form.currency" placeholder="请选择币种" style="width: 140px">
+        <el-select
+          v-model="form.currency"
+          placeholder="请选择币种"
+          style="width: 140px"
+          data-testid="oms-recharge-currency-select"
+        >
           <el-option label="USD" value="USD" />
           <el-option label="EUR" value="EUR" />
         </el-select>
       </el-form-item>
       <el-form-item label="金额">
-        <el-input v-model="form.amount" placeholder="金额（须大于 0）" style="width: 150px" />
+        <el-input
+          v-model="form.amount"
+          placeholder="金额（须大于 0）"
+          style="width: 150px"
+          data-testid="oms-recharge-amount-input"
+        />
       </el-form-item>
       <el-form-item label="流水号">
-        <el-input v-model="form.serialNo" placeholder="银行流水号" style="width: 180px" />
+        <el-input
+          v-model="form.serialNo"
+          placeholder="银行流水号"
+          style="width: 180px"
+          data-testid="oms-recharge-serial-input"
+        />
       </el-form-item>
       <el-form-item>
-        <el-button type="primary" @click="runSubmit">提交充值</el-button>
+        <el-button type="primary" data-testid="oms-recharge-submit" @click="runSubmit"
+          >提交充值</el-button
+        >
       </el-form-item>
     </el-form>
 
     <h3>我的充值记录</h3>
-    <el-table :data="mine" border>
+    <el-table :data="mine" border data-testid="oms-recharge-table">
       <el-table-column prop="docNo" label="充值单号" min-width="140" />
       <el-table-column prop="currency" label="币种" width="80" />
       <el-table-column label="金额" width="120" align="right">

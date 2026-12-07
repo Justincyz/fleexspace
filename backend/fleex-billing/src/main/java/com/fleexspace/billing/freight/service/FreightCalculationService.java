@@ -37,8 +37,10 @@ import java.util.Optional;
  * 试算与实扣同源：试算走同一入口、同一口径（§7.6），本服务无副作用（只读）。
  *
  * <p>口径要点：
- * - 分区最具体优先、无范围行不通配（ZoneMatcher）；未分区 → UNZONED（试算 $0 不拦截、提交落异常在校验层）；
- * - 计费重在物流费级：max(实重, 体积重)，除数/进位/单位制随物流费（BillingWeights）；
+ * - 分区三方式（区间/前缀/清单）+ 最具体优先、无范围行不通配（ZoneMatcher，P0005）；未分区 → UNZONED（试算 $0 不拦截、提交落异常在校验层）；
+ * - 计费重走物流费级管线（P0005）：触发模式判定取大 → 最低计费重 → 进位步长（BillingWeights#pipeline）；
+ *   附加费携带的最低计费重以**金额层裁决胜出项**为准：先按物流费级最低计费重算一遍定胜出项，
+ *   胜出项携带值更高时按改写后计费重整体重算（金额层与计费重层互不改写对方结果，规格 §7.4 注）；
  * - 计费方式三选一（P0001）：段总价（含超段续重）/ 公式型 max(基础费 + 单价×计费重, 最低收费) / 首续重；
  * - 燃油基数由费用类型决定：「运费（含附加费）」= 基础运费 + 全部其他附加费（批次 V 实证）；
  *   方案级燃油 % 与附加费式燃油二选一（附加费式优先，避免双重计收）；
@@ -131,23 +133,37 @@ public class FreightCalculationService {
         trace.append("物流费「").append(freight.getName()).append("」方式=").append(freight.getMethod())
                 .append(" 单位=").append(freight.getUnitSystem()).append(" 除数=").append(freight.getDivisor())
                 .append(" 进位=").append(freight.isWeightCarry() ? "开" : "关");
+        BigDecimal carryStep = BillingWeights.effectiveCarryStep(freight.isWeightCarry(), freight.getCarryStep());
+        trace.append("；计费重管线：触发模式=").append(freight.getVolumetricTriggerMode())
+                .append(" 进位步长=").append(carryStep == null ? "不进位" : carryStep.toPlainString())
+                .append(freight.getMinBillingWeight() != null
+                        ? " 物流费级最低计费重=" + freight.getMinBillingWeight().toPlainString() : "");
 
-        // ① 分区命中（最具体优先）
+        // ① 分区命中（三方式 + 最具体优先；trace 记录命中行、匹配方式与命中值）
         List<ZoneMatcher.RowView> rows = zoneRowRepository
                 .findByTenantIdAndFreightIdOrderBySortOrderAsc(tenantId, freight.getId()).stream()
-                .map(r -> new ZoneMatcher.RowView(r.getZoneCode(), r.getZipFrom(), r.getZipTo(), r.getSortOrder()))
+                .map(r -> new ZoneMatcher.RowView(r.getZoneCode(), r.getMatchType(), r.getZipFrom(), r.getZipTo(),
+                        r.listValues(), r.getSortOrder()))
                 .toList();
-        Optional<ZoneMatcher.RowView> zoneHit = ZoneMatcher.match(rows, facts.destinationZip());
-        if (zoneHit.isEmpty()) {
+        Optional<ZoneMatcher.Match> zoneMatch = ZoneMatcher.matchDetail(rows, facts.destinationZip());
+        if (zoneMatch.isEmpty()) {
             warnings.add("未匹配到分区：收件邮编 " + facts.destinationZip() + " 不在物流费分区范围内");
             trace.append("；未匹配到分区，运费 $0（试算不拦截，提交校验落异常）");
             return FreightResult.empty(Status.UNZONED, freight, null, warnings, trace.toString());
         }
-        String zone = zoneHit.get().zoneCode();
-        trace.append("；命中分区 ").append(zone)
-                .append("（段 ").append(zoneHit.get().zipFrom()).append('-').append(zoneHit.get().zipTo()).append('）');
+        ZoneMatcher.RowView zoneHit = zoneMatch.get().row();
+        String zone = zoneHit.zoneCode();
+        trace.append("；命中分区 ").append(zone).append("（匹配方式=").append(zoneHit.matchType());
+        switch (zoneHit.matchType()) {
+            case RANGE -> trace.append("，段 ").append(zoneHit.zipFrom()).append('-').append(zoneHit.zipTo());
+            case PREFIX -> trace.append("，前缀 ").append(zoneHit.prefix());
+            case LIST -> trace.append("，命中值 ").append(zoneMatch.get().matchedValue());
+        }
+        trace.append('）');
 
-        // ② 逐包裹计费重 + 基础运费
+        // ②③ 计费重管线 + 基础运费 + 一般附加费（含互斥裁决）：
+        // 第一遍管线 ② 只用物流费级最低计费重；附加费携带的最低计费重以第一遍金额层裁决的胜出项为准，
+        // 若其改写任一包裹计费重则回滚本段 trace、整体重算（规格 §7.4 最低计费重注：两层互不改写对方结果）。
         List<FreightBand> bands = freight.getMethod() == com.fleexspace.billing.freight.domain.FreightMethod.BAND_TOTAL
                 ? bandRepository.findByTenantIdAndOwnerTypeAndOwnerIdAndZoneCodeOrderByEndWeightAsc(
                         tenantId, FreightBand.OwnerType.FREIGHT, freight.getId(), zone)
@@ -156,68 +172,55 @@ public class FreightCalculationService {
                 ? null
                 : paramRepository.findByTenantIdAndOwnerTypeAndOwnerIdAndZoneCode(
                         tenantId, FreightBand.OwnerType.FREIGHT, freight.getId(), zone).orElse(null);
-        List<ParcelCalc> parcelCalcs = new ArrayList<>();
-        BigDecimal baseFreight = BigDecimal.ZERO;
-        BigDecimal totalBillingWeight = BigDecimal.ZERO;
-        for (int i = 0; i < facts.parcels().size(); i++) {
-            FreightFacts.Parcel parcel = facts.parcels().get(i);
-            BigDecimal actual = BillingWeights.actualInUnit(parcel.actualWeightKg(), freight.getUnitSystem());
-            BigDecimal volumetric = BillingWeights.volumetricInUnit(parcel.volumeCm3(), freight.getUnitSystem(), freight.getDivisor());
-            BigDecimal bw = BillingWeights.applyCarry(actual.max(volumetric), freight.isWeightCarry());
-            totalBillingWeight = totalBillingWeight.add(bw);
-            ParcelBase base = parcelBaseFreight(freight, bands, param, bw, trace, i + 1);
-            if (base == null) {
-                warnings.add("计费重 " + bw.toPlainString() + freight.getUnitSystem() + " 超出物流费重量段范围");
-                trace.append("；包裹#").append(i + 1).append(" 计费重 ").append(bw.toPlainString())
-                        .append(" 超段，无可用段价");
-                return new FreightResult(Status.OVERWEIGHT, freight, zone, List.of(), BigDecimal.ZERO,
-                        BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
-                        parcelCalcs, warnings, trace.toString());
-            }
-            parcelCalcs.add(new ParcelCalc(actual, volumetric, bw, base.desc(), base.amount()));
-            baseFreight = baseFreight.add(base.amount());
-        }
-        baseFreight = baseFreight.setScale(4, RoundingMode.HALF_UP);
-        List<CalcLine> lines = new ArrayList<>();
-        String freightTrace = trace + "；基础运费合计=" + baseFreight.toPlainString();
-        lines.add(new CalcLine(freight.getName(), LineKind.FREIGHT, facts.parcels().size(),
-                facts.parcels().isEmpty() ? BigDecimal.ZERO : baseFreight, baseFreight, freightTrace));
-
-        // ③ 一般附加费（窗口 → 条件 → 金额），再互斥裁决
         List<FreightSurcharge> surcharges = surchargeRepository
                 .findByTenantIdAndFreightIdOrderBySortOrderAsc(tenantId, freight.getId());
-        List<HitSurcharge> generalHits = new ArrayList<>();
-        for (FreightSurcharge s : surcharges) {
-            if (!s.isEnabled() || s.getCategory() != FreightSurcharge.Category.GENERAL) {
-                continue;
-            }
-            HitSurcharge hit = evalGeneralSurcharge(tenantId, s, facts, baseFreight, totalBillingWeight, trace);
-            if (hit != null) {
-                generalHits.add(hit);
-            }
+        int segmentMark = trace.length();
+        BaseGeneral base = computeBaseAndGeneral(tenantId, freight, bands, param, surcharges, facts,
+                freight.getMinBillingWeight(),
+                freight.getMinBillingWeight() == null ? null : "物流费级", trace);
+        if (base.overweightBw() != null) {
+            return overweight(freight, zone, base, warnings, trace);
         }
-        // PERCENT 型以「基础运费 + 全部非 PERCENT 命中」为基数（FREIGHT_INCL_SURCHARGES 时），须在非 PERCENT 命中定值后重算
-        BigDecimal nonPercentSum = generalHits.stream()
-                .filter(h -> h.surcharge().getCalcType() != FreightSurcharge.CalcType.PERCENT)
-                .map(HitSurcharge::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
-        List<HitSurcharge> resolvedGeneral = new ArrayList<>();
-        for (HitSurcharge h : generalHits) {
-            if (h.surcharge().getCalcType() == FreightSurcharge.CalcType.PERCENT
-                    && h.surcharge().getPctBase() == FreightSurcharge.PercentBase.FREIGHT_INCL_SURCHARGES) {
-                BigDecimal amount = pctOf(baseFreight.add(nonPercentSum), h.surcharge().getRatePct());
-                resolvedGeneral.add(new HitSurcharge(h.surcharge(), amount,
-                        h.trace() + "（基数=基础运费+全部其他附加费 " + baseFreight.add(nonPercentSum).toPlainString() + "）"));
-            } else {
-                resolvedGeneral.add(h);
+        BigDecimal surchargeMin = null;
+        List<String> surchargeMinNames = new ArrayList<>();
+        for (HitSurcharge winner : base.winners()) {
+            BigDecimal carried = winner.surcharge().getMinBillingWeight();
+            if (carried != null && (surchargeMin == null || carried.compareTo(surchargeMin) > 0)) {
+                surchargeMin = carried;
             }
         }
-        BigDecimal surchargeTotal = BigDecimal.ZERO;
-        for (HitSurcharge winner : applyMutex(resolvedGeneral, trace)) {
-            surchargeTotal = surchargeTotal.add(winner.amount());
-            lines.add(new CalcLine(winner.surcharge().getName(), LineKind.SURCHARGE, 1,
-                    winner.amount(), winner.amount(), winner.trace()));
+        if (surchargeMin != null) {
+            for (HitSurcharge winner : base.winners()) {
+                if (surchargeMin.equals(winner.surcharge().getMinBillingWeight())) {
+                    surchargeMinNames.add(winner.surcharge().getName());
+                }
+            }
+            BigDecimal effectiveMin = freight.getMinBillingWeight() == null
+                    ? surchargeMin : freight.getMinBillingWeight().max(surchargeMin);
+            List<BillingWeights.PipelineResult> rewritten = pipelines(freight, facts, effectiveMin);
+            boolean changed = false;
+            for (int i = 0; i < rewritten.size(); i++) {
+                if (rewritten.get(i).billingWeight().compareTo(base.pipes().get(i).billingWeight()) != 0) {
+                    changed = true;
+                    break;
+                }
+            }
+            if (changed) {
+                trace.setLength(segmentMark);
+                trace.append("；最低计费重改写：附加费「").append(String.join("、", surchargeMinNames))
+                        .append("」携带最低计费重 ").append(surchargeMin.toPlainString())
+                        .append(freight.getUnitSystem()).append(" 在管线②生效，计费重与金额按改写后重算（改写前结果作废）");
+                base = computeBaseAndGeneral(tenantId, freight, bands, param, surcharges, facts,
+                        effectiveMin, "附加费「" + String.join("、", surchargeMinNames) + "」", trace);
+                if (base.overweightBw() != null) {
+                    return overweight(freight, zone, base, warnings, trace);
+                }
+            }
         }
-        surchargeTotal = surchargeTotal.setScale(4, RoundingMode.HALF_UP);
+        List<ParcelCalc> parcelCalcs = base.parcelCalcs();
+        BigDecimal baseFreight = base.baseFreight();
+        BigDecimal surchargeTotal = base.surchargeTotal();
+        List<CalcLine> lines = base.lines();
 
         // ④ 燃油（附加费式优先于方案级 %，二选一）
         BigDecimal fuelTotal = BigDecimal.ZERO;
@@ -258,6 +261,114 @@ public class FreightCalculationService {
         trace.append("；总计=").append(total.toPlainString());
         return new FreightResult(Status.OK, freight, zone, lines, baseFreight, surchargeTotal,
                 fuelTotal, taxTotal, total, parcelCalcs, warnings, trace.toString());
+    }
+
+    /** 逐包裹跑计费重管线 ①②③（最低计费重为调用方已定的生效值，可空）。 */
+    private List<BillingWeights.PipelineResult> pipelines(Freight freight, FreightFacts facts,
+                                                          BigDecimal minBillingWeight) {
+        List<BillingWeights.PipelineResult> pipes = new ArrayList<>();
+        for (FreightFacts.Parcel parcel : facts.parcels()) {
+            pipes.add(BillingWeights.pipeline(parcel.actualWeightKg(), parcel.volumeCm3(),
+                    freight.getUnitSystem(), freight.getDivisor(), freight.getVolumetricTriggerMode(),
+                    freight.getVolumetricVolumeThreshold(), freight.getVolumetricMultipleThreshold(),
+                    freight.getVolumetricActualThreshold(), minBillingWeight,
+                    freight.isWeightCarry(), freight.getCarryStep()));
+        }
+        return pipes;
+    }
+
+    /** 一遍计算的产出：基础运费 + 一般附加费（互斥裁决后）+ 逐包裹管线与落段；超段时 overweightBw 非空。 */
+    private record BaseGeneral(List<BillingWeights.PipelineResult> pipes, List<ParcelCalc> parcelCalcs,
+                               BigDecimal baseFreight, BigDecimal surchargeTotal, List<CalcLine> lines,
+                               List<HitSurcharge> winners, BigDecimal overweightBw) {
+    }
+
+    private FreightResult overweight(Freight freight, String zone, BaseGeneral base,
+                                     List<String> warnings, StringBuilder trace) {
+        warnings.add("计费重 " + base.overweightBw().toPlainString() + freight.getUnitSystem()
+                + " 超出物流费重量段范围");
+        return new FreightResult(Status.OVERWEIGHT, freight, zone, List.of(), BigDecimal.ZERO,
+                BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
+                base.parcelCalcs(), warnings, trace.toString());
+    }
+
+    /**
+     * 一遍：逐包裹管线 trace → 落段/代入公式得基础运费 → 一般附加费求值 → 互斥裁决。
+     * 管线 ② 的最低计费重与来源标签由调用方给定（第一遍 = 物流费级；改写重算遍 = 附加费携带）。
+     */
+    private BaseGeneral computeBaseAndGeneral(Long tenantId, Freight freight, List<FreightBand> bands,
+                                              FreightZoneParam param, List<FreightSurcharge> surcharges,
+                                              FreightFacts facts, BigDecimal minBillingWeight,
+                                              String minSourceLabel, StringBuilder trace) {
+        List<BillingWeights.PipelineResult> pipes = pipelines(freight, facts, minBillingWeight);
+        List<ParcelCalc> parcelCalcs = new ArrayList<>();
+        BigDecimal baseFreight = BigDecimal.ZERO;
+        BigDecimal totalBillingWeight = BigDecimal.ZERO;
+        for (int i = 0; i < facts.parcels().size(); i++) {
+            BillingWeights.PipelineResult pipe = pipes.get(i);
+            BigDecimal bw = pipe.billingWeight();
+            totalBillingWeight = totalBillingWeight.add(bw);
+            trace.append("；包裹#").append(i + 1).append(" 管线：实重 ").append(pipe.actual().toPlainString())
+                    .append(" 体积重 ").append(pipe.volumetric().toPlainString())
+                    .append(" →① ").append(pipe.triggerDesc()).append(" → ").append(pipe.afterTrigger().toPlainString())
+                    .append(" →② 最低计费重 ").append(minBillingWeight == null
+                            ? "未设" : minBillingWeight.toPlainString() + "（" + minSourceLabel + "）")
+                    .append(" → ").append(pipe.afterMin().toPlainString())
+                    .append(" →③ 进位步长 ").append(pipe.carryStepApplied() == null
+                            ? "不进位" : pipe.carryStepApplied().toPlainString())
+                    .append(" → 计费重 ").append(bw.toPlainString());
+            ParcelBase parcelBase = parcelBaseFreight(freight, bands, param, bw, trace, i + 1);
+            if (parcelBase == null) {
+                trace.append("；包裹#").append(i + 1).append(" 计费重 ").append(bw.toPlainString())
+                        .append(" 超段，无可用段价");
+                return new BaseGeneral(pipes, parcelCalcs, BigDecimal.ZERO, BigDecimal.ZERO,
+                        new ArrayList<>(), List.of(), bw);
+            }
+            parcelCalcs.add(new ParcelCalc(pipe.actual(), pipe.volumetric(), bw,
+                    parcelBase.desc(), parcelBase.amount()));
+            baseFreight = baseFreight.add(parcelBase.amount());
+        }
+        baseFreight = baseFreight.setScale(4, RoundingMode.HALF_UP);
+        List<CalcLine> lines = new ArrayList<>();
+        String freightTrace = trace + "；基础运费合计=" + baseFreight.toPlainString();
+        lines.add(new CalcLine(freight.getName(), LineKind.FREIGHT, facts.parcels().size(),
+                facts.parcels().isEmpty() ? BigDecimal.ZERO : baseFreight, baseFreight, freightTrace));
+
+        // 一般附加费（窗口 → 条件 → 金额），再互斥裁决
+        List<HitSurcharge> generalHits = new ArrayList<>();
+        for (FreightSurcharge s : surcharges) {
+            if (!s.isEnabled() || s.getCategory() != FreightSurcharge.Category.GENERAL) {
+                continue;
+            }
+            HitSurcharge hit = evalGeneralSurcharge(tenantId, s, facts, baseFreight, totalBillingWeight, trace);
+            if (hit != null) {
+                generalHits.add(hit);
+            }
+        }
+        // PERCENT 型以「基础运费 + 全部非 PERCENT 命中」为基数（FREIGHT_INCL_SURCHARGES 时），须在非 PERCENT 命中定值后重算
+        BigDecimal nonPercentSum = generalHits.stream()
+                .filter(h -> h.surcharge().getCalcType() != FreightSurcharge.CalcType.PERCENT)
+                .map(HitSurcharge::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
+        List<HitSurcharge> resolvedGeneral = new ArrayList<>();
+        for (HitSurcharge h : generalHits) {
+            if (h.surcharge().getCalcType() == FreightSurcharge.CalcType.PERCENT
+                    && h.surcharge().getPctBase() == FreightSurcharge.PercentBase.FREIGHT_INCL_SURCHARGES) {
+                BigDecimal amount = pctOf(baseFreight.add(nonPercentSum), h.surcharge().getRatePct());
+                resolvedGeneral.add(new HitSurcharge(h.surcharge(), amount,
+                        h.trace() + "（基数=基础运费+全部其他附加费 " + baseFreight.add(nonPercentSum).toPlainString() + "）"));
+            } else {
+                resolvedGeneral.add(h);
+            }
+        }
+        BigDecimal surchargeTotal = BigDecimal.ZERO;
+        List<HitSurcharge> winners = applyMutex(resolvedGeneral, trace);
+        for (HitSurcharge winner : winners) {
+            surchargeTotal = surchargeTotal.add(winner.amount());
+            lines.add(new CalcLine(winner.surcharge().getName(), LineKind.SURCHARGE, 1,
+                    winner.amount(), winner.amount(), winner.trace()));
+        }
+        surchargeTotal = surchargeTotal.setScale(4, RoundingMode.HALF_UP);
+        return new BaseGeneral(pipes, parcelCalcs, baseFreight, surchargeTotal, lines, winners, null);
     }
 
     private record ParcelBase(BigDecimal amount, String desc) {

@@ -61,7 +61,12 @@ async function confirmApprove(row: ProductRecord) {
     <h2 class="page-title">产品审核</h2>
     <el-card>
       <template #header>待审核产品（{{ pending.length }}）</template>
-      <el-table :data="pending" border empty-text="暂无待审核产品">
+      <el-table
+        :data="pending"
+        border
+        empty-text="暂无待审核产品"
+        data-testid="omp-product-review-table"
+      >
         <el-table-column prop="sku" label="SKU" min-width="160" />
         <el-table-column prop="name" label="产品名称" min-width="150" />
         <el-table-column label="所属客户" width="150">
@@ -83,8 +88,20 @@ async function confirmApprove(row: ProductRecord) {
         </el-table-column>
         <el-table-column label="操作" width="150">
           <template #default="{ row }">
-            <el-button link type="primary" @click="confirmApprove(row)">通过</el-button>
-            <el-button link type="danger" @click="openReject(row)">驳回</el-button>
+            <el-button
+              link
+              type="primary"
+              :data-testid="`omp-product-review-row-approve-${row.sku}`"
+              @click="confirmApprove(row)"
+              >通过</el-button
+            >
+            <el-button
+              link
+              type="danger"
+              :data-testid="`omp-product-review-row-reject-${row.sku}`"
+              @click="openReject(row)"
+              >驳回</el-button
+            >
           </template>
         </el-table-column>
       </el-table>
@@ -96,7 +113,7 @@ async function confirmApprove(row: ProductRecord) {
 
     <el-card v-if="reviewed.length" class="reviewed-card">
       <template #header>本次已处理</template>
-      <el-table :data="reviewed" border>
+      <el-table :data="reviewed" border data-testid="omp-product-review-reviewed-table">
         <el-table-column prop="sku" label="SKU" min-width="160" />
         <el-table-column label="结果" width="120">
           <template #default="{ row }">
@@ -110,11 +127,17 @@ async function confirmApprove(row: ProductRecord) {
       </el-table>
     </el-card>
 
-    <el-dialog v-model="rejectDialog.visible" title="驳回产品" width="480px">
+    <el-dialog
+      v-model="rejectDialog.visible"
+      title="驳回产品"
+      width="480px"
+      data-testid="omp-product-review-dialog"
+    >
       <el-form label-width="80px">
         <el-form-item label="驳回原因">
           <el-input
             v-model="rejectDialog.reason"
+            data-testid="omp-product-review-reason-input"
             type="textarea"
             :rows="3"
             placeholder="必填，OMS 侧可见"
@@ -122,8 +145,17 @@ async function confirmApprove(row: ProductRecord) {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="rejectDialog.visible = false">取消</el-button>
-        <el-button type="danger" @click="confirmReject">确认驳回</el-button>
+        <el-button
+          data-testid="omp-product-review-dialog-cancel"
+          @click="rejectDialog.visible = false"
+          >取消</el-button
+        >
+        <el-button
+          type="danger"
+          data-testid="omp-product-review-dialog-confirm"
+          @click="confirmReject"
+          >确认驳回</el-button
+        >
       </template>
     </el-dialog>
   </div>

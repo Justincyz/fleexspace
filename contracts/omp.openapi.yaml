@@ -1,9 +1,16 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMP 管理后台 API
-  version: 1.0.2
+  version: 1.0.3
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.3（2026-12-06，P0005 实现轮）物流费配置面扩展（规格 §7.4/§7.6，
+    补丁 P0005 已批准并入）：ZoneRow 增 matchType（RANGE/PREFIX/LIST）与 listValues；
+    FreightTemplateSave / FreightCreate 增计费重管线参数（volumetricTriggerMode 触发四选一、
+    三个阈值、carryStep 进位步长、minBillingWeight 物流费级最低计费重）；
+    SurchargeSave 增 minBillingWeight（附加费携带最低计费重）。均为既有端点的请求结构
+    扩展（新增字段全可空，旧请求逐值兼容）；端点数不变（OMP 76）。通知对象：Frontend
+    （物流费配置页接续时消费新字段）、QA（机制用例转 TC 核验）。
     变更记录：1.0.2（2026-12-06，预警端点补齐轮）新增 warnings 预警消息端点——
     GET /api/omp/warnings（按 customerId / warningType / handled 组合筛选）与
     POST /api/omp/warnings/{id}/handle（标记已处理）；补前端第 5 波登记的契约缺口
@@ -949,8 +956,10 @@ components:
       type: object
       properties:
         zoneCode: {type: string}
-        zipFrom: {type: string, nullable: true}
-        zipTo: {type: string, nullable: true}
+        zipFrom: {type: string, nullable: true, description: 'RANGE=段起；PREFIX=邮编前缀（zipTo 忽略）'}
+        zipTo: {type: string, nullable: true, description: RANGE=段止}
+        matchType: {type: string, enum: [RANGE, PREFIX, LIST], default: RANGE, description: 'P0005 分区行匹配三方式；命中优先级 清单精确 > 前缀（长者优先）> 区间（窄者优先）> 无范围行'}
+        listValues: {type: array, items: {type: string}, nullable: true, description: LIST 方式的邮编枚举（精确命中）}
     ZoneSchemeSave:
       type: object
       required: [name]
@@ -974,6 +983,12 @@ components:
         zoneSchemeId: {type: integer, format: int64, nullable: true}
         overageUnitPrice: {type: number, nullable: true, description: 续重价（总价段封顶后每单位重）}
         overageMaxWeight: {type: number, nullable: true}
+        volumetricTriggerMode: {type: string, enum: [ALWAYS, VOLUME_THRESHOLD, MULTIPLE_THRESHOLD, ACTUAL_WEIGHT_THRESHOLD], nullable: true, description: 'P0005 体积重触发四选一（规格 §7.4）；空=ALWAYS 总是取大'}
+        volumetricVolumeThreshold: {type: number, nullable: true, description: 体积阈值（物流费体积单位：KG 制 cm³ / LB 制 in³）}
+        volumetricMultipleThreshold: {type: number, nullable: true, description: 倍数阈值（体积重 ≥ 实重 × 倍数才取大）}
+        volumetricActualThreshold: {type: number, nullable: true, description: 实重阈值（物流费重量单位；实重 > 阈值才取大）}
+        carryStep: {type: number, nullable: true, description: 'P0005 进位步长（1 / 0.5 / 0.1 / 克级 0.001）；空=沿用 weightCarry 二值口径，设置后覆盖二值开关'}
+        minBillingWeight: {type: number, nullable: true, description: P0005 物流费级最低计费重（物流费重量单位）}
     FreightCreate:
       type: object
       required: [name, channelCode]
@@ -986,6 +1001,12 @@ components:
         weightCarry: {type: boolean, nullable: true}
         overageUnitPrice: {type: number, nullable: true}
         overageMaxWeight: {type: number, nullable: true}
+        volumetricTriggerMode: {type: string, enum: [ALWAYS, VOLUME_THRESHOLD, MULTIPLE_THRESHOLD, ACTUAL_WEIGHT_THRESHOLD], nullable: true, description: P0005 体积重触发四选一（规格 §7.4）}
+        volumetricVolumeThreshold: {type: number, nullable: true}
+        volumetricMultipleThreshold: {type: number, nullable: true}
+        volumetricActualThreshold: {type: number, nullable: true}
+        carryStep: {type: number, nullable: true, description: P0005 进位步长；空=沿用 weightCarry 二值口径}
+        minBillingWeight: {type: number, nullable: true, description: P0005 物流费级最低计费重}
     BandImport:
       type: object
       required: [targetUnit, rows]
@@ -1023,6 +1044,7 @@ components:
         rateSource: {type: string, enum: [FIXED, EXTERNAL], nullable: true}
         rateTableId: {type: integer, format: int64, nullable: true}
         discountFactor: {type: number, nullable: true}
+        minBillingWeight: {type: number, nullable: true, description: 'P0005 附加费携带的最低计费重（物流费重量单位）：本项在互斥裁决后胜出且命中时，在计费重管线②生效'}
         sortOrder: {type: integer, default: 0}
         enabled: {type: boolean, default: true}
         windows:

@@ -136,15 +136,24 @@ async function removeProduct(row: ProductRecord) {
         placeholder="SKU / 条码 / 名称"
         clearable
         class="filter-keyword"
+        data-testid="oms-products-keyword-input"
       />
-      <el-select v-model="filters.status" placeholder="状态" clearable class="filter-select">
+      <el-select
+        v-model="filters.status"
+        placeholder="状态"
+        clearable
+        class="filter-select"
+        data-testid="oms-products-status-select"
+      >
         <el-option label="待审核" value="待审核" />
         <el-option label="已审核" value="已审核" />
       </el-select>
-      <el-button type="primary" @click="openCreate">新建产品</el-button>
+      <el-button type="primary" data-testid="oms-products-create" @click="openCreate"
+        >新建产品</el-button
+      >
     </div>
 
-    <el-table :data="filtered" border>
+    <el-table :data="filtered" border data-testid="oms-products-table">
       <el-table-column prop="sku" label="SKU" min-width="170" />
       <el-table-column prop="barcode" label="条码" min-width="170" />
       <el-table-column prop="name" label="产品名称" min-width="150" />
@@ -171,8 +180,20 @@ async function removeProduct(row: ProductRecord) {
       </el-table-column>
       <el-table-column label="操作" width="140">
         <template #default="{ row }">
-          <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
-          <el-button link type="danger" @click="removeProduct(row)">删除</el-button>
+          <el-button
+            link
+            type="primary"
+            :data-testid="`oms-products-row-edit-${row.sku}`"
+            @click="openEdit(row)"
+            >编辑</el-button
+          >
+          <el-button
+            link
+            type="danger"
+            :data-testid="`oms-products-row-delete-${row.sku}`"
+            @click="removeProduct(row)"
+            >删除</el-button
+          >
         </template>
       </el-table-column>
     </el-table>
@@ -186,37 +207,58 @@ async function removeProduct(row: ProductRecord) {
       v-model="dialogVisible"
       :title="editingId === null ? '新建产品' : '编辑产品'"
       width="560px"
+      data-testid="oms-products-dialog"
     >
       <el-form :model="form" label-width="90px">
         <el-form-item label="SKU">
-          <el-input v-model="form.sku" />
+          <el-input v-model="form.sku" data-testid="oms-products-sku-input" />
         </el-form-item>
         <el-form-item label="条码">
-          <el-input v-model="form.barcode" />
+          <el-input v-model="form.barcode" data-testid="oms-products-barcode-input" />
         </el-form-item>
         <el-form-item label="产品名称">
-          <el-input v-model="form.name" />
+          <el-input v-model="form.name" data-testid="oms-products-name-input" />
         </el-form-item>
         <el-form-item label="长（cm）">
-          <el-input-number v-model="form.lengthCm" :min="0" :precision="2" />
+          <el-input-number
+            v-model="form.lengthCm"
+            :min="0"
+            :precision="2"
+            data-testid="oms-products-length-input"
+          />
         </el-form-item>
         <el-form-item label="宽（cm）">
-          <el-input-number v-model="form.widthCm" :min="0" :precision="2" />
+          <el-input-number
+            v-model="form.widthCm"
+            :min="0"
+            :precision="2"
+            data-testid="oms-products-width-input"
+          />
         </el-form-item>
         <el-form-item label="高（cm）">
-          <el-input-number v-model="form.heightCm" :min="0" :precision="2" />
+          <el-input-number
+            v-model="form.heightCm"
+            :min="0"
+            :precision="2"
+            data-testid="oms-products-height-input"
+          />
         </el-form-item>
         <el-form-item label="重量（kg）">
-          <el-input-number v-model="form.weightKg" :min="0" :precision="3" />
+          <el-input-number
+            v-model="form.weightKg"
+            :min="0"
+            :precision="3"
+            data-testid="oms-products-weight-input"
+          />
         </el-form-item>
         <el-form-item label="申报价">
-          <el-input v-model="form.declaredPrice" />
+          <el-input v-model="form.declaredPrice" data-testid="oms-products-declared-price-input" />
         </el-form-item>
         <el-form-item label="原产地">
-          <el-input v-model="form.origin" />
+          <el-input v-model="form.origin" data-testid="oms-products-origin-input" />
         </el-form-item>
         <el-form-item label="类型">
-          <el-select v-model="form.type">
+          <el-select v-model="form.type" data-testid="oms-products-type-select">
             <el-option label="普货" value="普货" />
             <el-option label="带电" value="带电" />
             <el-option label="敏感货" value="敏感货" />
@@ -224,8 +266,12 @@ async function removeProduct(row: ProductRecord) {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="saveProduct">保存</el-button>
+        <el-button data-testid="oms-products-dialog-cancel" @click="dialogVisible = false"
+          >取消</el-button
+        >
+        <el-button type="primary" data-testid="oms-products-dialog-confirm" @click="saveProduct"
+          >保存</el-button
+        >
       </template>
     </el-dialog>
   </div>

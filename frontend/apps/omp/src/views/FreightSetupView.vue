@@ -8,12 +8,18 @@ import {
   MOCK_SURCHARGES,
   MOCK_ZONE_SCHEMES,
   parseBandImport,
+  parseZoneListImport,
   validateZoneScheme,
+  zoneRowMatchType,
+  type BillingWeightParams,
   type FreightTemplate,
   type FuelRule,
   type SurchargeDef,
+  type ZoneMatchType,
+  type ZoneRow,
   type ZoneScheme,
 } from '@fleex/shared'
+import BillingWeightPipelineForm from '../components/BillingWeightPipelineForm.vue'
 
 const props = defineProps<{ tab?: 'fuel' | 'zones' | 'surcharges' | 'templates' }>()
 const activeTab = ref(props.tab ?? 'fuel')
@@ -26,15 +32,43 @@ const fuelRules = ref<FuelRule[]>(
 const fuelSegmentsText = (rule: FuelRule) =>
   rule.segments.map((s) => `${s.from} ~ ${s.to}：${s.rate}%`).join('；')
 
-// --- 分区方案 -----------------------------------------------------------------
+// --- 分区方案（行编辑器：三方式 区间/前缀/清单，规格 §7.4 P0005） -------------------
 const schemes = ref<ZoneScheme[]>(
-  MOCK_ZONE_SCHEMES.map((s) => ({ ...s, rows: s.rows.map((r) => ({ ...r })) })),
+  MOCK_ZONE_SCHEMES.map((s) => ({
+    ...s,
+    rows: s.rows.map((r) => ({ ...r, listValues: r.listValues ? [...r.listValues] : undefined })),
+  })),
 )
 const selectedSchemeId = ref(schemes.value[0]?.id ?? '')
 const selectedScheme = computed(() => schemes.value.find((s) => s.id === selectedSchemeId.value))
 const schemeWarnings = computed(() =>
   selectedScheme.value ? validateZoneScheme(selectedScheme.value) : [],
 )
+const rowMatchType = (row: ZoneRow) => zoneRowMatchType(row)
+
+function setRowMatchType(row: ZoneRow, kind: ZoneMatchType) {
+  row.matchType = kind
+  if (kind === '清单' && !row.listValues) row.listValues = []
+}
+
+// --- 清单批量导入（整体替换该行清单，其余行不动） --------------------------------
+const listDialog = ref(false)
+const listText = ref('')
+const listTarget = ref<ZoneRow | null>(null)
+
+function openListImport(row: ZoneRow) {
+  listTarget.value = row
+  listText.value = (row.listValues ?? []).join('\n')
+  listDialog.value = true
+}
+
+function applyListImport() {
+  if (!listTarget.value) return
+  // 整体替换：导入内容即该行的完整清单（逗号/分号/换行分隔，去重）
+  listTarget.value.listValues = parseZoneListImport(listText.value)
+  listDialog.value = false
+  ElMessage.success(`清单已整体替换为 ${listTarget.value.listValues.length} 个邮编`)
+}
 
 // --- 附加费规则 ---------------------------------------------------------------
 const surcharges = ref<SurchargeDef[]>(
@@ -42,6 +76,24 @@ const surcharges = ref<SurchargeDef[]>(
 )
 const windowText = (s: SurchargeDef) =>
   s.dateWindows.length ? s.dateWindows.map((w) => `${w.from} ~ ${w.to}`).join('；') : '长期生效'
+
+// --- 附加费携带最低计费重编辑（规格 §7.4 P0005：仅命中且互斥胜出时在管线②生效） ---
+const surchargeDialog = ref(false)
+const surchargeTarget = ref<SurchargeDef | null>(null)
+const surchargeMinWeight = ref<number | undefined>(undefined)
+
+function openSurchargeEdit(row: SurchargeDef) {
+  surchargeTarget.value = row
+  surchargeMinWeight.value = row.minBillingWeight ?? undefined
+  surchargeDialog.value = true
+}
+
+function saveSurchargeMinWeight() {
+  if (!surchargeTarget.value) return
+  surchargeTarget.value.minBillingWeight = surchargeMinWeight.value ?? null
+  surchargeDialog.value = false
+  ElMessage.success('附加费携带最低计费重已保存')
+}
 
 // --- 运费模板（xlsx 导入式，无手工加行） ------------------------------------------
 const templates = ref<FreightTemplate[]>(
@@ -51,6 +103,12 @@ const selectedTemplateId = ref(templates.value[0]?.id ?? '')
 const selectedTemplate = computed(() =>
   templates.value.find((t) => t.id === selectedTemplateId.value),
 )
+
+/** 模板计费重管线参数（与物流费同名六参数，快照同步时携带到物流费，P5-12） */
+const templatePipeline = computed<BillingWeightParams>(() => selectedTemplate.value ?? {})
+function applyTemplatePipeline(value: BillingWeightParams) {
+  if (selectedTemplate.value) Object.assign(selectedTemplate.value, value)
+}
 const importDialog = ref(false)
 const importText = ref('')
 const importErrors = ref<{ row: number; message: string }[]>([])
@@ -90,9 +148,9 @@ async function runImport() {
 <template>
   <div>
     <h2 class="page-title">运费设置</h2>
-    <el-tabs v-model="activeTab">
-      <el-tab-pane label="燃油规则" name="fuel">
-        <el-table :data="fuelRules" border>
+    <el-tabs v-model="activeTab" data-testid="omp-freight-setup-tabs">
+      <el-tab-pane label="燃油规则" name="fuel" data-testid="omp-freight-setup-tab-fuel">
+        <el-table :data="fuelRules" border data-testid="omp-freight-setup-fuel-table">
           <el-table-column prop="name" label="规则名称" min-width="220" />
           <el-table-column prop="source" label="费率来源" width="110" />
           <el-table-column prop="base" label="燃油基数" width="140" />
@@ -109,10 +167,14 @@ async function runImport() {
         </p>
       </el-tab-pane>
 
-      <el-tab-pane label="分区规则" name="zones">
+      <el-tab-pane label="分区规则" name="zones" data-testid="omp-freight-setup-tab-zones">
         <div class="toolbar">
           <span class="muted">分区方案</span>
-          <el-select v-model="selectedSchemeId" class="scheme-select">
+          <el-select
+            v-model="selectedSchemeId"
+            class="scheme-select"
+            data-testid="omp-freight-setup-zone-scheme-select"
+          >
             <el-option v-for="s in schemes" :key="s.id" :label="s.name" :value="s.id" />
           </el-select>
         </div>
@@ -124,23 +186,84 @@ async function runImport() {
           :title="w"
           class="warn"
         />
-        <el-table v-if="selectedScheme" :data="selectedScheme.rows" border>
-          <el-table-column prop="zone" label="分区" width="90" />
-          <el-table-column prop="country" label="国家" width="90" />
-          <el-table-column label="邮编段" min-width="220">
-            <template #default="{ row }">
-              <span v-if="row.zipFrom === null">无邮编范围（兜底行）</span>
-              <span v-else>{{ row.zipFrom }} ~ {{ row.zipTo }}</span>
+        <el-table
+          v-if="selectedScheme"
+          :data="selectedScheme.rows"
+          border
+          data-testid="omp-freight-setup-zones-table"
+        >
+          <el-table-column prop="zone" label="分区" width="80" />
+          <el-table-column prop="country" label="国家" width="80" />
+          <el-table-column label="匹配方式" width="120">
+            <template #default="{ row, $index }">
+              <el-select
+                :model-value="rowMatchType(row)"
+                :data-testid="`omp-freight-setup-zone-row-match-type-${$index}`"
+                @update:model-value="(v: ZoneMatchType) => setRowMatchType(row, v)"
+              >
+                <el-option label="区间" value="区间" />
+                <el-option label="前缀" value="前缀" />
+                <el-option label="清单" value="清单" />
+              </el-select>
+            </template>
+          </el-table-column>
+          <el-table-column label="匹配值" min-width="340">
+            <template #default="{ row, $index }">
+              <template v-if="rowMatchType(row) === '区间'">
+                <el-input
+                  v-model="row.zipFrom"
+                  placeholder="段起（空 = 无范围行）"
+                  style="width: 150px"
+                  :data-testid="`omp-freight-setup-zone-row-from-${$index}`"
+                />
+                <span class="sep">~</span>
+                <el-input
+                  v-model="row.zipTo"
+                  placeholder="段止"
+                  style="width: 120px"
+                  :data-testid="`omp-freight-setup-zone-row-to-${$index}`"
+                />
+              </template>
+              <template v-else-if="rowMatchType(row) === '前缀'">
+                <el-input
+                  v-model="row.zipFrom"
+                  placeholder="邮编前缀（如 902 / IV）"
+                  style="width: 190px"
+                  :data-testid="`omp-freight-setup-zone-row-prefix-${$index}`"
+                />
+                <span class="muted">前缀长者优先；字母前缀不区分大小写</span>
+              </template>
+              <template v-else>
+                <span class="muted">
+                  已录 {{ (row.listValues ?? []).length }} 个邮编{{
+                    (row.listValues ?? []).length
+                      ? `：${(row.listValues ?? []).slice(0, 4).join('、')}${(row.listValues ?? []).length > 4 ? '…' : ''}`
+                      : ''
+                  }}
+                </span>
+                <el-button
+                  link
+                  type="primary"
+                  :data-testid="`omp-freight-setup-zone-row-list-edit-${$index}`"
+                  @click="openListImport(row)"
+                  >编辑清单</el-button
+                >
+              </template>
             </template>
           </el-table-column>
         </el-table>
         <p class="note">
-          匹配按最具体优先：有邮编段的行先于无范围兜底行；哨兵段 00000-00000 永不命中（规格 §7.4）。
+          命中优先级：清单精确 &gt; 前缀（长者优先）&gt; 区间（窄者优先）&gt; 无邮编范围行；
+          无范围行只作最后兜底、保存时报警；哨兵段 00000-00000 只命中字面邮编 00000（规格 §7.4）。
         </p>
       </el-tab-pane>
 
-      <el-tab-pane label="附加费规则" name="surcharges">
-        <el-table :data="surcharges" border>
+      <el-tab-pane
+        label="附加费规则"
+        name="surcharges"
+        data-testid="omp-freight-setup-tab-surcharges"
+      >
+        <el-table :data="surcharges" border data-testid="omp-freight-setup-surcharges-table">
           <el-table-column prop="name" label="附加费名称" min-width="200" />
           <el-table-column prop="category" label="类目" width="80" />
           <el-table-column prop="calcType" label="计算方式" width="110" />
@@ -159,22 +282,54 @@ async function runImport() {
               {{ row.mutexGroup ? `${row.mutexGroup}（${row.mutexMode ?? '取大'}）` : '—' }}
             </template>
           </el-table-column>
+          <el-table-column label="携带最低计费重" width="140">
+            <template #default="{ row }">
+              {{ row.minBillingWeight != null ? row.minBillingWeight : '—' }}
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="80">
+            <template #default="{ row }">
+              <el-button
+                link
+                type="primary"
+                :data-testid="`omp-freight-setup-surcharge-row-edit-${row.id}`"
+                @click="openSurchargeEdit(row)"
+                >编辑</el-button
+              >
+            </template>
+          </el-table-column>
         </el-table>
         <p class="note">
           日期窗按仓库时区以出库完成日判定；互斥组同票只收一项（取大/优先级），被裁项在费用单
-          calc_trace 留痕；税费按附加费类目处理、不单设税费层（规格 §7.5）。
+          calc_trace 留痕；税费按附加费类目处理、不单设税费层（规格 §7.5）。 附加费携带的最低计费重
+          仅在本项命中且互斥胜出时生效（管线②，被裁项携带的不生效，规格 §7.4）。
         </p>
       </el-tab-pane>
 
-      <el-tab-pane label="物流费模板" name="templates">
+      <el-tab-pane
+        label="物流费模板"
+        name="templates"
+        data-testid="omp-freight-setup-tab-templates"
+      >
         <div class="toolbar">
           <span class="muted">运费模板</span>
-          <el-select v-model="selectedTemplateId" class="scheme-select">
+          <el-select
+            v-model="selectedTemplateId"
+            class="scheme-select"
+            data-testid="omp-freight-setup-template-select"
+          >
             <el-option v-for="t in templates" :key="t.id" :label="t.name" :value="t.id" />
           </el-select>
-          <el-button type="primary" @click="openImport">导入段表</el-button>
+          <el-button type="primary" data-testid="omp-freight-setup-import" @click="openImport"
+            >导入段表</el-button
+          >
         </div>
-        <el-table v-if="selectedTemplate" :data="selectedTemplate.bands" border>
+        <el-table
+          v-if="selectedTemplate"
+          :data="selectedTemplate.bands"
+          border
+          data-testid="omp-freight-setup-template-table"
+        >
           <el-table-column prop="zone" label="分区" width="90" />
           <el-table-column label="结束重量" width="130">
             <template #default="{ row }">
@@ -189,15 +344,101 @@ async function runImport() {
           模板为导入式（xlsx），无手工加行；结束重量最多 3 位小数，整文件原子导入。
           模板变更不传播到已建物流费（快照关系），物流费侧有未同步提示与一键同步（规格 §7.4）。
         </p>
+        <h3 class="section-title">计费重管线参数（模板级，随快照同步携带到物流费）</h3>
+        <el-form v-if="selectedTemplate" label-width="100px" class="pipeline-form">
+          <BillingWeightPipelineForm
+            :model-value="templatePipeline"
+            :unit="selectedTemplate.unit"
+            testid-prefix="omp-freight-setup-template-pipeline"
+            @update:model-value="applyTemplatePipeline"
+          />
+        </el-form>
       </el-tab-pane>
     </el-tabs>
 
-    <el-dialog v-model="importDialog" title="导入段表（覆盖导入）" width="620px">
+    <el-dialog
+      v-model="listDialog"
+      title="编辑邮编清单（批量导入 · 整体替换）"
+      width="560px"
+      data-testid="omp-freight-setup-zone-list-dialog"
+    >
+      <p class="muted">
+        一行一个邮编，也可用逗号/分号分隔；确认后整体替换该分区行的清单（其余行不动），重复值自动去重。
+      </p>
+      <el-input
+        v-model="listText"
+        data-testid="omp-freight-setup-zone-list-input"
+        type="textarea"
+        :rows="8"
+        placeholder="60601&#10;60602"
+      />
+      <template #footer>
+        <el-button
+          data-testid="omp-freight-setup-zone-list-dialog-cancel"
+          @click="listDialog = false"
+          >取消</el-button
+        >
+        <el-button
+          type="primary"
+          data-testid="omp-freight-setup-zone-list-dialog-confirm"
+          @click="applyListImport"
+          >整体替换</el-button
+        >
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="surchargeDialog"
+      title="编辑附加费 · 携带最低计费重"
+      width="520px"
+      data-testid="omp-freight-setup-surcharge-dialog"
+    >
+      <el-form label-width="110px">
+        <el-form-item label="附加费">
+          <span>{{ surchargeTarget?.name }}</span>
+        </el-form-item>
+        <el-form-item label="最低计费重">
+          <el-input-number
+            v-model="surchargeMinWeight"
+            :min="0"
+            :step="0.1"
+            placeholder="不携带"
+            data-testid="omp-freight-setup-surcharge-min-weight-input"
+          />
+        </el-form-item>
+      </el-form>
+      <el-alert
+        type="info"
+        :closable="false"
+        title="承载口径：该最低计费重仅在本附加费命中、且在互斥裁决中胜出时，才在计费重管线②生效；被裁项携带的最低计费重不生效（规格 §7.4）。"
+      />
+      <template #footer>
+        <el-button
+          data-testid="omp-freight-setup-surcharge-dialog-cancel"
+          @click="surchargeDialog = false"
+          >取消</el-button
+        >
+        <el-button
+          type="primary"
+          data-testid="omp-freight-setup-surcharge-dialog-confirm"
+          @click="saveSurchargeMinWeight"
+          >保存</el-button
+        >
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="importDialog"
+      title="导入段表（覆盖导入）"
+      width="620px"
+      data-testid="omp-freight-setup-dialog"
+    >
       <p class="muted">
         每行三列：分区,结束重量,价格（正式环境为 xlsx 文件导入，此处粘贴等价文本）。
       </p>
       <el-input
         v-model="importText"
+        data-testid="omp-freight-setup-import-input"
         type="textarea"
         :rows="10"
         placeholder="Z2,0.5,4.1745&#10;Z2,1,5.9455"
@@ -211,8 +452,12 @@ async function runImport() {
         class="warn"
       />
       <template #footer>
-        <el-button @click="importDialog = false">取消</el-button>
-        <el-button type="primary" @click="runImport">校验并导入</el-button>
+        <el-button data-testid="omp-freight-setup-dialog-cancel" @click="importDialog = false"
+          >取消</el-button
+        >
+        <el-button type="primary" data-testid="omp-freight-setup-dialog-confirm" @click="runImport"
+          >校验并导入</el-button
+        >
       </template>
     </el-dialog>
   </div>
@@ -243,5 +488,15 @@ async function runImport() {
 }
 .warn {
   margin-bottom: 8px;
+}
+.sep {
+  margin: 0 4px;
+}
+.section-title {
+  font-size: 15px;
+  margin: 18px 0 10px;
+}
+.pipeline-form {
+  max-width: 640px;
 }
 </style>

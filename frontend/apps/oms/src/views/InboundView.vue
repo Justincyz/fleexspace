@@ -80,11 +80,14 @@ function submitCreate() {
 <template>
   <div>
     <h2 class="page-title">入库预报</h2>
-    <el-button type="primary" @click="openCreate">新建入库预报</el-button>
+    <el-button type="primary" data-testid="oms-inbound-create" @click="openCreate"
+      >新建入库预报</el-button
+    >
     <el-table
       :data="myOrders"
       border
       class="tbl"
+      data-testid="oms-inbound-table"
       highlight-current-row
       @current-change="(r: InboundOrderRecord) => (selectedCode = r?.code ?? '')"
     >
@@ -102,7 +105,7 @@ function submitCreate() {
 
     <div v-if="selected" class="detail">
       <h3 class="section-title">入库单详情 · {{ selected.code }}</h3>
-      <el-table :data="selected.lines" border>
+      <el-table :data="selected.lines" border data-testid="oms-inbound-detail-table">
         <el-table-column prop="sku" label="SKU" min-width="200" />
         <el-table-column prop="forecastQty" label="预报" width="90" />
         <el-table-column prop="receivedQty" label="实收" width="90" />
@@ -119,7 +122,7 @@ function submitCreate() {
         <h4 class="section-title">
           差异记录与队列（少收差异与补收队列 / 超收确认，与 WMS 同源双端可见）
         </h4>
-        <el-table :data="selectedDiscrepancies" border>
+        <el-table :data="selectedDiscrepancies" border data-testid="oms-inbound-discrepancy-table">
           <el-table-column prop="id" label="差异编号" width="180" />
           <el-table-column prop="sku" label="SKU" min-width="180" />
           <el-table-column label="类型" width="80">
@@ -148,6 +151,7 @@ function submitCreate() {
                 v-if="row.status === 'pending_topup'"
                 size="small"
                 type="primary"
+                :data-testid="`oms-inbound-row-confirm-shortage-${row.id}`"
                 @click="confirmShortage(row)"
               >
                 确认少收结案
@@ -156,6 +160,7 @@ function submitCreate() {
                 v-if="row.status === 'overage_pending'"
                 size="small"
                 type="primary"
+                :data-testid="`oms-inbound-row-confirm-overage-${row.id}`"
                 @click="confirmOverage(row)"
               >
                 确认超收结案
@@ -167,19 +172,33 @@ function submitCreate() {
       </div>
     </div>
 
-    <el-dialog v-model="dialogVisible" title="新建入库预报（常规入库）" width="520px">
+    <el-dialog
+      v-model="dialogVisible"
+      title="新建入库预报（常规入库）"
+      width="520px"
+      data-testid="oms-inbound-dialog"
+    >
       <el-form :model="form" label-width="100px">
-        <el-form-item label="跟踪号"><el-input v-model="form.trackingNo" /></el-form-item>
-        <el-form-item label="箱唛"><el-input v-model="form.boxMark" /></el-form-item>
+        <el-form-item label="跟踪号"
+          ><el-input v-model="form.trackingNo" data-testid="oms-inbound-tracking-input"
+        /></el-form-item>
+        <el-form-item label="箱唛"
+          ><el-input v-model="form.boxMark" data-testid="oms-inbound-box-mark-input"
+        /></el-form-item>
         <el-form-item label="预计到达">
           <el-date-picker
             v-model="form.expectedArrivalDate"
             type="date"
             value-format="YYYY-MM-DD"
+            data-testid="oms-inbound-expected-arrival-picker"
           />
         </el-form-item>
         <el-form-item label="产品">
-          <el-select v-model="form.sku" placeholder="仅已审核产品">
+          <el-select
+            v-model="form.sku"
+            placeholder="仅已审核产品"
+            data-testid="oms-inbound-product-select"
+          >
             <el-option
               v-for="p in selectableProducts"
               :key="p.id"
@@ -189,12 +208,16 @@ function submitCreate() {
           </el-select>
         </el-form-item>
         <el-form-item label="预报数量"
-          ><el-input-number v-model="form.qty" :min="1"
+          ><el-input-number v-model="form.qty" :min="1" data-testid="oms-inbound-qty-input"
         /></el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" @click="submitCreate">提交预报</el-button>
+        <el-button data-testid="oms-inbound-dialog-cancel" @click="dialogVisible = false"
+          >取消</el-button
+        >
+        <el-button type="primary" data-testid="oms-inbound-dialog-confirm" @click="submitCreate"
+          >提交预报</el-button
+        >
       </template>
     </el-dialog>
   </div>
