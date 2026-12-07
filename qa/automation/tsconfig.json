@@ -1,0 +1,1 @@
+{"compilerOptions":{"esModuleInterop":true,"forceConsistentCasingInFileNames":true,"module":"commonjs","moduleResolution":"node","skipLibCheck":true,"strict":true,"target":"ES2022","types":["node"]},"include":["api/**/*.ts","lib/**/*.ts","regression/**/*.ts","playwright.config.ts"]}

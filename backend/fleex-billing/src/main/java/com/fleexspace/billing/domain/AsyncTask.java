@@ -5,8 +5,9 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
-import jakarta.persistence.Lob;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 /**
  * 任务中心任务（规格 §9.1 / TC-WP09-015，WP-09）：导出与重新计费一律走任务记录——
@@ -51,7 +52,13 @@ public class AsyncTask extends BaseEntity {
     @Column(length = 128)
     private String fileName;
 
-    @Lob
+    /**
+     * 导出文件字节落 bytea（总控裁定 2026-12-07：以迁移 V20261206190036 的 bytea 为准）。
+     * 不用 @Lob——@Lob byte[] 在 Hibernate 6 + PG 下期望 oid 大对象（Types#BLOB），
+     * 与 bytea 列（Types#BINARY）在 ddl-auto=validate 时口径冲突；显式 BINARY 映射
+     * 与迁移实建的 bytea 列一致，读写语义不变（仍为整段字节存取）。
+     */
+    @JdbcTypeCode(SqlTypes.BINARY)
     @Column
     private byte[] fileContent;
 

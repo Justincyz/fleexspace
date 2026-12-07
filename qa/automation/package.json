@@ -1,0 +1,18 @@
+{
+  "description": "飞思博物流管理体系 · QA 自动化测试工程（Playwright API 回归 + Cucumber/Gherkin BDD 回归）",
+  "devDependencies": {
+    "@cucumber/cucumber": "^11.3.0",
+    "@playwright/test": "^1.49.0",
+    "@types/node": "^22.10.0",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.7.0"
+  },
+  "name": "fleexspace-qa-automation",
+  "private": true,
+  "scripts": {
+    "report:api": "playwright show-report",
+    "test:api": "playwright test",
+    "test:bdd": "NODE_OPTIONS=\"--require ./regression/ts-bootstrap.cjs\" cucumber-js"
+  },
+  "version": "0.1.0"
+}

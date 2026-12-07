@@ -16,6 +16,10 @@ QA 独立测试工程不取代前后端各自的单元测试（AGENTS.md §5）�
 
 验收基准：QA《领星证据全量测试用例库》（169 例，★重点 corner case 38 例，存「开发文档」）。
 
-## 当前状态（2026-12-06）
+## 当前状态（2026-12-07）
 
-仓库骨架已建：目录就位，自动化工程（Playwright）尚未初始化，待 QA 后续轮次落地。
+自动化工程已奠基并实跑通过（分支 feat/qa-automation-foundation）：Playwright API 套件
+12 例 + Cucumber/Gherkin 第一份 feature（D0007 提交门，3 场景），一条命令
+`qa/automation/run-all.sh` 从零全量绿。182 条用例的 feature 转化规划见
+`automation/regression/FEATURE-MAP.md`；Jenkins/Actions 分工提案见
+`config/Jenkins分工提案.md`（待用户/总控确认）。

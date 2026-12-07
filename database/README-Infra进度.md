@@ -376,3 +376,75 @@ Backend 在分支 `feat/backend-p0005-billing-weights` @ 63697ae 交付 P0005 �
 3. bl_freight_band 段界 DB 唯一兜底（WP-08 轮异议 1）：不变，仍待 Backend 确认口径。
 4. Flyway 接通与 CI 校验：不变（现十支迁移均已本地空库实跑通过）。
 5. counted_qty 非负口径（WP-04 轮遗留）：不变，仍待 Backend 盘点流程口径确认。
+
+## 2026-12-07 · WP-01/WP-02 基线 33 表迁移草案（Backend 提出，待 Infra 审核）
+
+### 草案内容
+
+- 文件：`database/migrations/V20261207080857__add_platform_masterdata_baseline_tables.sql`（本仓库**第十一支**迁移，时间戳版本号唯一，衔接第十支 V20261206231652 之后，无存量表变更，纯新建）。
+- 范围：WP-01/WP-02 此前无迁移的 **33 表**——fleex-platform 22 表（platform_* 15 = 实体 10 + 集合 5；oms_* 7 = 实体 5 + 集合 2）+ fleex-masterdata 11 表（实体 9 + 集合 2）。联调轮后端就绪包登记的「21 表」系只数部分实体表，本轮机械核对（实体 @Table/@CollectionTable 全集 99 − 既有迁移建表 66）更正为 33，逐表清单见 `database/schema/platform-masterdata-baseline-tables.md`。
+- 转写方法：Hibernate create-drop 在 PG 16.4 实建结构经 pg_catalog 转储后逐项转写（临时工具测试转储，已删除不入库），与实体逐列核对；约定与既有十支一致（BaseEntity 公共列、无 DB 外键、枚举 varchar + CHECK 清洁转写）。
+
+### 提议方登记的转写决定与例外（请 Infra 评审确认）
+
+1. **集合表属主外键略去**：9 张 @ElementCollection 集合表在 Hibernate 实建中各有一条属主 FK，本草案按全仓「无数据库外键」约定略去、代以连接列索引（与 bl_fee_item_channels / in_claim_order_images 既有转写一致）。
+2. **platform_tenant 例外列集**：无 tenant_id、无 created_by/updated_by（实体 Tenant 如此）；`md_sequence_counter` 无审计四列（实体不继承 BaseEntity 审计列）——均照实转写、不补列。
+3. **String 型状态字段无枚举 CHECK**（platform_tenant.status、md_warehouse.type、platform_warning_event.warning_type 等）：实体非枚举，Hibernate 实建即无 CHECK，不擅自补值集。
+4. **tenant_id 不可改不落 DB 约束**：JPA updatable=false 的应用层口径（QA 第 1 轮 G3 定案），本草案不加触发器/约束。
+5. **草案追加 14 条索引**：连接列索引 9 条（8 张 @ElementCollection 表各按属主列一条 + md_customer_balances 按 customer_id 一条，因其 PK 首列为 currency）+ 高频查询路径索引 5 条（oms_account 按客户、oms_session 按账号、oms_verification_challenge 按账号+状态、platform_audit_log 按审计对象、platform_warning_event 按列表过滤）；均为草案建议，请 Infra 评审取舍（validate 不校验索引，不影响对齐）。
+6. **约束命名**：唯一/CHECK 按全仓风格命名（uq_/ck_），与 Hibernate 自动名同义不同名；validate 不校验约束名。
+
+### 空库验证（Backend 实跑，zonky PG 16.4.0 dev 实例）
+
+- 全链：dev-db reset 后以 dev profile 启动，Flyway 按序应用 **11 支全部 success**（flyway_schema_history 11 行 success=t），public 表 **100**（99 实体/集合表 + 历史表）。
+- `ddl-auto=none` + devseed：纯迁移建库上启动成功、种子装载完成（tenant=1 / 5PAE001 / 5PAE002 / DEVWH01 / DEV-QS-001 / 入库单），`scripts/dev-smoke.sh` 输出 **SMOKE ALL PASS**（11 项，含 D0007 两错误码）——update 拐杖已拆。
+- 结构比对：迁移实建 vs Hibernate create-drop 实建逐表比对（列名/类型/可空/identity、主键列集、唯一列集、CHECK 列与值集）**33 表问题 0**；差异仅上述登记项（9 FK 略去、约束命名、草案索引）。
+- validate（scoped）：以 Boot 命名策略（CamelCaseToUnderscores）对 24 实体单独建 SessionFactory 并 validate 连迁移实建库，**通过**（输出 SCOPED VALIDATE PASS）。
+- **validate（全应用）被既有备案差异挡住（非本草案）**：`bl_async_task.file_content` 实体 @Lob 口径为 oid、已落定迁移 V20261206190036 已在文件内备案改落 bytea，全应用 validate 在该列报 wrong column type。此项须总控/Infra 另行裁定（改实体映射或迁移口径），不在本草案范围；本条即为备案登记，请 Infra 评审时一并确认处置路径。
+
+### 落定条件与待办
+
+1. Infra 按 §8 审核本草案（版本号唯一性已自查、与既有迁移无衔接冲突、无回滚数据风险；回滚 = drop 本支 33 表即可，未应用于共享环境前无存量数据）；审核通过并经总控确认后，更新迁移文件头与本文件、两处 README 状态为已落定。
+2. 落定后同批处理：`application-dev.yml` 头注与 backend README §16 中「21 表尚无迁移 / ddl-auto=update 补齐」的登记口径随之销项（本轮未擅改 dev profile，update 在全迁移库上为无操作、保留无害）。
+3. `bl_async_task.file_content` bytea/oid 备案差异的全应用 validate 处置：待总控裁定。
+
+## 2026-12-07 · WP-01/WP-02 基线迁移 Infra 审核与落定（Infra Owner，分支 feat/infra-baseline-review）
+
+审核对象：`V20261207080857__add_platform_masterdata_baseline_tables.sql`（Backend 草案，上条）。**结论：审核通过，落定。** 本支自本条起为已落定迁移，后续修正只走追加新迁移（§8.3）。
+
+### §8 基础审核
+
+- **版本号唯一性**：`V20261207080857` 全目录仅此一支，时间戳格式合规，衔接第十支 V20261206231652 之后，无冲突。
+- **与既有迁移衔接**：纯新建 33 表，与既有 10 支迁移无建表重叠（机械核对：既有迁移中 platform_/oms_/md_ 前缀建表仅 md_customer_credit_limit 一张，属 V20261206171131 既定覆盖、不在本支范围）；无存量表变更。
+- **回滚影响**：回滚 = drop 本支 33 表；本支未应用于任何共享/生产环境，无存量数据风险。
+
+### 六项转写决定逐项结论（全部认可，无修正项）
+
+1. **集合表属主 FK 略去、代以连接列索引——认可。** 与已落定先例逐字同构：V20261206171131 的 `bl_fee_item_channels`、V20261206142422 的 `in_claim_order_images` 均为「连接列 not null + 无 FK + idx 连接列索引」，本支 9 张集合表照此办理，与全仓「无数据库外键、应用层维护引用完整性」约定一致。
+2. **platform_tenant 与 md_sequence_counter 例外列集——认可。** platform_tenant 为租户本体、无 tenant_id 且无 created_by/updated_by；md_sequence_counter 不继承 BaseEntity 审计列（仅 id/tenant_id/current_value/seq_name）——均与实体列集逐项核对一致，照实转写、不补列正确。
+3. **String 型状态字段无枚举 CHECK——认可。** 已回源核对实体：`Tenant.status`、`Warehouse.type`、`WarningEvent.warningType` 均为 `private String`（含默认值 "ACTIVE" / "SELF_OPERATED"），非枚举类型；擅自发明值集会与应用层写入冲突，不补 CHECK 正确。其余枚举字段的 CHECK 值集与实体逐字一致（抽核 employee/announcement/source_platform/store/account/session/challenge/zone/customer/product 均符）。
+4. **tenant_id 不落 DB 约束——认可。** 与 QA 第 1 轮 G3 定案一致：不可改由 JPA `updatable=false` 应用层保证；DB 层加触发器/约束属另立口径，不在本支范围。
+5. **草案 14 条索引——全数保留。** 逐条核对：连接列索引 9 条（platform_role_omp_permissions / platform_role_wms_permissions / platform_employee_omp_warehouses / platform_employee_wms_warehouses / platform_employee_visible_customers / oms_account_warehouses / oms_role_menu_permissions / md_customer_usable_warehouses 各按属主列一条 + md_customer_balances 按 customer_id 一条——其 PK 为 (currency, customer_id)、currency 起头，按属主加载确需 customer_id 起头索引，保留理由成立）；高频查询索引 5 条（platform_audit_log (tenant_id, target_type, target_id) 按对象回溯、platform_warning_event (tenant_id, handled, warning_type) 对应 OMP 预警列表过滤口径、oms_account (tenant_id, customer_id) 按客户列账号、oms_session (tenant_id, account_id) 会话互斥/失效查询、oms_verification_challenge (account_id, status) 按账号+状态取待用挑战）——均对应真实查询路径，无冗余、无删改。附注（不构成修正项）：本支索引名采用 `idx_<表>_<列>` 全名式，与既有迁移的语义短名式（如 idx_bl_fee_item_channels_item）略有出入，但无歧义、自洽，不值得为此返工，后续新迁移两种式均可。
+6. **约束命名 uq_/ck_ 口径——认可。** 机械统计既有 10 支迁移：命名约束仅 uq_（45 处）与 ck_（127 处）两族，本支沿用同族命名（uq_<表>_<语义> / ck_<表>_<列>），与全仓一致；索引名 idx_ 前缀亦一致。
+
+### Infra 独立复验（不引用 Backend 自报数字）
+
+一次性 PG 16.4.0 实例（端口 15583、数据目录 /tmp/fleex-infra-review-pgdata、库 fleex_infra_review，与 dev 15457 及其余测试端口错开），以本 worktree 构建的 fleex-app jar 以 dev+devseed profile、`SPRING_JPA_HIBERNATE_DDL_AUTO=none`、应用端口 18083 独立实跑：
+
+- Flyway 日志原文：`Successfully applied 11 migrations to schema "public", now at version v20261207080857`；逐支 Migrating 日志 11 支齐全（含 20261207080857）。
+- DbTool 巡检原文：`flyway_schema_history WHERE success` 计数 = **11**；public 表计数 = **100**（99 实体/集合表 + 历史表）；platform_/oms_/md_ 前缀表 = **34**（本支 33 + 既有 md_customer_credit_limit），与清单逐项相符。
+- 种子装载日志原文：`[devseed] 装载完成：tenant=1 customer=5PAE001(1) customer2=5PAE002(2) warehouse=1 plan=DEV-QS-001 inbound=1`；健康检查 UP（ddl-auto=none 下纯迁移建库启动成功，update 拐杖已拆）。
+- `scripts/dev-smoke.sh`（BASE 指向 18083）：11 项全 PASS，尾行原文 `SMOKE ALL PASS`（含 D0007 两错误码金额明示文案）。
+- 复验后已停应用、停实例、删数据目录，环境复原。
+
+### 落定处置（本批同批完成）
+
+- 迁移文件头→，审核行与索引注同步改述。
+- `database/migrations/README.md`、`database/schema/README.md` 第十一支状态行 → 已落定；`database/schema/platform-masterdata-baseline-tables.md` 状态行与验证记录同步（补 Infra 独立复验一行）。
+- `backend/fleex-app/src/main/resources/application-dev.yml` 头注：迁移全链改述为 11 支 99 表、补表口径销项（update 在全迁移库上为无操作）。
+- `backend/README-后端进度.md` §16.6 第 1 条登记项加销项注（33 表口径、已落定）。
+
+### 遗留（不变，转总控）
+
+- `bl_async_task.file_content` bytea/oid 备案差异：全应用 `ddl-auto=validate` 转绿的唯一已知挡点，与本支 33 表无关；实体 `@Lob byte[]` 口径为 oid、已落定迁移 V20261206190036 备案为 bytea。Infra 意见：迁移侧 bytea 为文件字节的恰当落法，建议改实体映射对齐 bytea（不改已落定迁移）——处置路径待总控裁定，裁定后由 Backend 接实体修正、Infra 复核。
+- 其余既有待办（条件必填 DB 兜底、bl_freight_band 段界唯一兜底、counted_qty 非负口径）不变，仍按原条目待裁/待确认。
