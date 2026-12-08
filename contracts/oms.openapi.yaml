@@ -1,9 +1,28 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMS 客户端 API
-  version: 1.0.11
+  version: 1.0.12
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.12（2026-12-08，OMS 账号/角色管理 REST 面补齐包）新增 11 个操作，
+    补齐 QA 自动化 B8（WP-01 平台地基卷）登记的缺口①②（OMS 侧）：OMS 权限树无
+    枚举面、子账号/角色管理整面无 REST（此前只有服务层，QA 只能 DbTool 夹具造形）。
+    ① GET /api/oms/permissions/tree 权限树枚举——OMS 树全量扁平节点 + 分级计数
+    （348 = 一级 17 / 二级 50 / 按钮 281，TC-WP01-001 OMS 树计数黑盒钉死面）；
+    ② 角色管理——GET/POST /api/oms/roles、GET/POST /api/oms/roles/{id}（改名/改权，
+    null 字段不改；重名回 409 DUPLICATE_CODE 原文）；③ 子账号管理——
+    GET/POST /api/oms/accounts、GET /api/oms/accounts/{targetAccount}、
+    POST …/reset-password（TC-WP01-008：换哈希 + 强制改密标记，既有重置链）、
+    POST …/warehouse-scope（TC-WP01-004 设置腿）、POST …/status（停用/启用，
+    停用即失效）。范围守卫逐项钉死：操作者（account 参数）必须是客户管理员账号，
+    子账号调管理面回 403 FORBIDDEN；管理范围恒为操作者所属客户（端点不接受自报
+    customerId），他客户角色/账号按不存在处理（404）；建子账号 omsRoleId 故意
+    不设 DTO 必填——「角色不能为空」走服务层定案口径 400 ROLE_REQUIRED 原文
+    （同 F14 先例）；账号视图不回 passwordHash。OMS 操作数 43 → 54。Backend 按
+    AGENTS.md §6 升版，需知会 QA（TC-WP01-001 OMS 树腿、003、004 设置腿、008
+    补转）与 Frontend（OMS 账号管理/角色管理页接线为后续候选）。同包 OMP 侧
+    （员工数据范围/禁用、审计日志查询、客户软删、SSO 发起、OMP 代管重置）见
+    OMP 契约 v1.0.12。
     变更记录：1.0.11（2026-12-08，物流费端点补齐包）新增 1 个操作，补齐 QA 自动化
     B6（WP-08 物流费引擎卷）登记的缺口③：POST /api/oms/billing/trial OMS 费用试算
     （TC-WP08-027 OMS 试算腿）——与 OMP 试算/实扣同一计算路径
@@ -640,6 +659,181 @@ paths:
         - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
+  /api/oms/permissions/tree:
+    get:
+      tags: [platform]
+      summary: OMS 权限树全量枚举（扁平节点 + 分级计数 348=17/50/281；TC-WP01-001 OMS 树腿；v1.0.12 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+      responses:
+        '200':
+          description: PermissionTreeView{tree, total, level1Count, level2Count, level3Count, nodes[{code, level, name, parentCode}]}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+  /api/oms/roles:
+    get:
+      tags: [platform]
+      summary: 本客户角色列表（操作者须为客户管理员账号；v1.0.12 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+    post:
+      tags: [platform]
+      summary: 建客户内角色（重名回 409 DUPLICATE_CODE 原文；v1.0.12 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/OmsRoleCreate'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/oms/roles/{id}:
+    get:
+      tags: [platform]
+      summary: 角色详情（他客户角色按不存在处理回 404；v1.0.12 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Account', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+    post:
+      tags: [platform]
+      summary: 改角色（改名/改权；name、menuPermissions 为 null 表示不改该项；改名重名回 409；v1.0.12 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Account', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/OmsRoleUpdate'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/oms/accounts:
+    get:
+      tags: [platform]
+      summary: 本客户账号列表（管理员 + 子账号；视图不回 passwordHash；v1.0.12 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+      responses:
+        '200':
+          description: OmsAccountView[]{id, account, type, customerId, omsRoleId, email, phone, enabled, mustChangePassword, warehouseScopeAll, warehouseIds}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+    post:
+      tags: [platform]
+      summary: 建子账号（TC-WP01-003：omsRoleId 为空回 400 ROLE_REQUIRED「角色不能为空」定案原文，DTO 故意不设必填；账号重复回 409；v1.0.12 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/OmsSubAccountCreate'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/oms/accounts/{targetAccount}:
+    get:
+      tags: [platform]
+      summary: 账号详情（目标账号路径参数名为 targetAccount；他客户账号按不存在处理回 404 ACCOUNT_NOT_FOUND；v1.0.12 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+        - {name: targetAccount, in: path, required: true, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/accounts/{targetAccount}/reset-password:
+    post:
+      tags: [platform]
+      summary: 子账号密码重置（TC-WP01-008：换哈希 + 置强制改密标记，一次生效；后续走强制改密→新设备二次验证链；v1.0.12 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+        - {name: targetAccount, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [newPassword]
+              properties:
+                newPassword: {type: string}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/accounts/{targetAccount}/warehouse-scope:
+    post:
+      tags: [platform]
+      summary: 子账号仓库数据范围设置（TC-WP01-004 设置腿：scopeAll=true 全部可用仓，false 时以 warehouseIds 为准；只改数据口径不动角色；v1.0.12 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+        - {name: targetAccount, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [scopeAll]
+              properties:
+                scopeAll: {type: boolean}
+                warehouseIds: {type: array, items: {type: integer, format: int64}, nullable: true}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/accounts/{targetAccount}/status:
+    post:
+      tags: [platform]
+      summary: 子账号停用/启用（停用即失效：会话校验链逐请求复查 enabled；管理员账号不可在此停用回 400，客户启停走 OMP 客户状态；v1.0.12 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+        - {name: targetAccount, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: {type: boolean}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
 components:
   securitySchemes:
     BearerAuth:
@@ -682,6 +876,30 @@ components:
         code: {type: string, description: '"0"=成功；否则为错误码，如 ORDERABLE_INSUFFICIENT / ORDER_LIMIT_EXCEEDED / FORBIDDEN / ACCOUNT_DISABLED'}
         message: {type: string}
         data: {nullable: true}
+    OmsRoleCreate:
+      type: object
+      required: [name]
+      properties:
+        name: {type: string}
+        menuPermissions: {type: array, items: {type: string}, nullable: true, description: 权限节点代码集（目录代码如 OMS-3.1，原样落存不做级联展开，与服务层 createRole 口径一致）}
+    OmsRoleUpdate:
+      type: object
+      description: 改角色入参：name / menuPermissions 为 null 表示不改该项
+      properties:
+        name: {type: string, nullable: true}
+        menuPermissions: {type: array, items: {type: string}, nullable: true}
+    OmsSubAccountCreate:
+      type: object
+      required: [account, password]
+      description: 建子账号入参：omsRoleId 故意不列 required——为空时走服务层定案口径回 400 ROLE_REQUIRED「角色不能为空」（TC-WP01-003）
+      properties:
+        account: {type: string}
+        password: {type: string}
+        omsRoleId: {type: integer, format: int64, nullable: true}
+        email: {type: string, nullable: true}
+        phone: {type: string, nullable: true}
+        warehouseScopeAll: {type: boolean, nullable: true, description: 省略 = true（全部可用仓）}
+        warehouseIds: {type: array, items: {type: integer, format: int64}, nullable: true}
     TrialRequest:
       type: object
       required: [customerId, warehouseId, channelCode, businessDate, actualWeightKg]

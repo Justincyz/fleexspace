@@ -2311,3 +2311,171 @@ B6 观察项：FreightService.syncStatus 为结构面比对（方式/除数/进�
   OMP 试算/实扣三方同值，他人客户 403 可作范围断言。
 - 同步状态观察项：009 场景维持现口径（结构漂移触发 OUT_OF_SYNC、改价快照
   隔离单独断言），不需改场景；段价级提示是否启用待总控裁量（见 40.2）。
+
+## 41. OMS 账号/角色管理 REST 面补齐包记录（2026-12-08，分支 feat/backend-oms-account-admin）
+
+### 41.1 做了什么（逐项：端点签名 + 服务层实物 + 口径）
+
+QA 自动化 B8（WP-01 平台地基卷）登记的 REST 缺口簇逐项落地：服务层实物
+（OmsAccountService / OmsRoleService / EmployeeService / AuditService /
+CustomerService.softDeleteCustomer / OmsSessionService.ssoLogin /
+PermissionCatalog）逐项盘点均存在，本轮补 REST 适配层与少量服务层只读/
+更新入口，**既有业务口径未改**（含 D0004 子账号权限口径、停用即失效口径）。
+
+- **① OMS 权限树枚举**：`GET /api/oms/permissions/tree`（OmsPermissionCatalogController）
+  → {tree:"OMS", total, level1Count, level2Count, level3Count, nodes[]扁平}。
+  实测计数与权限树清单定案一致：**348 = L1 17 / L2 50 / L3 281**，首节点 OMS-1。
+- **② OMS 角色管理**（OmsAccountAdminController）：`GET /api/oms/roles`（本客户
+  列表）、`POST /api/oms/roles`（创建）、`GET /api/oms/roles/{id}`（详情）、
+  `POST /api/oms/roles/{id}`（更新：改名/改权，null 字段不动）。服务层补
+  OmsRoleService.listRoles / getRoleForCustomer / updateRole（审计
+  OMS_ROLE_UPDATED）；重名回 409 DUPLICATE_CODE 原文透出；跨客户角色回
+  404（不泄露存在性）。请求体 OmsRoleCreate / OmsRoleUpdate 带 @Valid。
+- **③ OMS 子账号管理**（同控制器）：`GET /api/oms/accounts`、`POST /api/oms/accounts`
+  （创建）、`GET /api/oms/accounts/{targetAccount}`、`POST /api/oms/accounts/{targetAccount}/reset-password`
+  （既有重置口径，重置后 mustChangePassword=true、强制改密链不变）、
+  `POST …/warehouse-scope`（仓库范围设置）、`POST …/status`（停用/启用）。
+  服务层补 OmsAccountService.listAccounts / setEnabled（审计
+  OMS_ACCOUNT_ENABLED/DISABLED）。**管理面归属口径（本轮定）**：管理面仅
+  客户 **ADMIN 账号**可操作，子账号操作员回 403 FORBIDDEN「仅客户管理员
+  账号可管理子账号与角色」；管理范围恒为操作员所属客户（端点不接受外部
+  customerId），他客户账号/角色回 404。账号视图 OmsAccountView **不含
+  passwordHash**。`CreateSubAccountRequest.omsRoleId` 刻意不加 @NotNull——
+  服务层既有 ROLE_REQUIRED「角色不能为空」（TC-WP01-003）须透出，不被
+  DTO 校验遮蔽（沿 F14 先例）。经 OMS status 端点停用 ADMIN 型账号回
+  400「管理员账号不可在此停用，客户启停请走 OMP 客户状态流转」（防管理
+  自锁）。停用即失效走既有 resolve 期复查（AuthTokenService.resolve /
+  OmsSessionService.requireActiveSession），无新增吊销通道。
+- **④ 员工侧同簇小项**（EmployeeController）：`GET /api/omp/employees/{id}`
+  （详情回读，EmployeeView 不含 passwordHash）、`POST /api/omp/employees/{id}/data-scope`
+  （三维数据范围：wmsVisibleWarehouseIds / ompVisibleWarehouseIds /
+  visibleCustomerIds，null 维度不动、三维独立）、`POST /api/omp/employees/{id}/status`
+  （员工禁用/启用）。服务层补 EmployeeService.getEmployeeById（跨租户 404）。
+- **⑤ 审计日志查询**：`GET /api/omp/audit-logs`（OmpAuditLogController，
+  只读）——可选筛选 targetType / targetId / action / actorAccount / from / to，
+  分页 page（0 基，默认 0）/ size（默认 50，合法域 1–200，越界回 400
+  VALIDATION_FAILED 明示）。服务层 AuditService.pageLogs 经 JPA
+  Specification 实现（AuditLogRepository 增 JpaSpecificationExecutor）。
+  与 TC-WP09-008 同一缺口合并销项。
+- **⑥ 客户软删**：`DELETE /api/omp/customers/{id}` → 软删后实体
+  （deleted=true），重复删除幂等；详情回读仍可达且 deleted=true（软删
+  状态回读面），业务列表不可见，客户代码不复用（序号单调，服务层既有
+  口径）。OMP 代管重置：`POST /api/omp/customers/{id}/oms-accounts/{account}/reset-password`
+  ——账号不属该客户回 404 ACCOUNT_NOT_FOUND。
+- **⑦ SSO 跳转发起**：`POST /api/omp/customers/{id}/sso-login` →
+  SsoLoginView{account, sessionToken, bearerToken, stage}，走既有
+  OmsSessionService.ssoLogin（会话互斥口径不变）；签发的 bearerToken 可
+  直接调 `GET /api/oms/auth/me` 装配会话。操作员口径：请求带令牌时以
+  令牌账号为操作员（互斥按操作员键），无令牌回退 "omp-admin"（沿其他
+  OMP 控制器硬编码操作员先例）。停用客户回 403 ACCOUNT_DISABLED
+  「账号已经被停用，请联系WMS管理员」。
+
+校验与守卫：全部新请求体带 @Valid（RestValidationGuardTest 守卫覆盖）；
+租户以 X-Tenant-Id/令牌租户为准，跨租户/跨客户一律 404 不泄露。
+
+### 41.2 停项登记（服务层缺口，不发明口径）
+
+- **TC-WP01-011「禁用后名下单据接管/改派」腿**：服务层无任何接管/改派
+  实物（账号停用只置 enabled，无单据归属转移逻辑），本轮**只登记不建**；
+  011 的停用腿本身已可达（见 41.4）。接管口径（接管范围、目标账号校验、
+  审计动作）须总控裁量，必要时走规格补丁单后再排包。
+- B8 登记的 TC-WP01-014（系统设置面）与 TC-WP01-016（平台/店铺面）不在
+  本包任务范围，维持 B8 登记状态。
+
+### 41.3 契约升版（§6）
+
+- OMS v1.0.11 → **v1.0.12**（+11 操作，43 → 54）：permissions/tree GET、
+  roles GET/POST、roles/{id} GET/POST、accounts GET/POST、
+  accounts/{targetAccount} GET、accounts/{targetAccount}/reset-password
+  POST、…/warehouse-scope POST、…/status POST；新增 schemas
+  OmsRoleCreate / OmsRoleUpdate / OmsSubAccountCreate。
+- OMP v1.0.11 → **v1.0.12**（+7 操作，101 → 108）：employees/{id} GET、
+  employees/{id}/data-scope POST、employees/{id}/status POST、
+  customers/{id} DELETE、customers/{id}/oms-accounts/{account}/reset-password
+  POST、customers/{id}/sso-login POST、audit-logs GET。
+- WMS 不变（v1.0.14 / 85）。两份契约变更记录互引并已写明知会 QA（B8
+  补转）与 Frontend（接线候选）。YAML 解析与操作数已机械核对（108 / 54 / 85）。
+
+### 41.4 测试数字
+
+- 新增 `OmsAccountAdminEndpointsTest`（fleex-app，MockMvc + 真 PG）：
+  `Tests run: 10, Failures: 0, Errors: 0`——权限树计数 348=17/50/281；
+  角色 CRUD + 重名 409 + 跨客户 404；子账号操作员 403 原文；建号
+  ROLE_REQUIRED/账号重复/视图无 passwordHash；子账号全生命周期（重置 →
+  mustChangePassword、旧密 AUTH_FAILED、新密登录 stage=
+  MUST_CHANGE_PASSWORD、停用后登录 403 ACCOUNT_DISABLED、管理员自停
+  400、跨客户 404）；OMP 代管重置的客户范围守卫；员工三维数据范围独立
+  设置 + null 维度不动 + 跨租户 404；审计日志筛选/分页/租户隔离；客户
+  软删回读/列表排除/代码不复用；SSO 签发双令牌可用 + 停用客户 403 原文。
+- 后端全量回归：**`Tests run: 425, Failures: 0, Errors: 0`**（基线 415 +
+  本轮 10，只增不减）。跑法按落定法：先 install -DskipTests 刷新构件，
+  再分模块跑（域模块逐个 + fleex-app forkCount=1）；跑前已查无并行
+  surefire。注记：首轮分批跑因 fleex-app 误用本地仓库旧构件（未 install
+  刷新）新端点回 404 致 10 红，install 刷新后重跑即全绿——系构件未刷新、
+  非实现问题（与 §36/§40 同款注记）。
+- 真服务抽验（dev-up --seed，种子租户 1 / 管理员 devcust，curl 原文）：
+  权限树回 `total=348 L1=17 L2=50 L3=281 nodes=348 first=OMS-1`；建角色
+  「抽验角色SPOT」id=7 → 列表回读两条；建子账号 spot-sub-1（type=SUB、
+  响应无 passwordHash）；子账号操作员调管理面回 `{"code":"FORBIDDEN",
+  "message":"仅客户管理员账号可管理子账号与角色"}` HTTP 403；重置后
+  mustChangePassword=true；仓库范围置 {scopeAll:false, warehouseIds:[1]}
+  回读一致；停用后 enabled=false；员工 spot-emp 数据范围三维设置/回读/
+  DISABLED 均 200；审计查询 `?action=OMS_ROLE_CREATED&size=3` 命中刚产生
+  的两条审计（actorAccount=devcust、targetType=OmsRole）；SSO 发起回
+  stage=SUCCESS + 双令牌，bearerToken 调 /api/oms/auth/me 回 200
+  （account=devcust、type=ADMIN）；一次性客户 5PAE015 软删 → 回读
+  deleted=true、业务列表不可见。
+- `scripts/dev-smoke.sh`：除预警一项外全 PASS。预警项 FAIL 系**演示库
+  状态耗损、非本包回归**：冒烟期望客户 1 有未处理 BALANCE 预警，而该
+  客户的 BALANCE 预警已于当日 02:23–02:32（本包服务启动前）被先前多轮
+  冒烟/自动化逐条处理完毕（handled=true 共 5 条可回读核对）；本包未触
+  任何预警代码（git 变更清单无预警文件），WarningsEndpointTest 在 425
+  全量回归内绿。演示库重置后该项应恢复 PASS，待总控在集成时一并复核。
+
+### 41.5 QA 补转接法（逐项）
+
+- **TC-WP01-001（OMS 权限树腿）**：`GET /api/oms/permissions/tree` 直断
+  total=348、L1/L2/L3=17/50/281、nodes 长度 348，不再经 DbTool 数表。
+- **TC-WP01-002**：员工腿走 `POST /api/omp/employees/{id}/data-scope`
+  （三维独立断言）+ `GET /api/omp/employees/{id}` 回读；OMS 侧走角色/
+  账号面（下条）。
+- **TC-WP01-003**：`POST /api/oms/accounts?account=<客户管理员>` 不传
+  omsRoleId → 断 ROLE_REQUIRED「角色不能为空」；账号重复、必填校验
+  同面断言。
+- **TC-WP01-004（设置腿）**：子账号仓库范围走
+  `POST /api/oms/accounts/{account}/warehouse-scope {scopeAll, warehouseIds}`，
+  回读走 `GET /api/oms/accounts/{account}`。
+- **TC-WP01-008（双重置路径）**：OMS 自助面
+  `POST /api/oms/accounts/{account}/reset-password` 与 OMP 代管面
+  `POST /api/omp/customers/{id}/oms-accounts/{account}/reset-password`
+  两路均可造景；重置后以新密走 `POST /api/oms/auth/login/begin` 断
+  stage=MUST_CHANGE_PASSWORD。
+- **TC-WP01-009**：`POST /api/omp/customers/{id}/sso-login` 发起，断
+  stage=SUCCESS、双令牌非空，bearerToken 调 `GET /api/oms/auth/me`
+  回本人；停用客户断 403 ACCOUNT_DISABLED 原文。
+- **TC-WP01-011**：停用腿可达——`POST /api/oms/accounts/{account}/status
+  {enabled:false}` 后断该账号登录 403；**接管/改派腿维持缺口登记**
+  （见 41.2），场景该腿继续标结构性缺口待口径定案。
+- **TC-WP01-012（软删腿）**：`DELETE /api/omp/customers/{id}` 后断
+  `GET /api/omp/customers/{id}` deleted=true、列表不含该 id、新建客户
+  代码 ≠ 被删代码。
+- **TC-WP01-015 + TC-WP09-008（审计腿，合并销项）**：`GET /api/omp/audit-logs`
+  按 action / targetType / targetId / actorAccount / from / to 组合筛选
+  + 分页断言；租户隔离以他租户 X-Tenant-Id 断空页。
+- 管理面归属断言（B8 范围守卫）：子账号操作员调任一管理端点断 403
+  FORBIDDEN 原文；以客户 A 管理员调客户 B 的角色/账号 id 断 404。
+
+### 41.6 Frontend 接线候选
+
+- OMS 账号管理页（子账号列表/建号/重置/仓库范围/启停）与角色管理页
+  （角色列表/建角/改权，权限树数据源 = `GET /api/oms/permissions/tree`）。
+- OMP 员工管理页补数据范围设置与启停（端点见 41.1 ④）；OMP 审计日志
+  查询页（筛选 + 分页）；OMP 客户列表行补「删除」（软删）与「跳转 OMS
+  登录」（sso-login 发起）两个行操作入口。
+
+### 41.7 观察项（既有面，非本包变更）
+
+- 既有 `POST /api/omp/employees`（建员工）响应直接回实体、含
+  passwordHash 字段——系本包之前既有面，本轮新增的员工回读面
+  （GET/data-scope/status）已走 EmployeeView 不含哈希。建员工响应是
+  否收口为 View 属既有契约口径变更，不在本包范围，登记待总控裁量。

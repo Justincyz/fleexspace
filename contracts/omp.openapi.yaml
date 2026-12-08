@@ -1,9 +1,33 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMP 管理后台 API
-  version: 1.0.11
+  version: 1.0.12
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.12（2026-12-08，OMS 账号/角色管理 REST 面补齐包）新增 7 个操作，
+    补齐 QA 自动化 B8（WP-01 平台地基卷）登记的缺口②⑤⑥在 OMP 侧的对应腿与
+    缺口③：① 员工管理面——GET /api/omp/employees/{id} 员工详情（身份 + 状态 +
+    数据范围三维回读，视图不回 passwordHash；数据范围读取面）、POST
+    /api/omp/employees/{id}/data-scope 数据范围设置（TC-WP01-002：三维独立、
+    null 维不改、变更写审计）、POST /api/omp/employees/{id}/status 启用/禁用
+    （TC-WP01-011 禁用腿：禁用即时生效，令牌解析逐请求复查员工状态）；② GET
+    /api/omp/audit-logs 审计日志只读查询（TC-WP01-015 / TC-WP09-008 同一缺口
+    合并销项：targetType/targetId/action/actorAccount/时间窗可选筛选 + 分页，
+    非法分页回 400 明示）；③ DELETE /api/omp/customers/{id} 客户软删
+    （TC-WP01-012 软删腿：软删后业务列表不可见、代码永久保留不复用，响应回
+    deleted=true 的客户实体，状态亦可经 GET /{id} 回读，重复删除幂等）；
+    ④ POST /api/omp/customers/{id}/oms-accounts/{account}/reset-password OMP
+    代管重置 OMS 账号密码（TC-WP01-008 的 OMP 路径，与 OMS 账号管理重置共用
+    服务入口；目标账号不属该客户回 404 ACCOUNT_NOT_FOUND）；⑤ POST
+    /api/omp/customers/{id}/sso-login 跳转 OMS 登录 SSO 发起（TC-WP01-009：
+    免密免验证直签客户管理员会话、多客户互斥挤下线、停用客户回 403
+    ACCOUNT_DISABLED 原文；发起人优先取令牌身份、无令牌过渡口径回落
+    omp-admin）。OMP 操作数 101 → 108。Backend 按 AGENTS.md §6 升版，需知会
+    QA（TC-WP01-002/011/012/015 与 TC-WP09-008 对应腿补转）与 Frontend
+    （员工管理、审计日志、客户软删/SSO 入口接线为后续候选）。同包 OMS 侧
+    （权限树枚举 / 角色管理 / 子账号管理）见 OMS 契约 v1.0.12。注：
+    TC-WP01-011 的「禁用后名下单据接管/改派」无服务层实物，本包未建、
+    维持登记（见 backend/README §41）。
     变更记录：1.0.11（2026-12-08，物流费端点补齐包）新增 9 个操作，补齐 QA 自动化
     B6（WP-08 物流费引擎卷）登记的端点缺口①②与两注记小项（服务层均有实现、此前无
     REST 面；本轮只加 REST 适配层与只读装配，业务口径不变）：① 方案↔物流费关联——
@@ -281,6 +305,13 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '404': {$ref: '#/components/responses/Error'}
+    delete:
+      tags: [masterdata]
+      summary: 客户软删（TC-WP01-012：业务列表不可见、代码永久保留不复用；响应回 deleted=true 的客户实体，重复删除幂等；v1.0.12 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/omp/customers/{id}/status:
     post:
       tags: [masterdata]
@@ -333,6 +364,110 @@ paths:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
+  /api/omp/customers/{id}/oms-accounts/{account}/reset-password:
+    post:
+      tags: [masterdata]
+      summary: OMP 代管重置该客户 OMS 账号密码（TC-WP01-008 的 OMP 路径：换哈希 + 强制改密标记，一次生效；账号不属该客户回 404 ACCOUNT_NOT_FOUND；v1.0.12 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+        - {name: account, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [newPassword]
+              properties:
+                newPassword: {type: string}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/customers/{id}/sso-login:
+    post:
+      tags: [masterdata]
+      summary: 跳转 OMS 登录 SSO 发起（TC-WP01-009：免密免验证直签客户管理员会话；多客户互斥——同员工既有 SSO 会话被挤下线；停用客户回 403 ACCOUNT_DISABLED 原文；v1.0.12 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200':
+          description: SsoLoginView{account（客户管理员账号）, sessionToken（OMS 会话令牌）, bearerToken（REST 令牌）, stage=SUCCESS}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/employees/{id}:
+    get:
+      tags: [masterdata]
+      summary: 员工详情（身份 + 状态 + 数据范围三维回读；视图不回 passwordHash；数据范围读取面；v1.0.12 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200':
+          description: EmployeeView{id, account, name, status, roleId, wmsVisibleWarehouseIds, ompVisibleWarehouseIds, visibleCustomerIds}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/employees/{id}/data-scope:
+    post:
+      tags: [masterdata]
+      summary: 员工数据范围设置（TC-WP01-002：WMS 可见仓 / OMP 可见仓 / 可见客户三维独立，null 维不改，变更写审计；v1.0.12 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                wmsVisibleWarehouseIds: {type: array, items: {type: integer, format: int64}, nullable: true}
+                ompVisibleWarehouseIds: {type: array, items: {type: integer, format: int64}, nullable: true}
+                visibleCustomerIds: {type: array, items: {type: integer, format: int64}, nullable: true}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/employees/{id}/status:
+    post:
+      tags: [masterdata]
+      summary: 员工启用/禁用（TC-WP01-011 禁用腿：禁用即时生效，活跃令牌下一次请求即失效；v1.0.12 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: {type: string, enum: [ENABLED, DISABLED]}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/audit-logs:
+    get:
+      tags: [platform]
+      summary: 审计日志只读查询（TC-WP01-015 / TC-WP09-008：按对象/动作/操作者/时间窗筛选，id 降序分页；v1.0.12 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: targetType, in: query, required: false, schema: {type: string}}
+        - {name: targetId, in: query, required: false, schema: {type: string}}
+        - {name: action, in: query, required: false, schema: {type: string}}
+        - {name: actorAccount, in: query, required: false, schema: {type: string}}
+        - {name: from, in: query, required: false, schema: {type: string, format: date-time}}
+        - {name: to, in: query, required: false, schema: {type: string, format: date-time}}
+        - {name: page, in: query, required: false, schema: {type: integer, default: 0}}
+        - {name: size, in: query, required: false, schema: {type: integer, default: 50, description: 1~200，非法回 400 明示}}
+      responses:
+        '200':
+          description: '{items: AuditLog[], total, page, size}'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
   /api/omp/roles:
     post:
       tags: [masterdata]

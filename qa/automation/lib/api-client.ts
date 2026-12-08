@@ -1422,6 +1422,33 @@ export class FleexClient {
     return this.empPost('/api/omp/customers', body);
   }
 
+  // ------------------------------------------------------------ 主数据（WP-02，B9 卷）
+  // 仓库 / 客户 / 产品 / 库区库位主数据面的共享调用（契约 OMP §1/§2、
+  // OMS §2 面）。与既有卷同口径：只封装调用与原文返回，断言归 step。
+  // 注：产品 update/delete/retire/approve/reject/combo、箱型、店铺在
+  // 本批时点只有服务层、无 REST 端点（FEATURE-MAP B9 缺口登记）。
+
+  /** 员工令牌 PUT（仓库更新等 PUT 面的统一入口）。 */
+  async empPut<T = any>(path: string, jsonBody?: unknown) {
+    return this.request<T>('PUT', path, jsonBody, await employeeToken());
+  }
+
+  /** OMP 更新仓库（code/currency ★不可改；enabled 停用/启用走本面）。 */
+  updateWarehouse(id: number, body: Record<string, unknown>) {
+    return this.empPut(`/api/omp/warehouses/${id}`, body);
+  }
+
+  /** OMP 仓库全量列表（含停用仓——历史单据可查口径的数据面）。 */
+  listWarehouses() {
+    return this.empGet('/api/omp/warehouses');
+  }
+
+  /** OMS 本客户产品列表（实体全量：含审核状态/驳回原因/废弃标记）。 */
+  async omsProducts(account: string, customerId: number) {
+    const token = await omsToken(account);
+    return this.get(`/api/oms/products?customerId=${customerId}`, token);
+  }
+
   /** OMS 个人中心（F5 口径）：以账号本人令牌调用，account 参数与令牌账号一致（服务端核对）。 */
   async omsProfile(account: string) {
     const token = await omsToken(account);
