@@ -112,6 +112,29 @@ public class OmsAccountService {
                 .orElseThrow(() -> new BizException(ErrorCode.ACCOUNT_NOT_FOUND, "账号不存在: " + account));
     }
 
+    /** 客户内全部账号（管理员 + 子账号，账号管理面列表）：仓储层按创建序返回。 */
+    @Transactional(readOnly = true)
+    public java.util.List<OmsAccount> listAccounts(Long tenantId, Long customerId) {
+        return repository.findByTenantIdAndCustomerId(tenantId, customerId);
+    }
+
+    /**
+     * 停用/启用账号（账号管理面）：只落 enabled 标记——「停用即失效」由既有会话校验链
+     * 在每次请求时复查本标记并失效会话（AuthTokenService.resolve 与
+     * OmsSessionService.requireActiveSession 同口径，与客户停用一致），不在此另建吊销通道。
+     * 停用/启用均写审计（TC-WP01-015 关键动作留痕）。
+     */
+    @Transactional
+    public OmsAccount setEnabled(Long tenantId, String account, boolean enabled, String operator) {
+        OmsAccount acc = getAccount(tenantId, account);
+        acc.setEnabled(enabled);
+        OmsAccount saved = repository.save(acc);
+        auditService.record(tenantId, "OMS_ACCOUNT", operator,
+                enabled ? "OMS_ACCOUNT_ENABLED" : "OMS_ACCOUNT_DISABLED",
+                "OmsAccount", String.valueOf(saved.getId()), "account=" + account);
+        return saved;
+    }
+
     /** 个人中心：回显本人 email/phone（F5 定案，禁止回显主账号）。 */
     @Transactional(readOnly = true)
     public ProfileView getProfile(Long tenantId, String account) {

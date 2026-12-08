@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { MOCK_TASKS, TASK_TYPE_LABELS, tasksByStatus, type AsyncTaskRecord } from '@fleex/shared'
+
+const router = useRouter()
 
 /**
  * 任务中心（共用口径组件形态）：异步任务（账单导出/费用单重新计费）提交 → 结果下载。
@@ -23,6 +26,16 @@ function download(task: AsyncTaskRecord) {
 <template>
   <div>
     <h2>任务中心</h2>
+    <p class="ops-entry">
+      运维处置（认领到期手动触发 / 入库单完成取消）在独立处置页进行：
+      <el-button
+        type="primary"
+        size="small"
+        data-testid="omp-tasks-ops-entry"
+        @click="router.push('/tools/ops')"
+        >进入运维处置</el-button
+      >
+    </p>
     <el-tabs v-model="tab" data-testid="omp-tasks-tabs">
       <el-tab-pane
         :label="`成功（${success.length}）`"
@@ -74,3 +87,11 @@ function download(task: AsyncTaskRecord) {
     </el-table>
   </div>
 </template>
+
+<style scoped>
+.ops-entry {
+  color: #606266;
+  font-size: 14px;
+  margin: 0 0 12px;
+}
+</style>

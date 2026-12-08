@@ -31,6 +31,12 @@ logging:
     com.fleexspace: INFO
 # WP-10 装配：任务中心异步线程池与定时调度开关（部署环境按需开启调度总开关）
 fleex:
+  # 安全轮（2026-12-07）：REST 令牌鉴权。生产口径默认令牌必填；
+  # legacy-header-mode 为过渡开关（无令牌时按 X-Tenant-Id 头 + account 参数放行），
+  # 仅 dev profile 打开（application-dev.yml），生产环境必须保持关闭。
+  security:
+    legacy-header-mode: ${FLEEX_SECURITY_LEGACY_HEADER_MODE:false}
+    token-ttl-hours: ${FLEEX_SECURITY_TOKEN_TTL_HOURS:12}
   async:
     core-pool-size: ${FLEEX_ASYNC_CORE_POOL_SIZE:2}
     max-pool-size: ${FLEEX_ASYNC_MAX_POOL_SIZE:4}

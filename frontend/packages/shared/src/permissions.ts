@@ -5,6 +5,8 @@
  * 本模块只负责前端渲染层过滤。
  */
 
+import { catalogCodeCovers } from './menu-catalog'
+
 export interface MenuNode {
   /** 权限码，如 'oms.warehouse-service' */
   code: string
@@ -53,6 +55,49 @@ export function filterMenus(nodes: MenuNode[], granted: ReadonlySet<string>): Me
         result.push({ ...node, children: children ?? [] })
       }
     } else if (selfGranted) {
+      result.push({ ...node })
+    }
+  }
+  return result
+}
+
+/**
+ * 按后端权限目录授权集过滤菜单（安全轮 · 会话装配接线）：granted 为 /auth/me 下发的
+ * 权限目录节点码集（PermissionCatalog 编码），菜单节点经 catalogCodeOf 取得其目录
+ * 对应节点后判定（见 menu-catalog.ts）；
+ * - 叶子：授权集含菜单码本身（骨架期自由字符串兼容）、或与对应节点同链覆盖
+ *   （相等 / 子孙 / 祖先，与服务端校验同口径）时显示；目录中无对应节点
+ *   （catalogCodeOf 回 null）的叶子呈现层不设门、恒显示；
+ * - 分组：任一子节点可见时显示；或授权集含分组菜单码本身、或恰含其目录对应
+ *   节点本身（整组授予且子项无前端页面时）才独立显示——子孙级授予只经子项
+ *   显形，不把分组撑成空壳（如授予 OMS 产品库存不点亮仓储服务分组）。
+ * 本过滤只收口呈现，授权边界仍在服务端各业务端点（§8.2）。
+ */
+export function filterMenusByCatalogGrants(
+  nodes: MenuNode[],
+  granted: ReadonlySet<string>,
+  catalogCodeOf: (menuCode: string) => string | null,
+): MenuNode[] {
+  const leafGranted = (node: MenuNode): boolean => {
+    if (granted.has(node.code)) return true
+    const catalogCode = catalogCodeOf(node.code)
+    return catalogCode !== null && catalogCodeCovers(granted, catalogCode)
+  }
+  const groupGranted = (node: MenuNode): boolean => {
+    if (granted.has(node.code)) return true
+    const catalogCode = catalogCodeOf(node.code)
+    return catalogCode !== null && granted.has(catalogCode)
+  }
+  const result: MenuNode[] = []
+  for (const node of nodes) {
+    const children = node.children
+      ? filterMenusByCatalogGrants(node.children, granted, catalogCodeOf)
+      : undefined
+    if (node.children) {
+      if (groupGranted(node) || (children && children.length > 0)) {
+        result.push({ ...node, children: children ?? [] })
+      }
+    } else if (leafGranted(node) || catalogCodeOf(node.code) === null) {
       result.push({ ...node })
     }
   }

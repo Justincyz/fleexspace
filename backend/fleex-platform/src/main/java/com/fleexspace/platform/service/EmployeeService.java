@@ -118,4 +118,12 @@ public class EmployeeService {
         return employeeRepository.findByTenantIdAndAccount(tenantId, account)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "员工不存在: " + account));
     }
+
+    /** 按 id 取员工（管理面以 id 寻址）：不存在或跨租户一律 NOT_FOUND，不泄露他租户存在性。 */
+    @Transactional(readOnly = true)
+    public Employee getEmployeeById(Long tenantId, Long employeeId) {
+        return employeeRepository.findById(employeeId)
+                .filter(e -> e.getTenantId().equals(tenantId))
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "员工不存在: " + employeeId));
+    }
 }

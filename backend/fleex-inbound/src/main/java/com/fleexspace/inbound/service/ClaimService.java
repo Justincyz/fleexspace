@@ -24,6 +24,8 @@ import java.util.List;
  * 失效日期 = 建单日（仓库时区）+30 天系统固定。到期只作用于待认领单：转 EXPIRED、
  * 包裹落点转异常区（系统虚拟库位）、客户可见；已认领/已转单永不到期。
  * 转单：认领后可转退件单或 FBA 入库单（草稿），转单后状态 CONVERTED 锁定。
+ * 建单缺省口径（D-20-01 / O-20-01）：operationType 省略默认 DIRECT_CREATE；
+ * stagingLocationId 省略默认落本仓异常区虚拟库位（落点永不为空）。
  */
 @Service
 public class ClaimService {
@@ -69,9 +71,15 @@ public class ClaimService {
         claim.setDocNo(docNoGenerator.docNo(tenantId, "CLAIM", "IC"));
         claim.setWarehouseId(cmd.warehouseId());
         claim.setTrackingNo(cmd.trackingNo());
-        claim.setOperationType(cmd.operationType());
+        // D-20-01：契约 operationType 可空（nullable），省略时服务层设默认——常规建单类型
+        // DIRECT_CREATE（批次 T 实测两类中的常规建单路径；UNPACK_COUNT 为拆包清点专用途，须显式传）。
+        claim.setOperationType(cmd.operationType() != null ? cmd.operationType()
+                : ClaimOrder.OperationType.DIRECT_CREATE);
         claim.setCustomerId(cmd.customerId());
-        claim.setStagingLocationId(cmd.stagingLocationId());
+        // O-20-01（总控裁定）：未带暂存库位的认领单创建时即默认落异常区虚拟库位——
+        // 「异常必有落点」，包裹必有物理去处，异常队列不许出现无落点行。
+        claim.setStagingLocationId(cmd.stagingLocationId() != null ? cmd.stagingLocationId()
+                : virtualLocationId(tenantId, cmd.warehouseId()));
         claim.setRemark(cmd.remark());
         claim.setImageUrls(new java.util.ArrayList<>(images));
         claim.setExpiryDate(cmd.expiryDate() != null ? cmd.expiryDate()
@@ -166,12 +174,18 @@ public class ClaimService {
 
     /** 仓库的系统虚拟库位（异常区落点）；缺失时回退到认领单的暂存库位，落点永不为空。 */
     private Long virtualLocationId(Long tenantId, ClaimOrder claim) {
-        return zoneRepository.findByTenantIdAndWarehouseId(tenantId, claim.getWarehouseId()).stream()
+        Long virtual = virtualLocationId(tenantId, claim.getWarehouseId());
+        return virtual != null ? virtual : claim.getStagingLocationId();
+    }
+
+    /** 仓库的系统虚拟库位 id（异常区落点）；仓库未建虚拟库位时返回 null。 */
+    private Long virtualLocationId(Long tenantId, Long warehouseId) {
+        return zoneRepository.findByTenantIdAndWarehouseId(tenantId, warehouseId).stream()
                 .flatMap(zone -> locationRepository.findByTenantIdAndZoneId(tenantId, zone.getId()).stream())
                 .filter(Location::isSystemVirtual)
                 .map(Location::getId)
                 .findFirst()
-                .orElse(claim.getStagingLocationId());
+                .orElse(null);
     }
 
     private LocalDate warehouseToday(Long tenantId, Long warehouseId) {

@@ -58,6 +58,19 @@ class WarehouseZoneProtectionTest extends AbstractIntegrationTest {
     }
 
     @Test
+    void createZoneOmittingTypeRejectedWithClearMessage() {
+        // D-20-01 同类排查：库区类型落 md_zone.type NOT NULL 列且决定库存质量归属，
+        // 省略须明示拦截（400），不许直传 null 落库回 500、更不许静默默认成正品区。
+        Long tid = newTenantId();
+        Warehouse w = warehouseService.createWarehouse(tid, "WZWH3-" + SEQ.incrementAndGet(),
+                "类型仓", "USD", "UTC", null, "op");
+        assertThatThrownBy(() -> warehouseService.createZone(tid, w.getId(), "Z-NOTYPE", null, "op"))
+                .isInstanceOf(BizException.class)
+                .extracting(e -> ((BizException) e).errorCode())
+                .isEqualTo(ErrorCode.VALIDATION_FAILED);
+    }
+
+    @Test
     void virtualZoneAndLocation_areProtectedAndHiddenFromBusinessLists() {
         Long tid = newTenantId();
         Warehouse w = warehouseService.createWarehouse(tid, "WZWH2-" + SEQ.incrementAndGet(),

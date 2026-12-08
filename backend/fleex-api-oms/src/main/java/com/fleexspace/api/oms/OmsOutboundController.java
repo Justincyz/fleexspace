@@ -4,6 +4,7 @@ import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.outbound.domain.OutboundException;
 import com.fleexspace.outbound.domain.OutboundOrder;
 import com.fleexspace.outbound.service.OutboundService;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -42,7 +43,8 @@ public class OmsOutboundController {
                                         String recipientName, String recipientCountry, String recipientState,
                                         String recipientCity, String recipientAddress, String recipientZip,
                                         String currency, String labelFileRef,
-                                        OutboundOrder.AddressType addressType, List<LineRequest> lines) {
+                                        OutboundOrder.AddressType addressType,
+                                        @NotNull(message = "明细行不能为空") @Valid List<LineRequest> lines) {
     }
 
     /**
@@ -59,7 +61,7 @@ public class OmsOutboundController {
     @PostMapping
     public ApiResponse<OutboundOrder> create(@RequestHeader("X-Tenant-Id") Long tenantId,
                                              @RequestParam String account,
-                                             @RequestBody CreateOutboundRequest req) {
+                                             @Valid @RequestBody CreateOutboundRequest req) {
         OutboundService.CreateOutboundCommand cmd = new OutboundService.CreateOutboundCommand(
                 req.customerId(), req.warehouseId(), req.channelCode(), req.channelType(), req.recipientName(),
                 req.recipientCountry(), req.recipientState(), req.recipientCity(), req.recipientAddress(),
@@ -104,10 +106,15 @@ public class OmsOutboundController {
                 labelFileRef, account));
     }
 
+    /**
+     * 出库单行级详情（契约 OMS v1.0.3 变更）：订单 + 明细行 + 包裹行 + 异常行（原有视图内容不变），
+     * 新增 account 必填参数做范围守卫——客户范围由账号归属决定（与列表同口径）：
+     * 账号不存在 404 ACCOUNT_NOT_FOUND；单据不存在 404 NOT_FOUND；单据属他人客户 403 FORBIDDEN。
+     */
     @GetMapping("/{id}")
     public ApiResponse<OutboundService.OmsOrderView> get(@RequestHeader("X-Tenant-Id") Long tenantId,
-                                                         @PathVariable Long id) {
-        return ApiResponse.ok(outboundService.getOmsView(tenantId, id));
+                                                         @PathVariable Long id, @RequestParam String account) {
+        return ApiResponse.ok(outboundService.getOmsViewForAccount(tenantId, account, id));
     }
 
     @GetMapping("/exceptions")

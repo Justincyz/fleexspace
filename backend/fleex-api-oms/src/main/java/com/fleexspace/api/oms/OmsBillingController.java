@@ -3,12 +3,21 @@ package com.fleexspace.api.oms;
 import com.fleexspace.billing.domain.BalanceFlow;
 import com.fleexspace.billing.domain.Bill;
 import com.fleexspace.billing.domain.RechargeOrder;
+import com.fleexspace.billing.freight.service.BillingTrialService;
+import com.fleexspace.billing.freight.service.FreightFacts;
 import com.fleexspace.billing.service.BalanceLedgerService;
 import com.fleexspace.billing.service.BillService;
+import com.fleexspace.billing.service.FeeFacts;
 import com.fleexspace.billing.service.RechargeService;
 import com.fleexspace.common.api.ApiResponse;
+import com.fleexspace.common.error.BizException;
+import com.fleexspace.common.error.ErrorCode;
 import com.fleexspace.inbound.domain.FeeDocument;
 import com.fleexspace.inbound.service.FeeDocumentService;
+import com.fleexspace.outbound.service.OmsOutboundAccessGuard;
+import com.fleexspace.platform.domain.OmsAccount;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -20,6 +29,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 
 /**
@@ -34,13 +44,18 @@ public class OmsBillingController {
     private final BillService billService;
     private final BalanceLedgerService ledgerService;
     private final RechargeService rechargeService;
+    private final BillingTrialService trialService;
+    private final OmsOutboundAccessGuard accessGuard;
 
     public OmsBillingController(FeeDocumentService feeDocumentService, BillService billService,
-                                BalanceLedgerService ledgerService, RechargeService rechargeService) {
+                                BalanceLedgerService ledgerService, RechargeService rechargeService,
+                                BillingTrialService trialService, OmsOutboundAccessGuard accessGuard) {
         this.feeDocumentService = feeDocumentService;
         this.billService = billService;
         this.ledgerService = ledgerService;
         this.rechargeService = rechargeService;
+        this.trialService = trialService;
+        this.accessGuard = accessGuard;
     }
 
     public record SubmitRechargeRequest(@NotNull String currency, @NotNull BigDecimal amount, String serialNo,
@@ -83,7 +98,7 @@ public class OmsBillingController {
     @PostMapping("/recharges")
     public ApiResponse<RechargeOrder> submitRecharge(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                      @RequestParam Long customerId, @RequestParam String account,
-                                                     @RequestBody SubmitRechargeRequest req) {
+                                                     @Valid @RequestBody SubmitRechargeRequest req) {
         return ApiResponse.ok(rechargeService.submit(tenantId, customerId, req.currency(), req.amount(),
                 req.serialNo(), req.voucherRef(), account));
     }
@@ -92,5 +107,54 @@ public class OmsBillingController {
     public ApiResponse<List<RechargeOrder>> recharges(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                       @RequestParam Long customerId) {
         return ApiResponse.ok(rechargeService.listForCustomer(tenantId, customerId));
+    }
+
+    /** 试算请求：与 OMP 试算同形态（单包裹口径），与实扣同源（BillingTrialService）。 */
+    public record TrialRequest(@NotNull Long customerId, @NotNull Long warehouseId, @NotBlank String channelCode,
+                               @NotNull LocalDate businessDate, @NotNull BigDecimal actualWeightKg,
+                               BigDecimal lengthCm, BigDecimal widthCm, BigDecimal heightCm,
+                               String recipientZip, String recipientCountry, String recipientState,
+                               FreightFacts.AddressType addressType, int qty, BigDecimal insuredAmount) {
+    }
+
+    /**
+     * OMS 费用试算（QA B6 缺口③，TC-WP08-027 OMS 腿）：与 OMP 试算/实扣同一计算路径，
+     * 结果三方一致。客户范围守卫（与转运/出库同口径）：账号定归属——账号不存在 404
+     * ACCOUNT_NOT_FOUND；试算客户与账号归属不一致 403 FORBIDDEN，只能试算本客户。
+     */
+    @PostMapping("/trial")
+    public ApiResponse<BillingTrialService.TrialResult> trial(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                              @RequestParam String account,
+                                                              @Valid @RequestBody TrialRequest req) {
+        OmsAccount acc = accessGuard.resolveAccount(tenantId, account);
+        if (!acc.getCustomerId().equals(req.customerId())) {
+            throw new BizException(ErrorCode.FORBIDDEN, "账号与试算客户不一致，不可代他人客户试算");
+        }
+        BigDecimal volumeCm3 = req.lengthCm() == null || req.widthCm() == null || req.heightCm() == null
+                ? BigDecimal.ZERO
+                : req.lengthCm().multiply(req.widthCm()).multiply(req.heightCm());
+        FeeFacts facts = FeeFacts.builder()
+                .customerId(req.customerId())
+                .warehouseId(req.warehouseId())
+                .channelCode(req.channelCode())
+                .businessDate(req.businessDate())
+                .qty(req.qty())
+                .actualWeightKg(req.actualWeightKg())
+                .totalVolumeCm3(volumeCm3)
+                .build();
+        FreightFacts freightFacts = FreightFacts.builder()
+                .customerId(req.customerId())
+                .warehouseId(req.warehouseId())
+                .channelCode(req.channelCode())
+                .businessDate(req.businessDate())
+                .destinationZip(req.recipientZip())
+                .destinationCountry(req.recipientCountry())
+                .destinationState(req.recipientState())
+                .addressType(req.addressType())
+                .parcels(List.of(new FreightFacts.Parcel(req.actualWeightKg(), volumeCm3)))
+                .insuredAmount(req.insuredAmount())
+                .pieceQty(req.qty())
+                .build();
+        return ApiResponse.ok(trialService.trialOutbound(tenantId, facts, freightFacts));
     }
 }

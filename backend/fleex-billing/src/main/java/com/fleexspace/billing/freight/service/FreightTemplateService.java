@@ -49,8 +49,15 @@ public class FreightTemplateService {
                         .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "运费模板不存在"));
         template.setTenantId(tenantId);
         template.setName(input.name());
-        template.setMethod(input.method());
-        template.setUnitSystem(input.unitSystem());
+        // D-20-01 同类排查：method/unitSystem 落 NOT NULL 列——省略时不覆盖（新建保实体
+        // 缺省 BAND_TOTAL/KG，更新保既有值），与下方 volumetricTriggerMode 及
+        // FreightController.createDirect 的空值守卫同口径，不许直传 null 落库回 500。
+        if (input.method() != null) {
+            template.setMethod(input.method());
+        }
+        if (input.unitSystem() != null) {
+            template.setUnitSystem(input.unitSystem());
+        }
         template.setDivisor(input.divisor());
         template.setWeightCarry(input.weightCarry());
         template.setZoneSchemeId(input.zoneSchemeId());

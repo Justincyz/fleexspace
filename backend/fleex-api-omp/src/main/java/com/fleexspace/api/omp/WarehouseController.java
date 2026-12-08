@@ -5,6 +5,7 @@ import com.fleexspace.masterdata.domain.Location;
 import com.fleexspace.masterdata.domain.Warehouse;
 import com.fleexspace.masterdata.domain.Zone;
 import com.fleexspace.masterdata.service.WarehouseService;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -45,7 +46,7 @@ public class WarehouseController {
 
     @PostMapping("/warehouses")
     public ApiResponse<Warehouse> createWarehouse(@RequestHeader("X-Tenant-Id") Long tenantId,
-                                                  @RequestBody CreateWarehouseRequest req) {
+                                                  @Valid @RequestBody CreateWarehouseRequest req) {
         return ApiResponse.ok(warehouseService.createWarehouse(tenantId, req.code(), req.name(),
                 req.currency(), req.timezone(), req.address(), "omp-admin"));
     }
@@ -53,7 +54,7 @@ public class WarehouseController {
     @PutMapping("/warehouses/{id}")
     public ApiResponse<Warehouse> updateWarehouse(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                   @PathVariable Long id,
-                                                  @RequestBody UpdateWarehouseRequest req) {
+                                                  @Valid @RequestBody UpdateWarehouseRequest req) {
         return ApiResponse.ok(warehouseService.updateWarehouse(tenantId, id, req.code(), req.name(),
                 req.currency(), req.timezone(), req.address(), req.enabled(), "omp-admin"));
     }
@@ -66,7 +67,7 @@ public class WarehouseController {
     @PostMapping("/warehouses/{warehouseId}/zones")
     public ApiResponse<Zone> createZone(@RequestHeader("X-Tenant-Id") Long tenantId,
                                         @PathVariable Long warehouseId,
-                                        @RequestBody CreateZoneRequest req) {
+                                        @Valid @RequestBody CreateZoneRequest req) {
         return ApiResponse.ok(warehouseService.createZone(tenantId, warehouseId, req.code(), req.type(), "omp-admin"));
     }
 
@@ -79,7 +80,7 @@ public class WarehouseController {
     @PostMapping("/zones/{zoneId}/locations")
     public ApiResponse<Location> createLocation(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                 @PathVariable Long zoneId,
-                                                @RequestBody CreateLocationRequest req) {
+                                                @Valid @RequestBody CreateLocationRequest req) {
         return ApiResponse.ok(warehouseService.createLocation(tenantId, zoneId, req.code(), req.systemVirtual(), "omp-admin"));
     }
 

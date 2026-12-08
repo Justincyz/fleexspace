@@ -2,6 +2,8 @@ package com.fleexspace.inventory.repo;
 
 import com.fleexspace.inventory.domain.Inventory;
 import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -51,6 +53,22 @@ public interface InventoryRepository extends JpaRepository<Inventory, Long> {
 
     List<Inventory> findByTenantIdAndCustomerIdAndWarehouseIdAndLocationId(
             Long tenantId, Long customerId, Long warehouseId, Long locationId);
+
+    /**
+     * 库位库存列表（WMS 库存页库位 tab）：仓库必填维度，customerId / productId / locationId
+     * 可选筛选（null = 不过滤）；按库位、产品、批次、质量稳定排序，服务端分页。
+     */
+    @Query("select i from Inventory i where i.tenantId = :tenantId and i.warehouseId = :warehouseId"
+            + " and (:customerId is null or i.customerId = :customerId)"
+            + " and (:productId is null or i.productId = :productId)"
+            + " and (:locationId is null or i.locationId = :locationId)"
+            + " order by i.locationId asc, i.productId asc, i.batchNo asc, i.quality asc")
+    Page<Inventory> pageLocationStock(@Param("tenantId") Long tenantId,
+                                      @Param("warehouseId") Long warehouseId,
+                                      @Param("customerId") Long customerId,
+                                      @Param("productId") Long productId,
+                                      @Param("locationId") Long locationId,
+                                      Pageable pageable);
 
     /**
      * FIFO 锁定候选（规格 §6.2）：仅正品、可用 > 0、未被盘点冻结的行；

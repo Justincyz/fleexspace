@@ -60,6 +60,17 @@ public class ZoneSchemeService {
     @Transactional
     public SaveResult saveScheme(Long tenantId, Long schemeId, String name, String country,
                                  List<RowInput> rows, String operator) {
+        // D-20-01 同类排查：国家落 bl_zone_scheme.country NOT NULL 列、分区编码落
+        // bl_zone_row.zone_code NOT NULL 列，均无自然缺省——省略须明示拦截（400），
+        // 不许直传 null 落库回 500。
+        if (country == null || country.isBlank()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "分区方案国家不能为空");
+        }
+        for (RowInput input : rows) {
+            if (input.zoneCode() == null || input.zoneCode().isBlank()) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED, "分区行分区编码不能为空");
+            }
+        }
         ZoneScheme scheme = schemeId == null ? new ZoneScheme()
                 : schemeRepository.findByTenantIdAndId(tenantId, schemeId)
                         .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "分区方案不存在"));

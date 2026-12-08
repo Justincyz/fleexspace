@@ -4,6 +4,7 @@ import com.fleexspace.billing.domain.FeeItem;
 import com.fleexspace.billing.domain.FeeItemCondition;
 import com.fleexspace.billing.service.FeeItemService;
 import com.fleexspace.common.api.ApiResponse;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -55,13 +56,13 @@ public class FeeItemController {
 
     @PostMapping
     public ApiResponse<FeeItem> create(@RequestHeader("X-Tenant-Id") Long tenantId,
-                                       @RequestBody SaveFeeItemRequest req) {
+                                       @Valid @RequestBody SaveFeeItemRequest req) {
         return ApiResponse.ok(feeItemService.createFeeItem(tenantId, toEntity(req), toRules(req), "omp-admin"));
     }
 
     @PutMapping("/{id}")
     public ApiResponse<FeeItem> update(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
-                                       @RequestBody SaveFeeItemRequest req) {
+                                       @Valid @RequestBody SaveFeeItemRequest req) {
         return ApiResponse.ok(feeItemService.updateFeeItem(tenantId, id, toEntity(req), toRules(req), "omp-admin"));
     }
 

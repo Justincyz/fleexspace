@@ -6,6 +6,7 @@ import com.fleexspace.billing.service.AsyncTaskExecutor;
 import com.fleexspace.billing.service.BillService;
 import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.inbound.domain.FeeDocument;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -50,7 +51,7 @@ public class BillController {
 
     @PostMapping
     public ApiResponse<Bill> generate(@RequestHeader("X-Tenant-Id") Long tenantId,
-                                      @RequestBody GenerateBillRequest req) {
+                                      @Valid @RequestBody GenerateBillRequest req) {
         return ApiResponse.ok(billService.generateBill(tenantId, req.customerId(), req.feeDocIds(), "omp-admin"));
     }
 
@@ -78,7 +79,7 @@ public class BillController {
 
     @PostMapping("/{id}/write-off")
     public ApiResponse<Bill> writeOff(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
-                                      @RequestBody WriteOffRequest req) {
+                                      @Valid @RequestBody WriteOffRequest req) {
         return ApiResponse.ok(billService.writeOff(tenantId, id, req.amount(), "omp-admin"));
     }
 

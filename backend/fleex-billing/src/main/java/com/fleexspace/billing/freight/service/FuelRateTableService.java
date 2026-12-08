@@ -40,19 +40,26 @@ public class FuelRateTableService {
         return tableRepository.save(table);
     }
 
+    /** 开放区间（无截止日）哨兵：period_to 列 NOT NULL，迁移 V20261206175103 定案以
+     * 9999-12-31 哨兵行表达开放区间，covers 语义不变。 */
+    public static final LocalDate OPEN_ENDED_SENTINEL = LocalDate.of(9999, 12, 31);
+
     /** 追加费率行：与已有行区间重叠 → 拦截（防同日双费率歧义）；已生效行不可改不可删（无对应方法）。 */
     @Transactional
     public FuelRateRow appendRow(Long tenantId, Long tableId, LocalDate periodFrom, LocalDate periodTo,
                                  BigDecimal ratePct, String operator) {
         tableRepository.findByTenantIdAndId(tenantId, tableId)
                 .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "燃油费率表不存在"));
-        if (periodFrom == null || (periodTo != null && periodTo.isBefore(periodFrom))) {
+        // D-20-01 同类排查：periodTo 省略 = 开放区间，服务层按迁移定案口径落哨兵值，
+        // 不许直传 null 落 NOT NULL 列回 500。
+        LocalDate effectiveTo = periodTo == null ? OPEN_ENDED_SENTINEL : periodTo;
+        if (periodFrom == null || effectiveTo.isBefore(periodFrom)) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "费率行生效区间非法");
         }
         for (FuelRateRow existing : rowRepository.findByTenantIdAndTableId(tenantId, tableId)) {
             boolean overlap = !periodFrom.isAfter(existing.getPeriodTo() == null
-                    ? LocalDate.MAX : existing.getPeriodTo())
-                    && !(periodTo != null && periodTo.isBefore(existing.getPeriodFrom()));
+                    ? OPEN_ENDED_SENTINEL : existing.getPeriodTo())
+                    && !effectiveTo.isBefore(existing.getPeriodFrom());
             if (overlap) {
                 throw new BizException(ErrorCode.VALIDATION_FAILED,
                         "费率行区间与已有行 " + existing.getPeriodFrom() + "~" + existing.getPeriodTo()
@@ -63,7 +70,7 @@ public class FuelRateTableService {
         row.setTenantId(tenantId);
         row.setTableId(tableId);
         row.setPeriodFrom(periodFrom);
-        row.setPeriodTo(periodTo);
+        row.setPeriodTo(effectiveTo);
         row.setRatePct(ratePct);
         row.setCreatedBy(operator);
         row.setUpdatedBy(operator);

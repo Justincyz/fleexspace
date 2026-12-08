@@ -11,7 +11,7 @@ import { mountPage, seedSession } from './helpers'
  * - 预警页：GET /api/omp/warnings 拉取 + 客户目录回填代码、筛选参数透传、
  *   POST /{id}/handle 后行状态回显；
  * - 客户页：GET /api/omp/customers 拉取并按 DTO 映射渲染（状态枚举/金额）。
- * 请求断言含路径、query 与 X-Tenant-Id 头；真后端联合实跑由 QA 下一轮做。
+ * 请求断言含路径、query 与请求头（安全轮口径：real 模式业务请求停发 X-Tenant-Id，身份归令牌）；真后端联合实跑由 QA 下一轮做。
  */
 
 function seed() {
@@ -109,7 +109,8 @@ describe('OMP 联调 real 模式', { timeout: 30000 }, () => {
     expect(wrapper.text()).toContain('未处理')
     const warningsCall = fetchMock.mock.calls.find(([url]) => url.includes('/api/omp/warnings'))
     expect(warningsCall?.[0]).toBe('http://api.test/api/omp/warnings')
-    expect((warningsCall?.[1]?.headers as Record<string, string>)['X-Tenant-Id']).toBe('7')
+    // 安全轮口径：业务请求停发 X-Tenant-Id（身份以令牌为准，本例未登录故亦无 Authorization）
+    expect((warningsCall?.[1]?.headers as Record<string, string>)['X-Tenant-Id']).toBeUndefined()
   })
 
   it('预警页：按客户代码筛选 → 目录解析为 customerId 参数；标记处理走 POST handle 并回显', async () => {
@@ -180,7 +181,7 @@ describe('OMP 联调 real 模式', { timeout: 30000 }, () => {
     expect(wrapper.text()).not.toContain('MUSETEST-JDT')
     const call = fetchMock.mock.calls[0]
     expect(call?.[0]).toBe('http://api.test/api/omp/customers?page=0&size=20')
-    expect((call?.[1]?.headers as Record<string, string>)['X-Tenant-Id']).toBe('7')
+    expect((call?.[1]?.headers as Record<string, string>)['X-Tenant-Id']).toBeUndefined()
   })
 })
 

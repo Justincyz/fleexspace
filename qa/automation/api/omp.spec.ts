@@ -1,13 +1,19 @@
 import { test, expect, type APIRequestContext } from '@playwright/test';
 import { loadSeedEnv } from '../lib/seed-env';
+import { employeeToken, bearerHeaders } from '../lib/auth';
 
 /**
- * OMP 客户与预警：第 18 轮联合实跑场景（契约 OMP v1.0.4）。
+ * OMP 客户与预警：第 18 轮联合实跑场景（契约 OMP v1.0.5）。
  * 客户列表/详情、服务端分页（page/size/total 口径、无参全量兼容）、
  * 预警列表（种子装载即落 1 条 BALANCE 未处理预警）+ handle 回显。
+ * 鉴权：员工令牌（安全轮口径，lib/auth.ts 登录拿令牌），不再自报租户头。
  */
 const seed = loadSeedEnv();
-const headers = { 'X-Tenant-Id': String(seed.TENANT_ID) };
+let headers: Record<string, string>;
+
+test.beforeAll(async () => {
+  headers = bearerHeaders(await employeeToken());
+});
 
 async function getJson(request: APIRequestContext, path: string) {
   const resp = await request.get(path, { headers });

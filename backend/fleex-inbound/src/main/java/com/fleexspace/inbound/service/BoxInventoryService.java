@@ -42,6 +42,9 @@ public class BoxInventoryService {
         if (cmd.qtyBoxes() <= 0 || cmd.qtyPerBox() <= 0) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "箱数与每箱件数必须为正");
         }
+        // 箱库存承载的是正品货物：入账落点同受内核质量↔库区守卫约束（D-23-01），
+        // 防止整箱误入次品区后拆箱转产品时被内核守卫卡死成无落点状态。
+        inventoryService.assertQualityMatchesZone(tenantId, cmd.locationId(), Inventory.Quality.POSITIVE);
         LocalDate batchDate = warehouseToday(tenantId, cmd.warehouseId());
         // 粒度防重（Infra 评审异议②、总控口径：同粒度至多一行）：写入前按粒度
         // （租户×客户×仓×产品×库位×批次×箱条码）查存——命中则并入既有行（箱数累加、

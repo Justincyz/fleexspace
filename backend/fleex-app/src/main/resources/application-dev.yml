@@ -3,17 +3,25 @@
 #   激活：--spring.profiles.active=dev（scripts/dev-up.sh 已封装）
 #   端口：固定 8080（PORT 环境变量可覆盖）
 #   数据库：scripts/dev-db.sh 起的本机 PG 16.4 实例（端口 15457，库 fleex_dev）
-#   迁移：Flyway 启动时跑 database/migrations 全链（11 支，99 表）——含基线
+#   迁移：Flyway 启动时跑 database/migrations 全链（13 支，102 表）——含基线
 #         迁移 V20261207080857（WP-01/WP-02 的 platform/masterdata/oms 33 表，
+#         2026-12-07 Infra 审核落定）、第十二支 V20261207210000（安全轮会话表
+#         platform_auth_session，2026-12-07 Infra 审核落定）与第十三支
+#         V20261207223000（WMS 异常件两表 in_exception_parcel(_action)，
 #         2026-12-07 Infra 审核落定），全部实体/集合表已由迁移覆盖。
 #   补表：无。ddl-auto=update 保留仅为 dev 便利，在全迁移库上为无操作；
-#         dev/prod 切换 none/validate 的时机随部署口径定（全应用 validate
-#         尚余 bl_async_task.file_content bytea/oid 备案差异待处置）。
+#         dev/prod 切换 none/validate 的时机随部署口径定（bl_async_task
+#         .file_content bytea/oid 备案差异已处置：实体映射对齐 bytea，全应用
+#         validate 已转绿，2026-12-07 Infra 复验再次通过）。
 #   连接：本开发沙箱拦截 Java 直连 TCP，JDBC 默认走 Unix domain socket
 #         （junixsocket）；正常开发机可把 DEV_DB_URL 换成普通 TCP URL，
 #         不带 socketFactory 参数时 junixsocket 不介入。
-#   鉴权：维持骨架口径（X-Tenant-Id 头 + OMS 账号参数），正式 token 鉴权
-#         属后续安全轮，本 profile 不引入。
+#   鉴权：安全轮（2026-12-07）正式令牌鉴权已落地（Authorization: Bearer，
+#         身份以令牌为准）；本 profile 打开过渡开关 legacy-header-mode，
+#         使既有联调脚本（scripts/dev-smoke.sh 的 X-Tenant-Id 口径）与 QA
+#         automation 在适配令牌前仍可运行——仅 dev 可开，生产口径默认关闭。
+#         dev-smoke 适配口径：继续以 X-Tenant-Id + account 参数运行（过渡），
+#         待 QA automation 改走登录拿令牌后，本开关在 dev 亦应关闭复验一轮。
 #   Redis：代码无 Redis 依赖，不需要。
 #   调度：总开关保持关闭（fleex.scheduling.enabled=false，部署决策待定）。
 # ============================================================
@@ -35,6 +43,10 @@ spring:
       ddl-auto: update
 server:
   port: ${PORT:8080}
+# 安全轮过渡开关：仅 dev profile 打开（见文件头鉴权注）。生产口径在 application.yml 默认关闭。
+fleex:
+  security:
+    legacy-header-mode: true
 logging:
   level:
     org.flywaydb: INFO

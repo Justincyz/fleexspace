@@ -7,6 +7,7 @@ import com.fleexspace.inbound.domain.InboundOrder;
 import com.fleexspace.inbound.service.ClaimService;
 import com.fleexspace.inbound.service.InboundQueryService;
 import com.fleexspace.inbound.service.InboundService;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -44,18 +45,20 @@ public class OmsInboundController {
 
     public record CreateInboundRequest(@NotNull Long customerId, @NotNull Long warehouseId,
                                        InboundOrder.ArrivalType arrivalType, String trackingNo,
-                                       Long stagingLocationId, List<LineRequest> lines) {
+                                       Long stagingLocationId, @Valid List<LineRequest> lines,
+                                       InboundOrder.LoadingType loadingType) {
     }
 
     @PostMapping
     public ApiResponse<InboundOrder> create(@RequestHeader("X-Tenant-Id") Long tenantId,
                                             @RequestParam String account,
-                                            @RequestBody CreateInboundRequest req) {
+                                            @Valid @RequestBody CreateInboundRequest req) {
         InboundService.CreateInboundCommand cmd = new InboundService.CreateInboundCommand(
                 req.customerId(), req.warehouseId(), req.arrivalType(), req.trackingNo(),
                 req.stagingLocationId(),
                 req.lines() == null ? List.of() : req.lines().stream()
-                        .map(l -> new InboundService.LineSpec(l.productId(), l.forecastQty())).toList());
+                        .map(l -> new InboundService.LineSpec(l.productId(), l.forecastQty())).toList(),
+                req.loadingType());
         return ApiResponse.ok(inboundService.createOrder(tenantId, cmd, account));
     }
 

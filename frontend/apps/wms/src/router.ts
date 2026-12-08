@@ -12,6 +12,7 @@ import PutawayView from './views/PutawayView.vue'
 import ReturnsView from './views/ReturnsView.vue'
 import TransshipmentView from './views/TransshipmentView.vue'
 import StockView from './views/StockView.vue'
+import SettingsView from './views/SettingsView.vue'
 import DestroyView from './views/DestroyView.vue'
 import OutboundPendingView from './views/OutboundPendingView.vue'
 import WavesView from './views/WavesView.vue'
@@ -20,9 +21,13 @@ import ReviewView from './views/ReviewView.vue'
 import WeighPackView from './views/WeighPackView.vue'
 import QuickOutboundView from './views/QuickOutboundView.vue'
 import InterceptionView from './views/InterceptionView.vue'
-import { isLoggedIn, restoreSession } from './session'
+import ExceptionsView from './views/ExceptionsView.vue'
+import { isRealApiMode, setSessionInvalidHandler } from '@fleex/shared'
+import { clearSession, isLoggedIn, refreshSessionFromServer, restoreSession } from './session'
 
 restoreSession()
+// 安全轮·会话装配接线：real 模式刷新恢复会话后向服务端 /auth/me 重装配（异步、不阻塞首屏守卫）
+if (isRealApiMode()) void refreshSessionFromServer()
 
 export const router = createRouter({
   history: createWebHashHistory(),
@@ -96,6 +101,8 @@ export const router = createRouter({
           props: { tab: 'outbound' },
         },
         { path: '/internal/stock', name: 'stock', component: StockView },
+        // 设置（顶栏入口 wms.settings 既有路径 /system）：入库设置·超收开关（§34①）
+        { path: '/system', name: 'settings', component: SettingsView },
         { path: '/internal/destroy', name: 'destroy', component: DestroyView },
         // 第 4 波 · 出库链
         { path: '/outbound/pending', name: 'outbound-pending', component: OutboundPendingView },
@@ -137,6 +144,11 @@ export const router = createRouter({
           name: 'outbound-interception',
           component: InterceptionView,
         },
+        {
+          path: '/outbound/exceptions',
+          name: 'outbound-exceptions',
+          component: ExceptionsView,
+        },
         { path: '/:rest(.*)*', name: 'placeholder', component: PlaceholderView },
       ],
     },
@@ -147,4 +159,11 @@ router.beforeEach((to) => {
   if (to.path !== '/login' && !isLoggedIn()) return '/login'
   if (to.path === '/login' && isLoggedIn()) return '/home'
   return true
+})
+
+// 安全轮：任一业务请求回 401 SESSION_INVALID 时由 API 层回调——清会话并跳登录页，
+// 登录页据 API 层置位的提示标记呈现「会话已失效，请重新登录」。
+setSessionInvalidHandler(() => {
+  clearSession()
+  if (router.currentRoute.value.path !== '/login') void router.push('/login')
 })

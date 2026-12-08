@@ -20,9 +20,14 @@ import RechargeAuditView from './views/RechargeAuditView.vue'
 import WarningMessagesView from './views/WarningMessagesView.vue'
 import TasksView from './views/TasksView.vue'
 import GlobalOrdersView from './views/GlobalOrdersView.vue'
-import { isLoggedIn, restoreSession } from './session'
+import InventoryProductsView from './views/InventoryProductsView.vue'
+import OpsView from './views/OpsView.vue'
+import { isRealApiMode, setSessionInvalidHandler } from '@fleex/shared'
+import { clearSession, isLoggedIn, refreshSessionFromServer, restoreSession } from './session'
 
 restoreSession()
+// 安全轮·会话装配接线：real 模式刷新恢复会话后向服务端 /auth/me 重装配（异步、不阻塞首屏守卫）
+if (isRealApiMode()) void refreshSessionFromServer()
 
 export const router = createRouter({
   history: createWebHashHistory(),
@@ -115,6 +120,14 @@ export const router = createRouter({
         { path: '/customer/recharge-audit', name: 'recharge-audit', component: RechargeAuditView },
         { path: '/system/alert-messages', name: 'alert-messages', component: WarningMessagesView },
         { path: '/tools/tasks', name: 'tools-tasks', component: TasksView },
+        // 运维处置（认领到期触发 / 完成取消）：无新增菜单节点，经任务中心页内入口进入（§19 登记）
+        { path: '/tools/ops', name: 'tools-ops', component: OpsView },
+        // 全局库存 · 产品库存（菜单 omp.global-inventory.products 既有挂载，§19 落真页）
+        {
+          path: '/inventory/products',
+          name: 'global-inventory-products',
+          component: InventoryProductsView,
+        },
         {
           path: '/orders/arrival',
           name: 'global-arrival',
@@ -161,4 +174,11 @@ router.beforeEach((to) => {
   if (to.path !== '/login' && !isLoggedIn()) return '/login'
   if (to.path === '/login' && isLoggedIn()) return '/home'
   return true
+})
+
+// 安全轮：任一业务请求回 401 SESSION_INVALID 时由 API 层回调——清会话并跳登录页，
+// 登录页据 API 层置位的提示标记呈现「会话已失效，请重新登录」。
+setSessionInvalidHandler(() => {
+  clearSession()
+  if (router.currentRoute.value.path !== '/login') void router.push('/login')
 })

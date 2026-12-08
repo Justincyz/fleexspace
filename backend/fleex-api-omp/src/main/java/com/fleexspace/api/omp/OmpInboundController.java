@@ -19,6 +19,10 @@ import java.util.List;
  * OMP：入库监管面（WP-04 服务层，WP-10 契约轮次落 REST）——入库单审核/驳回/取消、
  * 差异与补收队列监管。收货/上架作业在 WMS 端，预报创建在 OMS 端。
  * 少收落点口径（批次 A 修正）：差异必有记录 + 补收队列，OMP 在此可见可查。
+ * WP-04 缺口补齐（契约 OMP v1.0.7）：取消二段式终态 complete-cancel（InboundService.completeCancel
+ * 此前无 REST 端点，取消止于 CANCELLING）；认领到期手动触发在 OmpOpsController（运维面）。
+ * 目录/列表补齐（契约 OMP v1.0.9）：入库单列表（租户维度，status/客户/仓库筛选 + 分页）——
+ * 运维处置页拉 CANCELLING 清单做行级完成取消此前无列表可拉，只能按 ID 直达。
  */
 @RestController
 @RequestMapping("/api/omp/inbound-orders")
@@ -30,6 +34,21 @@ public class OmpInboundController {
     public OmpInboundController(InboundService inboundService, InboundQueryService queryService) {
         this.inboundService = inboundService;
         this.queryService = queryService;
+    }
+
+    /**
+     * 入库单列表（租户维度监管）：status / customerId / warehouseId 可选筛选，
+     * page 0 起、size 1~200 服务端分页（非法回 400 明示）；只回单头。
+     */
+    @GetMapping
+    public ApiResponse<InboundQueryService.InboundOrderPage> list(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestParam(required = false) InboundOrder.Status status,
+            @RequestParam(required = false) Long customerId,
+            @RequestParam(required = false) Long warehouseId,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
+        return ApiResponse.ok(queryService.pageForTenant(tenantId, status, customerId, warehouseId, page, size));
     }
 
     @GetMapping("/{id}/status")
@@ -51,6 +70,13 @@ public class OmpInboundController {
     @PostMapping("/{id}/cancel")
     public ApiResponse<InboundOrder> cancel(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id) {
         return ApiResponse.ok(inboundService.cancel(tenantId, id, "omp-admin"));
+    }
+
+    /** 完成取消（TC-WP04-004 终态腿）：仅 CANCELLING 可完成，落终态 CANCELLED；非 CANCELLING 回 409。 */
+    @PostMapping("/{id}/complete-cancel")
+    public ApiResponse<InboundOrder> completeCancel(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                    @PathVariable Long id) {
+        return ApiResponse.ok(inboundService.completeCancel(tenantId, id, "omp-admin"));
     }
 
     @GetMapping("/{id}/discrepancies")

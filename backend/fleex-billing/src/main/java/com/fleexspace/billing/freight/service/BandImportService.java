@@ -73,6 +73,20 @@ public class BandImportService {
                 errors.add("第 " + row.rowNo() + " 行：结束重量必须为正数");
                 continue;
             }
+            // D-20-01 同类排查：单位省略会在换算处 NPE、无价格行/空价格会静默吞行或
+            // 直传 null 落 bl_freight_band.price NOT NULL 列回 500——一律进校验段整批明示。
+            if (row.unit() == null) {
+                errors.add("第 " + row.rowNo() + " 行：重量单位不能为空");
+                continue;
+            }
+            if (row.priceByZone() == null || row.priceByZone().isEmpty()) {
+                errors.add("第 " + row.rowNo() + " 行：无分区价格");
+                continue;
+            }
+            if (row.priceByZone().values().stream().anyMatch(java.util.Objects::isNull)) {
+                errors.add("第 " + row.rowNo() + " 行：分区价格不能为空");
+                continue;
+            }
             if (row.endWeight().stripTrailingZeros().scale() > 3) {
                 errors.add("第 " + row.rowNo() + " 行：结束重量 " + row.endWeight().toPlainString()
                         + " 超过 3 位小数，整文件导入失败（请按导入模板的 3 位口径修正，如 0.0625 → 0.063）");

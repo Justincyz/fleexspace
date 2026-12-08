@@ -122,7 +122,8 @@ describe('OMS 出库单列表联调 real 模式', { timeout: 30000 }, () => {
     expect(
       listCalls.some(([url]) => url === 'http://api.test/api/oms/outbound-orders?account=musetest'),
     ).toBe(true)
-    expect((listCalls[0]?.[1]?.headers as Record<string, string>)['X-Tenant-Id']).toBe('7')
+    // 安全轮口径：业务请求停发 X-Tenant-Id（身份以令牌为准）
+    expect((listCalls[0]?.[1]?.headers as Record<string, string>)['X-Tenant-Id']).toBeUndefined()
     const text = wrapper.text()
     // 两张服务端既有单据都在（不是本页新建的单）
     expect(text).toContain('OBS2612070001')
@@ -151,6 +152,137 @@ describe('OMS 出库单列表联调 real 模式', { timeout: 30000 }, () => {
     // 计数仍取全量，不随筛选缩水
     expect(text).toContain('全部（2）')
     expect(text).toContain('待提交（1）')
+  })
+
+  it('行级详情：选中单据拉详情端点（带 account），明细行与包裹行回填详情区', async () => {
+    const fetchMock = vi.fn(async (input: string, _init?: RequestInit) => {
+      void _init
+      const url = input
+      if (url.includes('/api/oms/outbound-orders/selectable-products')) {
+        return jsonResponse(ok([]))
+      }
+      if (url.includes('/api/oms/outbound-orders/9')) {
+        return jsonResponse(
+          ok({
+            order: PENDING,
+            waveCode: 'WAV00000003',
+            lines: [
+              {
+                id: 81,
+                outboundOrderId: 9,
+                productId: 61,
+                sku: 'MUSETESTSKU01',
+                requestedQty: 5,
+                confirmedQty: 4,
+                reviewedQty: 0,
+              },
+            ],
+            parcels: [
+              {
+                id: 91,
+                outboundOrderId: 9,
+                parcelNo: 1,
+                weightKg: 0.5,
+                lengthCm: 10,
+                widthCm: 8,
+                heightCm: 5,
+                trackingNo: 'TRK-001',
+                status: 'PACKED',
+              },
+            ],
+            exceptions: [],
+          }),
+        )
+      }
+      if (url.includes('/api/oms/outbound-orders')) {
+        return jsonResponse(ok([PENDING, SHIPPED]))
+      }
+      throw new Error(`未预期的请求: ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = await mountPage(OutboundView)
+    await settle()
+    const rows = wrapper.findAll('.el-table__row')
+    await rows[0]!.trigger('click')
+    await settle()
+    const detailCall = fetchMock.mock.calls.find(([url]) =>
+      url.includes('/api/oms/outbound-orders/9'),
+    )
+    expect(detailCall?.[0]).toBe('http://api.test/api/oms/outbound-orders/9?account=musetest')
+    const detailTable = wrapper.find('[data-testid="oms-outbound-detail-table"]')
+    expect(detailTable.exists()).toBe(true)
+    expect(detailTable.text()).toContain('MUSETESTSKU01')
+    expect(detailTable.text()).toContain('5')
+    expect(detailTable.text()).toContain('4')
+    const parcelsTable = wrapper.find('[data-testid="oms-outbound-parcels-table"]')
+    expect(parcelsTable.exists()).toBe(true)
+    expect(parcelsTable.text()).toContain('0.5')
+    expect(parcelsTable.text()).toContain('待出库')
+    // waveCode 销项：详情波次以视图行级回填（波次单号）呈现
+    expect(wrapper.text()).toContain('WAV00000003')
+    expect(wrapper.find('[data-testid="oms-outbound-detail-error"]').exists()).toBe(false)
+  })
+
+  it('详情波次未入波次：waveCode 为 null 时呈现「未入波次」，不回落 waveId 数值', async () => {
+    const fetchMock = vi.fn(async (input: string, _init?: RequestInit) => {
+      void _init
+      const url = input
+      if (url.includes('/api/oms/outbound-orders/selectable-products')) {
+        return jsonResponse(ok([]))
+      }
+      if (url.includes('/api/oms/outbound-orders/9')) {
+        return jsonResponse(
+          ok({
+            order: { ...PENDING, waveId: 3 },
+            waveCode: null,
+            lines: [],
+            parcels: [],
+            exceptions: [],
+          }),
+        )
+      }
+      if (url.includes('/api/oms/outbound-orders')) {
+        return jsonResponse(ok([PENDING, SHIPPED]))
+      }
+      throw new Error(`未预期的请求: ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = await mountPage(OutboundView)
+    await settle()
+    const rows = wrapper.findAll('.el-table__row')
+    await rows[0]!.trigger('click')
+    await settle()
+    expect(wrapper.text()).toContain('未入波次')
+  })
+
+  it('详情越权：403 FORBIDDEN 落详情错误区明示（错误码 + 后端文案原文）', async () => {
+    const fetchMock = vi.fn(async (input: string, _init?: RequestInit) => {
+      void _init
+      const url = input
+      if (url.includes('/api/oms/outbound-orders/selectable-products')) {
+        return jsonResponse(ok([]))
+      }
+      if (url.includes('/api/oms/outbound-orders/9')) {
+        return jsonResponse(
+          { code: 'FORBIDDEN', message: '账号与单据客户不一致，不可查看他人单据', data: null },
+          403,
+        )
+      }
+      if (url.includes('/api/oms/outbound-orders')) {
+        return jsonResponse(ok([PENDING, SHIPPED]))
+      }
+      throw new Error(`未预期的请求: ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = await mountPage(OutboundView)
+    await settle()
+    const rows = wrapper.findAll('.el-table__row')
+    await rows[0]!.trigger('click')
+    await settle()
+    const alert = wrapper.find('[data-testid="oms-outbound-detail-error"]')
+    expect(alert.exists()).toBe(true)
+    expect(alert.text()).toContain('FORBIDDEN')
+    expect(alert.text()).toContain('账号与单据客户不一致，不可查看他人单据')
   })
 
   it('账号不存在：404 ACCOUNT_NOT_FOUND 落页内错误区明示（错误码 + 后端文案）', async () => {

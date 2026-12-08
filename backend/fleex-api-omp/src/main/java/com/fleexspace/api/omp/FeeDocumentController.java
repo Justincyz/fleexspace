@@ -7,6 +7,7 @@ import com.fleexspace.billing.service.FeeDocumentRecalculationService;
 import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.inbound.domain.FeeDocument;
 import com.fleexspace.inbound.service.FeeDocumentService;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -62,7 +63,7 @@ public class FeeDocumentController {
     @PostMapping("/{id}/adjustments")
     public ApiResponse<FeeDocumentAdjustmentService.AdjustmentResult> addAdjustment(
             @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
-            @RequestBody AddAdjustmentRequest req) {
+            @Valid @RequestBody AddAdjustmentRequest req) {
         return ApiResponse.ok(adjustmentService.addAdjustment(tenantId, id, req.feeItemId(), req.name(),
                 req.amount(), "omp-admin"));
     }

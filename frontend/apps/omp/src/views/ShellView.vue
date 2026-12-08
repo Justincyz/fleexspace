@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import type { MenuNode } from '@fleex/shared'
+import { getApiClient, isRealApiMode, logoutFromServer, type MenuNode } from '@fleex/shared'
 import { clearSession, session, updateContext } from '../session'
 
 const router = useRouter()
@@ -38,6 +38,8 @@ function onMenuSelect(path: string) {
 function onCommand(command: string) {
   if (command === 'profile') void router.push('/profile')
   if (command === 'logout') {
+    // 安全轮：real 模式先尽力通知服务端吊销令牌（请求发出的瞬间令牌头已拼好），再清本地会话
+    if (isRealApiMode()) void logoutFromServer(getApiClient(), 'omp')
     clearSession()
     void router.push('/login')
   }

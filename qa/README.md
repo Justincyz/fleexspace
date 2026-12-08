@@ -19,7 +19,12 @@ QA 独立测试工程不取代前后端各自的单元测试（AGENTS.md §5）�
 ## 当前状态（2026-12-07）
 
 自动化工程已奠基并实跑通过（分支 feat/qa-automation-foundation）：Playwright API 套件
-12 例 + Cucumber/Gherkin 第一份 feature（D0007 提交门，3 场景），一条命令
++ Cucumber/Gherkin 第一份 feature（D0007 提交门，3 场景），一条命令
 `qa/automation/run-all.sh` 从零全量绿。182 条用例的 feature 转化规划见
 `automation/regression/FEATURE-MAP.md`；Jenkins/Actions 分工提案见
 `config/Jenkins分工提案.md`（待用户/总控确认）。
+
+安全轮适配（2026-12-07，分支 feat/qa-automation-token）：套件全面改走令牌鉴权
+（登录拿令牌、业务请求带 Bearer），`run-all.sh` 默认以严格模式
+（legacy-header-mode=false，含员工自举与 401 探针）从零跑全套——API 套件
+21 例（含严格模式复验 6 例、行级详情复核 3 例）+ Cucumber 3 场景全绿。

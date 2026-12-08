@@ -1,13 +1,38 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { mockLogin } from '@fleex/shared'
+import {
+  ApiError,
+  buildLoginResultFromOmsMe,
+  changeOmsPassword,
+  clearAuthToken,
+  consumeSessionInvalidNotice,
+  getApiClient,
+  getAuthToken,
+  getDeviceId,
+  getOmsMe,
+  isRealApiMode,
+  loginOmsAccount,
+  mockLogin,
+  verifyOmsLogin,
+  type OmsStageDto,
+} from '@fleex/shared'
 import { saveSession } from '../session'
 
 const router = useRouter()
 const loading = ref(false)
-const form = reactive({ username: 'musetest', password: 'mock1234' })
+// real 模式必须先经后端登录签发令牌（安全轮严格口径）；mock 模式沿演示账号直入口径
+const realMode = isRealApiMode()
+const form = reactive(
+  realMode ? { username: '', password: '' } : { username: 'musetest', password: 'mock1234' },
+)
+const errorText = ref('')
+const sessionInvalidVisible = ref(false)
+
+onMounted(() => {
+  sessionInvalidVisible.value = consumeSessionInvalidNotice()
+})
 
 const demoAccounts = [
   { username: 'musetest', note: '客户管理员（全菜单、两仓）' },
@@ -15,15 +40,120 @@ const demoAccounts = [
   { username: 'disabled01', note: '已停用客户（登录被拒）' },
 ]
 
+function showError(error: unknown) {
+  // 失败明示后端错误码 + 文案原文（AUTH_FAILED / ACCOUNT_DISABLED /
+  // ACCOUNT_PENDING_ACTIVATION / PASSWORD_POLICY_VIOLATION / VERIFICATION_FAILED 等）
+  errorText.value =
+    error instanceof ApiError
+      ? `${error.message}（${error.code}）`
+      : error instanceof Error
+        ? error.message
+        : '登录失败'
+  ElMessage.error(errorText.value)
+}
+
+// ---------------------------------------------------------------------------
+// real 模式多阶段登录（后端 §22.2/§23：/login 已收敛为 StageView 同形）
+// stage 分流：SUCCESS 带令牌 → /me 装配进首页；MUST_CHANGE_PASSWORD → 改密阶段；
+// VERIFICATION_REQUIRED → 验证阶段。阶段间不落令牌（API 层仅在 SUCCESS 落存储），
+// challengeId / 掩码目标只在组件状态内持有、不落存储。
+// ---------------------------------------------------------------------------
+
+type LoginStage = 'credentials' | 'change-password' | 'verify'
+const stage = ref<LoginStage>('credentials')
+const changeForm = reactive({ newPassword: '' })
+const verifyForm = reactive({ code: '' })
+const challenge = ref<{ id: number; channel: string; targetMasked: string } | null>(null)
+
+async function dispatchStage(view: OmsStageDto) {
+  errorText.value = ''
+  if (view.stage === 'SUCCESS') {
+    await finishRealLogin(view.account)
+  } else if (view.stage === 'MUST_CHANGE_PASSWORD') {
+    stage.value = 'change-password'
+  } else {
+    challenge.value = {
+      id: view.challengeId ?? 0,
+      channel: view.channel ?? '',
+      targetMasked: view.targetMasked ?? '',
+    }
+    verifyForm.code = ''
+    stage.value = 'verify'
+  }
+}
+
+async function finishRealLogin(account: string) {
+  // SUCCESS 已由 API 层落令牌；以服务端 /auth/me 装配会话（客户/角色权限/仓库范围
+  // 均以下发为准）。装配失败不留半截会话：清令牌、回凭据阶段并明示错误。
+  try {
+    const me = await getOmsMe(getApiClient())
+    const token = getAuthToken()?.token ?? ''
+    saveSession(buildLoginResultFromOmsMe(me, token))
+  } catch (error) {
+    clearAuthToken()
+    stage.value = 'credentials'
+    throw error
+  }
+  ElMessage.success(`欢迎，${account}`)
+  await router.push('/home')
+}
+
 async function onSubmit() {
   loading.value = true
+  errorText.value = ''
   try {
-    const result = await mockLogin('oms', form.username, form.password)
-    saveSession(result)
-    ElMessage.success(`欢迎，${result.profile.displayName}`)
-    await router.push('/home')
+    if (realMode) {
+      const view = await loginOmsAccount(
+        getApiClient(),
+        form.username,
+        form.password,
+        getDeviceId(),
+      )
+      await dispatchStage(view)
+    } else {
+      const result = await mockLogin('oms', form.username, form.password)
+      saveSession(result)
+      ElMessage.success(`欢迎，${result.profile.displayName}`)
+      await router.push('/home')
+    }
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '登录失败')
+    showError(error)
+  } finally {
+    loading.value = false
+  }
+}
+
+async function onChangePasswordSubmit() {
+  loading.value = true
+  errorText.value = ''
+  try {
+    // 改密凭账号 + 旧密码完成（旧密码即凭据阶段刚输入的密码，只在组件状态内持有）；
+    // 弱密 PASSWORD_POLICY_VIOLATION 等错误原文呈现、留在改密阶段。
+    const view = await changeOmsPassword(getApiClient(), {
+      account: form.username,
+      oldPassword: form.password,
+      newPassword: changeForm.newPassword,
+      deviceId: getDeviceId(),
+    })
+    await dispatchStage(view)
+  } catch (error) {
+    showError(error)
+  } finally {
+    loading.value = false
+  }
+}
+
+async function onVerifySubmit() {
+  if (!challenge.value) return
+  loading.value = true
+  errorText.value = ''
+  try {
+    const view = await verifyOmsLogin(getApiClient(), challenge.value.id, verifyForm.code)
+    await dispatchStage(view)
+  } catch (error) {
+    // 错码 VERIFICATION_FAILED：原文呈现、留在验证阶段清空重输，不落令牌
+    verifyForm.code = ''
+    showError(error)
   } finally {
     loading.value = false
   }
@@ -34,8 +164,16 @@ async function onSubmit() {
   <div class="login-page">
     <el-card class="login-card">
       <h1 class="title">飞思博物流管理体系</h1>
-      <p class="subtitle">OMS 客户端 · 第 0 波（Mock 接口层）</p>
-      <el-form label-position="top" @submit.prevent="onSubmit">
+      <p class="subtitle">OMS 客户端 · {{ realMode ? '真实服务' : '第 0 波（Mock 接口层）' }}</p>
+      <el-alert
+        v-if="sessionInvalidVisible"
+        class="notice"
+        type="warning"
+        :closable="false"
+        data-testid="oms-login-session-invalid"
+        title="会话已失效，请重新登录"
+      />
+      <el-form v-if="stage === 'credentials'" label-position="top" @submit.prevent="onSubmit">
         <el-form-item label="账号">
           <el-input
             v-model="form.username"
@@ -53,6 +191,14 @@ async function onSubmit() {
             @keyup.enter="onSubmit"
           />
         </el-form-item>
+        <el-alert
+          v-if="errorText"
+          class="notice"
+          type="error"
+          :closable="false"
+          data-testid="oms-login-error"
+          :title="errorText"
+        />
         <el-button
           type="primary"
           :loading="loading"
@@ -63,7 +209,84 @@ async function onSubmit() {
           登录
         </el-button>
       </el-form>
-      <div class="demo">
+      <el-form
+        v-else-if="stage === 'change-password'"
+        label-position="top"
+        @submit.prevent="onChangePasswordSubmit"
+      >
+        <el-alert
+          class="notice"
+          type="warning"
+          :closable="false"
+          title="密码已重置，请先设置新密码"
+        />
+        <el-form-item label="账号">
+          <el-input v-model="form.username" disabled />
+        </el-form-item>
+        <el-form-item label="新密码">
+          <el-input
+            v-model="changeForm.newPassword"
+            data-testid="oms-login-new-password-input"
+            type="password"
+            show-password
+            autocomplete="new-password"
+            @keyup.enter="onChangePasswordSubmit"
+          />
+        </el-form-item>
+        <el-alert
+          v-if="errorText"
+          class="notice"
+          type="error"
+          :closable="false"
+          data-testid="oms-login-error"
+          :title="errorText"
+        />
+        <el-button
+          type="primary"
+          :loading="loading"
+          class="submit"
+          data-testid="oms-login-change-password-submit"
+          @click="onChangePasswordSubmit"
+        >
+          设置新密码
+        </el-button>
+      </el-form>
+      <el-form v-else label-position="top" @submit.prevent="onVerifySubmit">
+        <el-alert
+          v-if="challenge"
+          class="notice"
+          type="info"
+          :closable="false"
+          data-testid="oms-login-verify-target"
+          :title="`验证码已发送至 ${challenge.targetMasked}（${challenge.channel === 'EMAIL' ? '邮箱' : '短信'}）`"
+        />
+        <el-form-item label="验证码">
+          <el-input
+            v-model="verifyForm.code"
+            data-testid="oms-login-verify-code-input"
+            autocomplete="one-time-code"
+            @keyup.enter="onVerifySubmit"
+          />
+        </el-form-item>
+        <el-alert
+          v-if="errorText"
+          class="notice"
+          type="error"
+          :closable="false"
+          data-testid="oms-login-error"
+          :title="errorText"
+        />
+        <el-button
+          type="primary"
+          :loading="loading"
+          class="submit"
+          data-testid="oms-login-verify-submit"
+          @click="onVerifySubmit"
+        >
+          验证并登录
+        </el-button>
+      </el-form>
+      <div v-if="!realMode" class="demo">
         <p>演示账号（密码统一 mock1234）：</p>
         <p v-for="item in demoAccounts" :key="item.username">
           <el-link
@@ -99,6 +322,9 @@ async function onSubmit() {
   margin: 0 0 16px;
   color: #8492a6;
   font-size: 13px;
+}
+.notice {
+  margin-bottom: 16px;
 }
 .submit {
   width: 100%;

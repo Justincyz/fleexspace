@@ -1,0 +1,216 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import {
+  ApiError,
+  getApiClient,
+  getOmpStockSummary,
+  isRealApiMode,
+  listOmpCustomers,
+  listOmpProducts,
+  MOCK_STOCK,
+  resolveApiConfig,
+  stockSummaryFromDto,
+  stockSummaryFromStockRecord,
+  type ProductDirectoryEntryDto,
+  type StockSummaryRecord,
+} from '@fleex/shared'
+import { session } from '../session'
+
+/**
+ * 全局库存 · 产品库存（菜单 omp.global-inventory.products → 目录 OMP-12.1
+ * 既有挂载；库存分质量对齐 + WP-04 新端点接线包 2026-12-08，契约
+ * OMP v1.0.8，后端 backend/README §33.2；目录端点接线包 2026-12-08 升
+ * 契约 OMP v1.0.9，后端 §35）：此前为路由兜底占位，§19 落真页。
+ * 分质量呈现与 WMS 库存页同口径：可出库可用以正品可用为准、次品单列，
+ * 全量三列为全质量汇总并标注。real 模式走 GET /api/omp/inventory/stock
+ * （客户 × 仓 × 产品汇总查询；客户经客户目录选择，产品改经产品目录
+ * GET /api/omp/products 选择——按所选客户筛选，结果以 SKU 呈现，§19 的
+ * 数值 ID 输入过渡形态退役）；mock 模式按顶栏当前客户/仓库上下文以
+ * 派生口径呈现 MOCK_STOCK。箱库存 / 退货库存两页签不在本轮范围（仍为
+ * 占位），不拿本页数据冒充。
+ */
+const realMode = isRealApiMode()
+
+const mockSummaries = computed<StockSummaryRecord[]>(() =>
+  MOCK_STOCK.filter(
+    (s) =>
+      s.warehouseCode === session.currentWarehouseCode &&
+      s.customerCode === session.currentCustomerCode,
+  ).map(stockSummaryFromStockRecord),
+)
+const realSummaries = ref<StockSummaryRecord[]>([])
+const summaries = computed(() => (realMode ? realSummaries.value : mockSummaries.value))
+
+interface CustomerOption {
+  id: number
+  code: string
+  name: string
+}
+const customerOptions = ref<CustomerOption[]>([])
+const productOptions = ref<ProductDirectoryEntryDto[]>([])
+const stockQuery = reactive({
+  customerId: undefined as number | undefined,
+  productId: undefined as number | undefined,
+})
+const stockError = ref('')
+
+async function loadProducts() {
+  try {
+    productOptions.value = await listOmpProducts(getApiClient(), stockQuery.customerId)
+  } catch {
+    // 产品目录失败不阻塞页面：查询时以空目录如实报错（见 queryStock）
+    productOptions.value = []
+  }
+}
+
+async function loadCustomers() {
+  try {
+    const customers = await listOmpCustomers(getApiClient())
+    customerOptions.value = customers.map((c) => ({ id: c.id, code: c.code, name: c.name }))
+    const current = customerOptions.value.find((c) => c.code === session.currentCustomerCode)
+    stockQuery.customerId = (current ?? customerOptions.value[0])?.id
+  } catch {
+    customerOptions.value = []
+  }
+  await loadProducts()
+}
+
+/** 客户切换后产品目录按客户重拉，已选产品失效即清空 */
+async function onCustomerChange() {
+  stockQuery.productId = undefined
+  await loadProducts()
+}
+
+async function queryStock() {
+  const warehouseId = resolveApiConfig().context.warehouseId
+  if (warehouseId === undefined) {
+    stockError.value = '联调上下文缺失：未配置 warehouseId（VITE_WAREHOUSE_ID），无法查询库存汇总'
+    return
+  }
+  if (stockQuery.customerId === undefined || stockQuery.productId === undefined) {
+    stockError.value = '请选择客户与产品后查询'
+    return
+  }
+  try {
+    const dto = await getOmpStockSummary(getApiClient(), {
+      customerId: stockQuery.customerId,
+      warehouseId,
+      productId: stockQuery.productId,
+    })
+    const customer = customerOptions.value.find((c) => c.id === stockQuery.customerId)
+    const product = productOptions.value.find((p) => p.id === stockQuery.productId)
+    realSummaries.value = [
+      stockSummaryFromDto(dto, {
+        customerCode: customer?.code ?? String(stockQuery.customerId),
+        sku: product?.sku ?? String(stockQuery.productId),
+        warehouseCode: session.currentWarehouseCode,
+      }),
+    ]
+    stockError.value = ''
+  } catch (error) {
+    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    stockError.value = `库存汇总查询失败：${text}`
+  }
+}
+
+onMounted(() => {
+  if (realMode) void loadCustomers()
+})
+</script>
+
+<template>
+  <div>
+    <h2 class="page-title">
+      全局库存 · 产品库存（{{ session.currentCustomerCode }} · {{ session.currentWarehouseCode }}）
+    </h2>
+    <el-form v-if="realMode" inline class="filter-form">
+      <el-form-item label="客户">
+        <el-select
+          v-model="stockQuery.customerId"
+          data-testid="omp-inventory-customer-select"
+          placeholder="选择客户"
+          style="width: 200px"
+          @change="onCustomerChange"
+        >
+          <el-option
+            v-for="c in customerOptions"
+            :key="c.id"
+            :label="`${c.name}（${c.code}）`"
+            :value="c.id"
+          />
+        </el-select>
+      </el-form-item>
+      <el-form-item label="产品">
+        <el-select
+          v-model="stockQuery.productId"
+          data-testid="omp-inventory-product-select"
+          placeholder="选择产品"
+          style="width: 240px"
+        >
+          <el-option
+            v-for="p in productOptions"
+            :key="p.id"
+            :label="`${p.sku}（${p.name}）`"
+            :value="p.id"
+          />
+        </el-select>
+      </el-form-item>
+      <el-form-item>
+        <el-button type="primary" data-testid="omp-inventory-query" @click="queryStock"
+          >查询</el-button
+        >
+      </el-form-item>
+      <span class="note">产品经产品目录（GET /api/omp/products）选择，结果以 SKU 呈现。</span>
+    </el-form>
+    <el-alert
+      v-if="realMode && stockError"
+      type="error"
+      :closable="false"
+      :title="stockError"
+      data-testid="omp-inventory-error"
+      class="load-error"
+    />
+    <el-table :data="summaries" border data-testid="omp-inventory-products-table">
+      <el-table-column prop="sku" label="SKU / 产品" min-width="170" />
+      <el-table-column prop="customerCode" label="客户" width="100" />
+      <el-table-column prop="warehouseCode" label="仓库" width="120" />
+      <el-table-column prop="positiveTotal" label="正品总量" width="90" />
+      <el-table-column prop="positiveAvailable" label="正品可用（可出库）" width="140" />
+      <el-table-column prop="positiveLocked" label="正品锁定" width="90" />
+      <el-table-column prop="defectiveTotal" label="次品总量" width="90" />
+      <el-table-column prop="defectiveAvailable" label="次品可用" width="90" />
+      <el-table-column prop="defectiveLocked" label="次品锁定" width="90" />
+      <el-table-column prop="total" label="全量总量" width="90" />
+      <el-table-column prop="available" label="全量可用" width="90" />
+      <el-table-column prop="locked" label="全量锁定" width="90" />
+      <el-table-column prop="inTransit" label="在途" width="80" />
+    </el-table>
+    <el-empty v-if="summaries.length === 0" description="暂无库存汇总（请选择客户与产品查询）" />
+    <p class="note">
+      分质量口径：正品可用即出库链可用量（positiveAvailable），次品单列、不可出库；全量三列为
+      全质量汇总（总量 = 正品总量 + 次品总量），不得以全量可用推断可出库量。
+    </p>
+  </div>
+</template>
+
+<style scoped>
+.page-title {
+  margin: 0 0 16px;
+  font-size: 20px;
+}
+.note {
+  color: #8492a6;
+  font-size: 13px;
+  margin-top: 10px;
+}
+.filter-form {
+  margin-bottom: 4px;
+}
+.filter-form .note {
+  margin-top: 0;
+  line-height: 32px;
+}
+.load-error {
+  margin-bottom: 12px;
+}
+</style>

@@ -10,6 +10,9 @@ import { mountPage, seedSession } from './helpers'
  * GET /api/wms/inbound-orders（warehouseId 来自 API 配置上下文）拉取列表，
  * 客户代码经 GET /api/wms/customers 目录回填；状态筛选映射为后端枚举名作为 status
  * 参数重新拉取；加载失败落页内错误区。收货登记等作业动作本轮不接、仍走本地口径。
+ * 行级接线（§16.8）：选中单据拉 GET /api/wms/inbound-orders/{id}（WMS v1.0.4）回填
+ * 明细行三量与差异行。目录端点接线包（2026-12-08，契约 WMS v1.0.12，后端 §35）：
+ * 明细行 / 差异行 SKU 改经产品目录 GET /api/wms/products 回填呈现。
  * 真后端联合实跑由 QA 下一轮做。
  */
 
@@ -40,6 +43,20 @@ function inboundDto(overrides: Record<string, unknown>) {
     blockedReason: null,
     createdAt: '2026-12-07T01:00:00',
     ...overrides,
+  }
+}
+
+function productEntry(id: number) {
+  return {
+    id,
+    customerId: 11,
+    sku: `MUSETESTSKU${id}`,
+    barcode: null,
+    name: `测试产品${id}`,
+    status: 'APPROVED',
+    kind: 'NORMAL',
+    retired: false,
+    newPending: false,
   }
 }
 
@@ -125,6 +142,9 @@ describe('WMS 入库单列表联调 real 模式', { timeout: 30000 }, () => {
       if (input.includes('/api/wms/customers')) {
         return jsonResponse(ok([customerDto(11, '5PAE001'), customerDto(12, '5PAE003')]))
       }
+      if (input.includes('/api/wms/products')) {
+        return jsonResponse(ok([productEntry(61)]))
+      }
       throw new Error(`未预期的请求: ${input}`)
     })
     vi.stubGlobal('fetch', fetchMock)
@@ -132,7 +152,8 @@ describe('WMS 入库单列表联调 real 模式', { timeout: 30000 }, () => {
     await settle()
     const listCall = fetchMock.mock.calls.find(([url]) => url.includes('/api/wms/inbound-orders'))
     expect(listCall?.[0]).toBe('http://api.test/api/wms/inbound-orders?warehouseId=21')
-    expect((listCall?.[1]?.headers as Record<string, string>)['X-Tenant-Id']).toBe('7')
+    // 安全轮口径：业务请求停发 X-Tenant-Id（身份以令牌为准）
+    expect((listCall?.[1]?.headers as Record<string, string>)['X-Tenant-Id']).toBeUndefined()
     const text = wrapper.text()
     expect(text).toContain('IB2612070021')
     expect(text).toContain('IB2612070022')
@@ -174,6 +195,9 @@ describe('WMS 入库单列表联调 real 模式', { timeout: 30000 }, () => {
       if (input.includes('/api/wms/customers')) {
         return jsonResponse(ok([customerDto(11, '5PAE001')]))
       }
+      if (input.includes('/api/wms/products')) {
+        return jsonResponse(ok([productEntry(61)]))
+      }
       throw new Error(`未预期的请求: ${input}`)
     })
     vi.stubGlobal('fetch', fetchMock)
@@ -188,6 +212,77 @@ describe('WMS 入库单列表联调 real 模式', { timeout: 30000 }, () => {
     const text = wrapper.text()
     expect(text).toContain('IB2612070022')
     expect(text).not.toContain('IB2612070021')
+  })
+
+  it('行级详情：选中单据拉详情端点，明细行三量回填列表行与录入区，差异行同源呈现', async () => {
+    const fetchMock = vi.fn(async (input: string) => {
+      if (input.includes('/api/wms/inbound-orders/41')) {
+        return jsonResponse(
+          ok({
+            order: inboundDto({ hasAbnormal: true }),
+            lines: [
+              {
+                id: 51,
+                inboundOrderId: 41,
+                productId: 61,
+                forecastQty: 10,
+                receivedQty: 7,
+                putawayQty: 7,
+              },
+            ],
+            discrepancies: [
+              {
+                id: 71,
+                inboundOrderId: 41,
+                inboundLineId: 51,
+                customerId: 11,
+                warehouseId: 21,
+                type: 'SHORTAGE',
+                forecastQty: 10,
+                receivedQty: 7,
+                diffQty: 3,
+                status: 'PENDING_CONFIRM',
+              },
+            ],
+          }),
+        )
+      }
+      if (input.includes('/api/wms/inbound-orders')) {
+        return jsonResponse(ok([inboundDto({ hasAbnormal: true })]))
+      }
+      if (input.includes('/api/wms/customers')) {
+        return jsonResponse(ok([customerDto(11, '5PAE001')]))
+      }
+      if (input.includes('/api/wms/products')) {
+        return jsonResponse(ok([productEntry(61)]))
+      }
+      throw new Error(`未预期的请求: ${input}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = await mountPage(ReceivingView)
+    await settle()
+    // 列表端点无行数据：三量先为 0
+    expect(wrapper.text()).toContain('0 / 0 / 0')
+    const rows = wrapper.findAll('.el-table__row')
+    await rows[0]!.trigger('click')
+    await settle()
+    const detailCall = fetchMock.mock.calls.find(([url]) =>
+      url.includes('/api/wms/inbound-orders/41'),
+    )
+    expect(detailCall?.[0]).toBe('http://api.test/api/wms/inbound-orders/41?warehouseId=21')
+    const text = wrapper.text()
+    // 明细行三量回填列表行（不再是 0 / 0 / 0）
+    expect(text).toContain('10 / 7 / 7')
+    // 收货录入区呈现明细行（productId 61 经产品目录回填为 SKU 呈现）
+    const linesTable = wrapper.find('[data-testid="wms-receiving-lines-table"]')
+    expect(linesTable.exists()).toBe(true)
+    expect(linesTable.text()).toContain('MUSETESTSKU61')
+    // 差异行同源呈现：少收 + 待补收（队列中）
+    const discTable = wrapper.find('[data-testid="wms-receiving-discrepancy-table"]')
+    expect(discTable.exists()).toBe(true)
+    expect(discTable.text()).toContain('少收')
+    expect(discTable.text()).toContain('待补收（队列中）')
+    expect(wrapper.find('[data-testid="wms-receiving-detail-error"]').exists()).toBe(false)
   })
 
   it('加载失败：后端错误码与文案落页内错误区明示', async () => {

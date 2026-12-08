@@ -10,14 +10,18 @@ import ApiInfoView from './views/ApiInfoView.vue'
 import InboundView from './views/InboundView.vue'
 import ClaimsView from './views/ClaimsView.vue'
 import OutboundView from './views/OutboundView.vue'
+import TransshipmentView from './views/TransshipmentView.vue'
 import OutboundExceptionsView from './views/OutboundExceptionsView.vue'
 import ProductStockView from './views/ProductStockView.vue'
 import AccountAssetsView from './views/AccountAssetsView.vue'
 import OmsBillsView from './views/OmsBillsView.vue'
 import OmsRechargeView from './views/OmsRechargeView.vue'
-import { isLoggedIn, restoreSession } from './session'
+import { isRealApiMode, setSessionInvalidHandler } from '@fleex/shared'
+import { clearSession, isLoggedIn, refreshSessionFromServer, restoreSession } from './session'
 
 restoreSession()
+// 安全轮·会话装配接线：real 模式刷新恢复会话后向服务端 /auth/me 重装配（异步、不阻塞首屏守卫）
+if (isRealApiMode()) void refreshSessionFromServer()
 
 export const router = createRouter({
   history: createWebHashHistory(),
@@ -51,6 +55,8 @@ export const router = createRouter({
           name: 'outbound-exceptions',
           component: OutboundExceptionsView,
         },
+        // 转运（菜单 oms.transshipment → /transshipment；转运页面接线包落地真页）
+        { path: '/transshipment', name: 'transshipment', component: TransshipmentView },
         { path: '/inventory/products', name: 'product-stock', component: ProductStockView },
         // 第 5 波 · 费用与监管（我的账户）
         { path: '/account/assets', name: 'account-assets', component: AccountAssetsView },
@@ -66,4 +72,11 @@ router.beforeEach((to) => {
   if (to.path !== '/login' && !isLoggedIn()) return '/login'
   if (to.path === '/login' && isLoggedIn()) return '/home'
   return true
+})
+
+// 安全轮：任一业务请求回 401 SESSION_INVALID 时由 API 层回调——清会话并跳登录页，
+// 登录页据 API 层置位的提示标记呈现「会话已失效，请重新登录」。
+setSessionInvalidHandler(() => {
+  clearSession()
+  if (router.currentRoute.value.path !== '/login') void router.push('/login')
 })

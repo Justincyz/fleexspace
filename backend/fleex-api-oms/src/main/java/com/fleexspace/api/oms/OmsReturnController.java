@@ -4,6 +4,7 @@ import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.inbound.domain.ReturnLine;
 import com.fleexspace.inbound.domain.ReturnOrder;
 import com.fleexspace.inbound.service.ReturnService;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -35,7 +36,7 @@ public class OmsReturnController {
 
     public record CreateReturnRequest(@NotNull ReturnOrder.Type type, @NotNull Long customerId,
                                       @NotNull Long warehouseId, String trackingNo, String removalOrderNo,
-                                      boolean fba, List<LineRequest> lines) {
+                                      boolean fba, @Valid List<LineRequest> lines) {
     }
 
     @GetMapping("/creatable-types")
@@ -46,7 +47,7 @@ public class OmsReturnController {
     @PostMapping
     public ApiResponse<ReturnOrder> create(@RequestHeader("X-Tenant-Id") Long tenantId,
                                            @RequestParam String account,
-                                           @RequestBody CreateReturnRequest req) {
+                                           @Valid @RequestBody CreateReturnRequest req) {
         ReturnService.CreateReturnCommand cmd = new ReturnService.CreateReturnCommand(
                 req.type(), req.customerId(), req.warehouseId(), req.trackingNo(), req.removalOrderNo(),
                 req.fba(),

@@ -3,6 +3,7 @@ package com.fleexspace.api.omp;
 import com.fleexspace.billing.domain.RechargeOrder;
 import com.fleexspace.billing.service.RechargeService;
 import com.fleexspace.common.api.ApiResponse;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -42,7 +43,7 @@ public class RechargeAuditController {
 
     @PostMapping("/{id}/correct")
     public ApiResponse<RechargeOrder> correct(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
-                                              @RequestBody CorrectRequest req) {
+                                              @Valid @RequestBody CorrectRequest req) {
         return ApiResponse.ok(rechargeService.correctBeforeAudit(tenantId, id, req.amount(), req.serialNo(),
                 "omp-admin"));
     }
@@ -54,7 +55,7 @@ public class RechargeAuditController {
 
     @PostMapping("/{id}/reject")
     public ApiResponse<RechargeOrder> reject(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
-                                             @RequestBody RejectRequest req) {
+                                             @Valid @RequestBody RejectRequest req) {
         return ApiResponse.ok(rechargeService.reject(tenantId, id, req.note(), "omp-admin"));
     }
 }
