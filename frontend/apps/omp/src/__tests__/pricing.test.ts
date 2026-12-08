@@ -76,6 +76,72 @@ describe('OMP 报价设置（第 2 波 #15）', () => {
   })
 })
 
+async function pickDialogSelectOption(selectTestId: string, text: string) {
+  const select = document.body.querySelector(`[data-testid="${selectTestId}"]`)
+  if (!select) throw new Error(`未找到下拉 ${selectTestId}`)
+  select.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+  select.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  await settle()
+  const dropdownId = select.getAttribute('aria-controls')
+  const scope: ParentNode = dropdownId
+    ? (document.getElementById(dropdownId) ?? document.body)
+    : document.body
+  const item = [...scope.querySelectorAll('.el-select-dropdown__item')].find((el) =>
+    el.textContent?.includes(text),
+  )
+  if (!item) throw new Error(`下拉 ${selectTestId} 未找到选项「${text}」`)
+  ;(item as HTMLElement).dispatchEvent(new MouseEvent('click', { bubbles: true }))
+  await settle()
+}
+
+describe('OMP 费用项 · dispositionAction（处置簇接线包 2026-12-08，D0010）', () => {
+  it('列表回显：退件次品弃置费呈 DISPOSITION_QTY 与计费动作标识 DISPOSED_QTY', async () => {
+    const wrapper = await mountPage(PricingView, { tab: 'fees' })
+    const text = wrapper.text()
+    expect(text).toContain('退件次品弃置费')
+    expect(text).toContain('DISPOSITION_QTY')
+    expect(text).toContain('DISPOSED_QTY')
+  })
+
+  it('编辑面：选 DISPOSITION_QTY 才出现动作标识输入；缺失保存回后端原文拦截，填齐后落库回显', async () => {
+    const wrapper = await mountPage(PricingView, { tab: 'fees' })
+    bodyButton('新建费用项').click()
+    await settle()
+    // 未选 DISPOSITION_QTY 时无动作标识输入
+    expect(
+      document.body.querySelector('[data-testid="omp-pricing-fee-disposition-action-input"]'),
+    ).toBeNull()
+    const nameInput = document.body.querySelector<HTMLInputElement>(
+      '.el-dialog .el-form-item input',
+    )
+    if (!nameInput) throw new Error('未找到名称输入框')
+    nameInput.value = '退件返修处理费'
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await pickDialogSelectOption(
+      'omp-pricing-fee-billing-variable-select',
+      '按处置状态件数（DISPOSITION_QTY）',
+    )
+    const actionInput = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="omp-pricing-fee-disposition-action-input"]',
+    )
+    if (!actionInput) throw new Error('DISPOSITION_QTY 下未出现计费动作标识输入')
+    bodyButton('保存').click()
+    await settle()
+    const message = document.body.querySelector('.el-message')?.textContent ?? ''
+    expect(message).toContain(
+      '费用项「退件返修处理费」按处置状态计费（DISPOSITION_QTY）必须指定计费动作标识 dispositionAction',
+    )
+    expect(document.body.querySelector('.el-dialog')).not.toBeNull()
+    actionInput.value = 'REPAIR_QTY'
+    actionInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+    bodyButton('保存').click()
+    await settle()
+    expect(wrapper.text()).toContain('退件返修处理费')
+    expect(wrapper.text()).toContain('REPAIR_QTY')
+  })
+})
+
 describe('OMP 物流管理（第 2 波 #13）', () => {
   it('渠道列表渲染 8 个渠道与绑仓/绑物流费', async () => {
     const wrapper = await mountPage(LogisticsView, { tab: 'channels' })

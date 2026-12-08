@@ -10,6 +10,7 @@ import ReceivingView from './views/ReceivingView.vue'
 import NewProductView from './views/NewProductView.vue'
 import PutawayView from './views/PutawayView.vue'
 import ReturnsView from './views/ReturnsView.vue'
+import DefectiveDisposalView from './views/DefectiveDisposalView.vue'
 import TransshipmentView from './views/TransshipmentView.vue'
 import StockView from './views/StockView.vue'
 import SettingsView from './views/SettingsView.vue'
@@ -83,6 +84,12 @@ export const router = createRouter({
           props: { tab: 'putaway' },
         },
         {
+          path: '/returns/defective',
+          name: 'returns-defective',
+          component: ReturnsView,
+          props: { tab: 'defective' },
+        },
+        {
           path: '/transshipment/receiving',
           name: 'transshipment-receiving',
           component: TransshipmentView,
@@ -101,6 +108,19 @@ export const router = createRouter({
           props: { tab: 'outbound' },
         },
         { path: '/internal/stock', name: 'stock', component: StockView },
+        // 次品处理（库内 · WMS-4.10；处置簇接线包 2026-12-08）：弃置单队列 + 处置状态配置
+        {
+          path: '/internal/disposition',
+          name: 'internal-disposition',
+          component: DefectiveDisposalView,
+          props: { tab: 'disposals' },
+        },
+        {
+          path: '/internal/disposition-states',
+          name: 'internal-disposition-states',
+          component: DefectiveDisposalView,
+          props: { tab: 'states' },
+        },
         // 设置（顶栏入口 wms.settings 既有路径 /system）：入库设置·超收开关（§34①）
         { path: '/system', name: 'settings', component: SettingsView },
         { path: '/internal/destroy', name: 'destroy', component: DestroyView },

@@ -116,7 +116,7 @@
 | 字段 | 类型 | 口径 |
 |---|---|---|
 | doc_no | varchar(32) 非空 | 费用单号（TR# 前缀），租户内唯一 |
-| source_type | varchar(16) 非空 | `INBOUND` 入库 / `RETURN` 退件 |
+| source_type | varchar(32) 非空 | `INBOUND` 入库 / `RETURN` 退件 / `OUTBOUND` 出库（第五支扩）/ `RENT` 仓租（第七支扩）/ `DEFECTIVE_DISPOSAL` 次品弃置（第十四支 V20261208101500 扩，列宽 16 → 32） |
 | source_id / source_doc_no | bigint 非空 / varchar(32) | 来源单据 id 与单号 |
 | source_ref | varchar(32) | 同源多单区分（如补收上架单号） |
 | customer_id / warehouse_id | bigint 非空 | 计费客户与仓 |
@@ -194,7 +194,9 @@
 | forecast_qty | integer 非空 | 预报件数；非负 CHECK |
 | counted_good_qty / counted_defective_qty | integer 非空 | 清点正品数 / 次品数（覆盖式可改，全单清点达预报后锁定）；非负 CHECK |
 | good_processed / defective_processed | boolean 非空 | 正品 / 次品处置是否已推进 |
-| defective_disposition | varchar(20) 非空 | 次品处置去向：`NONE` 未定 / `PUTAWAY_DEFECTIVE` 上架次品区 / `DESTROY` 销毁（走审批流） |
+| defective_disposition_code | varchar(32) | 次品处置状态代码（D0010 数据化，第十四支 V20261208101500）：存 `in_disposition_state.code`（如 `DISPOSE` / `REPAIR_RETURN` 或运营自定义态），未处置为 null、无 CHECK（取值由处置状态配置集治理）。原枚举列 `defective_disposition`（varchar(20) 非空 + CHECK）存量映射：`NONE` → null、`DESTROY` → `DISPOSE`、`PUTAWAY_DEFECTIVE` 保留原值（历史留痕） |
+| disposition_doc_no | varchar(32) | 出仓类处置的执行单据号（返修 = RPR 单号等；留痕回查） |
+| disposition_destination | varchar(128) | 出仓类处置的去向（返修商家地址 / 弃置去向；落点留痕） |
 
 索引：`idx_in_return_line_order`。
 
@@ -213,6 +215,41 @@
 | requested_at / executed_at | timestamptz 非空 / 可空 | 申请时间 / 执行时间（UTC） |
 
 索引：`idx_in_destruction_audit_return`、`idx_in_destruction_audit_status`（审批队列）。
+
+## in_disposition_state — 核查处置状态配置集（第十四支 V20261208101500，D0010）
+
+处置为**动态可扩展的状态集**：状态行是租户级配置数据（可增改停用，不写死枚举），写死的只有落点动作类型与适用部分。唯一约束 `uq_in_disposition_state_code`（tenant_id + code）。内置三态由应用层懒种子（租户首访生成，迁移不预置数据）：`BRAND_NEW` 全新入库 / `REPAIR_RETURN` 返修商家 / `DISPOSE` 弃置。
+
+| 字段 | 类型 | 口径 |
+|---|---|---|
+| code | varchar(32) 非空 | 状态代码，租户内唯一；建后不可变 |
+| name | varchar(64) 非空 | 状态名称 |
+| action_type | varchar(24) 非空 | 落点动作（CHECK）：`PUTAWAY_POSITIVE` 入正品区 / `PUTAWAY_DEFECTIVE` 入次品区 / `RETURN_TO_MERCHANT` 返修出仓 / `DISPOSE` 弃置出仓；建后不可变 |
+| target_part | varchar(16) 非空 | 适用部分（CHECK）：`GOOD` 正品部分 / `DEFECTIVE` 次品部分 |
+| billing_action | varchar(32) | 计费动作标识（费用项 `DISPOSITION_QTY` / `DISPOSED_QTY` 按此命中）；空 = 该状态不单独发出计费事实 |
+| destination_required | boolean 非空 | 是否须留去向（返修/弃置为 true，异常必有落点） |
+| built_in | boolean 非空 | 是否内置态（内置态不可删除，停用走 enabled） |
+| enabled | boolean 非空 | 启用标记 |
+| sort_order | integer 非空 | 展示顺序 |
+
+## in_defective_disposal — 次品弃置单（第十四支 V20261208101500，D0010）
+
+已入次品区库存的弃置承接单：申请（二次确认）→ 审批 → 执行（库存层 disposeDefective 出仓，落 DEFECTIVE_DISPOSE 流水，流水单据号 = 本单号）。唯一约束 `uq_in_defective_disposal_doc_no`（tenant_id + doc_no）。
+
+| 字段 | 类型 | 口径 |
+|---|---|---|
+| doc_no | varchar(32) 非空 | 弃置单号，租户内唯一 |
+| inventory_id | bigint 非空 | 被弃置的次品库存行（申请时校验质量为 DEFECTIVE） |
+| customer_id / warehouse_id / product_id / location_id | bigint 非空 | 申请时快照（客户/仓/产品/弃置前库位） |
+| qty | integer 非空 | 弃置件数；非负 CHECK（服务层另校验 > 0） |
+| destination | varchar(128) 非空 | 弃置去向（必填，弃置必有落点） |
+| remark | varchar(255) | 备注 |
+| operator / approver | varchar(64) 非空 / 可空 | 申请人 / 审批人 |
+| status | varchar(20) 非空 | `PENDING_APPROVAL` 待审批 / `EXECUTED` 已执行 / `REJECTED` 已驳回 |
+| requested_at / executed_at | timestamptz 非空 / 可空 | 申请时间 / 执行时间（UTC） |
+| fee_doc_no | varchar(32) | 执行时生成的弃置费用单号（来源类型 `DEFECTIVE_DISPOSAL`，执行后回填） |
+
+索引：`idx_in_defective_disposal_queue`（tenant_id, warehouse_id, status, created_at；弃置队列）、`idx_in_defective_disposal_inventory`（tenant_id, inventory_id；按库存行反查处置史）。
 
 ## in_box_inventory — 箱库存
 

@@ -36,6 +36,16 @@ function download(task: AsyncTaskRecord) {
         >进入运维处置</el-button
       >
     </p>
+    <p class="ops-entry">
+      审计日志（登录与关键操作留痕）在独立查询页进行：
+      <el-button
+        type="primary"
+        size="small"
+        data-testid="omp-tasks-audit-logs-entry"
+        @click="router.push('/tools/audit-logs')"
+        >进入审计日志</el-button
+      >
+    </p>
     <el-tabs v-model="tab" data-testid="omp-tasks-tabs">
       <el-tab-pane
         :label="`成功（${success.length}）`"

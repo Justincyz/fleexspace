@@ -22,6 +22,7 @@ import TasksView from './views/TasksView.vue'
 import GlobalOrdersView from './views/GlobalOrdersView.vue'
 import InventoryProductsView from './views/InventoryProductsView.vue'
 import OpsView from './views/OpsView.vue'
+import AuditLogsView from './views/AuditLogsView.vue'
 import { isRealApiMode, setSessionInvalidHandler } from '@fleex/shared'
 import { clearSession, isLoggedIn, refreshSessionFromServer, restoreSession } from './session'
 
@@ -122,6 +123,8 @@ export const router = createRouter({
         { path: '/tools/tasks', name: 'tools-tasks', component: TasksView },
         // 运维处置（认领到期触发 / 完成取消）：无新增菜单节点，经任务中心页内入口进入（§19 登记）
         { path: '/tools/ops', name: 'tools-ops', component: OpsView },
+        // 审计日志查询：同 OpsView 口径无新增菜单节点，经任务中心页内入口进入（账号簇接线包登记）
+        { path: '/tools/audit-logs', name: 'tools-audit-logs', component: AuditLogsView },
         // 全局库存 · 产品库存（菜单 omp.global-inventory.products 既有挂载，§19 落真页）
         {
           path: '/inventory/products',

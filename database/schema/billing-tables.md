@@ -37,7 +37,8 @@
 |---|---|---|
 | name | varchar(128) 非空 | 费用项名称（实体与设计均未设唯一约束，DB 不设） |
 | category | varchar(24) 非空 | 类目：`INBOUND_OPERATION` 入库操作费 / `OUTBOUND_OPERATION` 出库操作费 / `RETURN_OPERATION` 退件处理类 / `VALUE_ADDED` 增值服务（不绑方案、永不自动计费，仅费用单手动调整勾选）。枚举中没有包材类目——包材费无费率入口为正确形态（复核 F2，TC-WP07-022） |
-| calc_variable | varchar(24) 非空 | 计费变量（1 个）：`QTY` 件数 / `BOX_QTY` 箱数 / `ELIGIBLE_BOX_QTY` 合格箱数（单箱重量 ≤ box_weight_limit_lb）/ `SKU_KIND_COUNT` SKU 种数 / `TICKET_WEIGHT` 票总重 / `MAX_SKU_WEIGHT` 最重单件 SKU 重量 / `RELABEL_QTY` 实际换标件数 / `COUNTED_QTY` 清点件数 / `TICKET` 每票 |
+| calc_variable | varchar(24) 非空 | 计费变量（1 个）：`QTY` 件数 / `BOX_QTY` 箱数 / `ELIGIBLE_BOX_QTY` 合格箱数（单箱重量 ≤ box_weight_limit_lb）/ `SKU_KIND_COUNT` SKU 种数 / `TICKET_WEIGHT` 票总重 / `MAX_SKU_WEIGHT` 最重单件 SKU 重量 / `RELABEL_QTY` 实际换标件数 / `COUNTED_QTY` 清点件数 / `DISPOSED_QTY` 弃置件数 / `DISPOSITION_QTY` 按处置状态计费量（第十四支 V20261208101500 扩，后两值 D0010）/ `TICKET` 每票 |
+| disposition_action | varchar(32) | 计费动作标识（第十四支新增）：`calc_variable = DISPOSITION_QTY` 时必填，命中处置状态 `billing_action` 相同的事实量 |
 | pricing_mode | varchar(16) 非空 | `PER_UNIT` 单价 × 计费量 / `FLAT_PER_TICKET` 每票固定额 |
 | weight_unit | varchar(8) | `KG` / `LB`（重量类计费变量用） |
 | weight_basis | varchar(24) | `ACTUAL` 实重 / `MAX_ACTUAL_VOLUMETRIC` 实重与体积重取大（操作费分档必须真正兑现，规格 §7.2 修正口径，TC-WP07-009 ★） |

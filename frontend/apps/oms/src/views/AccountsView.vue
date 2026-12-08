@@ -1,17 +1,54 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
+  ApiError,
+  createOmsRole,
+  createOmsSubAccount,
+  getApiClient,
+  getOmsAccount,
+  getOmsPermissionTree,
+  isRealApiMode,
+  listOmsAccounts,
+  listOmsBusinessWarehouses,
+  listOmsRoles,
   MOCK_OMS_ROLES,
   MOCK_SUB_ACCOUNTS,
   MOCK_WAREHOUSE_RECORDS,
+  OMS_PERMISSION_TREE,
   omsRoleCanCreate,
+  resetOmsSubAccountPassword,
+  setOmsSubAccountStatus,
+  setOmsSubAccountWarehouseScope,
+  updateOmsRole,
+  type MenuNode,
+  type OmsAccountDto,
+  type OmsPermissionNodeDto,
   type OmsRole,
+  type OmsRoleDto,
   type SubAccountRecord,
 } from '@fleex/shared'
+import { session } from '../session'
 
 const props = defineProps<{ tab?: 'accounts' | 'roles' }>()
 const activeTab = ref(props.tab ?? 'accounts')
+
+/**
+ * 账号管理（账号簇前端接线包 2026-12-08，契约 OMS v1.0.12 新增面）：
+ * real 模式接真实端点——子账号列表/详情/新建/重置密码/仓库范围/启停与
+ * 角色列表/新建/改名改权，权限树数据源 = GET /api/oms/permissions/tree
+ * （348 节点，勾选集按节点 code 原样落存、不级联展开，与服务层口径一致）。
+ * 管理面为客户管理员专属：子账号操作员整页收起管理 UI 并明示口径，
+ * 服务端 403 FORBIDDEN 文案另以错误区原文透出（双通道，不预拦截改写）。
+ * mock 模式沿既有种子 + 本地规则（角色权限为前端语义码、权限树为语义树）。
+ */
+const realMode = isRealApiMode()
+const operatorAccount = computed(() => session.result?.profile.account ?? '')
+const isAdmin = computed(() => session.result?.profile.accountType !== 'customer_sub')
+
+// ===========================================================================
+// mock 模式（既有口径不变）
+// ===========================================================================
 
 const roles = ref<OmsRole[]>(MOCK_OMS_ROLES.map((r) => ({ ...r, permissions: [...r.permissions] })))
 const subAccounts = ref<SubAccountRecord[]>(
@@ -103,94 +140,630 @@ const roleSummary = computed(() =>
     permissionCount: r.permissions.includes('*') ? '全部' : String(r.permissions.length),
   })),
 )
+
+// --- mock 角色新建 / 编辑（语义权限树勾选） -------------------------------------
+interface MockTreeNode {
+  code: string
+  label: string
+  children: MockTreeNode[]
+}
+
+function toMockTree(nodes: MenuNode[]): MockTreeNode[] {
+  return nodes.map((n) => ({
+    code: n.code,
+    label: n.title,
+    children: n.children ? toMockTree(n.children) : [],
+  }))
+}
+const mockTreeData = toMockTree(OMS_PERMISSION_TREE)
+const mockTreeCodes: string[] = []
+;(function collect(nodes: MockTreeNode[]) {
+  for (const n of nodes) {
+    mockTreeCodes.push(n.code)
+    collect(n.children)
+  }
+})(mockTreeData)
+
+const mockRoleDialogVisible = ref(false)
+const mockRoleEditingId = ref<string | null>(null)
+const mockRoleForm = reactive({ name: '' })
+const mockRoleChecked = ref<string[]>([])
+
+function openMockRoleCreate() {
+  mockRoleEditingId.value = null
+  mockRoleForm.name = ''
+  mockRoleChecked.value = []
+  mockRoleDialogVisible.value = true
+}
+
+function openMockRoleEdit(role: OmsRole) {
+  mockRoleEditingId.value = role.id
+  mockRoleForm.name = role.name
+  mockRoleChecked.value = role.permissions.includes('*')
+    ? [...mockTreeCodes]
+    : [...role.permissions]
+  mockRoleDialogVisible.value = true
+}
+
+/** el-tree 勾选事件：checkedKeys 即当前勾选集（check-strictly 下不级联） */
+function onMockTreeCheck(_node: unknown, state: { checkedKeys: (string | number)[] }) {
+  mockRoleChecked.value = state.checkedKeys.map(String)
+}
+
+function saveMockRole() {
+  if (!mockRoleForm.name.trim()) return ElMessage.error('角色名称不能为空')
+  if (mockRoleEditingId.value === null) {
+    roles.value.push({
+      id: `or-${Date.now().toString(36)}`,
+      name: mockRoleForm.name.trim(),
+      permissions: [...mockRoleChecked.value],
+    })
+    ElMessage.success('角色已创建')
+  } else {
+    const original = roleOf(mockRoleEditingId.value)
+    if (original) {
+      original.name = mockRoleForm.name.trim()
+      original.permissions = [...mockRoleChecked.value]
+    }
+    ElMessage.success('角色已保存')
+  }
+  mockRoleDialogVisible.value = false
+}
+
+// ===========================================================================
+// real 模式（契约 OMS v1.0.12 新增面）
+// ===========================================================================
+
+const realRoles = ref<OmsRoleDto[]>([])
+const realAccounts = ref<OmsAccountDto[]>([])
+const permNodes = ref<OmsPermissionNodeDto[]>([])
+const businessWarehouses = ref<{ id: number; code: string; name: string }[]>([])
+const pageError = ref('')
+const forbiddenMessage = ref('')
+
+interface CatalogTreeNode {
+  code: string
+  label: string
+  children: CatalogTreeNode[]
+}
+
+/** 扁平目录节点（parentCode 挂接）→ el-tree 层级数据，勾选/回显按节点 code 对齐 */
+const catalogTreeData = computed<CatalogTreeNode[]>(() => {
+  const byCode = new Map<string, CatalogTreeNode>()
+  for (const node of permNodes.value) {
+    byCode.set(node.code, { code: node.code, label: `${node.name}（${node.code}）`, children: [] })
+  }
+  const roots: CatalogTreeNode[] = []
+  for (const node of permNodes.value) {
+    const entry = byCode.get(node.code)
+    if (!entry) continue
+    const parent = node.parentCode ? byCode.get(node.parentCode) : undefined
+    if (parent) parent.children.push(entry)
+    else roots.push(entry)
+  }
+  return roots
+})
+
+function realRoleName(id: number | null): string {
+  if (id === null) return '—'
+  return realRoles.value.find((r) => r.id === id)?.name ?? `ID:${id}`
+}
+
+function realScopeText(row: OmsAccountDto): string {
+  if (row.warehouseScopeAll) return '全部仓库'
+  if (!row.warehouseIds.length) return '未设置（无可用仓）'
+  return row.warehouseIds
+    .map((id) => businessWarehouses.value.find((w) => w.id === id)?.code ?? `ID:${id}`)
+    .join('、')
+}
+
+function apiFail(error: unknown, target: 'page' | 'dialog'): string {
+  const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  if (target === 'page') pageError.value = text
+  return text
+}
+
+async function loadRealAll() {
+  pageError.value = ''
+  forbiddenMessage.value = ''
+  try {
+    const client = getApiClient()
+    const [roleRows, accountRows, tree, warehouses] = await Promise.all([
+      listOmsRoles(client, operatorAccount.value),
+      listOmsAccounts(client, operatorAccount.value),
+      getOmsPermissionTree(client),
+      listOmsBusinessWarehouses(client),
+    ])
+    realRoles.value = roleRows
+    realAccounts.value = accountRows
+    permNodes.value = tree.nodes
+    businessWarehouses.value = warehouses
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 403) {
+      forbiddenMessage.value = error.message
+    } else {
+      apiFail(error, 'page')
+    }
+  }
+}
+
+onMounted(() => {
+  if (realMode && isAdmin.value) void loadRealAll()
+})
+
+// --- real 子账号新建 ------------------------------------------------------------
+const createVisible = ref(false)
+const createError = ref('')
+const createForm = reactive({
+  account: '',
+  password: '',
+  roleId: null as number | null,
+  email: '',
+  phone: '',
+  scopeAll: true,
+  warehouseIds: [] as number[],
+})
+
+function openRealCreate() {
+  Object.assign(createForm, {
+    account: '',
+    password: '',
+    roleId: null,
+    email: '',
+    phone: '',
+    scopeAll: true,
+    warehouseIds: [],
+  })
+  createError.value = ''
+  createVisible.value = true
+}
+
+async function submitRealCreate() {
+  createError.value = ''
+  try {
+    // 角色未选时不做前端预拦截：如实以 omsRoleId=null 提交，
+    // 后端 400 ROLE_REQUIRED「角色不能为空」定案原文落弹窗错误区（TC-WP01-003）。
+    await createOmsSubAccount(getApiClient(), operatorAccount.value, {
+      account: createForm.account.trim(),
+      ['password']: createForm.password,
+      omsRoleId: createForm.roleId,
+      email: createForm.email.trim() || null,
+      phone: createForm.phone.trim() || null,
+      warehouseScopeAll: createForm.scopeAll,
+      warehouseIds: createForm.scopeAll ? null : createForm.warehouseIds,
+    })
+    ElMessage.success(`子账号 ${createForm.account.trim()} 已创建`)
+    createVisible.value = false
+    await loadRealAll()
+  } catch (error) {
+    createError.value = apiFail(error, 'dialog')
+  }
+}
+
+// --- real 子账号详情 ------------------------------------------------------------
+const detailVisible = ref(false)
+const detailRow = ref<OmsAccountDto | null>(null)
+const detailError = ref('')
+
+async function openRealDetail(row: OmsAccountDto) {
+  detailError.value = ''
+  detailRow.value = row
+  detailVisible.value = true
+  try {
+    detailRow.value = await getOmsAccount(getApiClient(), operatorAccount.value, row.account)
+  } catch (error) {
+    detailError.value = apiFail(error, 'dialog')
+  }
+}
+
+// --- real 子账号重置密码 ----------------------------------------------------------
+const resetVisible = ref(false)
+const resetTarget = ref('')
+const resetError = ref('')
+const resetForm = reactive({ newPassword: '' })
+
+function openRealReset(row: OmsAccountDto) {
+  resetTarget.value = row.account
+  resetForm.newPassword = ''
+  resetError.value = ''
+  resetVisible.value = true
+}
+
+async function submitRealReset() {
+  resetError.value = ''
+  try {
+    await resetOmsSubAccountPassword(
+      getApiClient(),
+      operatorAccount.value,
+      resetTarget.value,
+      resetForm.newPassword,
+    )
+    ElMessage.success(
+      `子账号 ${resetTarget.value} 密码已重置（下次登录须走强制改密 → 新设备二次验证链）`,
+    )
+    resetVisible.value = false
+    await loadRealAll()
+  } catch (error) {
+    resetError.value = apiFail(error, 'dialog')
+  }
+}
+
+// --- real 子账号仓库范围 ------------------------------------------------------------
+const scopeVisible = ref(false)
+const scopeTarget = ref('')
+const scopeError = ref('')
+const scopeForm = reactive({ scopeAll: true, warehouseIds: [] as number[] })
+
+function openRealScope(row: OmsAccountDto) {
+  scopeTarget.value = row.account
+  scopeForm.scopeAll = row.warehouseScopeAll
+  scopeForm.warehouseIds = [...row.warehouseIds]
+  scopeError.value = ''
+  scopeVisible.value = true
+}
+
+async function submitRealScope() {
+  scopeError.value = ''
+  try {
+    await setOmsSubAccountWarehouseScope(getApiClient(), operatorAccount.value, scopeTarget.value, {
+      scopeAll: scopeForm.scopeAll,
+      warehouseIds: scopeForm.scopeAll ? null : scopeForm.warehouseIds,
+    })
+    ElMessage.success(`子账号 ${scopeTarget.value} 仓库数据范围已更新`)
+    scopeVisible.value = false
+    await loadRealAll()
+  } catch (error) {
+    scopeError.value = apiFail(error, 'dialog')
+  }
+}
+
+// --- real 子账号启停 ---------------------------------------------------------------
+async function toggleRealStatus(row: OmsAccountDto) {
+  const toEnabled = !row.enabled
+  try {
+    await ElMessageBox.confirm(
+      `确认${toEnabled ? '启用' : '停用'}子账号 ${row.account}？${toEnabled ? '' : '停用即失效：其会话下一次请求即被拒绝。'}`,
+      toEnabled ? '启用子账号' : '停用子账号',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await setOmsSubAccountStatus(getApiClient(), operatorAccount.value, row.account, toEnabled)
+    ElMessage.success(`子账号 ${row.account} 已${toEnabled ? '启用' : '停用'}`)
+    await loadRealAll()
+  } catch (error) {
+    apiFail(error, 'page')
+    ElMessage.error(pageError.value)
+  }
+}
+
+// --- real 角色新建 / 改名改权 ---------------------------------------------------------
+const roleDialogVisible = ref(false)
+const roleEditingId = ref<number | null>(null)
+const roleError = ref('')
+const roleForm = reactive({ name: '' })
+const roleChecked = ref<string[]>([])
+const roleOriginal = ref<{ name: string; permissions: string[] } | null>(null)
+
+function openRealRoleCreate() {
+  roleEditingId.value = null
+  roleOriginal.value = null
+  roleForm.name = ''
+  roleChecked.value = []
+  roleError.value = ''
+  roleDialogVisible.value = true
+}
+
+function openRealRoleEdit(role: OmsRoleDto) {
+  roleEditingId.value = role.id
+  roleOriginal.value = { name: role.name, permissions: [...role.menuPermissions] }
+  roleForm.name = role.name
+  roleChecked.value = [...role.menuPermissions]
+  roleError.value = ''
+  roleDialogVisible.value = true
+}
+
+/** el-tree 勾选事件：checkedKeys 即当前勾选集（check-strictly 下不级联展开） */
+function onCatalogTreeCheck(_node: unknown, state: { checkedKeys: (string | number)[] }) {
+  roleChecked.value = state.checkedKeys.map(String)
+}
+
+async function submitRealRole() {
+  roleError.value = ''
+  const checkedSorted = [...roleChecked.value].sort()
+  try {
+    if (roleEditingId.value === null) {
+      await createOmsRole(getApiClient(), operatorAccount.value, {
+        name: roleForm.name.trim(),
+        menuPermissions: checkedSorted,
+      })
+      ElMessage.success('角色已创建')
+    } else {
+      // null = 不改该项（契约 OmsRoleUpdate 口径）：仅下发实际变更的字段
+      const original = roleOriginal.value
+      const nameChanged = original !== null && roleForm.name.trim() !== original.name
+      const permsChanged =
+        original !== null &&
+        JSON.stringify(checkedSorted) !== JSON.stringify([...original.permissions].sort())
+      await updateOmsRole(getApiClient(), operatorAccount.value, roleEditingId.value, {
+        name: nameChanged ? roleForm.name.trim() : null,
+        menuPermissions: permsChanged ? checkedSorted : null,
+      })
+      ElMessage.success('角色已保存')
+    }
+    roleDialogVisible.value = false
+    await loadRealAll()
+  } catch (error) {
+    roleError.value = apiFail(error, 'dialog')
+  }
+}
 </script>
 
 <template>
   <div>
     <h2 class="page-title">账号管理</h2>
-    <el-tabs v-model="activeTab" data-testid="oms-accounts-tabs">
-      <el-tab-pane label="子账号" name="accounts" data-testid="oms-accounts-tab-accounts">
-        <div class="toolbar">
-          <el-button type="primary" data-testid="oms-accounts-create" @click="openCreate"
-            >新建子账号</el-button
-          >
-        </div>
-        <el-table :data="subAccounts" border data-testid="oms-accounts-table">
-          <el-table-column prop="account" label="账号" width="150" />
-          <el-table-column prop="name" label="姓名" min-width="150" />
-          <el-table-column label="角色" width="160">
-            <template #default="{ row }">{{ roleName(row.roleId) }}</template>
-          </el-table-column>
-          <el-table-column label="可下单" width="90">
-            <template #default="{ row }">
-              <el-tag :type="canOrder(row.roleId) ? 'success' : 'info'">
-                {{ canOrder(row.roleId) ? '可' : '不可' }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="仓库数据范围" min-width="190">
-            <template #default="{ row }">{{ scopeText(row.warehouseScope) }}</template>
-          </el-table-column>
-          <el-table-column prop="email" label="本人邮箱" min-width="180" />
-          <el-table-column prop="phone" label="本人电话" width="130" />
-          <el-table-column label="状态" width="90">
-            <template #default="{ row }">
-              <el-tag :type="row.status === '启用' ? 'success' : 'info'">{{ row.status }}</el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="操作" width="160">
-            <template #default="{ row }">
-              <el-button
-                link
-                type="primary"
-                :data-testid="`oms-accounts-row-edit-${row.account}`"
-                @click="openEdit(row)"
-                >编辑</el-button
-              >
-              <el-button
-                link
-                type="primary"
-                :data-testid="`oms-accounts-row-reset-password-${row.account}`"
-                @click="resetPassword(row)"
-                >重置密码</el-button
-              >
-            </template>
-          </el-table-column>
-        </el-table>
-        <p class="note">
-          下单能力随角色走（F13 定案
-          A）：角色含仓储服务创建权限即可下单；仓库范围只收窄数据口径，不影响可用 SKU
-          与账号资产等客户级口径（规格 §8.2）。
-        </p>
-      </el-tab-pane>
 
-      <el-tab-pane label="角色管理" name="roles" data-testid="oms-accounts-tab-roles">
-        <el-table :data="roleSummary" border data-testid="oms-accounts-roles-table">
-          <el-table-column label="角色名称" min-width="170">
-            <template #default="{ row }">{{ row.role.name }}</template>
-          </el-table-column>
-          <el-table-column label="权限项数" width="110">
-            <template #default="{ row }">{{ row.permissionCount }}</template>
-          </el-table-column>
-          <el-table-column label="仓储服务创建权" width="150">
-            <template #default="{ row }">
-              <el-tag :type="row.canOrder ? 'success' : 'info'">
-                {{ row.canOrder ? '已授予（可下单）' : '未授予' }}
-              </el-tag>
-            </template>
-          </el-table-column>
-          <el-table-column label="权限码" min-width="320">
-            <template #default="{ row }">
-              <span class="codes">{{ row.role.permissions.join('、') }}</span>
-            </template>
-          </el-table-column>
-        </el-table>
-        <p class="note">
-          角色定菜单与按钮权限；无权限菜单不渲染（非置灰），服务端另做接口校验（规格 §8.2）。
-        </p>
-      </el-tab-pane>
-    </el-tabs>
+    <!-- 子账号操作员：管理面收起（管理员专属口径），仅呈现说明与服务端原文通道 -->
+    <template v-if="!isAdmin">
+      <el-alert
+        type="warning"
+        show-icon
+        :closable="false"
+        data-testid="oms-accounts-forbidden"
+        title="账号与角色管理为客户管理员专属：子账号操作员不可见管理面（服务端对管理动作一律回 403 FORBIDDEN）。"
+      />
+      <p class="note">如需调整子账号或角色，请联系本客户管理员账号操作；本人信息见「个人中心」。</p>
+    </template>
 
+    <template v-else>
+      <el-alert
+        v-if="realMode && forbiddenMessage"
+        :title="forbiddenMessage"
+        type="error"
+        show-icon
+        class="page-alert"
+        data-testid="oms-accounts-forbidden"
+      />
+      <el-alert
+        v-if="realMode && pageError"
+        :title="pageError"
+        type="error"
+        show-icon
+        class="page-alert"
+        data-testid="oms-accounts-real-error"
+        @close="pageError = ''"
+      />
+      <el-tabs v-model="activeTab" data-testid="oms-accounts-tabs">
+        <el-tab-pane label="子账号" name="accounts" data-testid="oms-accounts-tab-accounts">
+          <!-- real 模式子账号面 -->
+          <template v-if="realMode">
+            <div class="toolbar">
+              <el-button
+                type="primary"
+                data-testid="oms-accounts-real-create"
+                @click="openRealCreate"
+                >新建子账号</el-button
+              >
+            </div>
+            <el-table :data="realAccounts" border data-testid="oms-accounts-real-table">
+              <el-table-column prop="account" label="账号" width="150" />
+              <el-table-column label="类型" width="90">
+                <template #default="{ row }">
+                  {{ row.type === 'ADMIN' ? '管理员' : '子账号' }}
+                </template>
+              </el-table-column>
+              <el-table-column label="角色" width="160">
+                <template #default="{ row }">
+                  {{ row.type === 'ADMIN' ? '—（管理员全量）' : realRoleName(row.omsRoleId) }}
+                </template>
+              </el-table-column>
+              <el-table-column label="仓库数据范围" min-width="190">
+                <template #default="{ row }">{{ realScopeText(row) }}</template>
+              </el-table-column>
+              <el-table-column prop="email" label="本人邮箱" min-width="180" />
+              <el-table-column prop="phone" label="本人电话" width="130" />
+              <el-table-column label="强制改密" width="90">
+                <template #default="{ row }">
+                  <el-tag v-if="row.mustChangePassword" type="warning">待改密</el-tag>
+                  <span v-else>—</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="状态" width="90">
+                <template #default="{ row }">
+                  <el-tag :type="row.enabled ? 'success' : 'info'">
+                    {{ row.enabled ? '启用' : '停用' }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" width="250">
+                <template #default="{ row }">
+                  <el-button
+                    link
+                    type="primary"
+                    :data-testid="`oms-accounts-real-row-detail-${row.account}`"
+                    @click="openRealDetail(row)"
+                    >详情</el-button
+                  >
+                  <template v-if="row.type !== 'ADMIN'">
+                    <el-button
+                      link
+                      type="primary"
+                      :data-testid="`oms-accounts-real-row-reset-${row.account}`"
+                      @click="openRealReset(row)"
+                      >重置密码</el-button
+                    >
+                    <el-button
+                      link
+                      type="primary"
+                      :data-testid="`oms-accounts-real-row-scope-${row.account}`"
+                      @click="openRealScope(row)"
+                      >仓库范围</el-button
+                    >
+                    <el-button
+                      link
+                      :type="row.enabled ? 'danger' : 'primary'"
+                      :data-testid="`oms-accounts-real-row-status-${row.account}`"
+                      @click="toggleRealStatus(row)"
+                      >{{ row.enabled ? '停用' : '启用' }}</el-button
+                    >
+                  </template>
+                </template>
+              </el-table-column>
+            </el-table>
+            <p class="note">
+              管理范围恒为本客户：他客户账号按不存在处理（404）；管理员账号不在此停用 （客户启停走
+              OMP 客户状态流转）。
+            </p>
+          </template>
+          <!-- mock 模式子账号面（既有口径） -->
+          <template v-else>
+            <div class="toolbar">
+              <el-button type="primary" data-testid="oms-accounts-create" @click="openCreate"
+                >新建子账号</el-button
+              >
+            </div>
+            <el-table :data="subAccounts" border data-testid="oms-accounts-table">
+              <el-table-column prop="account" label="账号" width="150" />
+              <el-table-column prop="name" label="姓名" min-width="150" />
+              <el-table-column label="角色" width="160">
+                <template #default="{ row }">{{ roleName(row.roleId) }}</template>
+              </el-table-column>
+              <el-table-column label="可下单" width="90">
+                <template #default="{ row }">
+                  <el-tag :type="canOrder(row.roleId) ? 'success' : 'info'">
+                    {{ canOrder(row.roleId) ? '可' : '不可' }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="仓库数据范围" min-width="190">
+                <template #default="{ row }">{{ scopeText(row.warehouseScope) }}</template>
+              </el-table-column>
+              <el-table-column prop="email" label="本人邮箱" min-width="180" />
+              <el-table-column prop="phone" label="本人电话" width="130" />
+              <el-table-column label="状态" width="90">
+                <template #default="{ row }">
+                  <el-tag :type="row.status === '启用' ? 'success' : 'info'">{{
+                    row.status
+                  }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" width="160">
+                <template #default="{ row }">
+                  <el-button
+                    link
+                    type="primary"
+                    :data-testid="`oms-accounts-row-edit-${row.account}`"
+                    @click="openEdit(row)"
+                    >编辑</el-button
+                  >
+                  <el-button
+                    link
+                    type="primary"
+                    :data-testid="`oms-accounts-row-reset-password-${row.account}`"
+                    @click="resetPassword(row)"
+                    >重置密码</el-button
+                  >
+                </template>
+              </el-table-column>
+            </el-table>
+            <p class="note">
+              下单能力随角色走（F13 定案
+              A）：角色含仓储服务创建权限即可下单；仓库范围只收窄数据口径，不影响可用 SKU
+              与账号资产等客户级口径（规格 §8.2）。
+            </p>
+          </template>
+        </el-tab-pane>
+
+        <el-tab-pane label="角色管理" name="roles" data-testid="oms-accounts-tab-roles">
+          <!-- real 模式角色面 -->
+          <template v-if="realMode">
+            <div class="toolbar">
+              <el-button
+                type="primary"
+                data-testid="oms-roles-real-create"
+                @click="openRealRoleCreate"
+                >新建角色</el-button
+              >
+            </div>
+            <el-table :data="realRoles" border data-testid="oms-roles-real-table">
+              <el-table-column prop="name" label="角色名称" min-width="170" />
+              <el-table-column label="权限项数" width="110">
+                <template #default="{ row }">{{ row.menuPermissions.length }}</template>
+              </el-table-column>
+              <el-table-column label="权限码（目录节点）" min-width="320">
+                <template #default="{ row }">
+                  <span class="codes">{{ row.menuPermissions.join('、') }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" width="90">
+                <template #default="{ row }">
+                  <el-button
+                    link
+                    type="primary"
+                    :data-testid="`oms-roles-real-row-edit-${row.id}`"
+                    @click="openRealRoleEdit(row)"
+                    >编辑</el-button
+                  >
+                </template>
+              </el-table-column>
+            </el-table>
+            <p class="note">
+              角色权限以 OMS 权限目录节点码落存（348 节点），勾选集原样保存、不级联展开；
+              无权限菜单不渲染（非置灰），服务端另做接口校验（规格 §8.2）。
+            </p>
+          </template>
+          <!-- mock 模式角色面（既有口径 + 本地新建/编辑） -->
+          <template v-else>
+            <div class="toolbar">
+              <el-button
+                type="primary"
+                data-testid="oms-accounts-roles-create"
+                @click="openMockRoleCreate"
+                >新建角色</el-button
+              >
+            </div>
+            <el-table :data="roleSummary" border data-testid="oms-accounts-roles-table">
+              <el-table-column label="角色名称" min-width="170">
+                <template #default="{ row }">{{ row.role.name }}</template>
+              </el-table-column>
+              <el-table-column label="权限项数" width="110">
+                <template #default="{ row }">{{ row.permissionCount }}</template>
+              </el-table-column>
+              <el-table-column label="仓储服务创建权" width="150">
+                <template #default="{ row }">
+                  <el-tag :type="row.canOrder ? 'success' : 'info'">
+                    {{ row.canOrder ? '已授予（可下单）' : '未授予' }}
+                  </el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="权限码" min-width="320">
+                <template #default="{ row }">
+                  <span class="codes">{{ row.role.permissions.join('、') }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" width="90">
+                <template #default="{ row }">
+                  <el-button
+                    link
+                    type="primary"
+                    :data-testid="`oms-accounts-roles-row-edit-${row.role.id}`"
+                    @click="openMockRoleEdit(row.role)"
+                    >编辑</el-button
+                  >
+                </template>
+              </el-table-column>
+            </el-table>
+            <p class="note">
+              角色定菜单与按钮权限；无权限菜单不渲染（非置灰），服务端另做接口校验（规格 §8.2）。
+            </p>
+          </template>
+        </el-tab-pane>
+      </el-tabs>
+    </template>
+
+    <!-- mock 子账号新建 / 编辑弹窗（既有） -->
     <el-dialog
       v-model="dialogVisible"
       :title="editingAccount === null ? '新建子账号' : '编辑子账号'"
@@ -255,6 +828,291 @@ const roleSummary = computed(() =>
         >
       </template>
     </el-dialog>
+
+    <!-- mock 角色新建 / 编辑弹窗 -->
+    <el-dialog
+      v-model="mockRoleDialogVisible"
+      :title="mockRoleEditingId === null ? '新建角色' : '编辑角色'"
+      width="560px"
+      data-testid="oms-roles-dialog"
+    >
+      <el-form :model="mockRoleForm" label-width="100px">
+        <el-form-item label="角色名称">
+          <el-input v-model="mockRoleForm.name" data-testid="oms-roles-name-input" />
+        </el-form-item>
+        <el-form-item label="权限">
+          <el-tree
+            :data="mockTreeData"
+            node-key="code"
+            show-checkbox
+            check-strictly
+            :default-checked-keys="mockRoleChecked"
+            data-testid="oms-roles-tree"
+            @check="onMockTreeCheck"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button data-testid="oms-roles-dialog-cancel" @click="mockRoleDialogVisible = false"
+          >取消</el-button
+        >
+        <el-button type="primary" data-testid="oms-roles-dialog-confirm" @click="saveMockRole"
+          >保存</el-button
+        >
+      </template>
+    </el-dialog>
+
+    <!-- real 子账号新建弹窗 -->
+    <el-dialog
+      v-model="createVisible"
+      title="新建子账号"
+      width="560px"
+      data-testid="oms-accounts-create-dialog"
+    >
+      <el-alert
+        v-if="createError"
+        :title="createError"
+        type="error"
+        show-icon
+        class="dialog-alert"
+        data-testid="oms-accounts-create-error"
+        @close="createError = ''"
+      />
+      <el-form :model="createForm" label-width="100px">
+        <el-form-item label="账号">
+          <el-input v-model="createForm.account" data-testid="oms-accounts-create-account-input" />
+        </el-form-item>
+        <el-form-item label="初始密码">
+          <el-input
+            v-model="createForm.password"
+            type="password"
+            show-password
+            data-testid="oms-accounts-create-password-input"
+          />
+        </el-form-item>
+        <el-form-item label="角色">
+          <el-select
+            v-model="createForm.roleId"
+            class="full-width"
+            clearable
+            placeholder="请选择角色（必选）"
+            data-testid="oms-accounts-create-role-select"
+          >
+            <el-option v-for="r in realRoles" :key="r.id" :label="r.name" :value="r.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="本人邮箱">
+          <el-input v-model="createForm.email" data-testid="oms-accounts-create-email-input" />
+        </el-form-item>
+        <el-form-item label="本人电话">
+          <el-input v-model="createForm.phone" data-testid="oms-accounts-create-phone-input" />
+        </el-form-item>
+        <el-form-item label="全部仓库">
+          <el-switch v-model="createForm.scopeAll" data-testid="oms-accounts-create-scope-all" />
+          <span class="hint">开启 = 全部可用仓；关闭后按下选仓库收窄</span>
+        </el-form-item>
+        <el-form-item v-if="!createForm.scopeAll" label="仓库范围">
+          <el-select
+            v-model="createForm.warehouseIds"
+            multiple
+            class="full-width"
+            data-testid="oms-accounts-create-warehouses-select"
+          >
+            <el-option
+              v-for="w in businessWarehouses"
+              :key="w.id"
+              :label="`${w.name}（${w.code}）`"
+              :value="w.id"
+            />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button data-testid="oms-accounts-create-cancel" @click="createVisible = false"
+          >取消</el-button
+        >
+        <el-button
+          type="primary"
+          data-testid="oms-accounts-create-confirm"
+          @click="submitRealCreate"
+          >创建</el-button
+        >
+      </template>
+    </el-dialog>
+
+    <!-- real 子账号详情弹窗 -->
+    <el-dialog
+      v-model="detailVisible"
+      :title="`子账号详情 · ${detailRow?.account ?? ''}`"
+      width="560px"
+      data-testid="oms-accounts-detail-dialog"
+    >
+      <el-alert
+        v-if="detailError"
+        :title="detailError"
+        type="error"
+        show-icon
+        class="dialog-alert"
+        data-testid="oms-accounts-detail-error"
+        @close="detailError = ''"
+      />
+      <el-descriptions v-if="detailRow" :column="1" border>
+        <el-descriptions-item label="账号">{{ detailRow.account }}</el-descriptions-item>
+        <el-descriptions-item label="类型">
+          {{ detailRow.type === 'ADMIN' ? '管理员' : '子账号' }}
+        </el-descriptions-item>
+        <el-descriptions-item label="角色">
+          {{ detailRow.type === 'ADMIN' ? '—（管理员全量）' : realRoleName(detailRow.omsRoleId) }}
+        </el-descriptions-item>
+        <el-descriptions-item label="本人邮箱">{{ detailRow.email ?? '—' }}</el-descriptions-item>
+        <el-descriptions-item label="本人电话">{{ detailRow.phone ?? '—' }}</el-descriptions-item>
+        <el-descriptions-item label="仓库数据范围">
+          {{ realScopeText(detailRow) }}
+        </el-descriptions-item>
+        <el-descriptions-item label="强制改密">
+          {{ detailRow.mustChangePassword ? '待改密（下次登录走强制改密链）' : '否' }}
+        </el-descriptions-item>
+        <el-descriptions-item label="状态">
+          {{ detailRow.enabled ? '启用' : '停用' }}
+        </el-descriptions-item>
+      </el-descriptions>
+      <template #footer>
+        <el-button data-testid="oms-accounts-detail-close" @click="detailVisible = false"
+          >关闭</el-button
+        >
+      </template>
+    </el-dialog>
+
+    <!-- real 子账号重置密码弹窗 -->
+    <el-dialog
+      v-model="resetVisible"
+      :title="`重置密码 · ${resetTarget}`"
+      width="480px"
+      data-testid="oms-accounts-reset-dialog"
+    >
+      <el-alert
+        v-if="resetError"
+        :title="resetError"
+        type="error"
+        show-icon
+        class="dialog-alert"
+        data-testid="oms-accounts-reset-error"
+        @close="resetError = ''"
+      />
+      <el-form :model="resetForm" label-width="100px">
+        <el-form-item label="新密码">
+          <el-input
+            v-model="resetForm.newPassword"
+            type="password"
+            show-password
+            data-testid="oms-accounts-reset-password-input"
+          />
+        </el-form-item>
+      </el-form>
+      <p class="note">重置后该子账号被置强制改密标记，下次登录须先改密并完成新设备二次验证。</p>
+      <template #footer>
+        <el-button data-testid="oms-accounts-reset-cancel" @click="resetVisible = false"
+          >取消</el-button
+        >
+        <el-button type="primary" data-testid="oms-accounts-reset-confirm" @click="submitRealReset"
+          >重置</el-button
+        >
+      </template>
+    </el-dialog>
+
+    <!-- real 子账号仓库范围弹窗 -->
+    <el-dialog
+      v-model="scopeVisible"
+      :title="`仓库数据范围 · ${scopeTarget}`"
+      width="520px"
+      data-testid="oms-accounts-scope-dialog"
+    >
+      <el-alert
+        v-if="scopeError"
+        :title="scopeError"
+        type="error"
+        show-icon
+        class="dialog-alert"
+        data-testid="oms-accounts-scope-error"
+        @close="scopeError = ''"
+      />
+      <el-form :model="scopeForm" label-width="100px">
+        <el-form-item label="全部仓库">
+          <el-switch v-model="scopeForm.scopeAll" data-testid="oms-accounts-scope-all" />
+          <span class="hint">开启 = 全部可用仓（scopeAll）</span>
+        </el-form-item>
+        <el-form-item v-if="!scopeForm.scopeAll" label="仓库范围">
+          <el-select
+            v-model="scopeForm.warehouseIds"
+            multiple
+            class="full-width"
+            data-testid="oms-accounts-scope-warehouses-select"
+          >
+            <el-option
+              v-for="w in businessWarehouses"
+              :key="w.id"
+              :label="`${w.name}（${w.code}）`"
+              :value="w.id"
+            />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <p class="note">仓库范围只改数据口径、不动角色权限（TC-WP01-004 设置腿口径）。</p>
+      <template #footer>
+        <el-button data-testid="oms-accounts-scope-cancel" @click="scopeVisible = false"
+          >取消</el-button
+        >
+        <el-button type="primary" data-testid="oms-accounts-scope-confirm" @click="submitRealScope"
+          >保存</el-button
+        >
+      </template>
+    </el-dialog>
+
+    <!-- real 角色新建 / 编辑弹窗（权限树 = 权限目录端点） -->
+    <el-dialog
+      v-model="roleDialogVisible"
+      :title="roleEditingId === null ? '新建角色' : '编辑角色'"
+      width="620px"
+      data-testid="oms-roles-real-dialog"
+    >
+      <el-alert
+        v-if="roleError"
+        :title="roleError"
+        type="error"
+        show-icon
+        class="dialog-alert"
+        data-testid="oms-roles-real-error"
+        @close="roleError = ''"
+      />
+      <el-form :model="roleForm" label-width="100px">
+        <el-form-item label="角色名称">
+          <el-input v-model="roleForm.name" data-testid="oms-roles-real-name-input" />
+        </el-form-item>
+        <el-form-item label="权限">
+          <el-tree
+            :data="catalogTreeData"
+            node-key="code"
+            show-checkbox
+            check-strictly
+            :default-checked-keys="roleChecked"
+            data-testid="oms-roles-real-tree"
+            @check="onCatalogTreeCheck"
+          />
+        </el-form-item>
+      </el-form>
+      <p class="note">勾选集按目录节点 code 原样落存、不自动级联展开（与服务层口径一致）。</p>
+      <template #footer>
+        <el-button data-testid="oms-roles-real-dialog-cancel" @click="roleDialogVisible = false"
+          >取消</el-button
+        >
+        <el-button
+          type="primary"
+          data-testid="oms-roles-real-dialog-confirm"
+          @click="submitRealRole"
+          >保存</el-button
+        >
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -278,5 +1136,16 @@ const roleSummary = computed(() =>
 }
 .full-width {
   width: 100%;
+}
+.hint {
+  color: #8492a6;
+  font-size: 12px;
+  margin-left: 8px;
+}
+.page-alert {
+  margin-bottom: 12px;
+}
+.dialog-alert {
+  margin-bottom: 12px;
 }
 </style>

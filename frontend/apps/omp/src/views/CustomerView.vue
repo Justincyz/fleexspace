@@ -6,6 +6,7 @@ import {
   canCustomerTransition,
   creditLimitFromDto,
   customerFromDto,
+  deleteOmpCustomer,
   filterCustomers,
   formatMoney,
   generateCustomerCode,
@@ -18,6 +19,7 @@ import {
   pageOmpCustomers,
   setOmpCustomerCreditLimit,
   setOmpCustomerWarningBalance,
+  startOmpCustomerSsoLogin,
   upsertCreditLimitLocal,
   type CustomerCreditLimitRecord,
   type CustomerRecord,
@@ -79,7 +81,12 @@ const filters = reactive<{ keyword: string; status: CustomerStatus | ''; warehou
   status: '',
   warehouseCode: '',
 })
-const filtered = computed(() => filterCustomers(customers.value, filters))
+/** 软删客户代码集（mock 模式本地口径；real 模式由服务端列表天然排除） */
+const deletedCodes = ref<Set<string>>(new Set())
+const visibleCustomers = computed(() =>
+  customers.value.filter((c) => !deletedCodes.value.has(c.code)),
+)
+const filtered = computed(() => filterCustomers(visibleCustomers.value, filters))
 
 /** 表格行集：mock 对筛选结果本地分页切片；real 模式服务端已分页，筛选只作用于当前页行集 */
 const pagedRows = computed(() =>
@@ -121,12 +128,84 @@ function changeStatus(row: CustomerRecord, to: CustomerStatus) {
   ElMessage.success(`客户 ${row.code} 已变更为「${to}」`)
 }
 
-/** SSO 跳转（§8.3）：停用客户被拦截；成功跳转会挤掉此前的 SSO 会话（会话互斥） */
-function jumpToOms(row: CustomerRecord) {
+/**
+ * SSO 跳转（§8.3；账号簇接线包 2026-12-08 接真实端点，契约 OMP v1.0.12）：
+ * real 模式走 POST /api/omp/customers/{id}/sso-login 发起，返回 stage 如实
+ * 落结果区呈现（SUCCESS = 会话已签发；MUST_CHANGE_PASSWORD 等其余阶段原文
+ * 呈现并提示按阶段继续，不臆断语义）；停用客户由后端 403 ACCOUNT_DISABLED
+ * 原文透出。成功跳转会挤掉此前的 SSO 会话（会话互斥）。
+ * mock 模式沿既有本地口径：停用拦截 + stage=SUCCESS 结果呈现。
+ */
+const ssoNotice = ref<{ text: string; type: 'success' | 'warning' | 'error' } | null>(null)
+
+async function jumpToOms(row: CustomerRecord) {
+  if (realMode) {
+    const meta = realMetaByCode.value.get(row.code)
+    if (!meta) {
+      ssoNotice.value = { text: `未找到客户 ${row.code} 的服务端 ID，无法发起 SSO`, type: 'error' }
+      return
+    }
+    try {
+      const dto = await startOmpCustomerSsoLogin(getApiClient(), meta.id)
+      ssoNotice.value =
+        dto.stage === 'SUCCESS'
+          ? {
+              text: `SSO 已发起：客户 ${row.code} 管理员 ${dto.account} 会话已签发（stage=SUCCESS）；此前 SSO 会话将被挤下线`,
+              type: 'success',
+            }
+          : {
+              text: `SSO 发起返回阶段 stage=${dto.stage}（账号 ${dto.account}），请按该阶段继续处理`,
+              type: 'warning',
+            }
+    } catch (error) {
+      const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      ssoNotice.value = { text: `SSO 发起失败：${text}`, type: 'error' }
+    }
+    return
+  }
   if (row.status === '停用') {
     return ElMessage.error('客户已停用，跳转 OMS 登录被拦截')
   }
-  ElMessage.success(`已通过 SSO 跳转到 ${row.code} 的 OMS（免密登录；此前 SSO 会话将被挤下线）`)
+  ssoNotice.value = {
+    text: `已通过 SSO 跳转到 ${row.code} 的 OMS（stage=SUCCESS，免密登录；此前 SSO 会话将被挤下线）`,
+    type: 'success',
+  }
+  ElMessage.success(ssoNotice.value.text)
+}
+
+/**
+ * 客户软删（账号簇接线包 2026-12-08，契约 OMP v1.0.12 DELETE /api/omp/customers/{id}；
+ * TC-WP01-012）：二次确认后执行——删除后业务列表不可见、客户代码永久保留
+ * 不复用。real 模式调端点后重拉当前页（服务端列表天然排除已删客户）；
+ * mock 模式以本地已删代码集过滤呈现，且新建客户代码生成时已删代码仍占用不复用。
+ */
+async function deleteCustomer(row: CustomerRecord) {
+  try {
+    await ElMessageBox.confirm(
+      `确认删除客户 ${row.code}？软删除后该客户在业务列表不可见，客户代码 ${row.code} 永久保留、不再复用。`,
+      '删除客户（软删）',
+      { type: 'warning' },
+    )
+  } catch {
+    return // 取消：不删除、不改状态
+  }
+  if (realMode) {
+    const meta = realMetaByCode.value.get(row.code)
+    if (!meta) {
+      return ElMessage.error(`未找到客户 ${row.code} 的服务端 ID，无法删除`)
+    }
+    try {
+      await deleteOmpCustomer(getApiClient(), meta.id)
+      ElMessage.success(`客户 ${row.code} 已删除（软删）：业务列表不可见，代码永久保留不复用`)
+      await loadRealPage()
+    } catch (error) {
+      const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      ElMessage.error(`客户删除失败：${text}`)
+    }
+    return
+  }
+  deletedCodes.value.add(row.code)
+  ElMessage.success(`客户 ${row.code} 已删除（软删）：业务列表不可见，代码永久保留不复用`)
 }
 
 async function resetPassword(row: CustomerRecord) {
@@ -165,7 +244,8 @@ const form = reactive<CustomerRecord>({
 function openCreate() {
   editingCode.value = null
   Object.assign(form, {
-    code: generateCustomerCode(customers.value.map((c) => c.code)),
+    // 已软删代码仍占用：生成新代码时把已删代码一并计入占用集（不复用口径）
+    code: generateCustomerCode([...customers.value.map((c) => c.code), ...deletedCodes.value]),
     name: '',
     company: '',
     country: 'CN',
@@ -417,6 +497,16 @@ function saveCustomer() {
       @close="loadError = ''"
     />
 
+    <el-alert
+      v-if="ssoNotice"
+      :title="ssoNotice.text"
+      :type="ssoNotice.type"
+      show-icon
+      class="load-error"
+      data-testid="omp-customer-sso-result"
+      @close="ssoNotice = null"
+    />
+
     <el-table :data="pagedRows" border data-testid="omp-customer-table">
       <el-table-column prop="code" label="客户代码" width="100" />
       <el-table-column prop="name" label="客户名称" min-width="150" />
@@ -444,7 +534,7 @@ function saveCustomer() {
           <span v-else>-</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="370" fixed="right">
+      <el-table-column label="操作" width="430" fixed="right">
         <template #default="{ row }">
           <el-button
             link
@@ -491,6 +581,13 @@ function saveCustomer() {
             :data-testid="`omp-customer-row-reset-password-${row.code}`"
             @click="resetPassword(row)"
             >重置密码</el-button
+          >
+          <el-button
+            link
+            type="danger"
+            :data-testid="`omp-customer-row-delete-${row.code}`"
+            @click="deleteCustomer(row)"
+            >删除</el-button
           >
         </template>
       </el-table-column>

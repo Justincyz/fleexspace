@@ -114,6 +114,7 @@ const feeForm = reactive<FeeItem>({
   name: '',
   category: '出库操作费',
   billingVariable: '件数',
+  dispositionAction: null,
   conditionVariables: [],
   weightUnit: 'kg',
   weightBasis: '实重',
@@ -131,6 +132,7 @@ function openFeeCreate() {
     name: '',
     category: '出库操作费',
     billingVariable: '件数',
+    dispositionAction: null,
     conditionVariables: [],
     weightUnit: 'kg',
     weightBasis: '实重',
@@ -164,6 +166,11 @@ function refreshFeeWarnings() {
 
 function saveFeeItem() {
   feeForm.applicableChannels = feeAllChannels.value ? ALL_CHANNELS : [...feeChannelList.value]
+  // 计费动作标识归一：空白即空置（null），与契约 FeeItemSave 可空口径一致；
+  // DISPOSITION_QTY 下空置由 validateFeeItem 按后端原文拦截（防静默 0 量）
+  feeForm.dispositionAction = feeForm.dispositionAction?.trim()
+    ? feeForm.dispositionAction.trim()
+    : null
   const { errors, warnings } = validateFeeItem({ ...feeForm })
   feeWarnings.value = warnings
   if (errors.length) return ElMessage.error(errors[0])
@@ -642,7 +649,10 @@ onMounted(() => {
         <el-table :data="feeItems" border data-testid="omp-pricing-fees-table">
           <el-table-column prop="name" label="费用项名称" min-width="210" />
           <el-table-column prop="category" label="分类" width="110" />
-          <el-table-column prop="billingVariable" label="计费变量" width="100" />
+          <el-table-column prop="billingVariable" label="计费变量" width="130" />
+          <el-table-column label="计费动作标识" width="140">
+            <template #default="{ row }">{{ row.dispositionAction ?? '—' }}</template>
+          </el-table-column>
           <el-table-column label="分档" min-width="200">
             <template #default="{ row }">{{ feeTiersText(row) }}</template>
           </el-table-column>
@@ -965,6 +975,7 @@ onMounted(() => {
           <el-select v-model="feeForm.category" data-testid="omp-pricing-fee-category-select">
             <el-option label="入库操作费" value="入库操作费" />
             <el-option label="出库操作费" value="出库操作费" />
+            <el-option label="退件操作费" value="退件操作费" />
             <el-option label="增值服务" value="增值服务" />
           </el-select>
         </el-form-item>
@@ -977,7 +988,15 @@ onMounted(() => {
             <el-option label="票数" value="票数" />
             <el-option label="票总重" value="票总重" />
             <el-option label="单SKU重量" value="单SKU重量" />
+            <el-option label="按处置状态件数（DISPOSITION_QTY）" value="DISPOSITION_QTY" />
           </el-select>
+        </el-form-item>
+        <el-form-item v-if="feeForm.billingVariable === 'DISPOSITION_QTY'" label="计费动作标识">
+          <el-input
+            v-model="feeForm.dispositionAction"
+            data-testid="omp-pricing-fee-disposition-action-input"
+            placeholder="必填，如 DISPOSED_QTY / REPAIR_QTY（与处置状态 billingAction 对应）"
+          />
         </el-form-item>
         <el-form-item label="条件变量">
           <el-select
