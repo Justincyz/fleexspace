@@ -896,7 +896,7 @@ export function resolveSurcharges(
 // 计费项 / 操作费（规格 §7.2）
 // ---------------------------------------------------------------------------
 
-export type FeeItemCategory = '入库操作费' | '出库操作费' | '增值服务'
+export type FeeItemCategory = '入库操作费' | '出库操作费' | '退件操作费' | '增值服务'
 
 /** 「全部渠道」显式取值（F14：不得以空数组表示全部） */
 export const ALL_CHANNELS = 'ALL' as const
@@ -912,8 +912,19 @@ export interface FeeItem {
   id: string
   name: string
   category: FeeItemCategory
-  /** 计费变量（1 个） */
-  billingVariable: '件数' | '票数' | '票总重' | '单SKU重量'
+  /**
+   * 计费变量（1 个）。前四值为页面口径标签；DISPOSITION_QTY 为后端计费变量
+   * 枚举名原文（D0010 按处置状态计费，契约 OMP v1.0.14 FeeItemSave.calcVariable
+   * 全集 11 值，编辑面只增本包涉及的这一值，其余枚举值不在本面呈现）。
+   */
+  billingVariable: '件数' | '票数' | '票总重' | '单SKU重量' | 'DISPOSITION_QTY'
+  /**
+   * 计费动作标识（D0010，契约 FeeItemSave.dispositionAction，maxLength 32，可空）：
+   * 计费变量 = DISPOSITION_QTY 时必填非空（缺失由后端 FeeItemService.validate
+   * 回 400 VALIDATION_FAILED 明示，本地 validateFeeItem 同源镜像）；计费量取
+   * 处置状态 billingAction 与本标识相同的事实量。其余计费变量下可空置。
+   */
+  dispositionAction: string | null
   /** 条件变量（≤3 个，AND 关系） */
   conditionVariables: string[]
   weightUnit: 'kg' | 'lb'
@@ -955,6 +966,16 @@ export function validateFeeItem(item: FeeItem): FeeItemValidation {
   const errors: string[] = []
   const warnings: string[] = []
   if (!item.name.trim()) errors.push('费用项名称不能为空')
+  // D0010：DISPOSITION_QTY 必须配计费动作标识（与 FeeItemService.validate 原文
+  // 同源，防静默 0 量不计费）；其余计费变量下 dispositionAction 可空置不校验
+  if (
+    item.billingVariable === 'DISPOSITION_QTY' &&
+    !(item.dispositionAction && item.dispositionAction.trim())
+  ) {
+    errors.push(
+      `费用项「${item.name}」按处置状态计费（DISPOSITION_QTY）必须指定计费动作标识 dispositionAction`,
+    )
+  }
   if (!item.tiers.length) errors.push('至少配置一档价格')
   const channelError = validateFeeItemChannels(item)
   if (channelError) errors.push(channelError)
@@ -1779,6 +1800,7 @@ export const MOCK_FEE_ITEMS: FeeItem[] = [
     name: '入库操作费',
     category: '入库操作费',
     billingVariable: '件数',
+    dispositionAction: null,
     conditionVariables: [],
     weightUnit: 'kg',
     weightBasis: '实重',
@@ -1791,6 +1813,7 @@ export const MOCK_FEE_ITEMS: FeeItem[] = [
     name: '出库操作费',
     category: '出库操作费',
     billingVariable: '件数',
+    dispositionAction: null,
     conditionVariables: [],
     weightUnit: 'kg',
     weightBasis: '实重',
@@ -1803,6 +1826,7 @@ export const MOCK_FEE_ITEMS: FeeItem[] = [
     name: '出库处理费（鲸达通口径）',
     category: '出库操作费',
     billingVariable: '票总重',
+    dispositionAction: null,
     conditionVariables: [],
     weightUnit: 'lb',
     weightBasis: '实重与体积重取大',
@@ -1822,6 +1846,7 @@ export const MOCK_FEE_ITEMS: FeeItem[] = [
     name: 'JDT-订单处理费',
     category: '出库操作费',
     billingVariable: '票数',
+    dispositionAction: null,
     conditionVariables: [],
     weightUnit: 'kg',
     weightBasis: '实重',
@@ -1841,6 +1866,7 @@ export const MOCK_FEE_ITEMS: FeeItem[] = [
     name: '整柜卸货费（示例·含死规则条件）',
     category: '入库操作费',
     billingVariable: '票数',
+    dispositionAction: null,
     conditionVariables: ['到仓方式', '装柜方式'],
     weightUnit: 'kg',
     weightBasis: '实重',
@@ -1853,10 +1879,26 @@ export const MOCK_FEE_ITEMS: FeeItem[] = [
     name: '转运贴换标费',
     category: '增值服务',
     billingVariable: '件数',
+    dispositionAction: null,
     conditionVariables: [],
     weightUnit: 'kg',
     weightBasis: '实重',
     tiers: [{ upTo: null, price: 0.5 }],
+    applicableChannels: ALL_CHANNELS,
+    enabled: true,
+  },
+  {
+    // D0010 样例：按处置状态计费——计费量取处置事实中 billingAction =
+    // DISPOSED_QTY 的弃置件数（内置 DISPOSE 态标识）；标识缺失保存必被拦截
+    id: 'fi-return-disposal',
+    name: '退件次品弃置费',
+    category: '退件操作费',
+    billingVariable: 'DISPOSITION_QTY',
+    dispositionAction: 'DISPOSED_QTY',
+    conditionVariables: [],
+    weightUnit: 'kg',
+    weightBasis: '实重',
+    tiers: [{ upTo: null, price: 0.8 }],
     applicableChannels: ALL_CHANNELS,
     enabled: true,
   },

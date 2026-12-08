@@ -2,7 +2,7 @@
  * 真实 API 客户端层（联调轮 · 前端接真实 REST 的统一边界）。
  *
  * 口径来源（不自创）：
- * - 契约：contracts/omp.openapi.yaml v1.0.10、oms v1.0.10、wms v1.0.14——路径、参数名、响应结构以契约为准；
+ * - 契约：contracts/omp.openapi.yaml v1.0.14、oms v1.0.13、wms v1.0.16——路径、参数名、响应结构以契约为准；
  * - 统一响应：ApiResponse{code, message, data}，code === "0" 为成功，否则 code 为错误码枚举名
  *   （如 ORDERABLE_INSUFFICIENT / ORDER_LIMIT_EXCEEDED），message 为后端明示文案原文；
  * - 鉴权（安全轮 2026-12-07，后端 backend/README §21/§22/§23）：real 模式走服务端会话令牌——
@@ -31,6 +31,7 @@
 import type { CustomerCreditLimitRecord, CustomerRecord, CustomerStatus } from './masterdata'
 import type { BillingSettingsRecord, WarningMessageRecord } from './billing'
 import type { RentInventoryType, RentTableRecord, RentTierRecord } from './pricing'
+import type { DefectiveDisposalRecord } from './disposition'
 import type {
   BoxFrameGuideRecord,
   BoxInventoryRecord,
@@ -264,6 +265,10 @@ export type FetchFn = (input: string, init?: RequestInit) => Promise<Response>
 export interface ApiClient {
   get<T>(path: string, query?: Record<string, QueryValue>): Promise<T>
   post<T>(path: string, body?: unknown, query?: Record<string, QueryValue>): Promise<T>
+  /** PUT 动词（处置簇接线包新增：PUT /api/wms/disposition-states/{id} 为首个消费方） */
+  put<T>(path: string, body?: unknown, query?: Record<string, QueryValue>): Promise<T>
+  /** DELETE 动词（账号簇接线包新增：OMP 客户软删 DELETE /api/omp/customers/{id} 为首个消费方） */
+  del<T>(path: string, query?: Record<string, QueryValue>): Promise<T>
 }
 
 type QueryValue = string | number | boolean | null | undefined
@@ -293,7 +298,7 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
   const fetchFn: FetchFn = options.fetchFn ?? ((input, init) => globalThis.fetch(input, init))
 
   async function request<T>(
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
     path: string,
     body?: unknown,
     query?: Record<string, QueryValue>,
@@ -321,13 +326,13 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         }
       }
     }
-    if (method === 'POST') headers['Content-Type'] = 'application/json'
+    if (method === 'POST' || method === 'PUT') headers['Content-Type'] = 'application/json'
     let response: Response
     try {
       response = await fetchFn(buildUrl(baseUrl, path, effectiveQuery), {
         method,
         headers,
-        ...(method === 'POST' ? { body: JSON.stringify(body ?? {}) } : {}),
+        ...(method === 'POST' || method === 'PUT' ? { body: JSON.stringify(body ?? {}) } : {}),
       })
     } catch (cause) {
       throw new ApiError(
@@ -370,6 +375,10 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       request<T>('GET', path, undefined, query),
     post: <T>(path: string, body?: unknown, query?: Record<string, QueryValue>) =>
       request<T>('POST', path, body, query),
+    put: <T>(path: string, body?: unknown, query?: Record<string, QueryValue>) =>
+      request<T>('PUT', path, body, query),
+    del: <T>(path: string, query?: Record<string, QueryValue>) =>
+      request<T>('DELETE', path, undefined, query),
   }
 }
 
@@ -2784,4 +2793,597 @@ export function createOmsInboundOrder(
   payload: OmsInboundCreatePayload,
 ): Promise<InboundOrderDto> {
   return client.post<InboundOrderDto>('/api/oms/inbound-orders', payload, { account })
+}
+
+// ---------------------------------------------------------------------------
+// 账号簇（账号簇前端接线包 2026-12-08；契约 OMS v1.0.12 新增面 / OMP v1.0.12 新增面，
+// 现行 OMS v1.0.13 / OMP v1.0.14）：OMS 权限树枚举、OMS 角色管理、OMS 子账号管理、
+// OMP 员工详情/数据范围/启停、OMP 审计日志查询、OMP 客户软删与 SSO 发起、
+// OMS 仓库业务下拉（主数据面包，仓库范围设置的选项源）。
+// 范围守卫口径（后端 OmsAccountAdminController 钉死）：账号/角色管理面仅客户
+// 管理员账号可操作，子账号操作员一律 403 FORBIDDEN「仅客户管理员账号可管理
+// 子账号与角色」；管理范围恒为操作者所属客户，他客户资源 404 不泄露；
+// 账号视图不回 passwordHash。页面层据 ApiError 透传原文呈现，不预拦截改写。
+// ---------------------------------------------------------------------------
+
+/** 与后端 OmsPermissionCatalogController.NodeView 逐字对齐 */
+export interface OmsPermissionNodeDto {
+  code: string
+  level: number
+  name: string
+  parentCode: string | null
+}
+
+/** 与后端 OmsPermissionCatalogController.PermissionTreeView 逐字对齐（OMS 树 348 = 17/50/281） */
+export interface OmsPermissionTreeDto {
+  tree: string
+  total: number
+  level1Count: number
+  level2Count: number
+  level3Count: number
+  nodes: OmsPermissionNodeDto[]
+}
+
+/** OMS 权限树全量枚举：任意已登录 OMS 账号可读（目录为静态口径数据） */
+export function getOmsPermissionTree(client: ApiClient): Promise<OmsPermissionTreeDto> {
+  return client.get<OmsPermissionTreeDto>('/api/oms/permissions/tree')
+}
+
+/** 与后端 OmsRole 实体逐字对齐（menuPermissions 为目录节点码集，原样落存不级联展开） */
+export interface OmsRoleDto {
+  id: number
+  tenantId?: number
+  customerId: number
+  name: string
+  menuPermissions: string[]
+}
+
+export function listOmsRoles(client: ApiClient, account: string): Promise<OmsRoleDto[]> {
+  return client.get<OmsRoleDto[]>('/api/oms/roles', { account })
+}
+
+export function getOmsRole(client: ApiClient, account: string, id: number): Promise<OmsRoleDto> {
+  return client.get<OmsRoleDto>(`/api/oms/roles/${id}`, { account })
+}
+
+/** 建角色：重名回 409 DUPLICATE_CODE，文案原文由页面层透传 */
+export function createOmsRole(
+  client: ApiClient,
+  account: string,
+  payload: { name: string; menuPermissions?: string[] | null },
+): Promise<OmsRoleDto> {
+  return client.post<OmsRoleDto>('/api/oms/roles', payload, { account })
+}
+
+/** 改角色：name / menuPermissions 为 null 表示不改该项（契约 OmsRoleUpdate 口径） */
+export function updateOmsRole(
+  client: ApiClient,
+  account: string,
+  id: number,
+  payload: { name?: string | null; menuPermissions?: string[] | null },
+): Promise<OmsRoleDto> {
+  return client.post<OmsRoleDto>(`/api/oms/roles/${id}`, payload, { account })
+}
+
+/** 与后端 OmsAccountAdminController.OmsAccountView 逐字对齐（不含 passwordHash） */
+export interface OmsAccountDto {
+  id: number
+  account: string
+  /** ADMIN = 客户管理员账号 / SUB = 子账号 */
+  type: string
+  customerId: number
+  omsRoleId: number | null
+  email: string | null
+  phone: string | null
+  enabled: boolean
+  mustChangePassword: boolean
+  warehouseScopeAll: boolean
+  warehouseIds: number[]
+}
+
+export function listOmsAccounts(client: ApiClient, account: string): Promise<OmsAccountDto[]> {
+  return client.get<OmsAccountDto[]>('/api/oms/accounts', { account })
+}
+
+export function getOmsAccount(
+  client: ApiClient,
+  account: string,
+  targetAccount: string,
+): Promise<OmsAccountDto> {
+  return client.get<OmsAccountDto>(`/api/oms/accounts/${targetAccount}`, { account })
+}
+
+/**
+ * 建子账号：omsRoleId 刻意不做前端必填预拦截——为空时须由后端回 400
+ * ROLE_REQUIRED「角色不能为空」定案原文（TC-WP01-003），页面层透传呈现；
+ * 账号重复回 409。
+ */
+export function createOmsSubAccount(
+  client: ApiClient,
+  account: string,
+  payload: {
+    account: string
+    password: string
+    omsRoleId?: number | null
+    email?: string | null
+    phone?: string | null
+    warehouseScopeAll?: boolean | null
+    warehouseIds?: number[] | null
+  },
+): Promise<OmsAccountDto> {
+  return client.post<OmsAccountDto>('/api/oms/accounts', payload, { account })
+}
+
+/** 子账号密码重置：换哈希 + 置强制改密标记，后续走强制改密 → 新设备二次验证链 */
+export function resetOmsSubAccountPassword(
+  client: ApiClient,
+  account: string,
+  targetAccount: string,
+  newPassword: string,
+): Promise<OmsAccountDto> {
+  return client.post<OmsAccountDto>(
+    `/api/oms/accounts/${targetAccount}/reset-password`,
+    { newPassword },
+    { account },
+  )
+}
+
+/** 子账号仓库数据范围：scopeAll=true 全部可用仓；false 时以 warehouseIds 为准 */
+export function setOmsSubAccountWarehouseScope(
+  client: ApiClient,
+  account: string,
+  targetAccount: string,
+  payload: { scopeAll: boolean; warehouseIds?: number[] | null },
+): Promise<OmsAccountDto> {
+  return client.post<OmsAccountDto>(`/api/oms/accounts/${targetAccount}/warehouse-scope`, payload, {
+    account,
+  })
+}
+
+/** 子账号启停：停用即失效（会话链逐请求复查）；管理员账号在此停用回 400 原文 */
+export function setOmsSubAccountStatus(
+  client: ApiClient,
+  account: string,
+  targetAccount: string,
+  enabled: boolean,
+): Promise<OmsAccountDto> {
+  return client.post<OmsAccountDto>(
+    `/api/oms/accounts/${targetAccount}/status`,
+    { enabled },
+    { account },
+  )
+}
+
+/** 与后端 Warehouse 实体逐字对齐的下拉子集（业务下拉只回启用仓） */
+export interface OmsBusinessWarehouseDto {
+  id: number
+  code: string
+  name: string
+  enabled: boolean
+}
+
+/** OMS 仓库业务下拉：仓库范围设置与建单选仓的选项源（数值 ID 与代码同源下发） */
+export function listOmsBusinessWarehouses(client: ApiClient): Promise<OmsBusinessWarehouseDto[]> {
+  return client.get<OmsBusinessWarehouseDto[]>('/api/oms/warehouses/business')
+}
+
+// ---------------------------------------------------------------------------
+// OMP 员工列表 / 详情 / 数据范围 / 启停（契约 OMP v1.0.12 新增详情面，
+// v1.0.15 补员工列表端点 GET /api/omp/employees；员工页 real 模式 ID 直查
+// 过渡面随列表端点落地退役，见前端进度 §25）
+// ---------------------------------------------------------------------------
+
+/** 与后端 EmployeeController.EmployeeView 逐字对齐（不回 passwordHash） */
+export interface EmployeeDto {
+  id: number
+  account: string
+  name: string
+  /** ENABLED / DISABLED */
+  status: string
+  roleId: number | null
+  wmsVisibleWarehouseIds: number[]
+  ompVisibleWarehouseIds: number[]
+  visibleCustomerIds: number[]
+}
+
+export interface EmployeePageDto {
+  items: EmployeeDto[]
+  total: number
+  page: number
+  size: number
+}
+
+export interface EmployeeListFilter {
+  /** 账号或姓名包含匹配（大小写不敏感），空白不过滤 */
+  keyword?: string
+  /** ENABLED / DISABLED */
+  status?: string
+  page?: number
+  /** 1~200，非法由后端 400 明示（不静默钳制） */
+  size?: number
+}
+
+/** 员工列表：服务端分页（page 0 起）+ keyword/status 筛选，响应不含 passwordHash */
+export function listOmpEmployees(
+  client: ApiClient,
+  filter: EmployeeListFilter = {},
+): Promise<EmployeePageDto> {
+  return client.get<EmployeePageDto>('/api/omp/employees', {
+    keyword: filter.keyword,
+    status: filter.status,
+    page: filter.page,
+    size: filter.size,
+  })
+}
+
+export function getOmpEmployee(client: ApiClient, id: number): Promise<EmployeeDto> {
+  return client.get<EmployeeDto>(`/api/omp/employees/${id}`)
+}
+
+/** 员工数据范围设置：三维独立，null 维 = 不改该维（契约口径，页面按变更维下发） */
+export function setOmpEmployeeDataScope(
+  client: ApiClient,
+  id: number,
+  payload: {
+    wmsVisibleWarehouseIds?: number[] | null
+    ompVisibleWarehouseIds?: number[] | null
+    visibleCustomerIds?: number[] | null
+  },
+): Promise<EmployeeDto> {
+  return client.post<EmployeeDto>(`/api/omp/employees/${id}/data-scope`, payload)
+}
+
+/** 员工启用/禁用：禁用即时生效，活跃令牌下一次请求即失效（TC-WP01-011 禁用腿） */
+export function setOmpEmployeeStatus(
+  client: ApiClient,
+  id: number,
+  status: 'ENABLED' | 'DISABLED',
+): Promise<EmployeeDto> {
+  return client.post<EmployeeDto>(`/api/omp/employees/${id}/status`, { status })
+}
+
+// ---------------------------------------------------------------------------
+// OMP 审计日志只读查询（契约 OMP v1.0.12 新增面；TC-WP01-015 / TC-WP09-008）
+// ---------------------------------------------------------------------------
+
+/** 与后端 AuditLog 实体逐字对齐（只增不改，本面无写入口） */
+export interface AuditLogDto {
+  id: number
+  tenantId?: number
+  /** EMPLOYEE / OMS_ACCOUNT / SYSTEM */
+  actorType: string
+  actorAccount: string | null
+  action: string
+  targetType: string | null
+  targetId: string | null
+  detail: string | null
+  createdAt?: string
+}
+
+export interface AuditLogPageDto {
+  items: AuditLogDto[]
+  total: number
+  page: number
+  size: number
+}
+
+export interface AuditLogFilter {
+  targetType?: string
+  targetId?: string
+  action?: string
+  actorAccount?: string
+  /** ISO date-time（含时区偏移，如 2026-12-08T00:00:00+08:00） */
+  from?: string
+  to?: string
+  page?: number
+  /** 1~200，非法由后端 400 明示（不静默钳制） */
+  size?: number
+}
+
+export function listOmpAuditLogs(
+  client: ApiClient,
+  filter: AuditLogFilter = {},
+): Promise<AuditLogPageDto> {
+  return client.get<AuditLogPageDto>('/api/omp/audit-logs', {
+    targetType: filter.targetType,
+    targetId: filter.targetId,
+    action: filter.action,
+    actorAccount: filter.actorAccount,
+    from: filter.from,
+    to: filter.to,
+    page: filter.page,
+    size: filter.size,
+  })
+}
+
+// ---------------------------------------------------------------------------
+// OMP 客户软删与 SSO 发起（契约 OMP v1.0.12 新增面）
+// ---------------------------------------------------------------------------
+
+/**
+ * 客户软删：业务列表不可见、代码永久保留不复用；响应回 deleted=true 的客户实体，
+ * 重复删除幂等（TC-WP01-012）。
+ */
+export function deleteOmpCustomer(client: ApiClient, id: number): Promise<CustomerDto> {
+  return client.del<CustomerDto>(`/api/omp/customers/${id}`)
+}
+
+/** 与后端 CustomerController.SsoLoginView 逐字对齐 */
+export interface SsoLoginDto {
+  /** 客户管理员账号 */
+  account: string
+  sessionToken: string
+  bearerToken: string
+  /** 阶段原文（如 SUCCESS）；页面如实呈现，不臆断阶段语义 */
+  stage: string
+}
+
+/**
+ * 跳转 OMS 登录 SSO 发起：免密免验证直签客户管理员会话；多客户互斥（同员工既有
+ * SSO 会话被挤下线）；停用客户回 403 ACCOUNT_DISABLED 原文（TC-WP01-009）。
+ */
+export function startOmpCustomerSsoLogin(client: ApiClient, id: number): Promise<SsoLoginDto> {
+  return client.post<SsoLoginDto>(`/api/omp/customers/${id}/sso-login`)
+}
+
+// ---------------------------------------------------------------------------
+// 处置簇（D0010 定案，backend/README §42；契约 WMS v1.0.15 新增 / v1.0.16 现行）
+// - 处置状态配置集：GET/POST /api/wms/disposition-states、PUT /{id}——状态数据化
+//   （code 大写蛇形、租户内唯一、建后不可变；落点动作/适用部分建后不可变；
+//   可变字段 = name / billingAction / destinationRequired / sortOrder / enabled）。
+//   首访懒种子三内置态：BRAND_NEW 全新入库（PUTAWAY_POSITIVE / GOOD、无计费
+//   标识）/ REPAIR_RETURN 返修商家（RETURN_TO_MERCHANT / DEFECTIVE、计费标识
+//   REPAIR_QTY、去向必填）/ DISPOSE 弃置（DISPOSE / DEFECTIVE、计费标识
+//   DISPOSED_QTY、去向必填）。
+// - 退件次品处置：POST /api/wms/return-orders/{id}/process-defective 按
+//   dispositionCode 数据驱动执行（不再写死枚举）；DISPOSE 动作回 400
+//   VALIDATION_FAILED「弃置须走二次确认 + 审批流程（requestDestruction），
+//   不可直接处置」，须改走 POST /{id}/request-destruction 三段链。
+// - 次品弃置单（已入账侧）：POST /api/wms/inventory/defective-disposals 申请
+//   （confirmed 二次确认，未确认回 DESTRUCTION_APPROVAL_REQUIRED 原文；
+//   destination 必填；仅次品行；同行待审批去重回既有单）+ GET 列表
+//   （warehouseId 必填、status 可选）/ 详情 + POST /{id}/approve（执行出仓 +
+//   费用单回填 feeDocNo）/ reject。
+// 错误口径：参数/状态问题 400 VALIDATION_FAILED、量不足 400
+// INSUFFICIENT_STOCK、未确认 400 DESTRUCTION_APPROVAL_REQUIRED、重复审批
+// 409 ILLEGAL_STATE_TRANSITION、不存在/跨租户 404 NOT_FOUND，message 明示
+// 文案由页面错误区直显（不吞、不改写）。
+// ---------------------------------------------------------------------------
+
+/** 处置状态落点动作（后端 DispositionState.ActionType 枚举名，建后不可变） */
+export type DispositionActionType =
+  'PUTAWAY_POSITIVE' | 'PUTAWAY_DEFECTIVE' | 'RETURN_TO_MERCHANT' | 'DISPOSE'
+
+/** 处置状态适用部分（后端 DispositionState.TargetPart 枚举名，建后不可变） */
+export type DispositionTargetPart = 'GOOD' | 'DEFECTIVE'
+
+/** 与后端 DispositionState 实体逐字对齐（BaseEntity 字段一并下发） */
+export interface DispositionStateDto {
+  id: number
+  tenantId?: number
+  code: string
+  name: string
+  actionType: DispositionActionType
+  targetPart: DispositionTargetPart
+  billingAction: string | null
+  destinationRequired: boolean
+  builtIn: boolean
+  enabled: boolean
+  sortOrder: number
+  createdAt?: string
+  updatedAt?: string
+}
+
+export interface DispositionStateCreatePayload {
+  code: string
+  name: string
+  actionType: DispositionActionType
+  targetPart: DispositionTargetPart
+  billingAction?: string | null
+  destinationRequired: boolean
+  sortOrder: number
+}
+
+/** 可变字段补丁：null 字段不动（与后端 UpdateDispositionStateRequest 同口径） */
+export interface DispositionStateUpdatePayload {
+  name?: string | null
+  billingAction?: string | null
+  destinationRequired?: boolean | null
+  sortOrder?: number | null
+  enabled?: boolean | null
+}
+
+/** 处置状态列表：sortOrder 升序（同序按 id）；首访懒种子三内置态 */
+export function listDispositionStates(client: ApiClient): Promise<DispositionStateDto[]> {
+  return client.get<DispositionStateDto[]>('/api/wms/disposition-states')
+}
+
+/** 新增自定义状态：code 格式/重名、名称为空等回 400 VALIDATION_FAILED 原文 */
+export function createDispositionState(
+  client: ApiClient,
+  payload: DispositionStateCreatePayload,
+): Promise<DispositionStateDto> {
+  return client.post<DispositionStateDto>('/api/wms/disposition-states', payload)
+}
+
+/** 修改可变字段与启停：不存在/跨租户回 404 NOT_FOUND 原文 */
+export function updateDispositionState(
+  client: ApiClient,
+  id: number,
+  payload: DispositionStateUpdatePayload,
+): Promise<DispositionStateDto> {
+  return client.put<DispositionStateDto>(`/api/wms/disposition-states/${id}`, payload)
+}
+
+/** 与后端 ReturnOrder 实体逐字对齐（process-defective 响应 = 处置后单头） */
+export interface ReturnOrderHeadDto {
+  id: number
+  tenantId?: number
+  docNo: string
+  type: string
+  customerId: number
+  warehouseId: number
+  trackingNo: string | null
+  status: string
+  arrivalStatus: string
+}
+
+export interface ProcessDefectivePayload {
+  lineId: number
+  dispositionCode: string
+  locationId?: number | null
+  destination?: string | null
+}
+
+/**
+ * 退件次品处置（数据驱动）：按 dispositionCode 解析处置状态并执行其落点动作。
+ * 状态不存在/已停用/不适用次品部分/去向缺失/次品上架未指定库位均回 400
+ * VALIDATION_FAILED 原文；DISPOSE 动作同回 400 指向 request-destruction。
+ */
+export function processWmsReturnDefective(
+  client: ApiClient,
+  returnOrderId: number,
+  payload: ProcessDefectivePayload,
+): Promise<ReturnOrderHeadDto> {
+  return client.post<ReturnOrderHeadDto>(
+    `/api/wms/return-orders/${returnOrderId}/process-defective`,
+    payload,
+  )
+}
+
+/** 与后端 DestructionAudit 实体逐字对齐（销毁三段链：申请 → 审批 → 执行留痕） */
+export interface DestructionAuditDto {
+  id: number
+  tenantId?: number
+  returnOrderId: number
+  returnLineId: number
+  locationId: number
+  qty: number
+  operator: string
+  approver: string | null
+  status: string
+  requestedAt: string
+  executedAt: string | null
+}
+
+export interface RequestDestructionPayload {
+  lineId: number
+  locationId: number
+  confirmed: boolean
+}
+
+/**
+ * 退件次品销毁申请（DISPOSE 态的正路）：confirmed=false 回 400
+ * DESTRUCTION_APPROVAL_REQUIRED 原文；同行已有待审批申请回既有单不重复建。
+ */
+export function requestWmsReturnDestruction(
+  client: ApiClient,
+  returnOrderId: number,
+  payload: RequestDestructionPayload,
+): Promise<DestructionAuditDto> {
+  return client.post<DestructionAuditDto>(
+    `/api/wms/return-orders/${returnOrderId}/request-destruction`,
+    payload,
+  )
+}
+
+/** 弃置单状态（后端 DefectiveDisposal.Status 枚举名） */
+export type DefectiveDisposalStatus = 'PENDING_APPROVAL' | 'EXECUTED' | 'REJECTED'
+
+/** 与后端 DefectiveDisposal 实体逐字对齐（单头含库存行/客户/仓/产品/库位快照） */
+export interface DefectiveDisposalDto {
+  id: number
+  tenantId?: number
+  docNo: string
+  inventoryId: number
+  customerId: number
+  warehouseId: number
+  productId: number
+  locationId: number
+  qty: number
+  destination: string
+  remark: string | null
+  operator: string
+  approver: string | null
+  status: DefectiveDisposalStatus
+  requestedAt: string
+  executedAt: string | null
+  /** 执行后回填的弃置费用单号（来源 DEFECTIVE_DISPOSAL）；未执行为 null */
+  feeDocNo: string | null
+  createdAt?: string
+  updatedAt?: string
+}
+
+export interface RequestDefectiveDisposalPayload {
+  inventoryId: number
+  qty: number
+  destination: string
+  remark?: string | null
+  confirmed: boolean
+}
+
+/**
+ * 次品弃置申请：confirmed=false 回 400 DESTRUCTION_APPROVAL_REQUIRED 原文；
+ * 正品行 400 VALIDATION_FAILED、量超可用 400 INSUFFICIENT_STOCK、行不存在
+ * 404；同行已有待审批申请回既有单（status=PENDING_APPROVAL）不重复建。
+ */
+export function requestDefectiveDisposal(
+  client: ApiClient,
+  payload: RequestDefectiveDisposalPayload,
+): Promise<DefectiveDisposalDto> {
+  return client.post<DefectiveDisposalDto>('/api/wms/inventory/defective-disposals', payload)
+}
+
+/** 弃置单列表：warehouseId 必填，status 可选筛选；仓库维度 id 降序（待审批列表即弃置队列） */
+export function listDefectiveDisposals(
+  client: ApiClient,
+  warehouseId: number,
+  status?: DefectiveDisposalStatus,
+): Promise<DefectiveDisposalDto[]> {
+  return client.get<DefectiveDisposalDto[]>('/api/wms/inventory/defective-disposals', {
+    warehouseId,
+    status,
+  })
+}
+
+/** 弃置单详情：不存在/跨租户回 404 NOT_FOUND 原文 */
+export function getDefectiveDisposal(client: ApiClient, id: number): Promise<DefectiveDisposalDto> {
+  return client.get<DefectiveDisposalDto>(`/api/wms/inventory/defective-disposals/${id}`)
+}
+
+/**
+ * 弃置审批执行：同事务出仓（DEFECTIVE_DISPOSE 流水，单据号 = 弃置单号）+
+ * 生成弃置费用单回填 feeDocNo；执行时复核可用量，不足回 400
+ * INSUFFICIENT_STOCK 且弃置单保持待审批；非待审批回 409。
+ */
+export function approveDefectiveDisposal(
+  client: ApiClient,
+  id: number,
+): Promise<DefectiveDisposalDto> {
+  return client.post<DefectiveDisposalDto>(`/api/wms/inventory/defective-disposals/${id}/approve`)
+}
+
+/** 弃置审批驳回：落 REJECTED 终态、库存不动；非待审批回 409 */
+export function rejectDefectiveDisposal(
+  client: ApiClient,
+  id: number,
+): Promise<DefectiveDisposalDto> {
+  return client.post<DefectiveDisposalDto>(`/api/wms/inventory/defective-disposals/${id}/reject`)
+}
+
+/** DTO → 弃置单页面记录：客户/SKU/库位代码经目录回填，未命中如实回落数值 ID */
+export function defectiveDisposalFromDto(
+  dto: DefectiveDisposalDto,
+  ctx: {
+    customerCodeById?: ReadonlyMap<number, string>
+    skuByProductId?: ReadonlyMap<number, string>
+    locationCodeById?: ReadonlyMap<number, string>
+  },
+): DefectiveDisposalRecord {
+  return {
+    ...dto,
+    customerCode: ctx.customerCodeById?.get(dto.customerId) ?? String(dto.customerId),
+    sku: ctx.skuByProductId?.get(dto.productId) ?? String(dto.productId),
+    locationCode: ctx.locationCodeById?.get(dto.locationId) ?? String(dto.locationId),
+  }
 }

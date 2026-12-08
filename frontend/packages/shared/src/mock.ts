@@ -388,6 +388,7 @@ export const WMS_MENUS: MenuNode[] = [
       { code: 'wms.returns.receiving', title: '收货', path: '/returns/receiving' },
       { code: 'wms.returns.counting', title: '清点', path: '/returns/counting' },
       { code: 'wms.returns.putaway', title: '上架', path: '/returns/putaway' },
+      { code: 'wms.returns.defective', title: '次品处置', path: '/returns/defective' },
     ],
   },
   {
@@ -418,6 +419,12 @@ export const WMS_MENUS: MenuNode[] = [
       { code: 'wms.internal.counting', title: '盘点', path: '/internal/counting' },
       { code: 'wms.internal.adjustment', title: '库存调整', path: '/internal/adjustment' },
       { code: 'wms.internal.destroy', title: '销毁', path: '/internal/destroy' },
+      { code: 'wms.internal.disposition', title: '次品处理', path: '/internal/disposition' },
+      {
+        code: 'wms.internal.disposition-states',
+        title: '处置状态配置',
+        path: '/internal/disposition-states',
+      },
     ],
   },
   {

@@ -850,18 +850,71 @@ export class FleexClient {
     return this.empPost(`/api/wms/return-orders/${returnId}/process-good`, { lineId, locationId });
   }
 
-  /** 处理次品部分（disposition: PUTAWAY_DEFECTIVE 上架次品区 / DESTROY 走销毁申请）。 */
+  /**
+   * 处理次品部分（D0010 数据化口径，契约 WMS v1.0.15）：按 dispositionCode
+   * 解析处置状态配置并执行其落点动作——PUTAWAY_DEFECTIVE 类状态须带
+   * locationId（次品区库位）、RETURN_TO_MERCHANT / DISPOSE 等去向必填状态
+   * 须带 destination；DISPOSE 直执回 400 指向 request-destruction 三段链；
+   * 状态不存在/已停用回 400 原文。原 disposition 写死枚举入参已废止。
+   */
   async processReturnDefective(
     returnId: number,
     lineId: number,
-    disposition: string,
-    locationId: number,
+    dispositionCode: string,
+    opts: { locationId?: number; destination?: string } = {},
   ) {
     return this.empPost(`/api/wms/return-orders/${returnId}/process-defective`, {
       lineId,
-      disposition,
-      locationId,
+      dispositionCode,
+      ...(opts.locationId !== undefined ? { locationId: opts.locationId } : {}),
+      ...(opts.destination !== undefined ? { destination: opts.destination } : {}),
     });
+  }
+
+  // ----- 核查处置状态配置面（D0010，契约 WMS v1.0.15） -----
+
+  /** 处置状态列表（首访懒种子三内置态；sortOrder 升序）。 */
+  async listDispositionStates() {
+    return this.empGet('/api/wms/disposition-states');
+  }
+
+  /** 新增自定义处置状态（code 大写蛇形、租户内唯一；动作/适用部分建后不可变）。 */
+  async createDispositionState(body: unknown) {
+    return this.empPost('/api/wms/disposition-states', body);
+  }
+
+  /** 修改处置状态可变字段（name/billingAction/destinationRequired/sortOrder/enabled）。 */
+  async updateDispositionState(id: number, body: unknown) {
+    return this.empPut(`/api/wms/disposition-states/${id}`, body);
+  }
+
+  // ----- 次品弃置单（D0010 已入账弃置链，契约 WMS v1.0.15） -----
+
+  /** 弃置申请（confirmed=false 回 DESTRUCTION_APPROVAL_REQUIRED；去向必填、仅次品行、量不超可用）。 */
+  async requestDefectiveDisposal(body: unknown) {
+    return this.empPost('/api/wms/inventory/defective-disposals', body);
+  }
+
+  /** 弃置审批执行（出仓落 DEFECTIVE_DISPOSE 流水 + 生成弃置费用单回填 feeDocNo）。 */
+  async approveDefectiveDisposal(id: number) {
+    return this.empPost(`/api/wms/inventory/defective-disposals/${id}/approve`);
+  }
+
+  /** 弃置审批驳回（单据落 REJECTED 终态，库存不动）。 */
+  async rejectDefectiveDisposal(id: number) {
+    return this.empPost(`/api/wms/inventory/defective-disposals/${id}/reject`);
+  }
+
+  /** 弃置单详情。 */
+  async getDefectiveDisposal(id: number) {
+    return this.empGet(`/api/wms/inventory/defective-disposals/${id}`);
+  }
+
+  /** 弃置单列表（仓库维度，id 降序；status 可选筛选，待审批列表即弃置队列）。 */
+  async listDefectiveDisposals(warehouseId: number, status?: string) {
+    const q = new URLSearchParams({ warehouseId: String(warehouseId) });
+    if (status !== undefined) q.set('status', status);
+    return this.empGet(`/api/wms/inventory/defective-disposals?${q}`);
   }
 
   /** 销毁申请（confirmed=false 应回 DESTRUCTION_APPROVAL_REQUIRED 口径拦截）。 */
@@ -1425,8 +1478,10 @@ export class FleexClient {
   // ------------------------------------------------------------ 主数据（WP-02，B9 卷）
   // 仓库 / 客户 / 产品 / 库区库位主数据面的共享调用（契约 OMP §1/§2、
   // OMS §2 面）。与既有卷同口径：只封装调用与原文返回，断言归 step。
-  // 注：产品 update/delete/retire/approve/reject/combo、箱型、店铺在
-  // 本批时点只有服务层、无 REST 端点（FEATURE-MAP B9 缺口登记）。
+  // 注：B9 时点产品 update/delete/retire/approve/reject/combo、箱型、店铺
+  // 只有服务层、无 REST 端点（FEATURE-MAP B9 缺口登记）；主数据 REST 面
+  // 补齐包（契约 OMP v1.0.13 / OMS v1.0.13 / WMS v1.0.15）落地后，补转
+  // 调用面见下方「主数据（WP-02 收官补转）」节。
 
   /** 员工令牌 PUT（仓库更新等 PUT 面的统一入口）。 */
   async empPut<T = any>(path: string, jsonBody?: unknown) {
@@ -1447,6 +1502,189 @@ export class FleexClient {
   async omsProducts(account: string, customerId: number) {
     const token = await omsToken(account);
     return this.get(`/api/oms/products?customerId=${customerId}`, token);
+  }
+
+  // ------------------------------------------------------------ 主数据（WP-02 收官补转）
+  // 主数据 REST 面补齐包（backend/README §44.5 接法）落地后的补转调用面：
+  // 产品动作面 / 箱型 / 店铺 / 来源 / 仓库业务面 / API Key 查询面。
+  // 与既有卷同口径：只封装调用与原文返回，断言归 step。
+
+  /** OMS 令牌 PUT（产品改码 / 箱型更新等 PUT 面）。 */
+  async omsPut(account: string, path: string, body: unknown) {
+    const token = await omsToken(account);
+    return this.request('PUT', path, body, token);
+  }
+
+  /** OMS 令牌 DELETE（产品 / 箱型删除面）。 */
+  async omsDelete(account: string, path: string) {
+    const token = await omsToken(account);
+    return this.request('DELETE', path, undefined, token);
+  }
+
+  /** OMP 仓库业务下拉（TC-WP02-001：仅启用仓）。 */
+  ompBusinessWarehouses() {
+    return this.empGet('/api/omp/warehouses/business');
+  }
+
+  /** OMS 仓库业务下拉（TC-WP02-001：仅启用仓，与 OMP 面同源）。 */
+  async omsBusinessWarehouses(account: string) {
+    const token = await omsToken(account);
+    return this.get('/api/oms/warehouses/business', token);
+  }
+
+  /** OMS 更新产品（TC-WP02-003 改码腿：改 SKU 撞同客户已有回 409）。 */
+  updateOmsProduct(account: string, customerId: number, id: number, body: unknown) {
+    return this.omsPut(
+      account,
+      `/api/oms/products/${id}?customerId=${customerId}&account=${encodeURIComponent(account)}`,
+      body,
+    );
+  }
+
+  /** OMS 删除产品（TC-WP02-003：被库存引用回 400 仅可废弃）。 */
+  deleteOmsProduct(account: string, customerId: number, id: number) {
+    return this.omsDelete(
+      account,
+      `/api/oms/products/${id}?customerId=${customerId}&account=${encodeURIComponent(account)}`,
+    );
+  }
+
+  /** OMS 废弃/恢复产品（TC-WP02-003 停用腿）。 */
+  async retireOmsProduct(account: string, customerId: number, id: number, retired: boolean) {
+    const token = await omsToken(account);
+    return this.post(
+      `/api/oms/products/${id}/retire?customerId=${customerId}&account=${encodeURIComponent(account)}`,
+      { retired },
+      token,
+    );
+  }
+
+  /** OMP 产品审核通过（TC-WP02-004：仅待审核可流转，其余 409）。 */
+  approveProduct(id: number) {
+    return this.empPost(`/api/omp/products/${id}/approve`);
+  }
+
+  /** OMP 产品审核驳回（TC-WP02-004：{ reason } 必填，空回 400）。 */
+  rejectProduct(id: number, reason: string) {
+    return this.empPost(`/api/omp/products/${id}/reject`, { reason });
+  }
+
+  /** OMS 入库可选产品面（TC-WP02-004：仅已审核且未废弃）。 */
+  async approvableProducts(account: string, customerId: number) {
+    const token = await omsToken(account);
+    return this.get(`/api/oms/products/approvable-for-inbound?customerId=${customerId}`, token);
+  }
+
+  /** OMS 新建组合产品（TC-WP02-005：components=[{componentProductId, qtyPerCombo}]）。 */
+  async createComboProduct(account: string, customerId: number, body: unknown) {
+    const token = await omsToken(account);
+    return this.post(
+      `/api/oms/products/combo?customerId=${customerId}&account=${encodeURIComponent(account)}`,
+      body,
+      token,
+    );
+  }
+
+  /** OMS 组合展开（TC-WP02-005：qty 件 → 子件 id → 所需总量；普通产品恒等展开）。 */
+  async expandProduct(account: string, customerId: number, id: number, qty: number) {
+    const token = await omsToken(account);
+    return this.get(`/api/oms/products/${id}/expand?customerId=${customerId}&qty=${qty}`, token);
+  }
+
+  /** OMS 客户 API Key 查询面（TC-WP02-002 转正：secret 只回长度 + 固定掩码）。 */
+  async omsApiKeys(account: string, customerId: number) {
+    const token = await omsToken(account);
+    return this.get(`/api/oms/api-keys?customerId=${customerId}`, token);
+  }
+
+  /** OMS 新建箱型（TC-WP02-008：条码客户内唯一，撞码 409）。 */
+  async createBoxType(account: string, customerId: number, body: unknown) {
+    const token = await omsToken(account);
+    return this.post(
+      `/api/oms/box-types?customerId=${customerId}&account=${encodeURIComponent(account)}`,
+      body,
+      token,
+    );
+  }
+
+  /** OMS 箱型列表（客户维度）。 */
+  async listBoxTypes(account: string, customerId: number) {
+    const token = await omsToken(account);
+    return this.get(`/api/oms/box-types?customerId=${customerId}`, token);
+  }
+
+  /** OMS 更新箱型（TC-WP02-008：改条码撞码 409、不属该客户 404）。 */
+  updateBoxType(account: string, customerId: number, id: number, body: unknown) {
+    return this.omsPut(
+      account,
+      `/api/oms/box-types/${id}?customerId=${customerId}&account=${encodeURIComponent(account)}`,
+      body,
+    );
+  }
+
+  /** OMS 删除箱型（TC-WP02-008：不属该客户 404）。 */
+  deleteBoxType(account: string, customerId: number, id: number) {
+    return this.omsDelete(
+      account,
+      `/api/oms/box-types/${id}?customerId=${customerId}&account=${encodeURIComponent(account)}`,
+    );
+  }
+
+  /** OMP 新建来源平台/ERP（TC-WP02-010 / TC-WP01-016：代码租户内唯一）。 */
+  createSourcePlatform(body: unknown) {
+    return this.empPost('/api/omp/source-platforms', body);
+  }
+
+  /** OMP 来源列表（sourceType 分面：PLATFORM / ERP）。 */
+  listSourcePlatforms(sourceType: 'PLATFORM' | 'ERP') {
+    return this.empGet(`/api/omp/source-platforms?sourceType=${sourceType}`);
+  }
+
+  /** OMS 新建店铺（TC-WP02-010：credentialRef 只存保险库引用，回读掩码）。 */
+  async createStore(account: string, body: unknown) {
+    const token = await omsToken(account);
+    return this.post(`/api/oms/stores?account=${encodeURIComponent(account)}`, body, token);
+  }
+
+  /** OMS 店铺列表（客户维度，StoreView 掩码回读）。 */
+  async listStores(account: string, customerId: number) {
+    const token = await omsToken(account);
+    return this.get(`/api/oms/stores?customerId=${customerId}`, token);
+  }
+
+  /** OMS 店铺详情（StoreView；不属该客户 404）。 */
+  async getStore(account: string, customerId: number, id: number) {
+    const token = await omsToken(account);
+    return this.get(`/api/oms/stores/${id}?customerId=${customerId}`, token);
+  }
+
+  /** OMS 更新店铺（TC-WP02-010：shopCode 异值回 400 IMMUTABLE_FIELD）。 */
+  updateStore(account: string, customerId: number, id: number, body: unknown) {
+    return this.omsPut(
+      account,
+      `/api/oms/stores/${id}?customerId=${customerId}&account=${encodeURIComponent(account)}`,
+      body,
+    );
+  }
+
+  /** OMP 删除库区（TC-WP02-009：系统虚拟区回 409 SYSTEM_OBJECT_PROTECTED）。 */
+  deleteZone(zoneId: number) {
+    return this.empDelete(`/api/omp/zones/${zoneId}`);
+  }
+
+  /** OMP 删除库位（TC-WP02-009：系统虚拟位回 409 SYSTEM_OBJECT_PROTECTED）。 */
+  deleteLocation(locationId: number) {
+    return this.empDelete(`/api/omp/locations/${locationId}`);
+  }
+
+  /** OMP 业务可选库位（TC-WP02-009：排除系统虚拟位）。 */
+  zoneBusinessLocations(zoneId: number) {
+    return this.empGet(`/api/omp/zones/${zoneId}/locations/business`);
+  }
+
+  /** WMS 业务可选库位（TC-WP02-009：与 OMP 面同源，排除系统虚拟位）。 */
+  wmsBusinessLocations(zoneId: number) {
+    return this.empGet(`/api/wms/locations/business?zoneId=${zoneId}`);
   }
 
   /** OMS 个人中心（F5 口径）：以账号本人令牌调用，account 参数与令牌账号一致（服务端核对）。 */
@@ -1502,6 +1740,216 @@ export class FleexClient {
       body = { message: text };
     }
     return { status: resp.status, body };
+  }
+
+  // ------------------------------------------------------------ OMS 账号/角色管理面（WP-01 B8/B9 补转）
+  // backend/README §41：权限树枚举 / OMS 角色 CRUD / 子账号管理 / OMP 代管重置 /
+  // SSO 发起 / 客户软删 / 员工数据范围与状态 / 审计日志查询
+  // （契约 OMS v1.0.12、OMP v1.0.12）。管理面口径：操作者 = 客户管理员账号
+  // （account 参数与令牌账号一致、服务端核对）；子账号操作员调管理面回
+  // 403 FORBIDDEN 定案原文；跨客户角色/账号一律 404 不泄露存在性。
+
+  /** OMS 原始认证 POST（分阶段登录面：begin / change-password；公开路径带租户头定位）。 */
+  private async rawOmsAuthPost(path: string, body: Record<string, unknown>): Promise<ApiResult> {
+    const resp = await fetch(`${this.base}${path}`, {
+      method: 'POST',
+      headers: {
+        'X-Tenant-Id': String(this.tenantId),
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+    });
+    const text = await resp.text();
+    let parsed: ApiResult['body'];
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = { message: text };
+    }
+    return { status: resp.status, body: parsed };
+  }
+
+  /** OMS 分阶段登录·第一步原文（阶段断言面：MUST_CHANGE_PASSWORD / VERIFICATION_REQUIRED / SUCCESS）。 */
+  omsLoginBeginRaw(
+    account: string,
+    password: string,
+    deviceId?: string,
+  ) {
+    return this.rawOmsAuthPost('/api/oms/auth/login/begin', {
+      account,
+      password,
+      ...(deviceId ? { deviceId } : {}),
+    });
+  }
+
+  /** OMS 分阶段登录·强制改密原文（密码规则拦截 PASSWORD_POLICY_VIOLATION 断言面）。 */
+  omsChangePasswordRaw(
+    account: string,
+    oldPassword: string,
+    newPassword: string,
+    deviceId?: string,
+  ) {
+    return this.rawOmsAuthPost('/api/oms/auth/login/change-password', {
+      account,
+      oldPassword,
+      newPassword,
+      ...(deviceId ? { deviceId } : {}),
+    });
+  }
+
+  /** OMS 单步登录原文（自备密码 + 设备：REST 建号子账号以本人密码登录取令牌用）。 */
+  omsLoginWithPassword(account: string, password: string, deviceId?: string) {
+    return this.rawOmsAuthPost('/api/oms/auth/login', {
+      account,
+      password,
+      ...(deviceId ? { deviceId } : {}),
+    });
+  }
+
+  /** 以指定令牌原件调 OMS 管理面（子账号操作员 403 守卫断言专用：操作员令牌非演示口令签发，不走账号令牌缓存）。 */
+  omsManageWithToken(
+    token: string,
+    method: 'GET' | 'POST',
+    path: string,
+    body?: unknown,
+  ) {
+    return this.request(method, path, body, token);
+  }
+
+  /** OMS 权限树全量枚举（348 节点定案计数面）：任一 OMS 账号令牌可调、无 account 参数。 */
+  async omsPermissionTree(account: string) {
+    const token = await omsToken(account);
+    return this.get('/api/oms/permissions/tree', token);
+  }
+
+  /** OMS 本客户角色列表（管理面：操作者须为客户管理员，下同）。 */
+  async omsListRoles(operator: string) {
+    const token = await omsToken(operator);
+    return this.get(`/api/oms/roles?account=${encodeURIComponent(operator)}`, token);
+  }
+
+  /** 建 OMS 角色 { name, menuPermissions }（同客户重名回 409 DUPLICATE_CODE）。 */
+  async omsCreateRole(operator: string, body: Record<string, unknown>) {
+    const token = await omsToken(operator);
+    return this.post(`/api/oms/roles?account=${encodeURIComponent(operator)}`, body, token);
+  }
+
+  /** 读 OMS 角色详情（跨客户 404）。 */
+  async omsGetRole(operator: string, id: number) {
+    const token = await omsToken(operator);
+    return this.get(`/api/oms/roles/${id}?account=${encodeURIComponent(operator)}`, token);
+  }
+
+  /** 改 OMS 角色（name / menuPermissions 为 null 不动；改名撞名回 409）。 */
+  async omsUpdateRole(operator: string, id: number, body: Record<string, unknown>) {
+    const token = await omsToken(operator);
+    return this.post(`/api/oms/roles/${id}?account=${encodeURIComponent(operator)}`, body, token);
+  }
+
+  /** OMS 本客户账号列表（管理员 + 子账号；视图不含 passwordHash）。 */
+  async omsListAccounts(operator: string) {
+    const token = await omsToken(operator);
+    return this.get(`/api/oms/accounts?account=${encodeURIComponent(operator)}`, token);
+  }
+
+  /** 建子账号（omsRoleId 缺失时服务层回 ROLE_REQUIRED「角色不能为空」，DTO 不先行遮蔽）。 */
+  async omsCreateAccount(operator: string, body: Record<string, unknown>) {
+    const token = await omsToken(operator);
+    return this.post(`/api/oms/accounts?account=${encodeURIComponent(operator)}`, body, token);
+  }
+
+  /** 读账号详情（跨客户 404 ACCOUNT_NOT_FOUND）。 */
+  async omsGetAccount(operator: string, target: string) {
+    const token = await omsToken(operator);
+    return this.get(
+      `/api/oms/accounts/${encodeURIComponent(target)}?account=${encodeURIComponent(operator)}`,
+      token,
+    );
+  }
+
+  /** OMS 自助面重置账号密码 → mustChangePassword=true、强制改密链生效。 */
+  async omsResetAccountPassword(operator: string, target: string, newPassword: string) {
+    const token = await omsToken(operator);
+    return this.post(
+      `/api/oms/accounts/${encodeURIComponent(target)}/reset-password?account=${encodeURIComponent(operator)}`,
+      { newPassword },
+      token,
+    );
+  }
+
+  /** 设子账号仓库范围 { scopeAll, warehouseIds }（TC-WP01-004 设置腿）。 */
+  async omsSetAccountWarehouseScope(
+    operator: string,
+    target: string,
+    body: Record<string, unknown>,
+  ) {
+    const token = await omsToken(operator);
+    return this.post(
+      `/api/oms/accounts/${encodeURIComponent(target)}/warehouse-scope?account=${encodeURIComponent(operator)}`,
+      body,
+      token,
+    );
+  }
+
+  /** 停用/启用账号 { enabled }（经本面停用管理员自身回 400 明示）。 */
+  async omsSetAccountStatus(operator: string, target: string, enabled: boolean) {
+    const token = await omsToken(operator);
+    return this.post(
+      `/api/oms/accounts/${encodeURIComponent(target)}/status?account=${encodeURIComponent(operator)}`,
+      { enabled },
+      token,
+    );
+  }
+
+  /** OMP 代管重置客户名下 OMS 账号密码（账号不属该客户回 404 ACCOUNT_NOT_FOUND）。 */
+  ompResetOmsAccountPassword(customerId: number, account: string, newPassword: string) {
+    return this.empPost(
+      `/api/omp/customers/${customerId}/oms-accounts/${encodeURIComponent(account)}/reset-password`,
+      { newPassword },
+    );
+  }
+
+  /** OMP SSO 发起 → { account, sessionToken, bearerToken, stage }（停用客户回 403 ACCOUNT_DISABLED）。 */
+  ompSsoLogin(customerId: number) {
+    return this.empPost(`/api/omp/customers/${customerId}/sso-login`, {});
+  }
+
+  /** OMP 客户软删（幂等）→ 软删后实体（deleted=true）；业务列表不可见、代码不复用。 */
+  async ompDeleteCustomer(id: number) {
+    return this.request('DELETE', `/api/omp/customers/${id}`, undefined, await employeeToken());
+  }
+
+  /** OMP 客户业务列表（软删客户不可见）。 */
+  listCustomers() {
+    return this.empGet('/api/omp/customers');
+  }
+
+  /** OMP 建员工（响应为实体直出——§41.7 观察项，本层只取 id 用）。 */
+  createEmployee(body: Record<string, unknown>) {
+    return this.empPost('/api/omp/employees', body);
+  }
+
+  /** OMP 员工详情回读（EmployeeView，不含 passwordHash）。 */
+  getEmployee(id: number) {
+    return this.empGet(`/api/omp/employees/${id}`);
+  }
+
+  /** OMP 员工三维数据范围设置（wmsVisibleWarehouseIds / ompVisibleWarehouseIds / visibleCustomerIds，null 维度不动）。 */
+  setEmployeeDataScope(id: number, body: Record<string, unknown>) {
+    return this.empPost(`/api/omp/employees/${id}/data-scope`, body);
+  }
+
+  /** OMP 员工禁用/启用 { status: 'DISABLED' | 'ENABLED' }。 */
+  setEmployeeStatus(id: number, status: 'DISABLED' | 'ENABLED') {
+    return this.empPost(`/api/omp/employees/${id}/status`, { status });
+  }
+
+  /** OMP 审计日志查询（targetType / targetId / action / actorAccount / from / to 组合筛选 + 分页）→ { total, items }。 */
+  listAuditLogs(params: Record<string, string | number>) {
+    const qs = new URLSearchParams(
+      Object.entries(params).map(([k, v]) => [k, String(v)]),
+    ).toString();
+    return this.empGet(`/api/omp/audit-logs${qs ? `?${qs}` : ''}`);
   }
 
   /**

@@ -58,6 +58,19 @@ import {
   registerWmsExceptionParcel,
   rejectWmsExceptionParcelDestruction,
   requestWmsExceptionParcelDestruction,
+  approveDefectiveDisposal,
+  createDispositionState,
+  defectiveDisposalFromDto,
+  getDefectiveDisposal,
+  listDefectiveDisposals,
+  listDispositionStates,
+  processWmsReturnDefective,
+  rejectDefectiveDisposal,
+  requestDefectiveDisposal,
+  requestWmsReturnDestruction,
+  updateDispositionState,
+  type DefectiveDisposalDto,
+  type DispositionStateDto,
   type CustomerDto,
   type ExceptionParcelDetailDto,
   type ExceptionParcelQueueItemDto,
@@ -1231,5 +1244,229 @@ describe('WMS 异常件处理端点组（契约 WMS v1.0.7，后端 §25.4）', 
     expect(record.registeredAtIso).toBe('2026-12-07T03:20:00Z')
     expect(record.actions.map((a) => a.action)).toEqual(['REGISTER', 'CONFIRM_DISPOSITION'])
     expect(record.actions[1]?.createdBy).toBe('wms-operator')
+  })
+})
+
+describe('处置簇端点（D0010，契约 WMS v1.0.16，后端 §42）', () => {
+  const STATE_DTO: DispositionStateDto = {
+    id: 2,
+    code: 'REPAIR_RETURN',
+    name: '返修商家',
+    actionType: 'RETURN_TO_MERCHANT',
+    targetPart: 'DEFECTIVE',
+    billingAction: 'REPAIR_QTY',
+    destinationRequired: true,
+    builtIn: true,
+    enabled: true,
+    sortOrder: 2,
+  }
+  const DISPOSAL_DTO: DefectiveDisposalDto = {
+    id: 7,
+    docNo: 'DSP00000007',
+    inventoryId: 2,
+    customerId: 11,
+    warehouseId: 21,
+    productId: 31,
+    locationId: 102,
+    qty: 1,
+    destination: '有资质回收商',
+    remark: null,
+    operator: 'wms-operator',
+    approver: null,
+    status: 'PENDING_APPROVAL',
+    requestedAt: '2026-12-08T03:20:00Z',
+    executedAt: null,
+    feeDocNo: null,
+  }
+
+  it('处置状态三面：列表 GET、新增 POST 形状、修改 PUT 动词与补丁体', async () => {
+    const fetchFn = vi.fn<FetchFn>(async () => jsonResponse(ok([STATE_DTO])))
+    const client = createApiClient({ baseUrl: 'http://api.test', fetchFn })
+    await listDispositionStates(client)
+    expect(fetchFn.mock.calls[0]![0]).toBe('http://api.test/api/wms/disposition-states')
+    expect(fetchFn.mock.calls[0]![1]?.method).toBe('GET')
+
+    await createDispositionState(client, {
+      code: 'GRADE_B_STOCK',
+      name: 'B 级次品入库',
+      actionType: 'PUTAWAY_DEFECTIVE',
+      targetPart: 'DEFECTIVE',
+      billingAction: null,
+      destinationRequired: false,
+      sortOrder: 4,
+    })
+    expect(fetchFn.mock.calls[1]![0]).toBe('http://api.test/api/wms/disposition-states')
+    expect(fetchFn.mock.calls[1]![1]?.method).toBe('POST')
+    expect(JSON.parse(String(fetchFn.mock.calls[1]![1]?.body))).toEqual({
+      code: 'GRADE_B_STOCK',
+      name: 'B 级次品入库',
+      actionType: 'PUTAWAY_DEFECTIVE',
+      targetPart: 'DEFECTIVE',
+      billingAction: null,
+      destinationRequired: false,
+      sortOrder: 4,
+    })
+
+    await updateDispositionState(client, 9, { enabled: false })
+    expect(fetchFn.mock.calls[2]![0]).toBe('http://api.test/api/wms/disposition-states/9')
+    expect(fetchFn.mock.calls[2]![1]?.method).toBe('PUT')
+    expect(JSON.parse(String(fetchFn.mock.calls[2]![1]?.body))).toEqual({ enabled: false })
+  })
+
+  it('处置状态新增重复代码：400 VALIDATION_FAILED 原文透传', async () => {
+    const fetchFn = vi.fn<FetchFn>(async () =>
+      jsonResponse(
+        { code: 'VALIDATION_FAILED', message: '处置状态代码已存在: DISPOSE', data: null },
+        400,
+      ),
+    )
+    const client = createApiClient({ baseUrl: 'http://api.test', fetchFn })
+    const error = await createDispositionState(client, {
+      code: 'DISPOSE',
+      name: '弃置二号',
+      actionType: 'DISPOSE',
+      targetPart: 'DEFECTIVE',
+      billingAction: null,
+      destinationRequired: true,
+      sortOrder: 4,
+    }).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(ApiError)
+    expect((error as ApiError).code).toBe('VALIDATION_FAILED')
+    expect((error as ApiError).message).toBe('处置状态代码已存在: DISPOSE')
+  })
+
+  it('退件次品处置与销毁申请：路径与请求体形状（dispositionCode 数据驱动）', async () => {
+    const fetchFn = vi.fn<FetchFn>(async () =>
+      jsonResponse(ok({ id: 5, docNo: 'RT2612080001', status: 'PROCESSED' })),
+    )
+    const client = createApiClient({ baseUrl: 'http://api.test', fetchFn })
+    await processWmsReturnDefective(client, 5, {
+      lineId: 51,
+      dispositionCode: 'REPAIR_RETURN',
+      locationId: null,
+      destination: '商家售后仓',
+    })
+    expect(fetchFn.mock.calls[0]![0]).toBe(
+      'http://api.test/api/wms/return-orders/5/process-defective',
+    )
+    expect(JSON.parse(String(fetchFn.mock.calls[0]![1]?.body))).toEqual({
+      lineId: 51,
+      dispositionCode: 'REPAIR_RETURN',
+      locationId: null,
+      destination: '商家售后仓',
+    })
+    await requestWmsReturnDestruction(client, 5, { lineId: 51, locationId: 102, confirmed: true })
+    expect(fetchFn.mock.calls[1]![0]).toBe(
+      'http://api.test/api/wms/return-orders/5/request-destruction',
+    )
+    expect(JSON.parse(String(fetchFn.mock.calls[1]![1]?.body))).toEqual({
+      lineId: 51,
+      locationId: 102,
+      confirmed: true,
+    })
+  })
+
+  it('DISPOSE 直执 400 原文透传（指向 requestDestruction）', async () => {
+    const fetchFn = vi.fn<FetchFn>(async () =>
+      jsonResponse(
+        {
+          code: 'VALIDATION_FAILED',
+          message: '弃置须走二次确认 + 审批流程（requestDestruction），不可直接处置',
+          data: null,
+        },
+        400,
+      ),
+    )
+    const client = createApiClient({ baseUrl: 'http://api.test', fetchFn })
+    const error = await processWmsReturnDefective(client, 5, {
+      lineId: 51,
+      dispositionCode: 'DISPOSE',
+      destination: '销毁场',
+    }).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(ApiError)
+    expect((error as ApiError).message).toBe(
+      '弃置须走二次确认 + 审批流程（requestDestruction），不可直接处置',
+    )
+  })
+
+  it('弃置单五面：申请体、列表参数（warehouseId 必填 + status 可选）、详情与审批路径', async () => {
+    const fetchFn = vi.fn<FetchFn>(async () => jsonResponse(ok(DISPOSAL_DTO)))
+    const client = createApiClient({ baseUrl: 'http://api.test', fetchFn })
+    await requestDefectiveDisposal(client, {
+      inventoryId: 2,
+      qty: 1,
+      destination: '有资质回收商',
+      remark: null,
+      confirmed: true,
+    })
+    expect(fetchFn.mock.calls[0]![0]).toBe('http://api.test/api/wms/inventory/defective-disposals')
+    expect(JSON.parse(String(fetchFn.mock.calls[0]![1]?.body))).toEqual({
+      inventoryId: 2,
+      qty: 1,
+      destination: '有资质回收商',
+      remark: null,
+      confirmed: true,
+    })
+    await listDefectiveDisposals(client, 21)
+    expect(fetchFn.mock.calls[1]![0]).toBe(
+      'http://api.test/api/wms/inventory/defective-disposals?warehouseId=21',
+    )
+    await listDefectiveDisposals(client, 21, 'PENDING_APPROVAL')
+    expect(fetchFn.mock.calls[2]![0]).toBe(
+      'http://api.test/api/wms/inventory/defective-disposals?warehouseId=21&status=PENDING_APPROVAL',
+    )
+    await getDefectiveDisposal(client, 7)
+    expect(fetchFn.mock.calls[3]![0]).toBe(
+      'http://api.test/api/wms/inventory/defective-disposals/7',
+    )
+    await approveDefectiveDisposal(client, 7)
+    expect(fetchFn.mock.calls[4]![0]).toBe(
+      'http://api.test/api/wms/inventory/defective-disposals/7/approve',
+    )
+    expect(fetchFn.mock.calls[4]![1]?.method).toBe('POST')
+    await rejectDefectiveDisposal(client, 7)
+    expect(fetchFn.mock.calls[5]![0]).toBe(
+      'http://api.test/api/wms/inventory/defective-disposals/7/reject',
+    )
+  })
+
+  it('弃置申请未确认：DESTRUCTION_APPROVAL_REQUIRED 原文透传', async () => {
+    const fetchFn = vi.fn<FetchFn>(async () =>
+      jsonResponse(
+        {
+          code: 'DESTRUCTION_APPROVAL_REQUIRED',
+          message: '弃置为不可逆操作，须二次确认后提交审批（口径同销毁，D0010）',
+          data: null,
+        },
+        400,
+      ),
+    )
+    const client = createApiClient({ baseUrl: 'http://api.test', fetchFn })
+    const error = await requestDefectiveDisposal(client, {
+      inventoryId: 2,
+      qty: 1,
+      destination: '有资质回收商',
+      confirmed: false,
+    }).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(ApiError)
+    expect((error as ApiError).code).toBe('DESTRUCTION_APPROVAL_REQUIRED')
+    expect((error as ApiError).message).toBe(
+      '弃置为不可逆操作，须二次确认后提交审批（口径同销毁，D0010）',
+    )
+  })
+
+  it('弃置单映射：目录回填代码，未命中回落数值 ID', () => {
+    const record = defectiveDisposalFromDto(DISPOSAL_DTO, {
+      customerCodeById: new Map([[11, '5PAE001']]),
+      skuByProductId: new Map([[31, 'MUSETESTSKU01']]),
+      locationCodeById: new Map([[102, 'MUSEKW02']]),
+    })
+    expect(record.customerCode).toBe('5PAE001')
+    expect(record.sku).toBe('MUSETESTSKU01')
+    expect(record.locationCode).toBe('MUSEKW02')
+    const fallback = defectiveDisposalFromDto(DISPOSAL_DTO, {})
+    expect(fallback.customerCode).toBe('11')
+    expect(fallback.sku).toBe('31')
+    expect(fallback.locationCode).toBe('102')
   })
 })

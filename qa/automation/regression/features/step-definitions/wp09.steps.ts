@@ -745,6 +745,34 @@ Then('调整返回明示 {string}', function (this: FleexWorld, text: string) {
   ).toContain(text);
 });
 
+// TC-WP09-008 操作日志腿（B8/B9 补转销项）：审计查询端点落地后
+// （backend/README §41，GET /api/omp/audit-logs）改走真实 REST 回读——
+// 调整动作 FEE_DOCUMENT_ADJUSTED 以费用单单号为 targetId 留痕，与
+// TC-WP01-015 的审计腿为同一端点面（合并销项）。
+Then(
+  '费用单调整动作已在操作日志留痕（审计查询端点回读）',
+  async function (this: FleexWorld) {
+    const doc = this.wp09OutboundFeeDoc;
+    assert.ok(doc?.docNo, '最近出库费用单应有单号');
+    const res = await this.client.listAuditLogs({
+      targetType: 'FEE_DOCUMENT',
+      targetId: doc.docNo,
+      action: 'FEE_DOCUMENT_ADJUSTED',
+    });
+    mustOk(res, '审计查询费用单调整留痕');
+    const page = res.body.data as any;
+    assert.ok(
+      page.total >= 2,
+      `两笔调整应各留一条审计，实际 total=${page.total}`,
+    );
+    for (const item of (page.items ?? []) as any[]) {
+      assert.equal(item.action, 'FEE_DOCUMENT_ADJUSTED');
+      assert.equal(String(item.targetId), String(doc.docNo));
+      assert.ok(item.actorAccount, '审计条目应带操作者账号');
+    }
+  },
+);
+
 Then(
   '调整后费用单显示总额相对调整前增加 {float}，且新增行均为调整行',
   async function (this: FleexWorld, delta: number) {

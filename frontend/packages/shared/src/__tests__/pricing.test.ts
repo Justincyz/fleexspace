@@ -192,6 +192,20 @@ describe('计费项校验（§7.2）', () => {
     expect(warnings.some((w) => w.includes('装柜方式') && w.includes('死规则'))).toBe(true)
   })
 
+  it('D0010：DISPOSITION_QTY 缺计费动作标识 → 后端原文拦截；配齐合法、其余变量空置不拦', () => {
+    const sample = feeItem('fi-return-disposal')
+    expect(sample.billingVariable).toBe('DISPOSITION_QTY')
+    expect(sample.dispositionAction).toBe('DISPOSED_QTY')
+    expect(validateFeeItem(sample).errors).toEqual([])
+    const missing = validateFeeItem({ ...sample, dispositionAction: null })
+    expect(missing.errors).toContain(
+      '费用项「退件次品弃置费」按处置状态计费（DISPOSITION_QTY）必须指定计费动作标识 dispositionAction',
+    )
+    expect(validateFeeItem({ ...sample, dispositionAction: '  ' }).errors).toEqual(missing.errors)
+    // 其余计费变量下 dispositionAction 可空置：既有件数费用项（标识为 null）不因此报错
+    expect(validateFeeItem(feeItem('fi-in-handling')).errors).toEqual([])
+  })
+
   it('渠道绑定判定与新渠道未绑提示（§7.2）', () => {
     expect(feeItemAppliesToChannel(feeItem('fi-jdt-order'), 'ch-jdt-usps')).toBe(true)
     expect(feeItemAppliesToChannel(feeItem('fi-jdt-order'), 'ch-chenshi-usps')).toBe(false)

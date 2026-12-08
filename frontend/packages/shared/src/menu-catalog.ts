@@ -83,6 +83,11 @@ export const MENU_CATALOG_CODES: Record<string, string | null> = {
   'omp.tools.push-records': 'OMP-11.7',
   'omp.tools.zone-test': 'OMP-11.4',
   'omp.tools.tasks': 'OMP-11.1',
+  // 页内入口型页面（非菜单节点，账号簇接线包 2026-12-08 注记）：审计日志查询页
+  // 沿 OpsView 先例不新增菜单节点、经任务中心页内入口进入，可见性对应取任务
+  // 中心节点 OMP-11.1。本条目使对应表键集 = 菜单节点集 + 本条 1 个页面入口键，
+  // menu-catalog.test.ts 完备性断言已按此口径同步。
+  'omp.tools.audit-logs': 'OMP-11.1',
   'wms.home': 'WMS-13',
   'wms.master-data': 'WMS-2',
   'wms.master-data.zones': 'WMS-2.3',
@@ -115,6 +120,7 @@ export const MENU_CATALOG_CODES: Record<string, string | null> = {
   'wms.returns.receiving': 'WMS-8.1',
   'wms.returns.counting': 'WMS-8.1',
   'wms.returns.putaway': 'WMS-8.1',
+  'wms.returns.defective': 'WMS-8.1',
   'wms.transshipment': 'WMS-5',
   'wms.transshipment.receiving': 'WMS-5.1',
   'wms.transshipment.picking': 'WMS-5.1',
@@ -130,6 +136,10 @@ export const MENU_CATALOG_CODES: Record<string, string | null> = {
   'wms.internal.counting': 'WMS-4.11',
   'wms.internal.adjustment': 'WMS-4',
   'wms.internal.destroy': 'WMS-4',
+  // 次品处理 = 目录 WMS-4.10（permission-catalog.tsv 库内 L1 下第 10 个 L2 节点，
+  // 位置推导与既有映射交叉核对：盘点 WMS-4.11 紧随其后，与目录原文序一致）
+  'wms.internal.disposition': 'WMS-4.10',
+  'wms.internal.disposition-states': 'WMS-4.10',
   'wms.reports': 'WMS-9',
   'wms.reports.efficiency': 'WMS-9.1',
   'wms.reports.inbound-efficiency': 'WMS-9.3',

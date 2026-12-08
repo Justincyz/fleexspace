@@ -3,6 +3,7 @@ import {
   canCustomerTransition,
   dashboardSummary,
   filterCustomers,
+  filterEmployeesLocal,
   filterProducts,
   findSkuConflict,
   generateCustomerCode,
@@ -12,6 +13,7 @@ import {
   listZones,
   maskSecret,
   MOCK_CUSTOMERS,
+  MOCK_EMPLOYEES,
   MOCK_OMS_ROLES,
   MOCK_PRODUCTS,
   MOCK_WAREHOUSE_RECORDS,
@@ -138,5 +140,38 @@ describe('OMP 首页聚合', () => {
     expect(summary.customerPending).toBe(1)
     expect(summary.warehouseTotal).toBe(3)
     expect(summary.pendingReviewCount).toBe(2)
+  })
+})
+
+describe('员工本地筛选（与服务端 pageEmployees 同语义，契约 OMP v1.0.15）', () => {
+  it('keyword 对账号/姓名包含匹配、大小写不敏感、空白不过滤', () => {
+    const byAccount = filterEmployeesLocal(MOCK_EMPLOYEES, { keyword: 'MUSETEST' }, 0, 20)
+    expect(byAccount.total).toBe(2)
+    expect(byAccount.items.map((e) => e.account)).toEqual(['musetestwms', 'museteststaff'])
+    const byName = filterEmployeesLocal(MOCK_EMPLOYEES, { keyword: '运营' }, 0, 20)
+    expect(byName.items.map((e) => e.account)).toEqual(['omp.ops'])
+    const blank = filterEmployeesLocal(MOCK_EMPLOYEES, { keyword: '  ' }, 0, 20)
+    expect(blank.total).toBe(MOCK_EMPLOYEES.length)
+  })
+
+  it('status 枚举映射中文状态：DISABLED 只留停用、ENABLED 排除停用', () => {
+    const disabled = filterEmployeesLocal(MOCK_EMPLOYEES, { status: 'DISABLED' }, 0, 20)
+    expect(disabled.items.map((e) => e.account)).toEqual(['museteststaff'])
+    const enabled = filterEmployeesLocal(MOCK_EMPLOYEES, { status: 'ENABLED' }, 0, 20)
+    expect(enabled.total).toBe(3)
+    expect(enabled.items.some((e) => e.account === 'museteststaff')).toBe(false)
+  })
+
+  it('分页切片与 total 口径：total 为过滤后总数、items 为页切片', () => {
+    const page2 = filterEmployeesLocal(MOCK_EMPLOYEES, {}, 1, 3)
+    expect(page2.total).toBe(4)
+    expect(page2.items).toHaveLength(1)
+    const filtered = filterEmployeesLocal(
+      MOCK_EMPLOYEES,
+      { keyword: 'muse', status: 'ENABLED' },
+      0,
+      20,
+    )
+    expect(filtered.items.map((e) => e.account)).toEqual(['musetestwms'])
   })
 })

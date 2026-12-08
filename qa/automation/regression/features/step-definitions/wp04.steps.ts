@@ -566,14 +566,42 @@ When('仓库处置正品部分入正品区', async function (this: FleexWorld) {
   assert.equal(res.status, 200, `处置正品 HTTP ${res.status}：${JSON.stringify(res.body)}`);
 });
 
+/**
+ * 次品上架处置状态代码（D0010 数据化承接）：内置三态无 PUTAWAY_DEFECTIVE
+ * 动作状态，次品上架须经一个动作 = PUTAWAY_DEFECTIVE 的状态执行——与
+ * Backend 存量测试同口径以自定义状态 DEFECTIVE_STOCK 承接。本 helper
+ * 幂等保证该状态存在且启用（列表回查 → 缺失才建、停用则重新启用），
+ * 多场景/多卷共用同一租户级配置，不重复建、不冒充内置态。
+ */
+export const DEFECTIVE_STOCK_CODE = 'DEFECTIVE_STOCK';
+
+export async function ensureDefectiveStockState(world: FleexWorld): Promise<string> {
+  const list = await world.client.listDispositionStates();
+  assert.equal(list.status, 200, `处置状态列表 HTTP ${list.status}：${JSON.stringify(list.body)}`);
+  const found = (list.body.data as any[]).find((s) => s.code === DEFECTIVE_STOCK_CODE);
+  if (!found) {
+    const created = await world.client.createDispositionState({
+      code: DEFECTIVE_STOCK_CODE,
+      name: '次品入库',
+      actionType: 'PUTAWAY_DEFECTIVE',
+      targetPart: 'DEFECTIVE',
+      destinationRequired: false,
+      sortOrder: 20,
+    });
+    assert.equal(created.status, 200, `建次品入库状态 HTTP ${created.status}：${JSON.stringify(created.body)}`);
+  } else if (!found.enabled) {
+    const upd = await world.client.updateDispositionState(found.id, { enabled: true });
+    assert.equal(upd.status, 200, `启用次品入库状态 HTTP ${upd.status}：${JSON.stringify(upd.body)}`);
+  }
+  return DEFECTIVE_STOCK_CODE;
+}
+
 When('仓库处置次品部分入次品区', async function (this: FleexWorld) {
+  const code = await ensureDefectiveStockState(this);
   const loc = await this.client.seedDefectiveLocationId();
-  const res = await this.client.processReturnDefective(
-    this.returnId!,
-    this.returnLineId!,
-    'PUTAWAY_DEFECTIVE',
-    loc,
-  );
+  const res = await this.client.processReturnDefective(this.returnId!, this.returnLineId!, code, {
+    locationId: loc,
+  });
   assert.equal(res.status, 200, `处置次品 HTTP ${res.status}：${JSON.stringify(res.body)}`);
 });
 
@@ -584,19 +612,20 @@ Then(
     const line = (lines.body.data as any[])[0];
     assert.equal(line.goodProcessed, true);
     assert.equal(line.defectiveProcessed, true);
-    assert.equal(line.defectiveDisposition, disposition);
+    assert.equal(line.defectiveDispositionCode, disposition);
   },
 );
 
 // ---------------------------------------------------------- 销毁（TC-WP04-011）
 
 When('仓库尝试直接处置次品为销毁', async function (this: FleexWorld) {
-  const loc = await this.client.seedDefectiveLocationId();
+  // D0010：弃置为内置状态 DISPOSE（去向必填，先带去向才达动作分支）；
+  // 直执应回 400 指向 request-destruction 二次确认 + 审批三段链。
   this.inboundAttempt = await this.client.processReturnDefective(
     this.returnId!,
     this.returnLineId!,
-    'DESTROY',
-    loc,
+    'DISPOSE',
+    { destination: '废弃物处理' },
   );
 });
 
@@ -892,12 +921,13 @@ When('仓库尝试处置正品部分入次品区', async function (this: FleexWo
 });
 
 When('仓库尝试处置次品部分入正品区', async function (this: FleexWorld) {
+  const code = await ensureDefectiveStockState(this);
   const loc = await this.client.seedPositiveLocationId();
   this.inboundAttempt = await this.client.processReturnDefective(
     this.returnId!,
     this.returnLineId!,
-    'PUTAWAY_DEFECTIVE',
-    loc,
+    code,
+    { locationId: loc },
   );
 });
 

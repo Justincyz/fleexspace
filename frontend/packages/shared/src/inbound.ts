@@ -566,6 +566,14 @@ export interface ReturnLine {
   goodQty: number
   defectiveQty: number
   locationCode: string
+  /** 次品部分是否已处置（D0010；mock 本地处置留痕，real 模式以服务端单据为准） */
+  defectiveProcessed?: boolean
+  /** 次品处置状态代码（处置状态集 code，数据化后不再写死枚举） */
+  defectiveDispositionCode?: string | null
+  /** 处置出仓留痕单号（返修出仓为 RPR 单号；上架类为空） */
+  dispositionDocNo?: string | null
+  /** 处置去向留痕（状态要求去向时必填，异常必有落点） */
+  dispositionDestination?: string | null
 }
 
 export interface ReturnRecord {

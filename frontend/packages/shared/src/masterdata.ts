@@ -944,3 +944,125 @@ export function dashboardSummary(): DashboardSummary {
     ).length,
   }
 }
+
+// ---------------------------------------------------------------------------
+// 审计日志（规格 §12；账号簇接线包 2026-12-08 mock 侧口径）
+// 与后端 AuditLog 实体同形（actorType：EMPLOYEE / OMS_ACCOUNT / SYSTEM）；
+// mock 模式按与服务端 pageLogs 相同的筛选语义本地过滤（等值匹配 + 时间窗 +
+// id 降序分页），种子覆盖三类操作者与角色/账号/费用单三类对象。
+// ---------------------------------------------------------------------------
+
+export interface AuditLogRecord {
+  id: number
+  actorType: string
+  actorAccount: string | null
+  action: string
+  targetType: string | null
+  targetId: string | null
+  detail: string | null
+  createdAtIso: string
+}
+
+export const MOCK_AUDIT_LOGS: AuditLogRecord[] = [
+  {
+    id: 104,
+    actorType: 'OMS_ACCOUNT',
+    actorAccount: 'musetest',
+    action: 'OMS_ROLE_CREATED',
+    targetType: 'OMS_ROLE',
+    targetId: '5',
+    detail: '新建客户内角色「MUSETEST子账号角色」',
+    createdAtIso: '2026-12-08T01:42:00Z',
+  },
+  {
+    id: 103,
+    actorType: 'EMPLOYEE',
+    actorAccount: 'museomp',
+    action: 'OMS_ACCOUNT_DISABLED',
+    targetType: 'OMS_ACCOUNT',
+    targetId: 'musetestsub02',
+    detail: '停用子账号（停用即失效）',
+    createdAtIso: '2026-12-08T01:20:00Z',
+  },
+  {
+    id: 102,
+    actorType: 'EMPLOYEE',
+    actorAccount: 'museomp',
+    action: 'FEE_DOCUMENT_ADJUSTED',
+    targetType: 'FEE_DOCUMENT',
+    targetId: 'FD2612070001',
+    detail: '费用单金额调整并留痕',
+    createdAtIso: '2026-12-07T08:05:00Z',
+  },
+  {
+    id: 101,
+    actorType: 'SYSTEM',
+    actorAccount: null,
+    action: 'CLAIM_EXPIRED',
+    targetType: 'CLAIM_ORDER',
+    targetId: 'IC2612010RS',
+    detail: '认领单到期自动关闭',
+    createdAtIso: '2026-12-07T03:00:00Z',
+  },
+]
+
+export interface AuditLogLocalFilter {
+  targetType?: string
+  targetId?: string
+  action?: string
+  actorAccount?: string
+  fromIso?: string
+  toIso?: string
+}
+
+/** 与服务端 pageLogs 同语义：非空筛选等值匹配、时间窗闭区间、id 降序后分页 */
+export function filterAuditLogsLocal(
+  rows: AuditLogRecord[],
+  filter: AuditLogLocalFilter,
+  page: number,
+  size: number,
+): { items: AuditLogRecord[]; total: number } {
+  const matched = rows
+    .filter((row) => !filter.targetType || row.targetType === filter.targetType)
+    .filter((row) => !filter.targetId || row.targetId === filter.targetId)
+    .filter((row) => !filter.action || row.action === filter.action)
+    .filter((row) => !filter.actorAccount || row.actorAccount === filter.actorAccount)
+    .filter((row) => !filter.fromIso || row.createdAtIso >= filter.fromIso)
+    .filter((row) => !filter.toIso || row.createdAtIso <= filter.toIso)
+    .sort((a, b) => b.id - a.id)
+  return { items: matched.slice(page * size, page * size + size), total: matched.length }
+}
+
+export interface EmployeeLocalFilter {
+  /** 账号或姓名包含匹配（大小写不敏感），空白不过滤 */
+  keyword?: string
+  /** ENABLED / DISABLED（与服务端枚举同名，本地按员工记录的中文状态映射） */
+  status?: string
+}
+
+/**
+ * 与服务端 pageEmployees 同语义（契约 OMP v1.0.15）：keyword 对账号/姓名包含
+ * 匹配（大小写不敏感、空白不过滤）、status 枚举过滤，原序（服务端 id 升序的
+ * 本地对应）分页；员工页 mock 模式以此供数，与 real 模式筛选/分页口径一致。
+ */
+export function filterEmployeesLocal(
+  rows: EmployeeRecord[],
+  filter: EmployeeLocalFilter,
+  page: number,
+  size: number,
+): { items: EmployeeRecord[]; total: number } {
+  const keyword = filter.keyword?.trim().toLowerCase()
+  const matched = rows
+    .filter(
+      (row) =>
+        !keyword ||
+        row.account.toLowerCase().includes(keyword) ||
+        row.name.toLowerCase().includes(keyword),
+    )
+    .filter(
+      (row) =>
+        !filter.status ||
+        (filter.status === 'ENABLED' ? row.status === '启用' : row.status === '停用'),
+    )
+  return { items: matched.slice(page * size, page * size + size), total: matched.length }
+}

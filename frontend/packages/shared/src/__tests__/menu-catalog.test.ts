@@ -16,14 +16,19 @@ describe('MENU_CATALOG_CODES 完备性', () => {
       ...collectMenuCodes(APP_MENUS.wms),
       ...collectMenuCodes(APP_MENUS.oms),
     ]
-    expect(allCodes.length).toBe(159)
+    // 162 = 159 基线 + 处置簇接线包（2026-12-08）新增 3 节点：wms.returns.defective
+    // （WMS-8.1）、wms.internal.disposition / disposition-states（WMS-4.10）
+    expect(allCodes.length).toBe(162)
     for (const code of allCodes) {
       expect(
         Object.prototype.hasOwnProperty.call(MENU_CATALOG_CODES, code),
         `菜单节点 ${code} 缺对应条目`,
       ).toBe(true)
     }
-    expect(Object.keys(MENU_CATALOG_CODES).length).toBe(allCodes.length)
+    // 键集 = 菜单节点集 + 页内入口型页面键（非菜单节点，见 menu-catalog.ts 注记：
+    // omp.tools.audit-logs 审计日志查询页，经任务中心页内入口进入）
+    expect(Object.keys(MENU_CATALOG_CODES).length).toBe(allCodes.length + 1)
+    expect(MENU_CATALOG_CODES['omp.tools.audit-logs']).toBe('OMP-11.1')
   })
 
   it('非 null 对应值均为对应端的目录一级/二级码形状', () => {

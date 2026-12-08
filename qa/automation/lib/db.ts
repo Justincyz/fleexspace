@@ -497,6 +497,26 @@ export async function trustDeviceForAdminAccount(args: {
   return accountId;
 }
 
+/**
+ * 给指定 OMS 账号 id 补设备信任行（B8/B9 补转，TC-WP01-008 设备信任腿）：
+ * REST 建号的子账号不在种子设备信任名单内，而二次验证的验证码为随机码、
+ * 只存哈希且明文绝不落日志（LoggingVerificationCodeSender 口径），黑盒
+ * 无从取得验证码完成 verify——设备信任以夹具补行代偿，改密/登录/会话
+ * 装配断言全走 REST。清理同 deleteTrustedDeviceFixture（按账号删夹具行）。
+ */
+export async function trustDeviceForAccountId(args: {
+  tenantId: number;
+  accountId: number;
+  deviceId: string;
+}): Promise<void> {
+  await runSql(
+    `INSERT INTO oms_trusted_device (tenant_id, created_at, updated_at, created_by, account_id, device_id)
+     SELECT ${args.tenantId}, now(), now(), 'qa-automation-fixture', ${args.accountId}, ${sqlStr(args.deviceId)}
+     WHERE NOT EXISTS (SELECT 1 FROM oms_trusted_device WHERE account_id=${args.accountId} AND device_id=${sqlStr(args.deviceId)})
+     RETURNING id`,
+  );
+}
+
 /** 删除设备信任夹具行（按账号），场景结束清理。 */
 export async function deleteTrustedDeviceFixture(accountId: number): Promise<void> {
   await runSql(
