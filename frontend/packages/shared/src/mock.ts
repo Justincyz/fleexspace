@@ -9,7 +9,14 @@
  * - F5 定案：子账号个人中心回显联系方式，不回显主账号。
  */
 
-import { collectMenuCodes, filterMenus, type MenuNode } from './permissions'
+import {
+  collectMenuCodes,
+  filterMenus,
+  filterMenusByCatalogGrants,
+  type MenuNode,
+} from './permissions'
+import { MENU_CATALOG_CODES } from './menu-catalog'
+import type { EmployeeMeDto, OmsMeDto } from './api'
 
 export type AppId = 'omp' | 'oms' | 'wms'
 
@@ -610,5 +617,86 @@ export async function mockLogin(
     menus,
     warehouses: account.warehouses,
     customers: account.customers ?? [],
+  }
+}
+
+/**
+ * real 模式会话装配（安全轮 · 会话装配接线，2026-12-07）：以服务端 /auth/me 下发
+ * （backend/README §22.1）装配 LoginResult，替换 §16.9 的过渡装配 buildRealLoginResult
+ * （已退役，无兜底保留——real 模式登录/恢复一律以 /me 为装配真源，mock 模式不走本函数）。
+ *
+ * 口径：
+ * - profile 只填 /me 可证实字段：员工端 name / roleName（联系方式不在员工装配内，
+ *   置空串不臆造）；OMS 端 email / phone 为账号本人字段（F5）、customer 回所属客户；
+ * - 菜单按 /me 的 permissions（权限目录节点码集）经 MENU_CATALOG_CODES 对应表收口
+ *   （filterMenusByCatalogGrants，与服务端同链判定口径）；OMS 管理员账号无角色、
+ *   permissions 为空集——按后端「管理员直通」口径（OmsReportController 先例）呈现
+ *   全量菜单；
+ * - warehouses / customers 用 /me 下发清单（{id, code, name}）：WarehouseOption 的
+ *   timeZone / currency 不在装配口径内，置空串不臆造；permissions 原样保存目录码集。
+ * 装配只是呈现层：授权边界仍在服务端各业务端点（规格 §8.2）。
+ */
+export function buildLoginResultFromEmployeeMe(
+  app: 'omp' | 'wms',
+  me: EmployeeMeDto,
+  token: string,
+): LoginResult {
+  const granted = new Set(me.permissions)
+  return {
+    token,
+    profile: {
+      account: me.account,
+      displayName: me.name,
+      email: '',
+      phone: '',
+      roleName: me.roleName ?? '',
+      accountType: 'employee',
+    },
+    permissions: [...me.permissions],
+    menus: filterMenusByCatalogGrants(APP_MENUS[app], granted, (code) => {
+      const mapped = MENU_CATALOG_CODES[code]
+      return mapped === undefined ? null : mapped
+    }),
+    warehouses: me.warehouses.map((w) => ({
+      code: w.code,
+      name: w.name,
+      timeZone: '',
+      currency: '',
+    })),
+    customers: me.customers.map((c) => ({ code: c.code, name: c.name })),
+  }
+}
+
+/** OMS 会话装配：口径同上；所属客户落 profile，仓库清单用账号有效范围。 */
+export function buildLoginResultFromOmsMe(me: OmsMeDto, token: string): LoginResult {
+  const allMenus = APP_MENUS.oms
+  const menus =
+    me.type === 'ADMIN'
+      ? filterMenus(allMenus, new Set(collectMenuCodes(allMenus)))
+      : filterMenusByCatalogGrants(allMenus, new Set(me.permissions), (code) => {
+          const mapped = MENU_CATALOG_CODES[code]
+          return mapped === undefined ? null : mapped
+        })
+  return {
+    token,
+    profile: {
+      account: me.account,
+      displayName: me.account,
+      email: me.email ?? '',
+      phone: me.phone ?? '',
+      roleName: me.roleName ?? '',
+      accountType: me.type === 'SUB' ? 'customer_sub' : 'customer_admin',
+      customerCode: me.customer.code,
+      customerName: me.customer.name,
+    },
+    permissions: [...me.permissions],
+    menus,
+    warehouses: me.warehouses.map((w) => ({
+      code: w.code,
+      name: w.name,
+      timeZone: '',
+      currency: '',
+    })),
+    customers: [],
   }
 }

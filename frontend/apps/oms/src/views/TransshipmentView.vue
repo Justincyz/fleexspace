@@ -1,0 +1,634 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import {
+  ApiError,
+  catalogCodeCovers,
+  createOmsTransshipmentOrder,
+  createTransshipmentLocal,
+  formatDateTimeInTimeZone,
+  getApiClient,
+  getOmsTransshipmentOrderDetail,
+  isRealApiMode,
+  listOmsTransshipmentOrders,
+  listSelectableProducts,
+  MENU_CATALOG_CODES,
+  MOCK_PRODUCTS,
+  MOCK_TRANSSHIPMENT_ORDERS,
+  resolveApiConfig,
+  transshipmentBoxProgress,
+  transshipmentOrderFromDto,
+  transshipmentViewToRecord,
+  type SelectableProductDto,
+  type TransshipmentOrderRecord,
+} from '@fleex/shared'
+import { session } from '../session'
+
+/**
+ * 转运单（OMS 客户视图；转运页面接线包 2026-12-08，契约 OMS v1.0.8，
+ * 后端 backend/README §30.3）：列表（客户范围由账号归属在服务端定，status 筛选）
+ * + 详情（行/逐箱/计费留痕 feeTraceNote/全程留痕 traces，含 SHIP_BLOCKED 拦截）
+ * + 建单（多行明细：产品 + 逐箱重量数组，数组长度即箱数）。
+ * 建单守卫口径：目的地 FBA 须先有附件、无附件 400；destinationType 缺失 400
+ * 明示——两者的后端文案经 ApiError 原文落弹窗错误区，不在前端预拦截改写；
+ * 子账号建单另有 D0004 服务端角色断言（无「转运管理/转运单」节点 403），
+ * 前端按 /me 权限同口径收起建单入口（呈现层收口，授权边界仍在服务端）。
+ * 转运全程不生成费用单，计费基数只经详情 feeTraceNote 呈现（规格 §5.5）。
+ * mock 模式由 shared 种子 + 与服务层逐条对齐的本地规则函数供数。
+ */
+const realMode = isRealApiMode()
+const apiContext = resolveApiConfig().context
+const account = computed(() => session.result?.profile.account ?? '')
+const customerCode = computed(() => session.result?.profile.customerCode ?? '')
+const warehouseTz =
+  session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode)?.timeZone || 'UTC'
+const fmtTime = (iso: string) => (iso ? formatDateTimeInTimeZone(iso, warehouseTz) : '—')
+
+/** 建单入口门（/me 权限同口径）：管理员直通；子账号须授予转运节点（菜单码或目录码同链） */
+const canCreate = computed(() => {
+  const result = session.result
+  if (!result) return false
+  if (result.profile.accountType !== 'customer_sub') return true
+  const granted = new Set(result.permissions)
+  if (granted.has('oms.transshipment')) return true
+  const catalog = MENU_CATALOG_CODES['oms.transshipment']
+  return catalog !== null && catalog !== undefined && catalogCodeCovers(granted, catalog)
+})
+
+// ---------------------------------------------------------------------------
+// 呈现口径（枚举原文经标签映射，未登记值回落原文）
+// ---------------------------------------------------------------------------
+
+const ORDER_STATUS_LABELS: Record<string, string> = {
+  DRAFT: '草稿',
+  PENDING_RECEIPT: '待收货',
+  PARTIALLY_RECEIVED: '部分收货',
+  RECEIVED: '已收齐',
+  PARTIALLY_SHIPPED: '部分转运',
+  SHIPPED: '已转运',
+}
+const LINE_STATUS_LABELS: Record<string, string> = {
+  PENDING_RECEIPT: '待收货',
+  RECEIVING: '收货中',
+  RECEIVED: '已收齐',
+  SHIPPED: '已出库',
+}
+const TRACE_ACTION_LABELS: Record<string, string> = {
+  CREATE: '建单',
+  RECEIVE: '收货',
+  SHIP_LINE: '出库',
+  SHIP_BLOCKED: '出库拦截',
+}
+const STATUS_OPTIONS = [
+  'PENDING_RECEIPT',
+  'PARTIALLY_RECEIVED',
+  'RECEIVED',
+  'PARTIALLY_SHIPPED',
+  'SHIPPED',
+]
+
+// ---------------------------------------------------------------------------
+// 列表（real：端点拉取；mock：本地种子按客户 + 状态过滤）
+// ---------------------------------------------------------------------------
+
+const mockOrders = ref<TransshipmentOrderRecord[]>(
+  MOCK_TRANSSHIPMENT_ORDERS.map((o) => ({
+    ...o,
+    lines: o.lines.map((l) => ({ ...l, boxes: l.boxes.map((b) => ({ ...b })) })),
+    traces: o.traces.map((t) => ({ ...t })),
+  })),
+)
+const realOrders = ref<TransshipmentOrderRecord[]>([])
+const statusFilter = ref('')
+const pageError = ref('')
+
+const orders = computed(() =>
+  realMode
+    ? realOrders.value
+    : mockOrders.value.filter(
+        (o) =>
+          o.customerCode === customerCode.value &&
+          (statusFilter.value === '' || o.status === statusFilter.value),
+      ),
+)
+
+async function loadOrders() {
+  if (!account.value) return
+  try {
+    const dtos = await listOmsTransshipmentOrders(
+      getApiClient(),
+      account.value,
+      statusFilter.value || undefined,
+    )
+    realOrders.value = dtos.map((dto) =>
+      transshipmentOrderFromDto(dto, {
+        customerCode: customerCode.value,
+        warehouseCode: session.currentWarehouseCode,
+      }),
+    )
+    pageError.value = ''
+  } catch (error) {
+    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    pageError.value = `转运单列表加载失败：${text}`
+  }
+}
+
+onMounted(() => {
+  if (realMode) void loadOrders()
+})
+
+function onFilterChange() {
+  if (realMode) void loadOrders()
+}
+
+// ---------------------------------------------------------------------------
+// 详情抽屉（单头 + 行/逐箱 + 计费留痕 + 全程留痕）
+// ---------------------------------------------------------------------------
+
+const detailDrawer = reactive({ visible: false })
+const detailOrder = ref<TransshipmentOrderRecord | null>(null)
+const detailError = ref('')
+const detailProgress = computed(() =>
+  detailOrder.value ? transshipmentBoxProgress(detailOrder.value) : { received: 0, total: 0 },
+)
+const detailBoxes = computed(() =>
+  (detailOrder.value?.lines ?? []).flatMap((line) =>
+    line.boxes.map((box) => ({ sku: line.sku, ...box })),
+  ),
+)
+
+async function openDetail(row: TransshipmentOrderRecord) {
+  detailError.value = ''
+  detailOrder.value = null
+  detailDrawer.visible = true
+  if (realMode) {
+    try {
+      const view = await getOmsTransshipmentOrderDetail(getApiClient(), account.value, row.id)
+      detailOrder.value = transshipmentViewToRecord(view, {
+        customerCode: customerCode.value,
+        warehouseCode: session.currentWarehouseCode,
+      })
+    } catch (error) {
+      const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      detailError.value = `转运单详情加载失败：${text}`
+    }
+    return
+  }
+  detailOrder.value = mockOrders.value.find((o) => o.id === row.id) ?? row
+}
+
+// ---------------------------------------------------------------------------
+// 建单（多行明细；守卫文案原文落弹窗错误区）
+// ---------------------------------------------------------------------------
+
+interface CreateLineForm {
+  productId: number | undefined
+  weightsText: string
+}
+
+const createDialog = reactive({
+  visible: false,
+  warehouseCode: '',
+  destinationType: '',
+  attachmentCount: 0,
+  lines: [] as CreateLineForm[],
+  error: '',
+})
+const realProducts = ref<SelectableProductDto[]>([])
+const mockProductOptions = computed(() =>
+  MOCK_PRODUCTS.filter((p) => p.customerCode === customerCode.value && p.status === '已审核').map(
+    (p) => ({ productId: Number(p.id.replace(/\D/g, '')) || 0, sku: p.sku }),
+  ),
+)
+const productOptions = computed<{ productId: number; sku: string }[]>(() =>
+  realMode
+    ? realProducts.value.map((p) => ({ productId: p.productId, sku: p.sku }))
+    : mockProductOptions.value,
+)
+
+async function openCreate() {
+  createDialog.warehouseCode = session.currentWarehouseCode
+  createDialog.destinationType = ''
+  createDialog.attachmentCount = 0
+  createDialog.lines = [{ productId: undefined, weightsText: '' }]
+  createDialog.error = ''
+  createDialog.visible = true
+  if (realMode) {
+    const { customerId, warehouseId } = apiContext
+    if (customerId === undefined || warehouseId === undefined) {
+      createDialog.error =
+        '联调上下文缺失：未配置 customerId / warehouseId（VITE_CUSTOMER_ID / VITE_WAREHOUSE_ID），无法加载可选产品'
+      return
+    }
+    try {
+      realProducts.value = await listSelectableProducts(getApiClient(), customerId, warehouseId)
+    } catch (error) {
+      const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      createDialog.error = `可选产品加载失败：${text}`
+    }
+  }
+}
+
+function addLine() {
+  createDialog.lines.push({ productId: undefined, weightsText: '' })
+}
+
+function removeLine(index: number) {
+  createDialog.lines.splice(index, 1)
+}
+
+function parseWeights(text: string): number[] {
+  return text
+    .split(/[，,\s]+/)
+    .map((part) => Number(part))
+    .filter((n) => Number.isFinite(n) && n > 0)
+}
+
+async function submitCreate() {
+  createDialog.error = ''
+  // 行级编辑校验（目的地/附件两守卫不在此预拦截，交后端/本地规则原文呈现）
+  const lines: { productId: number; sku: string; boxWeightsKg: number[] }[] = []
+  for (const line of createDialog.lines) {
+    const option = productOptions.value.find((p) => p.productId === line.productId)
+    const boxWeightsKg = parseWeights(line.weightsText)
+    if (!option || boxWeightsKg.length === 0) {
+      createDialog.error = '每行须选择产品并填写至少一箱重量（逐箱重量以逗号分隔，单位 kg）'
+      return
+    }
+    lines.push({ productId: option.productId, sku: option.sku, boxWeightsKg })
+  }
+  if (lines.length === 0) {
+    createDialog.error = '转运单至少需要一行'
+    return
+  }
+  if (realMode) {
+    const { customerId, warehouseId } = apiContext
+    if (customerId === undefined || warehouseId === undefined) {
+      createDialog.error =
+        '联调上下文缺失：未配置 customerId / warehouseId（VITE_CUSTOMER_ID / VITE_WAREHOUSE_ID），无法建单'
+      return
+    }
+    try {
+      const created = await createOmsTransshipmentOrder(getApiClient(), account.value, {
+        customerId,
+        warehouseId,
+        destinationType: createDialog.destinationType || undefined,
+        attachmentCount: createDialog.attachmentCount,
+        lines: lines.map((l) => ({ productId: l.productId, boxWeightsKg: l.boxWeightsKg })),
+      })
+      createDialog.visible = false
+      ElMessage.success(`转运单已创建：${created.docNo}（转运全程不生成费用单）`)
+      await loadOrders()
+    } catch (error) {
+      const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      createDialog.error = `建单失败：${text}`
+    }
+    return
+  }
+  const seq = mockOrders.value.length + 1
+  const res = createTransshipmentLocal(
+    {
+      customerId: apiContext.customerId ?? 0,
+      customerCode: customerCode.value,
+      warehouseId: apiContext.warehouseId ?? 0,
+      warehouseCode: createDialog.warehouseCode,
+      destinationType: createDialog.destinationType || null,
+      attachmentCount: createDialog.attachmentCount,
+      lines,
+    },
+    {
+      id: Date.now(),
+      code: `TOO261208${String(seq).padStart(4, '0')}`,
+      operator: account.value,
+      atIso: new Date().toISOString(),
+      firstLineId: Date.now(),
+    },
+  )
+  if (!res.ok || !res.order) {
+    createDialog.error = `建单失败：[VALIDATION_FAILED] ${res.message}`
+    return
+  }
+  mockOrders.value.unshift(res.order)
+  createDialog.visible = false
+  ElMessage.success(`转运单已创建：${res.order.code}（转运全程不生成费用单）`)
+}
+</script>
+
+<template>
+  <div>
+    <h2 class="page-title">转运</h2>
+    <p class="note">
+      转运单由本页建单、仓库逐箱收货后按行出库关单；未收齐禁止出库关单（拦截留痕在详情可见）。转运全程不生成费用单，计费基数经详情「计费留痕」呈现。
+    </p>
+    <el-form inline class="filter-form">
+      <el-form-item label="状态">
+        <el-select
+          v-model="statusFilter"
+          data-testid="oms-transshipment-status-filter"
+          placeholder="全部状态"
+          clearable
+          style="width: 150px"
+          @change="onFilterChange"
+        >
+          <el-option
+            v-for="s in STATUS_OPTIONS"
+            :key="s"
+            :label="ORDER_STATUS_LABELS[s]"
+            :value="s"
+          />
+        </el-select>
+      </el-form-item>
+      <el-form-item v-if="canCreate">
+        <el-button type="primary" data-testid="oms-transshipment-create" @click="openCreate"
+          >新建转运单</el-button
+        >
+      </el-form-item>
+      <el-form-item v-else>
+        <span class="note">当前账号角色无「转运单」建单权限（D0004），建单入口已收起</span>
+      </el-form-item>
+    </el-form>
+    <el-alert
+      v-if="pageError"
+      type="error"
+      :closable="false"
+      :title="pageError"
+      data-testid="oms-transshipment-error"
+      class="load-error"
+    />
+    <el-table :data="orders" border data-testid="oms-transshipment-table">
+      <el-table-column prop="code" label="转运单号" width="160" />
+      <el-table-column prop="warehouseCode" label="仓库" width="130" />
+      <el-table-column label="目的地" width="100">
+        <template #default="{ row }">{{ row.destinationType }}</template>
+      </el-table-column>
+      <el-table-column prop="attachmentCount" label="附件数" width="80" />
+      <el-table-column label="状态" width="110">
+        <template #default="{ row }">
+          <el-tag
+            :type="
+              row.status === 'SHIPPED'
+                ? 'success'
+                : row.status === 'PARTIALLY_RECEIVED' || row.status === 'PARTIALLY_SHIPPED'
+                  ? 'warning'
+                  : 'info'
+            "
+          >
+            {{ ORDER_STATUS_LABELS[row.status] ?? row.status }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="创建时间" width="170">
+        <template #default="{ row }">{{ fmtTime(row.createdAtIso) }}</template>
+      </el-table-column>
+      <el-table-column label="操作" width="100">
+        <template #default="{ row }">
+          <el-button
+            size="small"
+            :data-testid="`oms-transshipment-row-detail-${row.code}`"
+            @click="openDetail(row)"
+            >详情</el-button
+          >
+        </template>
+      </el-table-column>
+    </el-table>
+    <el-empty v-if="orders.length === 0" description="暂无符合条件的转运单" />
+
+    <!-- 详情抽屉：单头 + 行/逐箱 + 计费留痕 + 全程留痕 -->
+    <el-drawer
+      v-model="detailDrawer.visible"
+      title="转运单详情"
+      size="620px"
+      data-testid="oms-transshipment-detail-drawer"
+    >
+      <el-alert
+        v-if="detailError"
+        type="error"
+        :closable="false"
+        :title="detailError"
+        data-testid="oms-transshipment-detail-error"
+        class="dialog-error"
+      />
+      <template v-if="detailOrder">
+        <el-descriptions :column="2" border>
+          <el-descriptions-item label="转运单号">{{ detailOrder.code }}</el-descriptions-item>
+          <el-descriptions-item label="状态">
+            {{ ORDER_STATUS_LABELS[detailOrder.status] ?? detailOrder.status }}
+          </el-descriptions-item>
+          <el-descriptions-item label="客户">{{ detailOrder.customerCode }}</el-descriptions-item>
+          <el-descriptions-item label="仓库">{{ detailOrder.warehouseCode }}</el-descriptions-item>
+          <el-descriptions-item label="目的地">{{
+            detailOrder.destinationType
+          }}</el-descriptions-item>
+          <el-descriptions-item label="附件数">{{
+            detailOrder.attachmentCount
+          }}</el-descriptions-item>
+          <el-descriptions-item label="收箱进度">
+            {{ detailProgress.received }} / {{ detailProgress.total }} 箱
+          </el-descriptions-item>
+          <el-descriptions-item label="创建时间">
+            {{ fmtTime(detailOrder.createdAtIso) }}
+          </el-descriptions-item>
+        </el-descriptions>
+        <h3 class="section-title">明细行（计费留痕随行呈现）</h3>
+        <el-table
+          :data="detailOrder.lines"
+          border
+          data-testid="oms-transshipment-detail-lines-table"
+        >
+          <el-table-column prop="sku" label="SKU" min-width="140" />
+          <el-table-column label="收箱" width="90">
+            <template #default="{ row }">{{ row.receivedBoxCount }} / {{ row.boxCount }}</template>
+          </el-table-column>
+          <el-table-column prop="relabelQty" label="换标件数" width="90" />
+          <el-table-column label="行状态" width="90">
+            <template #default="{ row }">
+              {{ LINE_STATUS_LABELS[row.status] ?? row.status }}
+            </template>
+          </el-table-column>
+          <el-table-column label="计费留痕" min-width="200">
+            <template #default="{ row }">{{ row.feeTraceNote ?? '—' }}</template>
+          </el-table-column>
+        </el-table>
+        <h3 class="section-title">逐箱明细</h3>
+        <el-table :data="detailBoxes" border data-testid="oms-transshipment-detail-boxes-table">
+          <el-table-column prop="sku" label="所属行 SKU" min-width="140" />
+          <el-table-column prop="boxNo" label="箱号" width="70" />
+          <el-table-column label="重量(kg)" width="100">
+            <template #default="{ row }">{{ row.weightKg ?? '—' }}</template>
+          </el-table-column>
+          <el-table-column label="已收" width="80">
+            <template #default="{ row }">{{ row.received ? '是' : '否' }}</template>
+          </el-table-column>
+          <el-table-column label="已出库" width="80">
+            <template #default="{ row }">{{ row.shipped ? '是' : '否' }}</template>
+          </el-table-column>
+        </el-table>
+        <h3 class="section-title">全程留痕（含出库拦截 SHIP_BLOCKED）</h3>
+        <el-table
+          :data="detailOrder.traces"
+          border
+          data-testid="oms-transshipment-detail-traces-table"
+        >
+          <el-table-column label="动作" width="110">
+            <template #default="{ row }">
+              <el-tag v-if="row.action === 'SHIP_BLOCKED'" type="danger">出库拦截</el-tag>
+              <span v-else>{{ TRACE_ACTION_LABELS[row.action] ?? row.action }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="状态迁移" width="190">
+            <template #default="{ row }">
+              {{ row.fromStatus ?? '—' }} → {{ row.toStatus ?? '—' }}
+            </template>
+          </el-table-column>
+          <el-table-column label="备注" min-width="200">
+            <template #default="{ row }">{{ row.remark ?? '—' }}</template>
+          </el-table-column>
+          <el-table-column prop="createdBy" label="操作人" width="110" />
+          <el-table-column label="时间" width="170">
+            <template #default="{ row }">{{ fmtTime(row.createdAtIso) }}</template>
+          </el-table-column>
+        </el-table>
+      </template>
+    </el-drawer>
+
+    <!-- 建单弹窗（多行明细：产品 + 逐箱重量） -->
+    <el-dialog
+      v-model="createDialog.visible"
+      title="新建转运单"
+      width="640px"
+      data-testid="oms-transshipment-create-dialog"
+    >
+      <el-alert
+        v-if="createDialog.error"
+        type="error"
+        :closable="false"
+        :title="createDialog.error"
+        data-testid="oms-transshipment-create-error"
+        class="dialog-error"
+      />
+      <el-form label-width="90px">
+        <el-form-item label="仓库">
+          <el-select
+            v-model="createDialog.warehouseCode"
+            data-testid="oms-transshipment-create-warehouse-select"
+            style="width: 240px"
+          >
+            <el-option
+              v-for="w in session.result?.warehouses ?? []"
+              :key="w.code"
+              :label="`${w.code} ${w.name}`"
+              :value="w.code"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="目的地" required>
+          <el-select
+            v-model="createDialog.destinationType"
+            data-testid="oms-transshipment-create-destination-select"
+            placeholder="必选：FBA / OTHER"
+            clearable
+            style="width: 200px"
+          >
+            <el-option label="FBA" value="FBA" />
+            <el-option label="OTHER 其他" value="OTHER" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="附件数">
+          <el-input-number
+            v-model="createDialog.attachmentCount"
+            :min="0"
+            data-testid="oms-transshipment-create-attachment-input"
+          />
+          <span class="note inline-note"
+            >目的地为 FBA 时须先有附件（装箱单/标签），无附件不可建单</span
+          >
+        </el-form-item>
+        <el-form-item label="明细行" required>
+          <div class="line-editor">
+            <div v-for="(line, index) in createDialog.lines" :key="index" class="line-row">
+              <el-select
+                v-model="line.productId"
+                :data-testid="`oms-transshipment-create-line-product-${index}`"
+                placeholder="选择产品"
+                style="width: 220px"
+              >
+                <el-option
+                  v-for="p in productOptions"
+                  :key="p.productId"
+                  :label="p.sku"
+                  :value="p.productId"
+                />
+              </el-select>
+              <el-input
+                v-model="line.weightsText"
+                :data-testid="`oms-transshipment-create-line-weights-${index}`"
+                placeholder="逐箱重量(kg)，逗号分隔，如 1.814, 27.216"
+                style="width: 260px"
+              />
+              <el-button
+                :data-testid="`oms-transshipment-create-line-remove-${index}`"
+                :disabled="createDialog.lines.length <= 1"
+                @click="removeLine(index)"
+                >删除行</el-button
+              >
+            </div>
+            <el-button data-testid="oms-transshipment-create-line-add" @click="addLine"
+              >添加一行</el-button
+            >
+            <p class="note">每行箱数 = 所填逐箱重量个数；转运不占用库存，产品须属本客户。</p>
+          </div>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button
+          data-testid="oms-transshipment-create-cancel"
+          @click="createDialog.visible = false"
+          >取消</el-button
+        >
+        <el-button
+          type="primary"
+          data-testid="oms-transshipment-create-confirm"
+          @click="submitCreate"
+          >创建转运单</el-button
+        >
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped>
+.page-title {
+  margin: 0 0 12px;
+  font-size: 20px;
+}
+.section-title {
+  font-size: 15px;
+  margin: 18px 0 10px;
+}
+.note {
+  color: #8492a6;
+  font-size: 13px;
+  margin: 0 0 12px;
+}
+.inline-note {
+  margin: 0 0 0 10px;
+}
+.filter-form {
+  margin-bottom: 4px;
+}
+.load-error {
+  margin-bottom: 12px;
+}
+.dialog-error {
+  margin-bottom: 12px;
+}
+.line-editor {
+  width: 100%;
+}
+.line-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 8px;
+  align-items: center;
+}
+</style>

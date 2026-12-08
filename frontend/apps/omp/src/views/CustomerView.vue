@@ -4,15 +4,22 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   ApiError,
   canCustomerTransition,
+  creditLimitFromDto,
   customerFromDto,
   filterCustomers,
   formatMoney,
   generateCustomerCode,
   getApiClient,
   isRealApiMode,
+  listOmpCustomerCreditLimits,
   MOCK_CUSTOMERS,
+  MOCK_CUSTOMER_CREDIT_LIMITS,
   MOCK_WAREHOUSE_RECORDS,
   pageOmpCustomers,
+  setOmpCustomerCreditLimit,
+  setOmpCustomerWarningBalance,
+  upsertCreditLimitLocal,
+  type CustomerCreditLimitRecord,
   type CustomerRecord,
   type CustomerStatus,
 } from '@fleex/shared'
@@ -36,10 +43,18 @@ const pageSize = ref(20)
 const serverTotal = ref(0)
 const loadError = ref('')
 
+/** real 模式客户元数据（代码 → 数值 ID 与预警余额原始值；计费维护端点寻址与未配置判定用） */
+const realMetaByCode = ref<Map<string, { id: number; warningBalance: number | string | null }>>(
+  new Map(),
+)
+
 async function loadRealPage() {
   try {
     const page = await pageOmpCustomers(getApiClient(), currentPage.value - 1, pageSize.value)
     customers.value = page.items.map((dto) => customerFromDto(dto))
+    realMetaByCode.value = new Map(
+      page.items.map((dto) => [dto.code, { id: dto.id, warningBalance: dto.warningBalance }]),
+    )
     serverTotal.value = page.total
     loadError.value = ''
   } catch (error) {
@@ -174,6 +189,168 @@ function openEdit(row: CustomerRecord) {
   dialogVisible.value = true
 }
 
+// --- 计费维护（预警余额 + 授信矩阵；计费设置面接线包 2026-12-08，契约 OMP v1.0.10） ---
+const billingVisible = ref(false)
+const billingCustomer = ref<CustomerRecord | null>(null)
+/** 预警余额当前状态：金额字符串；null = 未配置（不预警，合法终态） */
+const warningState = ref<string | null>(null)
+const warningInput = ref('')
+const creditRows = ref<CustomerCreditLimitRecord[]>([])
+const creditForm = reactive({ currency: '', limitAmount: '', expiryDate: '' })
+const billingError = ref('')
+/** mock 模式授信行集（按客户代码；首次打开时从样例集播种） */
+const mockCreditByCustomer = ref<Map<string, CustomerCreditLimitRecord[]>>(new Map())
+/** mock 模式预警余额原始状态（按客户代码；未播种时按行值 > 0 推定已配置） */
+const mockWarningByCode = ref<Map<string, string | null>>(new Map())
+
+function billingFail(error: unknown) {
+  const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  billingError.value = text
+}
+
+async function openBilling(row: CustomerRecord) {
+  billingCustomer.value = row
+  billingError.value = ''
+  creditForm.currency = ''
+  creditForm.limitAmount = ''
+  creditForm.expiryDate = ''
+  if (realMode) {
+    const meta = realMetaByCode.value.get(row.code)
+    warningState.value =
+      meta?.warningBalance === null || meta?.warningBalance === undefined
+        ? null
+        : String(meta.warningBalance)
+    warningInput.value = warningState.value ?? ''
+    creditRows.value = []
+    billingVisible.value = true
+    if (meta) {
+      try {
+        const dtos = await listOmpCustomerCreditLimits(getApiClient(), meta.id)
+        creditRows.value = dtos.map((dto) => creditLimitFromDto(dto, row.code))
+      } catch (error) {
+        billingFail(error)
+      }
+    }
+    return
+  }
+  if (!mockWarningByCode.value.has(row.code)) {
+    mockWarningByCode.value.set(
+      row.code,
+      Number(row.warningBalance) > 0 ? row.warningBalance : null,
+    )
+  }
+  warningState.value = mockWarningByCode.value.get(row.code) ?? null
+  warningInput.value = warningState.value ?? ''
+  if (!mockCreditByCustomer.value.has(row.code)) {
+    mockCreditByCustomer.value.set(
+      row.code,
+      MOCK_CUSTOMER_CREDIT_LIMITS.filter((r) => r.customerCode === row.code).map((r) => ({
+        ...r,
+      })),
+    )
+  }
+  creditRows.value = mockCreditByCustomer.value.get(row.code) ?? []
+  billingVisible.value = true
+}
+
+async function saveWarningBalance() {
+  const row = billingCustomer.value
+  if (!row) return
+  billingError.value = ''
+  const value = Number(warningInput.value)
+  if (warningInput.value.trim() === '' || Number.isNaN(value)) {
+    billingError.value = '预警余额须为数字（取消预警请用「清除为未配置」）'
+    return
+  }
+  if (!realMode && value < 0) {
+    // 与后端 CustomerService.updateWarningBalance 文案同源（mock 本地守卫）
+    billingError.value = '[VALIDATION_FAILED] 预警余额不可为负'
+    return
+  }
+  try {
+    if (realMode) {
+      const meta = realMetaByCode.value.get(row.code)
+      if (!meta) throw new Error(`未找到客户 ${row.code} 的服务端 ID`)
+      const dto = await setOmpCustomerWarningBalance(getApiClient(), meta.id, value)
+      meta.warningBalance = dto.warningBalance
+      row.warningBalance = dto.warningBalance === null ? '0.0000' : String(dto.warningBalance)
+      warningState.value = dto.warningBalance === null ? null : String(dto.warningBalance)
+    } else {
+      mockWarningByCode.value.set(row.code, String(value))
+      row.warningBalance = String(value)
+      warningState.value = String(value)
+    }
+    ElMessage.success(`客户 ${row.code} 预警余额已设置为 ${formatMoney(String(value))}`)
+  } catch (error) {
+    billingFail(error)
+  }
+}
+
+async function clearWarningBalance() {
+  const row = billingCustomer.value
+  if (!row) return
+  billingError.value = ''
+  try {
+    if (realMode) {
+      const meta = realMetaByCode.value.get(row.code)
+      if (!meta) throw new Error(`未找到客户 ${row.code} 的服务端 ID`)
+      const dto = await setOmpCustomerWarningBalance(getApiClient(), meta.id, null)
+      meta.warningBalance = dto.warningBalance
+      row.warningBalance = '0.0000'
+    } else {
+      mockWarningByCode.value.set(row.code, null)
+      row.warningBalance = '0.0000'
+    }
+    warningState.value = null
+    warningInput.value = ''
+    ElMessage.success(`客户 ${row.code} 预警余额已清除为未配置（不预警）`)
+  } catch (error) {
+    billingFail(error)
+  }
+}
+
+async function saveCreditLimit() {
+  const row = billingCustomer.value
+  if (!row) return
+  billingError.value = ''
+  const currency = creditForm.currency.trim().toUpperCase()
+  const limitAmount = Number(creditForm.limitAmount)
+  if (!currency) {
+    billingError.value = '币种不能为空'
+    return
+  }
+  if (creditForm.limitAmount.trim() === '' || Number.isNaN(limitAmount) || limitAmount < 0) {
+    billingError.value = '授信额度须为不小于 0 的数字'
+    return
+  }
+  const record: CustomerCreditLimitRecord = {
+    customerCode: row.code,
+    currency,
+    limitAmount: String(limitAmount),
+    expiryDate: creditForm.expiryDate || null,
+  }
+  try {
+    if (realMode) {
+      const meta = realMetaByCode.value.get(row.code)
+      if (!meta) throw new Error(`未找到客户 ${row.code} 的服务端 ID`)
+      await setOmpCustomerCreditLimit(getApiClient(), meta.id, {
+        currency,
+        limitAmount,
+        expiryDate: record.expiryDate,
+      })
+      const dtos = await listOmpCustomerCreditLimits(getApiClient(), meta.id)
+      creditRows.value = dtos.map((dto) => creditLimitFromDto(dto, row.code))
+    } else {
+      const next = upsertCreditLimitLocal(creditRows.value, record)
+      creditRows.value = next
+      mockCreditByCustomer.value.set(row.code, next)
+    }
+    ElMessage.success(`客户 ${row.code} 授信行 ${currency} 已保存`)
+  } catch (error) {
+    billingFail(error)
+  }
+}
+
 function saveCustomer() {
   if (!form.name.trim()) return ElMessage.error('客户名称不能为空')
   if (!form.adminAccount.trim()) return ElMessage.error('管理员账号不能为空')
@@ -267,7 +444,7 @@ function saveCustomer() {
           <span v-else>-</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="300" fixed="right">
+      <el-table-column label="操作" width="370" fixed="right">
         <template #default="{ row }">
           <el-button
             link
@@ -275,6 +452,13 @@ function saveCustomer() {
             :data-testid="`omp-customer-row-edit-${row.code}`"
             @click="openEdit(row)"
             >编辑</el-button
+          >
+          <el-button
+            link
+            type="primary"
+            :data-testid="`omp-customer-row-billing-${row.code}`"
+            @click="openBilling(row)"
+            >计费维护</el-button
           >
           <el-button
             v-if="row.status === '可用'"
@@ -403,6 +587,103 @@ function saveCustomer() {
         >
       </template>
     </el-dialog>
+
+    <el-dialog
+      v-model="billingVisible"
+      data-testid="omp-customer-billing-dialog"
+      :title="`计费维护 · ${billingCustomer?.code ?? ''}`"
+      width="640px"
+    >
+      <el-alert
+        v-if="billingError"
+        :title="billingError"
+        type="error"
+        show-icon
+        class="load-error"
+        data-testid="omp-customer-billing-error"
+        @close="billingError = ''"
+      />
+      <h4 class="section-title">预警余额</h4>
+      <p class="note">
+        当前状态：<span data-testid="omp-customer-billing-warning-state">{{
+          warningState === null ? '未配置（不预警）' : formatMoney(warningState)
+        }}</span
+        >。可下单金额低于预警余额时落 BALANCE 预警；清除为未配置是不预警的合法终态。
+      </p>
+      <el-form inline>
+        <el-form-item label="预警余额">
+          <el-input
+            v-model="warningInput"
+            data-testid="omp-customer-billing-warning-input"
+            placeholder="金额"
+            class="billing-input"
+          />
+        </el-form-item>
+        <el-form-item>
+          <el-button
+            type="primary"
+            data-testid="omp-customer-billing-warning-save"
+            @click="saveWarningBalance"
+            >保存预警余额</el-button
+          >
+          <el-button data-testid="omp-customer-billing-warning-clear" @click="clearWarningBalance"
+            >清除为未配置</el-button
+          >
+        </el-form-item>
+      </el-form>
+      <h4 class="section-title">授信额度（客户 × 币种，D0006）</h4>
+      <el-table :data="creditRows" border data-testid="omp-customer-billing-credit-table">
+        <el-table-column prop="currency" label="币种" width="90" />
+        <el-table-column label="授信额度" width="140">
+          <template #default="{ row }">{{ formatMoney(row.limitAmount) }}</template>
+        </el-table-column>
+        <el-table-column label="到期日" min-width="140">
+          <template #default="{ row }">{{ row.expiryDate ?? '无到期日（长期有效）' }}</template>
+        </el-table-column>
+      </el-table>
+      <el-empty v-if="creditRows.length === 0" description="暂无授信行（无行币种授信按 0 计）" />
+      <el-form inline class="credit-form">
+        <el-form-item label="币种">
+          <el-input
+            v-model="creditForm.currency"
+            data-testid="omp-customer-billing-credit-currency-input"
+            placeholder="如 USD"
+            class="billing-input-sm"
+          />
+        </el-form-item>
+        <el-form-item label="额度">
+          <el-input
+            v-model="creditForm.limitAmount"
+            data-testid="omp-customer-billing-credit-amount-input"
+            placeholder="金额"
+            class="billing-input-sm"
+          />
+        </el-form-item>
+        <el-form-item label="到期日">
+          <el-date-picker
+            v-model="creditForm.expiryDate"
+            type="date"
+            value-format="YYYY-MM-DD"
+            placeholder="不设到期日"
+            data-testid="omp-customer-billing-credit-expiry-picker"
+          />
+        </el-form-item>
+        <el-form-item>
+          <el-button
+            type="primary"
+            data-testid="omp-customer-billing-credit-save"
+            @click="saveCreditLimit"
+            >保存授信行</el-button
+          >
+        </el-form-item>
+      </el-form>
+      <p class="note">同币种重复保存为覆盖该行、其余币种行不受影响；到期清零由运维处置页触发。</p>
+      <template #footer>
+        <el-button data-testid="omp-customer-billing-dialog-close" @click="billingVisible = false"
+          >关闭</el-button
+        >
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -440,5 +721,18 @@ function saveCustomer() {
 }
 .full-width {
   width: 100%;
+}
+.section-title {
+  font-size: 14px;
+  margin: 14px 0 8px;
+}
+.billing-input {
+  width: 180px;
+}
+.billing-input-sm {
+  width: 120px;
+}
+.credit-form {
+  margin-top: 12px;
 }
 </style>

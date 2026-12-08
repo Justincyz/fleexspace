@@ -7,6 +7,7 @@ import {
   createManualWave,
   customerCodeDirectory,
   getApiClient,
+  getWmsOutboundOrderDetail,
   isRealApiMode,
   listWmsCustomers,
   listWmsOutboundOrders,
@@ -15,6 +16,7 @@ import {
   resolveApiConfig,
   statusLabel,
   WMS_STATUS_TO_API,
+  wmsOutboundDetailToRow,
   wmsProcessingQueue,
   wmsQueueRowFromDto,
   type OutboundOrderRecord,
@@ -33,6 +35,11 @@ import { session } from '../session'
  * ?status=SHIPPED（WMS 契约 v1.0.3，联调缺口③销项）：响应与队列同构、共用同一映射，
  * 停用标记透传口径与队列页一致。列表加载失败落页内错误区（wms-outbound-pending-error）
  * 明示；批量建波等作业动作本轮不接（按钮禁用）。mock 模式行为不变。
+ *
+ * 行级数据接线（§16.8 前端侧销项）：real 模式列表行可展开，展开时取详情端点
+ * GET /api/wms/outbound-orders/{id}?warehouseId=（WMS v1.0.4，响应 WmsOrderDetailView）——
+ * 明细行（数量/已锁定）与包裹行（重量/尺寸/状态）在展开区真实呈现，停用标记随详情
+ * 同源透传；详情加载失败落同一错误区明示并在展开区留痕。
  */
 const props = defineProps<{ initialTab?: 'processing' | 'shipped' }>()
 const realMode = isRealApiMode()
@@ -49,6 +56,42 @@ const realRows = ref<WmsQueueRow[]>([])
 const realShippedRows = ref<WmsQueueRow[]>([])
 /** real 模式列表加载失败明示区（错误码 + 后端文案原文） */
 const loadError = ref('')
+/** real 模式客户目录（挂载时留存，详情映射回填客户代码用） */
+const customerDirectory = ref<Map<number, string>>(new Map())
+/** real 模式行级详情缓存（单号 → 详情映射行，展开时按需拉取、拉过不重复拉） */
+const detailRows = ref<Record<string, WmsQueueRow>>({})
+/** real 模式详情加载失败留痕（单号 → 错误文案，展开区内呈现） */
+const detailFailed = ref<Record<string, string>>({})
+
+function detailLines(code: string) {
+  return detailRows.value[code]?.lines ?? []
+}
+function detailParcels(code: string) {
+  return detailRows.value[code]?.parcels ?? []
+}
+
+/** 展开行时按需拉详情端点（处理中与已出库行同口径，warehouseId 仓库维度守卫在服务端） */
+async function onExpandChange(row: WmsQueueRow, expandedRows: WmsQueueRow[]) {
+  if (!realMode) return
+  if (!expandedRows.some((r) => r.code === row.code)) return
+  if (detailRows.value[row.code] || detailFailed.value[row.code]) return
+  const warehouseId = resolveApiConfig().context.warehouseId
+  if (warehouseId === undefined) return
+  try {
+    const dto = await getWmsOutboundOrderDetail(getApiClient(), row.id, warehouseId)
+    detailRows.value = {
+      ...detailRows.value,
+      [row.code]: wmsOutboundDetailToRow(dto, {
+        warehouseCode: warehouseCode.value,
+        customerCodeById: customerDirectory.value,
+      }),
+    }
+  } catch (error) {
+    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    detailFailed.value = { ...detailFailed.value, [row.code]: text }
+    loadError.value = `出库单详情加载失败：${text}`
+  }
+}
 
 onMounted(async () => {
   if (!realMode) return
@@ -60,6 +103,7 @@ onMounted(async () => {
   const client = getApiClient()
   const customers = await listWmsCustomers(client).catch(() => [])
   const directory = customerCodeDirectory(customers)
+  customerDirectory.value = directory
   try {
     const dtos = await listWmsProcessingQueue(client, warehouseId)
     realRows.value = dtos.map((dto) =>
@@ -198,7 +242,61 @@ function batchManualWave() {
       border
       data-testid="wms-outbound-pending-table"
       @selection-change="onSelectionChange"
+      @expand-change="onExpandChange"
     >
+      <el-table-column v-if="realMode" type="expand" width="46">
+        <template #default="{ row }">
+          <div class="expand-detail" :data-testid="`wms-outbound-pending-expand-${row.code}`">
+            <template v-if="detailRows[row.code]">
+              <h4 class="expand-title">明细行</h4>
+              <el-table
+                :data="detailLines(row.code)"
+                border
+                size="small"
+                :data-testid="`wms-outbound-pending-detail-lines-${row.code}`"
+              >
+                <el-table-column prop="sku" label="SKU" min-width="200" />
+                <el-table-column prop="qty" label="数量" width="90" />
+                <el-table-column prop="lockedQty" label="已锁定" width="90" />
+              </el-table>
+              <h4 class="expand-title">包裹行</h4>
+              <el-table
+                :data="detailParcels(row.code)"
+                border
+                size="small"
+                :data-testid="`wms-outbound-pending-detail-parcels-${row.code}`"
+              >
+                <el-table-column prop="parcelNo" label="包裹序号" width="90" />
+                <el-table-column prop="weightKg" label="重量(kg)" width="100" />
+                <el-table-column label="尺寸(cm)" min-width="170">
+                  <template #default="{ row: parcel }">
+                    {{ parcel.lengthCm ?? '-' }} × {{ parcel.widthCm ?? '-' }} ×
+                    {{ parcel.heightCm ?? '-' }}
+                  </template>
+                </el-table-column>
+                <el-table-column prop="trackingNo" label="跟踪号" min-width="150">
+                  <template #default="{ row: parcel }">{{ parcel.trackingNo ?? '-' }}</template>
+                </el-table-column>
+                <el-table-column label="状态" width="110">
+                  <template #default="{ row: parcel }">
+                    {{
+                      parcel.status === 'shipped'
+                        ? '已出库'
+                        : parcel.status === 'removed'
+                          ? '已回架（截单）'
+                          : '待出库'
+                    }}
+                  </template>
+                </el-table-column>
+              </el-table>
+            </template>
+            <p v-else-if="detailFailed[row.code]" class="note">
+              详情加载失败：{{ detailFailed[row.code] }}
+            </p>
+            <p v-else class="note">详情加载中…</p>
+          </div>
+        </template>
+      </el-table-column>
       <el-table-column v-if="tab !== 'shipped'" type="selection" width="46" />
       <el-table-column prop="code" label="出库单号" width="160" />
       <el-table-column prop="customerCode" label="客户" width="110" />
@@ -211,7 +309,7 @@ function batchManualWave() {
         </template>
       </el-table-column>
       <el-table-column label="波次" width="130">
-        <template #default="{ row }">{{ row.waveCode ?? '-' }}</template>
+        <template #default="{ row }">{{ row.waveCode ?? '未入波次' }}</template>
       </el-table-column>
       <el-table-column v-if="tab === 'shipped'" label="分区（出库定格）" width="130">
         <template #default="{ row }">{{ row.zone ?? '-' }}</template>
@@ -247,5 +345,12 @@ function batchManualWave() {
 .note {
   color: #8492a6;
   font-size: 13px;
+}
+.expand-detail {
+  padding: 4px 16px 12px;
+}
+.expand-title {
+  font-size: 13px;
+  margin: 10px 0 6px;
 }
 </style>

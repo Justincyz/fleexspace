@@ -174,6 +174,27 @@ public class CustomerService {
         return customer;
     }
 
+    /**
+     * 预警余额维护（TC-WP07-023 设值腿，计费侧端点补齐包）：可下单金额低于预警余额时落
+     * BALANCE 预警（BalanceWarningService 消费，null = 未配置不预警）。本端点是显式设置面：
+     * 传 null 表示清除为「未配置」（与 updateOrderLimitAmount 的「空不保存」不同——预警余额的
+     * 未配置本身是合法终态，运营需要可达的清除路径）；负数拒绝。落操作日志。
+     */
+    @Transactional
+    public Customer updateWarningBalance(Long tenantId, Long customerId, BigDecimal amount, String operator) {
+        Customer customer = getCustomer(tenantId, customerId);
+        if (amount != null && amount.signum() < 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "预警余额不可为负");
+        }
+        customer.setWarningBalance(amount);
+        customer.setUpdatedBy(operator);
+        customer = customerRepository.save(customer);
+        auditService.record(tenantId, "EMPLOYEE", operator, "CUSTOMER_WARNING_BALANCE_UPDATED",
+                "Customer", String.valueOf(customerId),
+                "warningBalance=" + (amount == null ? "未配置（清除）" : amount.toPlainString()));
+        return customer;
+    }
+
     /** 状态流转：只允许 待激活→可用、可用→停用、停用→可用。 */
     @Transactional
     public Customer changeStatus(Long tenantId, Long customerId, Customer.Status target, String operator) {

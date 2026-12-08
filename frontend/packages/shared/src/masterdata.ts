@@ -276,6 +276,69 @@ export const MOCK_CUSTOMERS: CustomerRecord[] = [
   },
 ]
 
+/**
+ * 客户授信额度行（计费设置面接线包 2026-12-08，契约 OMP v1.0.10，后端
+ * backend/README §39⑤）：授信按「客户 × 币种」逐行建模（决策 D0006），
+ * 一客户可有多行、每币种至多一行；无该币种行时授信按 0 计。Customer 上的
+ * 标量 creditLimit / creditExpiry 为一期遗留兼容回落，新维护一律走本行集。
+ * limitAmount 为金额字符串（内部口径，展示走 formatMoney）。
+ */
+export interface CustomerCreditLimitRecord {
+  customerCode: string
+  currency: string
+  limitAmount: string
+  /** 到期日（YYYY-MM-DD）；null = 无到期日（长期有效） */
+  expiryDate: string | null
+}
+
+/**
+ * 授信行 mock 样例（与 MOCK_CUSTOMERS 同客户集）：5PAE001 双币种行
+ * （USD 未到期 / EUR 无到期日）、5PAE002 一行已过到期日（到期日 < 演示
+ * 时点，供运维「授信到期清零」mock 触发首跑有 clearedCount = 1 保形）。
+ */
+export const MOCK_CUSTOMER_CREDIT_LIMITS: CustomerCreditLimitRecord[] = [
+  { customerCode: '5PAE001', currency: 'USD', limitAmount: '5000.0000', expiryDate: '2027-06-30' },
+  { customerCode: '5PAE001', currency: 'EUR', limitAmount: '3000.0000', expiryDate: null },
+  { customerCode: '5PAE002', currency: 'EUR', limitAmount: '2000.0000', expiryDate: '2026-12-01' },
+]
+
+/** 授信行设定本地规则（与 CustomerCreditService 同口径）：同客户同币种覆盖、其余行不动 */
+export function upsertCreditLimitLocal(
+  rows: CustomerCreditLimitRecord[],
+  row: CustomerCreditLimitRecord,
+): CustomerCreditLimitRecord[] {
+  const rest = rows.filter(
+    (r) => !(r.customerCode === row.customerCode && r.currency === row.currency),
+  )
+  return [...rest, { ...row }]
+}
+
+export interface CreditExpiryRunLocalResult {
+  rows: CustomerCreditLimitRecord[]
+  clearedCount: number
+}
+
+/**
+ * 授信到期清零本地规则（与 CustomerCreditService.expireCreditLimits 口径
+ * 一致，TC-WP07-024）：到期日 < 仓库时区今日的行逐行清零（limit → 0 且
+ * 清空到期日），其余行不动；已清零行重复触发不再计数（幂等）。
+ * today 由调用方按仓库时区推出（dateInTimeZone），不在本函数内用查看端时区。
+ */
+export function creditExpiryRunLocal(
+  rows: CustomerCreditLimitRecord[],
+  todayInWarehouseTz: string,
+): CreditExpiryRunLocalResult {
+  let clearedCount = 0
+  const next = rows.map((r) => {
+    if (r.expiryDate !== null && r.expiryDate < todayInWarehouseTz) {
+      clearedCount += 1
+      return { ...r, limitAmount: '0.0000', expiryDate: null }
+    }
+    return r
+  })
+  return { rows: next, clearedCount }
+}
+
 export interface CustomerFilter {
   keyword?: string
   status?: CustomerStatus | ''

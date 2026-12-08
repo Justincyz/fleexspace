@@ -2,16 +2,23 @@
 import { computed, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
+  ApiError,
   confirmOverageByCustomer,
   confirmShortageByCustomer,
+  createOmsInboundOrder,
   feeDocState,
+  getApiClient,
+  isRealApiMode,
+  listSelectableProducts,
   MOCK_DISCREPANCIES,
   MOCK_INBOUND_ORDERS,
   omsInboundSelectableProducts,
   orderInTransitQty,
+  resolveApiConfig,
   statusLabel,
   type DiscrepancyRecord,
   type InboundOrderRecord,
+  type SelectableProductDto,
 } from '@fleex/shared'
 import { session } from '../session'
 
@@ -19,8 +26,29 @@ import { session } from '../session'
  * 入库预报（第 3 波 #17）：新建/列表/详情（常规入库）。
  * 详情同源呈现 WMS 收货生成的少收差异与补收队列（双端可见），客户可确认少收结案；
  * 产品选择只列已审核产品（驳回产品不得被入库单引用，TC-WP02-004）。
+ * 计费设置面接线包（2026-12-08，契约 OMS v1.0.10，后端 §39①）：建单表单
+ * 补装柜方式 loadingType——可空选择（打板 PALLETIZED / 地堆 FLOOR_LOADED），
+ * 未录入即不选、提交形状为 null（无默认值，与 arrivalType 省略默认 CARTON
+ * 有意不同；整柜卸货费 LOADING_TYPE 条件对 null 不命中）。real 模式提交走
+ * POST /api/oms/inbound-orders（产品经可选品目录取 productId），失败原文
+ * 落弹窗错误区；列表/详情仍为既有 mock 呈现口径（不在本包扩围，如实登记）。
  */
+const realMode = isRealApiMode()
+const apiContext = resolveApiConfig().context
+const account = computed(() => session.result?.profile.account ?? '')
 const customerCode = computed(() => session.result?.profile.customerCode ?? '')
+
+/** 装柜方式选项（枚举名与契约 InboundCreate.loadingType 逐字对齐） */
+const LOADING_TYPE_OPTIONS = [
+  { value: 'PALLETIZED', label: '打板' },
+  { value: 'FLOOR_LOADED', label: '地堆' },
+] as const
+
+function loadingTypeLabel(value: string | null): string {
+  if (value === 'PALLETIZED') return '打板'
+  if (value === 'FLOOR_LOADED') return '地堆'
+  return '未录入'
+}
 const orders = ref<InboundOrderRecord[]>(
   MOCK_INBOUND_ORDERS.map((o) => ({ ...o, lines: o.lines.map((l) => ({ ...l })) })),
 )
@@ -49,17 +77,93 @@ function confirmOverage(disc: DiscrepancyRecord) {
 
 // --- 新建预报 -----------------------------------------------------------------
 const dialogVisible = ref(false)
-const form = reactive({ trackingNo: '', boxMark: '', expectedArrivalDate: '', sku: '', qty: 1 })
+const createError = ref('')
+const realProducts = ref<SelectableProductDto[]>([])
+const form = reactive({
+  trackingNo: '',
+  boxMark: '',
+  expectedArrivalDate: '',
+  sku: '',
+  qty: 1,
+  /** 装柜方式：'' = 未录入（提交 null）；real 模式 productId 经可选品目录解析 */
+  loadingType: '' as '' | 'PALLETIZED' | 'FLOOR_LOADED',
+  productId: null as number | null,
+})
 
-function openCreate() {
-  Object.assign(form, { trackingNo: '', boxMark: '', expectedArrivalDate: '', sku: '', qty: 1 })
+async function openCreate() {
+  Object.assign(form, {
+    trackingNo: '',
+    boxMark: '',
+    expectedArrivalDate: '',
+    sku: '',
+    qty: 1,
+    loadingType: '' as '' | 'PALLETIZED' | 'FLOOR_LOADED',
+    productId: null,
+  })
+  createError.value = ''
   dialogVisible.value = true
+  if (realMode) {
+    const { customerId, warehouseId } = apiContext
+    if (customerId === undefined || warehouseId === undefined) {
+      createError.value =
+        '联调上下文缺失：未配置 customerId / warehouseId（VITE_CUSTOMER_ID / VITE_WAREHOUSE_ID），无法加载可选产品'
+      return
+    }
+    try {
+      realProducts.value = await listSelectableProducts(getApiClient(), customerId, warehouseId)
+    } catch (error) {
+      const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      createError.value = `可选产品加载失败：${text}`
+    }
+  }
 }
 
-function submitCreate() {
+async function submitCreate() {
+  createError.value = ''
   if (!form.trackingNo.trim()) return ElMessage.error('跟踪号必填')
-  if (!form.sku) return ElMessage.error('请选择产品（仅已审核产品可被入库单引用）')
   if (form.qty <= 0) return ElMessage.error('预报数量必须大于 0')
+  if (realMode) {
+    const { customerId, warehouseId } = apiContext
+    if (customerId === undefined || warehouseId === undefined) {
+      createError.value =
+        '联调上下文缺失：未配置 customerId / warehouseId（VITE_CUSTOMER_ID / VITE_WAREHOUSE_ID），无法建单'
+      return
+    }
+    if (form.productId === null) {
+      createError.value = '请选择产品（仅已审核产品可被入库单引用）'
+      return
+    }
+    try {
+      const dto = await createOmsInboundOrder(getApiClient(), account.value, {
+        customerId,
+        warehouseId,
+        loadingType: form.loadingType === '' ? null : form.loadingType,
+        trackingNo: form.trackingNo.trim(),
+        lines: [{ productId: form.productId, forecastQty: form.qty }],
+      })
+      const product = realProducts.value.find((p) => p.productId === form.productId)
+      orders.value.unshift({
+        code: dto.docNo,
+        customerCode: customerCode.value,
+        warehouseCode: session.result?.warehouses[0]?.code ?? '',
+        trackingNo: dto.trackingNo ?? form.trackingNo.trim(),
+        boxMark: form.boxMark,
+        expectedArrivalDate: form.expectedArrivalDate,
+        status: 'submitted',
+        lines: [{ sku: product?.sku ?? '', forecastQty: form.qty, receivedQty: 0, putawayQty: 0 }],
+        createdAtIso: dto.createdAt ?? new Date().toISOString(),
+        preCharge: false,
+        loadingType: dto.loadingType,
+      })
+      dialogVisible.value = false
+      ElMessage.success('入库预报已提交，等待仓库收货')
+    } catch (error) {
+      const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      createError.value = `建单失败：${text}`
+    }
+    return
+  }
+  if (!form.sku) return ElMessage.error('请选择产品（仅已审核产品可被入库单引用）')
   orders.value.unshift({
     code: `IB${Date.now().toString().slice(-10)}`,
     customerCode: customerCode.value,
@@ -71,6 +175,7 @@ function submitCreate() {
     lines: [{ sku: form.sku, forecastQty: form.qty, receivedQty: 0, putawayQty: 0 }],
     createdAtIso: new Date().toISOString(),
     preCharge: false,
+    loadingType: form.loadingType === '' ? null : form.loadingType,
   })
   dialogVisible.value = false
   ElMessage.success('入库预报已提交，等待仓库收货')
@@ -105,6 +210,12 @@ function submitCreate() {
 
     <div v-if="selected" class="detail">
       <h3 class="section-title">入库单详情 · {{ selected.code }}</h3>
+      <p class="note">
+        装柜方式：<span data-testid="oms-inbound-detail-loading-type">{{
+          loadingTypeLabel(selected.loadingType)
+        }}</span
+        >（未录入时整柜卸货费条件不命中）
+      </p>
       <el-table :data="selected.lines" border data-testid="oms-inbound-detail-table">
         <el-table-column prop="sku" label="SKU" min-width="200" />
         <el-table-column prop="forecastQty" label="预报" width="90" />
@@ -195,6 +306,20 @@ function submitCreate() {
         </el-form-item>
         <el-form-item label="产品">
           <el-select
+            v-if="realMode"
+            v-model="form.productId"
+            placeholder="仅已审核产品"
+            data-testid="oms-inbound-product-select"
+          >
+            <el-option
+              v-for="p in realProducts"
+              :key="p.productId"
+              :label="p.sku"
+              :value="p.productId"
+            />
+          </el-select>
+          <el-select
+            v-else
             v-model="form.sku"
             placeholder="仅已审核产品"
             data-testid="oms-inbound-product-select"
@@ -210,7 +335,31 @@ function submitCreate() {
         <el-form-item label="预报数量"
           ><el-input-number v-model="form.qty" :min="1" data-testid="oms-inbound-qty-input"
         /></el-form-item>
+        <el-form-item label="装柜方式">
+          <el-select
+            v-model="form.loadingType"
+            clearable
+            placeholder="未录入（可不选）"
+            data-testid="oms-inbound-loading-type-select"
+          >
+            <el-option
+              v-for="option in LOADING_TYPE_OPTIONS"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+          <span class="note">整柜到仓时录入；未录入不影响其余计费条件</span>
+        </el-form-item>
       </el-form>
+      <el-alert
+        v-if="createError"
+        :title="createError"
+        type="error"
+        show-icon
+        data-testid="oms-inbound-create-error"
+        @close="createError = ''"
+      />
       <template #footer>
         <el-button data-testid="oms-inbound-dialog-cancel" @click="dialogVisible = false"
           >取消</el-button

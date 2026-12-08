@@ -30,17 +30,20 @@ public class ProductService {
     private final ProductRepository productRepository;
     private final ProductComponentRepository componentRepository;
     private final CustomerService customerService;
+    private final WarehouseService warehouseService;
     private final AuditService auditService;
     private final ObjectProvider<ProductReferenceChecker> referenceChecker;
 
     public ProductService(ProductRepository productRepository,
                           ProductComponentRepository componentRepository,
                           CustomerService customerService,
+                          WarehouseService warehouseService,
                           AuditService auditService,
                           ObjectProvider<ProductReferenceChecker> referenceChecker) {
         this.productRepository = productRepository;
         this.componentRepository = componentRepository;
         this.customerService = customerService;
+        this.warehouseService = warehouseService;
         this.auditService = auditService;
         this.referenceChecker = referenceChecker;
     }
@@ -289,5 +292,68 @@ public class ProductService {
     @Transactional(readOnly = true)
     public List<Product> listByCustomer(Long tenantId, Long customerId) {
         return productRepository.findByTenantIdAndCustomerId(tenantId, customerId);
+    }
+
+    /**
+     * 产品目录条目（目录/列表端点补齐包）：页面呈现所需的轻量字段——id / 客户归属 /
+     * SKU / 条码 / 名称 / 审核状态 / 类型 / 废弃与新品待维护标记；尺寸重量等主数据全量
+     * 走既有产品端点，目录不复制全量实体口径。
+     */
+    public record ProductDirectoryEntry(Long id, Long customerId, String sku, String barcode, String name,
+                                        Product.Status status, Product.Kind kind, boolean retired,
+                                        boolean newPending) {
+        static ProductDirectoryEntry of(Product p) {
+            return new ProductDirectoryEntry(p.getId(), p.getCustomerId(), p.getSku(), p.getBarcode(),
+                    p.getName(), p.getStatus(), p.getKind(), p.isRetired(), p.isNewPending());
+        }
+    }
+
+    /**
+     * 产品目录·OMP（租户维度）：customerId 可选筛选——给出时先验客户属本租户
+     * （不存在/跨租户回 NOT_FOUND，与 getCustomer 同口径），不给则全租户产品。
+     */
+    @Transactional(readOnly = true)
+    public List<ProductDirectoryEntry> listDirectoryForTenant(Long tenantId, Long customerId) {
+        List<Product> products;
+        if (customerId != null) {
+            customerService.getCustomer(tenantId, customerId);
+            products = productRepository.findByTenantIdAndCustomerId(tenantId, customerId);
+        } else {
+            products = productRepository.findByTenantIdOrderByCustomerIdAscSkuAsc(tenantId);
+        }
+        return products.stream().map(ProductDirectoryEntry::of).toList();
+    }
+
+    /**
+     * 产品目录·WMS（按仓可见客户）：可见客户 = 客户的可用仓库集合（usableWarehouseIds）
+     * 含该仓的未软删客户（与 OmsScopedStockService 的仓库范围口径同源）；仓库不存在/
+     * 跨租户回 NOT_FOUND（getWarehouse 口径）。customerId 给出时若不在可见集合内，
+     * 按范围外处理回空列（不泄露该客户在其他仓的存在性，与 WMS 列表端点同口径）。
+     */
+    @Transactional(readOnly = true)
+    public List<ProductDirectoryEntry> listDirectoryForWarehouse(Long tenantId, Long warehouseId,
+                                                                 Long customerId) {
+        warehouseService.getWarehouse(tenantId, warehouseId);
+        List<Long> visibleCustomerIds = customerService.listCustomers(tenantId).stream()
+                .filter(c -> c.getUsableWarehouseIds() != null
+                        && c.getUsableWarehouseIds().contains(warehouseId))
+                .map(Customer::getId)
+                .toList();
+        if (customerId != null) {
+            if (!visibleCustomerIds.contains(customerId)) {
+                return List.of();
+            }
+            return productRepository.findByTenantIdAndCustomerId(tenantId, customerId).stream()
+                    .map(ProductDirectoryEntry::of)
+                    .toList();
+        }
+        if (visibleCustomerIds.isEmpty()) {
+            return List.of();
+        }
+        return productRepository
+                .findByTenantIdAndCustomerIdInOrderByCustomerIdAscSkuAsc(tenantId, visibleCustomerIds)
+                .stream()
+                .map(ProductDirectoryEntry::of)
+                .toList();
     }
 }

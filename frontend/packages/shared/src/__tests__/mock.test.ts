@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { collectMenuCodes, filterMenus } from '../permissions'
-import { mockLogin, OMP_MENUS, OMS_MENUS } from '../mock'
+import {
+  buildLoginResultFromEmployeeMe,
+  buildLoginResultFromOmsMe,
+  mockLogin,
+  OMP_MENUS,
+  OMS_MENUS,
+} from '../mock'
+import type { EmployeeMeDto, OmsMeDto } from '../api'
 
 describe('菜单权限过滤（规格 §8）', () => {
   it('分组节点在子项全部未授予时隐藏，部分授予时只留子项', () => {
@@ -191,5 +198,143 @@ describe('Mock 登录（规格 §2.2 / §8.3）', () => {
     // 未授予设置权限的账号，顶栏入口同样不出现（与菜单同一授权口径）
     const picker = await mockLogin('wms', 'wms.picker', 'mock1234')
     expect(picker.menus.some((m) => m.code === 'wms.settings')).toBe(false)
+  })
+})
+
+describe('real 模式会话装配（安全轮 · /auth/me 下发）', () => {
+  function employeeMe(partial: Partial<EmployeeMeDto>): EmployeeMeDto {
+    return {
+      end: 'OMP',
+      account: 'ops01',
+      name: '运营一号',
+      roleId: 5,
+      roleName: '运营角色',
+      permissions: [],
+      warehouses: [{ id: 1, code: 'WH01', name: '一仓' }],
+      customers: [{ id: 11, code: '5PAE001', name: '客户一' }],
+      ...partial,
+    }
+  }
+
+  it('员工装配：profile/清单用 /me 可证实字段，菜单按目录授权集收口（子项级）', () => {
+    const result = buildLoginResultFromEmployeeMe(
+      'omp',
+      employeeMe({ permissions: ['OMP-1.1'] }),
+      'tok-me-1',
+    )
+    expect(result.token).toBe('tok-me-1')
+    expect(result.profile).toMatchObject({
+      account: 'ops01',
+      displayName: '运营一号',
+      roleName: '运营角色',
+      accountType: 'employee',
+    })
+    // 员工装配无联系方式字段：置空不臆造
+    expect(result.profile.email).toBe('')
+    expect(result.profile.phone).toBe('')
+    expect(result.permissions).toEqual(['OMP-1.1'])
+    expect(result.warehouses.map((w) => w.code)).toEqual(['WH01'])
+    expect(result.customers.map((c) => c.code)).toEqual(['5PAE001'])
+    // 只授予「客户列表」(OMP-1.1)：客户管理组仅剩客户列表，充值审核与首页均收口；
+    // 产品管理组只剩序列号管理——目录无对应节点的套餐锁占位项，呈现层不设门（§16.10 口径）
+    expect(result.menus.map((m) => m.code)).toEqual(['omp.customer', 'omp.product'])
+    expect(result.menus[0]?.children?.map((c) => c.code)).toEqual(['omp.customer.list'])
+    expect(result.menus[1]?.children?.map((c) => c.code)).toEqual(['omp.product.serial-numbers'])
+  })
+
+  it('员工装配：祖先授予覆盖子项、按钮级授予反显其菜单（与服务端同链口径）', () => {
+    const byAncestor = buildLoginResultFromEmployeeMe(
+      'omp',
+      employeeMe({ permissions: ['OMP-13'] }),
+      'tok-me-2',
+    )
+    const orders = byAncestor.menus.find((m) => m.code === 'omp.global-orders')
+    expect(orders?.children?.map((c) => c.code)).toEqual([
+      'omp.global-orders.arrival',
+      'omp.global-orders.outbound',
+      'omp.global-orders.stocking',
+      'omp.global-orders.returns',
+      'omp.global-orders.claims',
+      'omp.global-orders.workorders',
+    ])
+    const byButton = buildLoginResultFromEmployeeMe(
+      'omp',
+      employeeMe({ permissions: ['OMP-1.1.3'] }),
+      'tok-me-3',
+    )
+    expect(byButton.menus.map((m) => m.code)).toEqual(['omp.customer', 'omp.product'])
+    expect(byButton.menus[0]?.children?.map((c) => c.code)).toEqual(['omp.customer.list'])
+  })
+
+  it('员工装配：授权集含前端菜单码（骨架期自由字符串角色）同样视为已授予', () => {
+    const result = buildLoginResultFromEmployeeMe(
+      'omp',
+      employeeMe({ permissions: ['omp.customer.list'] }),
+      'tok-me-4',
+    )
+    expect(result.menus.map((m) => m.code)).toEqual(['omp.customer', 'omp.product'])
+    expect(result.menus[0]?.children?.map((c) => c.code)).toEqual(['omp.customer.list'])
+  })
+
+  it('WMS 装配：按 WMS 维权限集收口（收货 = 预到货通知单节点），顶栏设置同口径', () => {
+    const result = buildLoginResultFromEmployeeMe(
+      'wms',
+      employeeMe({ end: 'WMS', permissions: ['WMS-1.1'] }),
+      'tok-me-5',
+    )
+    expect(result.menus.map((m) => m.code)).toEqual(['wms.inbound'])
+    expect(result.menus[0]?.children?.map((c) => c.code)).toEqual(['wms.inbound.receiving'])
+  })
+
+  function omsMe(partial: Partial<OmsMeDto>): OmsMeDto {
+    return {
+      account: 'devcust',
+      type: 'ADMIN',
+      email: 'dev@example.com',
+      phone: '13800000000',
+      roleId: null,
+      roleName: null,
+      permissions: [],
+      customer: { id: 11, code: '5PAE001', name: '客户一', status: 'ENABLED' },
+      warehouses: [{ id: 1, code: 'WH01', name: '一仓' }],
+      ...partial,
+    }
+  }
+
+  it('OMS 管理员装配：无角色口径呈现全量菜单，客户/联系方式用 /me 字段', () => {
+    const result = buildLoginResultFromOmsMe(omsMe({}), 'tok-me-6')
+    expect(result.profile).toMatchObject({
+      account: 'devcust',
+      accountType: 'customer_admin',
+      email: 'dev@example.com',
+      phone: '13800000000',
+      customerCode: '5PAE001',
+      customerName: '客户一',
+    })
+    expect(collectMenuCodes(result.menus)).toEqual(collectMenuCodes(OMS_MENUS))
+    expect(result.warehouses.map((w) => w.code)).toEqual(['WH01'])
+    expect(result.customers).toEqual([])
+  })
+
+  it('OMS 子账号装配：菜单按角色目录授权集收口，无目录对应节点的首页恒显', () => {
+    const result = buildLoginResultFromOmsMe(
+      omsMe({
+        account: 'sub01',
+        type: 'SUB',
+        roleId: 9,
+        roleName: '子账号角色',
+        permissions: ['OMS-2.4'],
+      }),
+      'tok-me-7',
+    )
+    expect(result.profile.accountType).toBe('customer_sub')
+    expect(result.profile.roleName).toBe('子账号角色')
+    const codes = collectMenuCodes(result.menus)
+    expect(codes).toContain('oms.home')
+    expect(codes).toContain('oms.inventory')
+    expect(codes).toContain('oms.inventory.products')
+    expect(codes).not.toContain('oms.inventory.boxes')
+    expect(codes).not.toContain('oms.system')
+    expect(codes).not.toContain('oms.warehouse-service')
   })
 })

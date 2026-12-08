@@ -4,6 +4,7 @@ import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.inbound.domain.ClaimOrder;
 import com.fleexspace.inbound.domain.InboundBox;
 import com.fleexspace.inbound.domain.InboundOrder;
+import com.fleexspace.inbound.domain.InboundWarehouseSettings;
 import com.fleexspace.inbound.domain.PutawayLine;
 import com.fleexspace.inbound.domain.PutawayOrder;
 import com.fleexspace.inbound.domain.ReturnOrder;
@@ -11,10 +12,13 @@ import com.fleexspace.inbound.service.ArrivalScanService;
 import com.fleexspace.inbound.service.ClaimService;
 import com.fleexspace.inbound.service.InboundQueryService;
 import com.fleexspace.inbound.service.InboundService;
+import com.fleexspace.inbound.service.InboundSettingsService;
 import com.fleexspace.inbound.service.NewProductMaintenanceService;
 import com.fleexspace.inbound.service.PutawayService;
 import com.fleexspace.inbound.service.ReturnService;
+import com.fleexspace.inbound.service.TransshipmentGuardService;
 import com.fleexspace.masterdata.domain.Product;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -24,6 +28,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.math.BigDecimal;
@@ -34,9 +39,12 @@ import java.util.List;
  * WMS：入库作业面（WP-04 服务层，WP-10 契约轮次落 REST）——到仓扫描、收货/逐箱收货/结束收货、
  * 上架、新品维护队列、认领建单与转单、退件清点与处理、销毁申请。
  * 销毁修正口径（批次 D）：申请→审批→留痕，禁止一键无痕销毁，审批动作在本控制器 approve/reject。
+ * WP-04 缺口补齐（契约 WMS v1.0.10）：仓库入库设置（超收开关读写，InboundSettingsService 此前
+ * 无控制器）与转运按箱出库选箱引导（TransshipmentGuardService.selectBoxFrame 此前无控制器）。
  */
 @RestController
 @RequestMapping("/api/wms")
+@Validated
 public class WmsInboundController {
 
     private final ArrivalScanService arrivalScanService;
@@ -46,11 +54,15 @@ public class WmsInboundController {
     private final NewProductMaintenanceService newProductService;
     private final ClaimService claimService;
     private final ReturnService returnService;
+    private final InboundSettingsService inboundSettingsService;
+    private final TransshipmentGuardService transshipmentGuardService;
 
     public WmsInboundController(ArrivalScanService arrivalScanService, InboundService inboundService,
                                 InboundQueryService inboundQueryService, PutawayService putawayService,
                                 NewProductMaintenanceService newProductService,
-                                ClaimService claimService, ReturnService returnService) {
+                                ClaimService claimService, ReturnService returnService,
+                                InboundSettingsService inboundSettingsService,
+                                TransshipmentGuardService transshipmentGuardService) {
         this.arrivalScanService = arrivalScanService;
         this.inboundService = inboundService;
         this.inboundQueryService = inboundQueryService;
@@ -58,6 +70,8 @@ public class WmsInboundController {
         this.newProductService = newProductService;
         this.claimService = claimService;
         this.returnService = returnService;
+        this.inboundSettingsService = inboundSettingsService;
+        this.transshipmentGuardService = transshipmentGuardService;
     }
 
     // ---------------------------------------------------------- 入库单列表（契约 WMS v1.0.2 新增）
@@ -68,6 +82,17 @@ public class WmsInboundController {
                                                                @RequestParam Long warehouseId,
                                                                @RequestParam(required = false) InboundOrder.Status status) {
         return ApiResponse.ok(inboundQueryService.listForWarehouse(tenantId, warehouseId, status));
+    }
+
+    /**
+     * 入库单行级详情（契约 WMS v1.0.4 新增）：单头 + 明细行（预报/实收/已上架）+ 差异/补收记录行。
+     * 数据范围与列表同口径（仓库维度）：warehouseId 必填，单据不属该仓按 404 处理。
+     */
+    @GetMapping("/inbound-orders/{id}")
+    public ApiResponse<InboundQueryService.InboundOrderDetail> getInboundOrder(
+            @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+            @RequestParam Long warehouseId) {
+        return ApiResponse.ok(inboundQueryService.getDetailForWarehouse(tenantId, warehouseId, id));
     }
 
     // ---------------------------------------------------------- 到仓扫描 / 收货
@@ -82,13 +107,13 @@ public class WmsInboundController {
     public record ReceiveLineRequest(@NotNull Long lineId, int qty) {
     }
 
-    public record ReceiveRequest(@NotNull Long orderId, List<ReceiveLineRequest> lines,
+    public record ReceiveRequest(@NotNull Long orderId, @Valid List<ReceiveLineRequest> lines,
                                  boolean confirmOverReceipt) {
     }
 
     @PostMapping("/inbound-orders/receive")
     public ApiResponse<InboundOrder> receive(@RequestHeader("X-Tenant-Id") Long tenantId,
-                                             @RequestBody ReceiveRequest req) {
+                                             @Valid @RequestBody ReceiveRequest req) {
         InboundService.ReceiveCommand cmd = new InboundService.ReceiveCommand(req.orderId(),
                 req.lines() == null ? List.of() : req.lines().stream()
                         .map(l -> new InboundService.ReceiveLine(l.lineId(), l.qty())).toList(),
@@ -102,7 +127,7 @@ public class WmsInboundController {
 
     @PostMapping("/inbound-orders/receive-box")
     public ApiResponse<InboundBox> receiveBox(@RequestHeader("X-Tenant-Id") Long tenantId,
-                                              @RequestBody ReceiveBoxRequest req) {
+                                              @Valid @RequestBody ReceiveBoxRequest req) {
         return ApiResponse.ok(inboundService.receiveBox(tenantId, req.orderId(), req.boxMarkNo(), req.productId(),
                 req.qty(), req.confirmOverReceipt(),
                 req.boxBarcode() == null ? req.boxMarkNo() : req.boxBarcode(), req.asBox(), "wms-operator"));
@@ -141,7 +166,7 @@ public class WmsInboundController {
     @PostMapping("/putaway-orders/{id}/complete-line")
     public ApiResponse<PutawayOrder> completePutawayLine(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                          @PathVariable Long id,
-                                                         @RequestBody CompletePutawayLineRequest req) {
+                                                         @Valid @RequestBody CompletePutawayLineRequest req) {
         return ApiResponse.ok(putawayService.completeLine(tenantId, id, req.lineId(), req.locationId(), req.qty(),
                 "wms-operator"));
     }
@@ -161,7 +186,7 @@ public class WmsInboundController {
     @PostMapping("/new-products/{productId}/maintain")
     public ApiResponse<Product> maintainProduct(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                 @PathVariable Long productId,
-                                                @RequestBody MaintainProductRequest req) {
+                                                @Valid @RequestBody MaintainProductRequest req) {
         return ApiResponse.ok(newProductService.maintain(tenantId, productId, req.lengthCm(), req.widthCm(),
                 req.heightCm(), req.weightKg(), "wms-operator"));
     }
@@ -176,7 +201,7 @@ public class WmsInboundController {
 
     @PostMapping("/claims")
     public ApiResponse<ClaimOrder> createClaim(@RequestHeader("X-Tenant-Id") Long tenantId,
-                                               @RequestBody CreateClaimRequest req) {
+                                               @Valid @RequestBody CreateClaimRequest req) {
         ClaimService.CreateClaimCommand cmd = new ClaimService.CreateClaimCommand(
                 req.warehouseId(), req.trackingNo(), req.operationType(), req.customerId(),
                 req.stagingLocationId(), req.remark(), req.imageUrls(), req.expiryDate());
@@ -213,7 +238,7 @@ public class WmsInboundController {
 
     @PostMapping("/return-orders/{id}/count")
     public ApiResponse<ReturnOrder> count(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
-                                          @RequestBody CountRequest req) {
+                                          @Valid @RequestBody CountRequest req) {
         return ApiResponse.ok(returnService.count(tenantId, id, req.lineId(), req.goodQty(), req.defectiveQty(),
                 "wms-operator"));
     }
@@ -230,7 +255,7 @@ public class WmsInboundController {
 
     @PostMapping("/return-orders/{id}/process-good")
     public ApiResponse<ReturnOrder> processGood(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
-                                                @RequestBody ProcessPartRequest req) {
+                                                @Valid @RequestBody ProcessPartRequest req) {
         return ApiResponse.ok(returnService.processGoodPart(tenantId, id, req.lineId(), req.locationId(),
                 "wms-operator"));
     }
@@ -243,7 +268,7 @@ public class WmsInboundController {
     @PostMapping("/return-orders/{id}/process-defective")
     public ApiResponse<ReturnOrder> processDefective(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                      @PathVariable Long id,
-                                                     @RequestBody ProcessDefectiveRequest req) {
+                                                     @Valid @RequestBody ProcessDefectiveRequest req) {
         return ApiResponse.ok(returnService.processDefectivePart(tenantId, id, req.lineId(), req.disposition(),
                 req.locationId(), "wms-operator"));
     }
@@ -254,7 +279,7 @@ public class WmsInboundController {
     @PostMapping("/return-orders/{id}/request-destruction")
     public ApiResponse<com.fleexspace.inbound.domain.DestructionAudit> requestDestruction(
             @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
-            @RequestBody RequestDestructionRequest req) {
+            @Valid @RequestBody RequestDestructionRequest req) {
         return ApiResponse.ok(returnService.requestDestruction(tenantId, id, req.lineId(), req.locationId(),
                 req.confirmed(), "wms-operator"));
     }
@@ -269,5 +294,42 @@ public class WmsInboundController {
     public ApiResponse<com.fleexspace.inbound.domain.DestructionAudit> rejectDestruction(
             @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long auditId) {
         return ApiResponse.ok(returnService.rejectDestruction(tenantId, auditId, "wms-operator"));
+    }
+
+    // ---------------------------------------------------------- 入库设置（仓库级，契约 WMS v1.0.10 新增）
+
+    /** 仓库入库设置视图：当前只含超收开关；无设置行时默认关（领星 WMS 设置默认口径）。 */
+    public record InboundSettingsView(Long warehouseId, boolean allowOverReceipt) {
+    }
+
+    @GetMapping("/inbound-settings")
+    public ApiResponse<InboundSettingsView> inboundSettings(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                             @RequestParam Long warehouseId) {
+        return ApiResponse.ok(new InboundSettingsView(warehouseId,
+                inboundSettingsService.isOverReceiptAllowed(tenantId, warehouseId)));
+    }
+
+    public record SetOverReceiptRequest(@NotNull Long warehouseId, boolean allowOverReceipt) {
+    }
+
+    /** 超收开关设置（TC-WP04-002 开启腿）：开启后收货超收仍须收货员二次确认（服务层双闸口径不变）。 */
+    @PostMapping("/inbound-settings/over-receipt")
+    public ApiResponse<InboundWarehouseSettings> setOverReceipt(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                                @Valid @RequestBody SetOverReceiptRequest req) {
+        return ApiResponse.ok(inboundSettingsService.setAllowOverReceipt(tenantId, req.warehouseId(),
+                req.allowOverReceipt(), "wms-operator"));
+    }
+
+    // ---------------------------------------------------------- 转运选箱引导（契约 WMS v1.0.10 新增）
+
+    /**
+     * 按箱出库选箱引导（TC-WP04-017 引导腿）：有箱库存给箱框（BOX_FRAME + boxInventoryIds）、
+     * 无箱库存但有散件给散件引导（LOOSE_PRODUCT_GUIDANCE + productLocationIds）、两者皆无 NONE。
+     */
+    @GetMapping("/transshipment/box-frame")
+    public ApiResponse<TransshipmentGuardService.BoxFrameSelection> boxFrame(
+            @RequestHeader("X-Tenant-Id") Long tenantId, @RequestParam Long customerId,
+            @RequestParam Long warehouseId, @RequestParam Long productId) {
+        return ApiResponse.ok(transshipmentGuardService.selectBoxFrame(tenantId, customerId, warehouseId, productId));
     }
 }

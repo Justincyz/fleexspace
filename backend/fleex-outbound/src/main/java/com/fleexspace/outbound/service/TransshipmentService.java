@@ -44,6 +44,7 @@ public class TransshipmentService {
     private final TransshipmentGuardService guardService;
     private final OutboundDocNoGenerator docNoGenerator;
     private final TransshipmentTraceRecorder traceRecorder;
+    private final OmsOutboundAccessGuard accessGuard;
 
     public TransshipmentService(TransshipmentOrderRepository orderRepository,
                                 TransshipmentLineRepository lineRepository,
@@ -52,7 +53,8 @@ public class TransshipmentService {
                                 ProductRepository productRepository,
                                 TransshipmentGuardService guardService,
                                 OutboundDocNoGenerator docNoGenerator,
-                                TransshipmentTraceRecorder traceRecorder) {
+                                TransshipmentTraceRecorder traceRecorder,
+                                OmsOutboundAccessGuard accessGuard) {
         this.orderRepository = orderRepository;
         this.lineRepository = lineRepository;
         this.boxRepository = boxRepository;
@@ -61,6 +63,7 @@ public class TransshipmentService {
         this.guardService = guardService;
         this.docNoGenerator = docNoGenerator;
         this.traceRecorder = traceRecorder;
+        this.accessGuard = accessGuard;
     }
 
     @Transactional
@@ -245,5 +248,117 @@ public class TransshipmentService {
     @Transactional(readOnly = true)
     public List<TransshipmentLine> lines(Long tenantId, Long orderId) {
         return lineRepository.findByTenantIdAndTransshipmentOrderId(tenantId, orderId);
+    }
+
+    // ---------------------------------------------------------- REST 适配（转运单 REST 端点补齐包）
+    // 本节只做范围守卫与视图组装，业务口径全部复用上方既有方法，不新立规则：
+    // OMS 账号→客户范围与出库单同口径（accessGuard.resolveAccount 定归属；
+    // 账号不存在 404 ACCOUNT_NOT_FOUND，他人单据 403 FORBIDDEN）；
+    // WMS 仓库维度与出库单行级详情同口径（单据不属入参仓库按 404 处理，不泄露他仓单据存在性）。
+    // 计费留痕查询口径：转运全程不生成费用单（上方红线），计费基数留痕经本视图下发——
+    // lines[].line.feeTraceNote（逐箱重量/散箱/实际换标件数）+ traces[]（含 SHIP_BLOCKED 拦截留痕）。
+
+    /** 转运行视图：行 + 逐箱明细（收货/出库进度按箱可见）。 */
+    public record LineView(TransshipmentLine line, List<TransshipmentBox> boxes) {
+    }
+
+    /** 转运单详情视图：单头 + 行视图 + 全程留痕。 */
+    public record TransshipmentView(TransshipmentOrder order, List<LineView> lines,
+                                    List<TransshipmentTrace> traces) {
+    }
+
+    @Transactional(readOnly = true)
+    public TransshipmentView getView(Long tenantId, Long orderId) {
+        TransshipmentOrder order = getOrder(tenantId, orderId);
+        List<LineView> lineViews = lines(tenantId, orderId).stream()
+                .map(l -> new LineView(l, boxRepository
+                        .findByTenantIdAndTransshipmentLineIdOrderByBoxNo(tenantId, l.getId())))
+                .toList();
+        return new TransshipmentView(order, lineViews, traces(tenantId, orderId));
+    }
+
+    /**
+     * OMS 建单（账号范围版）：先过子账号角色断言（D0004 同口径，总控裁定——管理员直通，
+     * 子账号角色须含「转运管理 / 转运单」节点或其子孙，见 OmsOutboundAccessGuard），
+     * 再核账号归属客户须与单据客户一致，操作者记账号名（与出库单建单同口径）。
+     */
+    @Transactional
+    public TransshipmentOrder createOrderForAccount(Long tenantId, CreateTransshipmentCommand cmd,
+                                                    String account) {
+        var acc = accessGuard.assertCanCreateTransshipment(tenantId, account);
+        if (!acc.getCustomerId().equals(cmd.customerId())) {
+            throw new BizException(ErrorCode.FORBIDDEN, "账号与单据客户不一致，不可代建单");
+        }
+        if (cmd.destinationType() == null) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "目的地类型（destinationType）必填：FBA / OTHER");
+        }
+        return createOrder(tenantId, cmd, account);
+    }
+
+    /** OMS 列表（客户维度）：范围由账号归属决定，不接受自报 customerId 扩权；status 非空按状态筛选。 */
+    @Transactional(readOnly = true)
+    public List<TransshipmentOrder> listForAccount(Long tenantId, String account,
+                                                   TransshipmentOrder.Status status) {
+        var acc = accessGuard.resolveAccount(tenantId, account);
+        if (status == null) {
+            return orderRepository.findByTenantIdAndCustomerId(tenantId, acc.getCustomerId());
+        }
+        return orderRepository.findByTenantIdAndCustomerIdAndStatus(tenantId, acc.getCustomerId(), status);
+    }
+
+    /** OMS 详情（账号范围版）：单据属他人客户抛 FORBIDDEN（与出库单详情同一文案口径）。 */
+    @Transactional(readOnly = true)
+    public TransshipmentView getViewForAccount(Long tenantId, String account, Long orderId) {
+        var acc = accessGuard.resolveAccount(tenantId, account);
+        TransshipmentOrder order = getOrder(tenantId, orderId);
+        if (!acc.getCustomerId().equals(order.getCustomerId())) {
+            throw new BizException(ErrorCode.FORBIDDEN, "账号与单据客户不一致，不可查看他人单据");
+        }
+        return getView(tenantId, orderId);
+    }
+
+    /** WMS 列表（仓库维度）：本仓全量台账，status 非空按状态筛选（与出库单列表同口径）。 */
+    @Transactional(readOnly = true)
+    public List<TransshipmentOrder> listForWarehouse(Long tenantId, Long warehouseId,
+                                                     TransshipmentOrder.Status status) {
+        if (status == null) {
+            return orderRepository.findByTenantIdAndWarehouseId(tenantId, warehouseId);
+        }
+        return orderRepository.findByTenantIdAndWarehouseIdAndStatus(tenantId, warehouseId, status);
+    }
+
+    /** WMS 详情（仓库维度）：单据不属入参仓库按不存在处理（NOT_FOUND）。 */
+    @Transactional(readOnly = true)
+    public TransshipmentView getViewForWarehouse(Long tenantId, Long warehouseId, Long orderId) {
+        TransshipmentOrder order = getOrder(tenantId, orderId);
+        if (!order.getWarehouseId().equals(warehouseId)) {
+            throw new BizException(ErrorCode.NOT_FOUND, "转运单不存在: " + orderId);
+        }
+        return getView(tenantId, orderId);
+    }
+
+    /** WMS 逐箱收货（路径一致性版）：行必须属于路径上的单据，否则按行不存在处理；业务口径走 receiveBoxes。 */
+    @Transactional
+    public TransshipmentOrder receiveBoxesInOrder(Long tenantId, Long orderId, Long lineId,
+                                                  int boxCount, String operator) {
+        assertLineBelongs(tenantId, orderId, lineId);
+        return receiveBoxes(tenantId, lineId, boxCount, operator);
+    }
+
+    /** WMS 按行出库/关单（路径一致性版）：行归属校验同上；未收齐守卫口径走 shipLine 原文透出。 */
+    @Transactional
+    public TransshipmentOrder shipLineInOrder(Long tenantId, Long orderId, Long lineId,
+                                              int relabelQty, String operator) {
+        assertLineBelongs(tenantId, orderId, lineId);
+        return shipLine(tenantId, lineId, relabelQty, operator);
+    }
+
+    private void assertLineBelongs(Long tenantId, Long orderId, Long lineId) {
+        TransshipmentLine line = lineRepository.findByTenantIdAndId(tenantId, lineId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "转运行不存在: " + lineId));
+        if (!line.getTransshipmentOrderId().equals(orderId)) {
+            throw new BizException(ErrorCode.NOT_FOUND, "转运行不存在: " + lineId);
+        }
     }
 }

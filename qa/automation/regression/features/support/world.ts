@@ -7,6 +7,263 @@ export class FleexWorld extends World {
   createdOrderId?: number;
   submitResult?: ApiResult;
 
+  // ---- WP-06 场景状态（wp06.steps.ts） ----
+  /** 基线：场景开始时记录的产品库存汇总与客户费用单数（相对断言口径）。
+   * 分质量字段（positiveXxx / defectiveXxx 六项）为 O-23-01 销项后的 StockSummary 扩展，
+   * 老口径四字段断言不变，分项断言按需取用。 */
+  stockBase?: {
+    total: number;
+    available: number;
+    locked: number;
+    inTransit: number;
+    positiveTotal: number;
+    positiveAvailable: number;
+    positiveLocked: number;
+    defectiveTotal: number;
+    defectiveAvailable: number;
+    defectiveLocked: number;
+  };
+  feeCountBase?: number;
+  /** 基线对应的产品/客户（演示客户坐标）。 */
+  baseProductId?: number;
+  baseCustomerId?: number;
+  /** 连续建单（TC-WP06-002）的订单与提交结果批。 */
+  batchOrderIds: number[] = [];
+  batchSubmitResults: ApiResult[] = [];
+  /** 对照订单（TC-WP06-008 规则波次对照）。 */
+  controlOrderId?: number;
+  /** 当前订单的异常 id / 截单申请 id / 波次 id / 最近一次确认结果。 */
+  exceptionId?: number;
+  interceptionId?: number;
+  waveId?: number;
+  interceptionResult?: ApiResult;
+  /** 最近一次「尝试类」动作结果（硬拦截断言用）。 */
+  attemptResult?: ApiResult;
+  /** 本场景是否由自动化停用过客户（After 钩子据此恢复启用）。 */
+  customerDisabledByScenario = false;
+
+  // ---- WP-05 场景状态（wp05.steps.ts） ----
+  /** TC-WP05-001：按基线可用量推导的申请量（可用 + N）。 */
+  requestedQty?: number;
+  /** TC-WP05-004：本场景新建波次规则名（规则波次 ruleName 断言用）。 */
+  ruleName?: string;
+  /** TC-WP05-011：改渠道时提交的面单文件引用（保存回显断言用）。 */
+  labelFileRef?: string;
+  /** TC-WP05-015：可建退件类型目录与最近一次建退件单结果。 */
+  returnTypes?: string[];
+  returnResult?: ApiResult;
+  /** TC-WP05-002：仅次品产品建单结果（提交走截断确认路径，单独保存）。 */
+  defectOrderId?: number;
+  defectSubmitResult?: ApiResult;
+  // ---- WP-04 场景状态（wp04.steps.ts，TC-WP04-001~018） ----
+  /** 本场景入库单 id / 行 id / 跟踪号 / 单号（到仓扫描三路命中断言用）。 */
+  inboundId?: number;
+  inboundLineId?: number;
+  inboundTrackingNo?: string;
+  inboundDocNo?: string;
+  /** 本场景新建产品 id（TC-WP04-007 新品维护门）。 */
+  newProductId?: number;
+  /** 本场景认领单 id / 退件单 id / 退件行 id / 销毁申请 id。 */
+  claimId?: number;
+  returnId?: number;
+  returnLineId?: number;
+  destructionAuditId?: number;
+  /** 最近一次入库链「尝试类」动作结果（拦截断言用，与 attemptResult 分开避免与 WP-05/06 场景串扰）。 */
+  inboundAttempt?: ApiResult;
+  /** TC-WP04-015 流转腿：手动触发认领到期的返回 expiredCount。 */
+  claimExpiryCount?: number;
+  /** TC-WP04-015 流转腿：先建的认领单（甲单）id，与 claimId（乙单/当前单）分开保存。 */
+  claimIdFirst?: number;
+  /** TC-WP04-016：本场景箱库存行 id（查询回读后落点，转换 step 用）。 */
+  boxInventoryId?: number;
+  /** TC-WP04-017：最近一次选箱引导查询结果 { kind, boxInventoryIds, productLocationIds }。 */
+  boxFrame?: { kind: string; boxInventoryIds: number[]; productLocationIds: number[] };
+
+  // ---- 转运单场景状态（wp05-transshipment.steps.ts，TC-WP05-012/013/014） ----
+  /** 本场景转运单 id 与行 id 列表（按建单行序）。 */
+  transOrderId?: number;
+  transLineIds: number[] = [];
+  /** 最近一次转运动作结果（收货/出库尝试断言用）。 */
+  transResult?: ApiResult;
+
+  // ---- WP-03 场景状态（wp03.steps.ts，TC-WP03-001~012） ----
+  /** 本场景专用产品 id（OMS 新建 + WMS 维护后入账，与种子产品隔离）。 */
+  wp03ProductId?: number;
+  /** 本场景 FIFO 造数新建的正品库区/库位 id（TC-WP03-004）。 */
+  wp03ZoneId?: number;
+  wp03LocationId?: number;
+  /** TC-WP03-004 隔离造数自建仓库 id 与第二库位 id（甲/乙两库位）。 */
+  wp03WarehouseId?: number;
+  wp03LocationId2?: number;
+  /** 本场景移库单 id 与最近一次移库结果。 */
+  transferId?: number;
+  transferResult?: ApiResult;
+  /** 本场景盘点单 id 与最近一次盘点动作结果（开始/提交尝试）。 */
+  stocktakeId?: number;
+  stocktakeResult?: ApiResult;
+  /** 本场景出库单的单号（锁定流水 doc_no 对照断言用）。 */
+  wp03OrderDocNo?: string;
+  /** 本场景全部出库单 id（按创建序；010 清理首张单、004 双单清理用）。 */
+  wp03OrderIds: number[] = [];
+  /** 场景开始时该产品某流水类型的基线 { 笔数, deltaTotal 合计, deltaLocked 合计 }（相对断言）。 */
+  txBase?: Record<string, { count: number; deltaTotal: number; deltaLocked: number }>;
+  /** TC-WP03-008：经库位库存列表解析出的场景产品账本行 id 与最近一次调整尝试结果。 */
+  wp03RowId?: number;
+  adjustResult?: ApiResult;
+  /** TC-WP03-008 守卫夹具行 id（DbTool 直落、场景内清理）：本租户幽灵行 / 他租户行。 */
+  wp03GhostRowId?: number;
+  wp03ForeignRowId?: number;
+
+  // ---- WP-07 场景状态（wp07.steps.ts，TC-WP07-001~025） ----
+  /** 本场景隔离计费仓库 id / 正品库位 id（场景自建、独立于种子仓）。 */
+  wp07WarehouseId?: number;
+  wp07LocationId?: number;
+  /** 本场景当前方案 id（建方案 step 落点；多方案场景以具名字段另存）。 */
+  wp07PlanId?: number;
+  /** 本场景方案 id（按方案编码存，多方案对照场景用）。 */
+  wp07Plans: Record<string, number> = {};
+  /** 本场景第二隔离仓库 id（TC-WP07-003 双方案对照用）。 */
+  wp07WarehouseId2?: number;
+  /** 本场景费用项 id（按场景内别名键存：如 '处理费' / '换标费'）。 */
+  wp07FeeItems: Record<string, number> = {};
+  /** 本场景费用项请求体（按别名键存；渠道绑定改绑等全量更新腿回放用）。 */
+  wp07FeeItemBodies: Record<string, Record<string, unknown>> = {};
+  /** 本场景产品 id（按 SKU 存，含场景自建的不同重量/尺寸产品）。 */
+  wp07Products: Record<string, number> = {};
+  /** 本场景产品尺寸重量（按 SKU 存，打包称重口径回放用）。 */
+  wp07Dims: Record<string, { weightKg: number; lengthCm: number; widthCm: number; heightCm: number }> = {};
+  /** 本场景出库单 id 列表（按创建序；费用单逐单对照用）。 */
+  wp07OrderIds: number[] = [];
+  /** 本场景入库单 id 列表（按创建序）。 */
+  wp07InboundIds: number[] = [];
+  /** 本场景最近一次方案/费用项动作的原文结果（预览/挂载回读断言用）。 */
+  wp07Result?: ApiResult;
+  /** 本场景最近一次费用单详情（lines 断言用）。 */
+  wp07FeeDoc?: any;
+  /** 本场景试算结果（022 无包材行断言用）。 */
+  wp07Trial?: any;
+  /** TC-WP07-023：场景内处理掉的种子预警 id（还原不在此列：预警为业务记录，只断增量）。 */
+  wp07HandledWarningIds: number[] = [];
+  /** 第 26 轮补转（wp07-gaps.steps.ts）：最近一次建入库单的回执实体（loadingType 回读断言面）。 */
+  wp07LastInbound?: any;
+  /** 第 26 轮补转：仓租场景中场景产品在隔离仓的批次日期（locationStock 回读，逐日触发的锚）。 */
+  wp07BatchDate?: string;
+  /** 第 26 轮补转：最近一次仓租日结/授信到期触发的回执计数（createdCount / clearedCount）。 */
+  wp07RentCreated?: number;
+  wp07CreditCleared?: number;
+
+  // ---- WP-08 场景状态（wp08.steps.ts，TC-WP08-001~041 + 跨卷 TC-WP07-010） ----
+  /** 本场景分区方案 / 运费模板 / 物流费 id（按场景内别名键存）。 */
+  wp08Schemes: Record<string, number> = {};
+  wp08Templates: Record<string, number> = {};
+  wp08Freights: Record<string, number> = {};
+  /** 本场景最近一次物流费配置面动作的原文结果（导入失败/保存报警/同步状态断言用）。 */
+  wp08Result?: ApiResult;
+  /** 本场景最近一次试算结果（TrialResult：lines 带 kind/name/calcTrace）。 */
+  wp08Trial?: any;
+  /** 本场景最近一次回读的物流费段表（Map<zoneCode, bands>）。 */
+  wp08Bands?: Record<string, any[]>;
+  /** 本场景在种子仓完成的出库单 id 列表（按创建序；费用单逐单对照用）。 */
+  wp08OrderIds: number[] = [];
+  /** 本场景最近一张出库费用单详情（物流费行痕迹断言用）。 */
+  wp08FeeDoc?: any;
+  /** 本场景外挂燃油费率表 id。 */
+  wp08FuelTableId?: number;
+
+  // ---- WP-08 第 27 轮补转场景状态（wp08-gaps.steps.ts） ----
+  /** 本场景隔离计费仓 / 正品库位 id（场景自建、独立于种子仓；二号仓供跨方案共享腿）。 */
+  wp08WarehouseId?: number;
+  wp08WarehouseId2?: number;
+  wp08LocationId?: number;
+  /** 本场景方案 id（按方案编码存；与 wp07Plans 同步登记以便复用 wp07 挂费用项 step）。 */
+  wp08Plans: Record<string, number> = {};
+  /** 本场景外挂燃油费率表 id（按别名存；与 wp08FuelTableId 同步设置）。 */
+  wp08FuelTables: Record<string, number> = {};
+  /** 最近一次 OMS 他人客户试算尝试结果（403 范围断言用）。 */
+  wp08OmsTrialAttempt?: ApiResult;
+  /** TC-WP08-030/032 相对断言：先前一次试算的物流费行金额（只比大小、不钉值）。 */
+  wp08PrevFreightAmount?: number;
+
+  // ---- WP-09 场景状态（wp09.steps.ts，TC-WP09-001~015） ----
+  /** 本场景隔离收口仓库 / 正品库位 id（场景自建、独立于种子仓）。 */
+  wp09WarehouseId?: number;
+  wp09LocationId?: number;
+  /** 本场景应收/应付方案 id（按别名存：'应收' / '应付'）。 */
+  wp09Plans: Record<string, number> = {};
+  /** 本场景物流费 id（按别名存）。 */
+  wp09Freights: Record<string, number> = {};
+  /** 本场景产品 id（按 SKU 存）与尺寸重量。 */
+  wp09Products: Record<string, number> = {};
+  wp09Dims: Record<string, { weightKg: number; lengthCm: number; widthCm: number; heightCm: number }> = {};
+  /** 本场景最近一张入库/出库费用单详情（lines/双面断言面）。 */
+  wp09InboundFeeDoc?: any;
+  wp09OutboundFeeDoc?: any;
+  /** 本场景最近一次试算结果（试算=实扣相对恒等断言面）。 */
+  wp09Trial?: any;
+  /** 本场景账单 id（按别名存：'主' / '旁'）与最近一次账单动作结果。 */
+  wp09Bills: Record<string, number> = {};
+  wp09BillResult?: ApiResult;
+  /** 本场景客户余额基线（场景开始/关键时点记录，相对断言口径）。 */
+  wp09BalanceBase?: number;
+  /** 本场景充值单 id（按别名存）与最近一次充值动作结果。 */
+  wp09Recharges: Record<string, number> = {};
+  wp09Serials: Record<string, string> = {};
+  wp09RechargeResult?: ApiResult;
+  /** 本场景任务记录（导出/重算任务断言面）。 */
+  wp09Task?: any;
+  wp09RentDate?: string;
+
+  // ---- WP-01 场景状态（wp01.steps.ts，B8 卷） ----
+  /** 本场景平台角色创建结果（权限展开断言面）。 */
+  wp01RoleResult?: ApiResult;
+  /** 本场景隔离客户：别名 → id / 系统生成代码。 */
+  wp01Customers: Record<string, number> = {};
+  wp01CustomerCodes: Record<string, string> = {};
+  /** 本场景子账号夹具清单（After 钩子据此逐条删除夹具行）。 */
+  wp01Fixtures: { account: string; accountId: number; roleId: number }[] = [];
+  /** 「当前」子账号（步骤间传递）。 */
+  wp01SubAccount?: string;
+  wp01SubAccountId?: number;
+  /** 最近一次 OMS /me 装配结果（data）。 */
+  wp01Me?: any;
+  /** 收窄前的 /me 装配快照（TC-WP01-004 相对断言基线：仓库集/权限/客户视图）。 */
+  wp01MeBefore?: any;
+  /** 本场景第二仓 / EUR 仓（TC-WP01-004 / 013 场景内新建）。 */
+  wp01SecondWarehouseId?: number;
+  wp01SecondWarehouseCode?: string;
+  wp01EurWarehouseId?: number;
+  /** 子账号夹具本人的邮箱/电话（TC-WP01-007 回显断言面）。 */
+  wp01SubEmail?: string;
+  wp01SubPhone?: string;
+  /** 最近一次 OMS 个人中心结果（data）。 */
+  wp01Profile?: any;
+  /** 最近一次方案动作结果（data，TC-WP01-013 审核断言面）。 */
+  wp01Plan?: any;
+  /** 最近一次 OMS 登录原文尝试结果（停用拦截断言面）。 */
+  wp01LoginAttempt?: ApiResult;
+  /** 停用前签发的 OMS 令牌原件（会话失效断言面，不走缓存）。 */
+  wp01RawToken?: string;
+  /** 本场景停用过种子客户二（After 钩子必须恢复 ACTIVE 并失效令牌缓存）。 */
+  wp01Customer2Disabled = false;
+
+  // ---- WP-02 场景状态（wp02.steps.ts，TC-WP02-001~010） ----
+  /** 本场景自建仓库 id / 编码（编码唯一与停用断言面）。 */
+  wp02WarehouseId?: number;
+  wp02WarehouseCode?: string;
+  /** 本场景隔离客户：别名 → id / 管理员账号。 */
+  wp02Customers: Record<string, number> = {};
+  wp02AdminAccounts: Record<string, string> = {};
+  /** 本场景补过设备信任夹具的管理员账号 id（After 钩子据此逐条删除夹具行）。 */
+  wp02TrustedAccountIds: number[] = [];
+  /** 本场景最近一次主数据动作的原文结果（拦截断言用）。 */
+  wp02Result?: ApiResult;
+  /** 本场景新建产品 id（按 SKU 存）与回读到的产品实体（状态断言面）。 */
+  wp02Products: Record<string, number> = {};
+  wp02ProductView?: any;
+  /** 本场景 OMS 建入库单的单号（三端同源断言面）。 */
+  wp02InboundDocNo?: string;
+  wp02InboundId?: number;
+
   constructor(options: IWorldOptions) {
     super(options);
   }

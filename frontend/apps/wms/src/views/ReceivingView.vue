@@ -7,16 +7,21 @@ import {
   feeDocState,
   getApiClient,
   getMachine,
+  getWmsInboundOrderDetail,
+  inboundDetailToOrder,
+  inboundDiscrepanciesFromDetail,
   inboundOrderFromDto,
   INBOUND_STATUS_TO_API,
   isRealApiMode,
   listWmsCustomers,
   listWmsInboundOrders,
+  listWmsProducts,
   MOCK_DISCREPANCIES,
   MOCK_INBOUND_ORDERS,
   orderForecastQty,
   orderPutawayQty,
   orderReceivedQty,
+  productSkuDirectory,
   receivingBlockers,
   resolveApiConfig,
   submitReceiving,
@@ -35,14 +40,31 @@ import { session } from '../session'
  * GET /api/wms/inbound-orders?warehouseId=&status=（契约 WMS v1.0.2，联调缺口①销项），
  * 客户代码经 GET /api/wms/customers 目录回填；状态筛选在 real 模式映射为后端枚举名
  * 作为 status 参数下发，mock 模式为本地过滤。收货登记等作业动作本轮不接，仍走本地
- * 口径（submitReceiving）；列表端点只回单头无行数据，real 行的预报/实收/已上架列为 0、
- * 行录入区为空，行级接入待逐单端点。mock 模式行为不变。
+ * 口径（submitReceiving）。mock 模式行为不变。
+ *
+ * 行级数据接线（§16.8 前端侧销项）：选中单据时改取入库详情端点
+ * GET /api/wms/inbound-orders/{id}?warehouseId=（WMS v1.0.4）——明细行三量
+ * （预报/实收/已上架）回填列表行与收货录入区，差异/补收记录行同源呈现；
+ * 详情加载失败落页内错误区（wms-receiving-detail-error）明示。入库行 DTO 只有
+ * productId、无 SKU：目录端点接线包（2026-12-08，契约 WMS v1.0.12，后端
+ * §35）起 SKU 列经产品目录 GET /api/wms/products 回填呈现，目录未命中时
+ * 才如实回落数值 ID。
  */
 const realMode = isRealApiMode()
 const orders = ref<InboundOrderRecord[]>(
   realMode ? [] : MOCK_INBOUND_ORDERS.map((o) => ({ ...o, lines: o.lines.map((l) => ({ ...l })) })),
 )
-const discrepancies = ref<DiscrepancyRecord[]>(MOCK_DISCREPANCIES.map((d) => ({ ...d })))
+const discrepancies = ref<DiscrepancyRecord[]>(
+  realMode ? [] : MOCK_DISCREPANCIES.map((d) => ({ ...d })),
+)
+/** real 模式详情端点回的差异行（按选中单据整单替换，与本地作业产生的差异行分开保管） */
+const detailDiscrepancies = ref<DiscrepancyRecord[]>([])
+/** real 模式列表 DTO 的数值 ID 索引（单号 → id，详情端点寻址用；页面 Record 不带数值 ID） */
+const idByCode = ref<Map<string, number>>(new Map())
+/** real 模式客户目录（列表加载时留存，详情映射回填客户代码用） */
+const customerDirectory = ref<Map<number, string>>(new Map())
+/** real 模式产品目录（productId → SKU，详情行与差异行 SKU 回填用） */
+const skuDirectory = ref<Map<number, string>>(new Map())
 
 const statusFilter = ref('')
 const STATUS_FILTER_OPTIONS = getMachine('inboundOrder').states.map((s) => ({
@@ -70,15 +92,19 @@ async function loadOrders() {
   }
   const client = getApiClient()
   try {
-    const [dtos, customers] = await Promise.all([
+    const [dtos, customers, products] = await Promise.all([
       listWmsInboundOrders(
         client,
         warehouseId,
         statusFilter.value ? INBOUND_STATUS_TO_API[statusFilter.value] : undefined,
       ),
       listWmsCustomers(client).catch(() => []),
+      listWmsProducts(client, warehouseId).catch(() => []),
     ])
     const directory = customerCodeDirectory(customers)
+    customerDirectory.value = directory
+    skuDirectory.value = productSkuDirectory(products)
+    idByCode.value = new Map(dtos.map((dto) => [dto.docNo, dto.id]))
     orders.value = dtos.map((dto) =>
       inboundOrderFromDto(dto, {
         warehouseCode: session.currentWarehouseCode,
@@ -108,16 +134,51 @@ const secondConfirmed = ref(false)
 
 const blockers = computed(() => (selected.value ? receivingBlockers(selected.value) : []))
 const fee = computed(() => (selected.value ? feeDocState(selected.value) : null))
-const orderDiscrepancies = computed(() =>
-  discrepancies.value.filter((d) => d.inboundOrderCode === selectedCode.value),
-)
+const orderDiscrepancies = computed(() => [
+  ...discrepancies.value.filter((d) => d.inboundOrderCode === selectedCode.value),
+  ...detailDiscrepancies.value.filter((d) => d.inboundOrderCode === selectedCode.value),
+])
+
+function prefillInputs(order: InboundOrderRecord) {
+  for (const k of Object.keys(inputs)) delete inputs[k]
+  for (const line of order.lines) inputs[line.sku] = line.receivedQty || line.forecastQty
+}
 
 function pick(code: string) {
   selectedCode.value = code
   secondConfirmed.value = false
-  for (const k of Object.keys(inputs)) delete inputs[k]
-  for (const line of selected.value?.lines ?? [])
-    inputs[line.sku] = line.receivedQty || line.forecastQty
+  if (selected.value) prefillInputs(selected.value)
+  if (realMode) void loadDetail(code)
+}
+
+/** real 模式详情加载失败明示区（404 NOT_FOUND 等错误码 + 后端文案原文） */
+const detailError = ref('')
+async function loadDetail(code: string) {
+  const warehouseId = resolveApiConfig().context.warehouseId
+  const id = idByCode.value.get(code)
+  if (warehouseId === undefined || id === undefined) return
+  try {
+    const detail = await getWmsInboundOrderDetail(getApiClient(), id, warehouseId)
+    const idx = orders.value.findIndex((o) => o.code === code)
+    if (idx >= 0) {
+      const merged = inboundDetailToOrder(detail, {
+        warehouseCode: session.currentWarehouseCode,
+        customerCodeById: customerDirectory.value,
+        skuByProductId: skuDirectory.value,
+      })
+      orders.value[idx] = merged
+      if (selectedCode.value === code) prefillInputs(merged)
+    }
+    detailDiscrepancies.value = inboundDiscrepanciesFromDetail(detail, {
+      customerCode:
+        customerDirectory.value.get(detail.order.customerId) ?? String(detail.order.customerId),
+      skuByProductId: skuDirectory.value,
+    })
+    detailError.value = ''
+  } catch (error) {
+    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    detailError.value = `入库单详情加载失败：${text}`
+  }
 }
 
 function doSubmit() {
@@ -179,6 +240,14 @@ function doSubmit() {
       :closable="false"
       :title="loadError"
       data-testid="wms-receiving-error"
+      class="load-error"
+    />
+    <el-alert
+      v-if="detailError"
+      type="error"
+      :closable="false"
+      :title="detailError"
+      data-testid="wms-receiving-detail-error"
       class="load-error"
     />
     <el-table

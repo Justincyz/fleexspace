@@ -50,8 +50,13 @@ public class OmsSessionService {
         VERIFICATION_REQUIRED
     }
 
-    /** 登录推进结果：SUCCESS 时 sessionToken 非空；VERIFICATION_REQUIRED 时 challengeId 非空。 */
-    public record LoginOutcome(LoginStage stage, String sessionToken, Long challengeId, String account) {
+    /**
+     * 登录推进结果：SUCCESS 时 sessionToken 非空；VERIFICATION_REQUIRED 时 challengeId 非空。
+     * bearerToken（安全轮 2026-12-07）：SUCCESS 时同步签发的 REST 令牌（platform_auth_session），
+     * 签发接在既有链末端 issueSession——密码/强制改密/二次验证/SSO 四条路径共用此落点，不重写登录链。
+     */
+    public record LoginOutcome(LoginStage stage, String sessionToken, Long challengeId, String account,
+                               String bearerToken) {
     }
 
     private final OmsAccountRepository accountRepository;
@@ -60,6 +65,7 @@ public class OmsSessionService {
     private final TrustedDeviceRepository trustedDeviceRepository;
     private final VerificationChallengeRepository challengeRepository;
     private final OmsAccountService accountService;
+    private final AuthTokenService authTokenService;
     private final PasswordEncoder passwordEncoder;
     private final VerificationCodeSender codeSender;
     private final AuditService auditService;
@@ -71,6 +77,7 @@ public class OmsSessionService {
                              TrustedDeviceRepository trustedDeviceRepository,
                              VerificationChallengeRepository challengeRepository,
                              OmsAccountService accountService,
+                             AuthTokenService authTokenService,
                              PasswordEncoder passwordEncoder,
                              VerificationCodeSender codeSender,
                              AuditService auditService,
@@ -81,6 +88,7 @@ public class OmsSessionService {
         this.trustedDeviceRepository = trustedDeviceRepository;
         this.challengeRepository = challengeRepository;
         this.accountService = accountService;
+        this.authTokenService = authTokenService;
         this.passwordEncoder = passwordEncoder;
         this.codeSender = codeSender;
         this.auditService = auditService;
@@ -100,7 +108,7 @@ public class OmsSessionService {
     public LoginOutcome beginLogin(Long tenantId, String account, String rawPassword, String deviceId) {
         OmsAccount acc = authenticate(tenantId, account, rawPassword);
         if (acc.isMustChangePassword()) {
-            return new LoginOutcome(LoginStage.MUST_CHANGE_PASSWORD, null, null, account);
+            return new LoginOutcome(LoginStage.MUST_CHANGE_PASSWORD, null, null, account, null);
         }
         return proceedAfterPassword(tenantId, acc, deviceId);
     }
@@ -143,10 +151,10 @@ public class OmsSessionService {
         if (deviceId != null && trustedDeviceRepository
                 .existsByTenantIdAndAccountIdAndDeviceId(tenantId, acc.getId(), deviceId)) {
             OmsSession session = issueSession(tenantId, acc, OmsSession.LoginType.PASSWORD, null, deviceId);
-            return new LoginOutcome(LoginStage.SUCCESS, session.getToken(), null, acc.getAccount());
+            return successOutcome(tenantId, acc, session);
         }
         VerificationChallenge challenge = issueChallenge(tenantId, acc, deviceId);
-        return new LoginOutcome(LoginStage.VERIFICATION_REQUIRED, null, challenge.getId(), acc.getAccount());
+        return new LoginOutcome(LoginStage.VERIFICATION_REQUIRED, null, challenge.getId(), acc.getAccount(), null);
     }
 
     private VerificationChallenge issueChallenge(Long tenantId, OmsAccount acc, String deviceId) {
@@ -202,7 +210,7 @@ public class OmsSessionService {
             trustedDeviceRepository.save(device);
         }
         OmsSession session = issueSession(tenantId, acc, OmsSession.LoginType.PASSWORD, null, challenge.getDeviceId());
-        return new LoginOutcome(LoginStage.SUCCESS, session.getToken(), null, acc.getAccount());
+        return successOutcome(tenantId, acc, session);
     }
 
     // ---------------------------------------------------------------- SSO
@@ -229,7 +237,13 @@ public class OmsSessionService {
         OmsSession session = issueSession(tenantId, admin, OmsSession.LoginType.SSO, operatorAccount, null);
         auditService.record(tenantId, "EMPLOYEE", operatorAccount, "OMS_SSO_LOGIN",
                 "Customer", String.valueOf(customerId), "admin=" + admin.getAccount());
-        return new LoginOutcome(LoginStage.SUCCESS, session.getToken(), null, admin.getAccount());
+        return successOutcome(tenantId, admin, session);
+    }
+
+    /** SUCCESS 落点：既有 OmsSession 之外同步签发 REST 令牌（安全轮），两套会话并行、各自失效口径不变。 */
+    private LoginOutcome successOutcome(Long tenantId, OmsAccount acc, OmsSession session) {
+        AuthTokenService.IssuedToken bearer = authTokenService.issueForOmsAccount(tenantId, acc, session.getDeviceId());
+        return new LoginOutcome(LoginStage.SUCCESS, session.getToken(), null, acc.getAccount(), bearer.rawToken());
     }
 
     // ---------------------------------------------------------------- 会话校验

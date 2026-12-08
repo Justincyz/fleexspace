@@ -36,7 +36,14 @@ public class InboundService {
     }
 
     public record CreateInboundCommand(Long customerId, Long warehouseId, InboundOrder.ArrivalType arrivalType,
-                                       String trackingNo, Long stagingLocationId, List<LineSpec> lines) {
+                                       String trackingNo, Long stagingLocationId, List<LineSpec> lines,
+                                       InboundOrder.LoadingType loadingType) {
+
+        /** 兼容既有六参调用（装柜方式未录入 = null）：loadingType 为可空录入字段、无默认口径（见 createOrder）。 */
+        public CreateInboundCommand(Long customerId, Long warehouseId, InboundOrder.ArrivalType arrivalType,
+                                    String trackingNo, Long stagingLocationId, List<LineSpec> lines) {
+            this(customerId, warehouseId, arrivalType, trackingNo, stagingLocationId, lines, null);
+        }
     }
 
     public record ReceiveLine(Long lineId, int qty) {
@@ -107,7 +114,15 @@ public class InboundService {
         order.setDocNo(docNoGenerator.docNo(tenantId, "INBOUND", "IB"));
         order.setCustomerId(cmd.customerId());
         order.setWarehouseId(cmd.warehouseId());
-        order.setArrivalType(cmd.arrivalType());
+        // D-20-01：契约 arrivalType 可空（nullable），省略时服务层设默认——既有缺省到仓方式
+        // CARTON（纸箱到仓）：联调种子常规建单（DevSeedRunner）与历轮实测造数均以 CARTON 为
+        // 常规到仓口径；整柜/快递小包等专用途须显式传。
+        order.setArrivalType(cmd.arrivalType() != null ? cmd.arrivalType()
+                : InboundOrder.ArrivalType.CARTON);
+        // 装柜方式（TC-WP07-011 装柜方式触发腿）：与 arrivalType 不同——本字段可空且无缺省值，
+        // 省略 = 未录入（null 落库）：装柜方式只对整柜有意义，散货/快递单据强行落默认值会
+        // 伪造条件事实、让整柜卸货费的 LOADING_TYPE 条件假命中；费用项条件按 null 不命中处理。
+        order.setLoadingType(cmd.loadingType());
         order.setTrackingNo(cmd.trackingNo());
         order.setStagingLocationId(cmd.stagingLocationId());
         order.setStatus(InboundOrder.Status.DRAFT);

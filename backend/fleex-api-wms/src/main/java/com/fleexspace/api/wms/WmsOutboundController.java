@@ -13,6 +13,7 @@ import com.fleexspace.outbound.service.OutboundExceptionService;
 import com.fleexspace.outbound.service.OutboundService;
 import com.fleexspace.outbound.service.ReviewService;
 import com.fleexspace.outbound.service.WaveService;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -72,10 +73,15 @@ public class WmsOutboundController {
         return ApiResponse.ok(outboundService.wmsProcessingQueue(tenantId, warehouseId));
     }
 
+    /**
+     * 出库单行级详情（契约 WMS v1.0.4 变更）：在原 WMS 视图（单头 + 客户停用标记）之外补
+     * 明细行与包裹行；数据范围与列表同口径（仓库维度）：warehouseId 必填，单据不属该仓按 404 处理。
+     */
     @GetMapping("/outbound-orders/{id}")
-    public ApiResponse<OutboundService.WmsOrderView> getOrder(@RequestHeader("X-Tenant-Id") Long tenantId,
-                                                              @PathVariable Long id) {
-        return ApiResponse.ok(outboundService.getWmsView(tenantId, id));
+    public ApiResponse<OutboundService.WmsOrderDetailView> getOrder(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                                    @PathVariable Long id,
+                                                                    @RequestParam Long warehouseId) {
+        return ApiResponse.ok(outboundService.getWmsDetail(tenantId, warehouseId, id));
     }
 
     // ---------------------------------------------------------- 波次
@@ -86,14 +92,14 @@ public class WmsOutboundController {
 
     @PostMapping("/wave-rules")
     public ApiResponse<WaveRule> createWaveRule(@RequestHeader("X-Tenant-Id") Long tenantId,
-                                                @RequestBody CreateWaveRuleRequest req) {
+                                                @Valid @RequestBody CreateWaveRuleRequest req) {
         return ApiResponse.ok(waveService.createRule(tenantId, req.name(), req.warehouseId(),
                 req.maxOrdersPerWave(), req.allowPartialWave(), "wms-operator"));
     }
 
     @PostMapping("/waves/manual")
     public ApiResponse<WaveOrder> createManualWave(@RequestHeader("X-Tenant-Id") Long tenantId,
-                                                   @RequestBody List<Long> orderIds) {
+                                                   @Valid @RequestBody List<Long> orderIds) {
         return ApiResponse.ok(waveService.createManualWave(tenantId, orderIds, "wms-operator"));
     }
 
@@ -140,7 +146,7 @@ public class WmsOutboundController {
 
     @PostMapping("/outbound-orders/{id}/review-scan")
     public ApiResponse<OutboundOrder> reviewScan(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
-                                                 @RequestBody ScanItemRequest req) {
+                                                 @Valid @RequestBody ScanItemRequest req) {
         return ApiResponse.ok(reviewService.scanItem(tenantId, id, req.code(),
                 req.channel() == null ? ReviewService.EntryChannel.SCAN : req.channel(), "wms-operator"));
     }
@@ -155,7 +161,7 @@ public class WmsOutboundController {
 
     @PostMapping("/outbound-orders/{id}/weigh")
     public ApiResponse<OutboundOrder> weigh(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
-                                            @RequestBody WeighRequest req) {
+                                            @Valid @RequestBody WeighRequest req) {
         return ApiResponse.ok(outboundService.weigh(tenantId, id, req.actualWeightKg(), "wms-operator"));
     }
 
@@ -165,7 +171,7 @@ public class WmsOutboundController {
 
     @PostMapping("/outbound-orders/{id}/pack")
     public ApiResponse<List<OutboundParcel>> pack(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
-                                                  @RequestBody List<ParcelRequest> parcels) {
+                                                  @Valid @RequestBody List<ParcelRequest> parcels) {
         List<OutboundService.ParcelSpec> specs = parcels == null ? List.of() : parcels.stream()
                 .map(p -> new OutboundService.ParcelSpec(p.weightKg(), p.lengthCm(), p.widthCm(), p.heightCm(),
                         p.trackingNo()))
@@ -240,7 +246,7 @@ public class WmsOutboundController {
     @PostMapping("/outbound-exceptions/{exceptionId}/dispose")
     public ApiResponse<OutboundException> dispose(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                   @PathVariable Long exceptionId,
-                                                  @RequestBody DisposeRequest req) {
+                                                  @Valid @RequestBody DisposeRequest req) {
         return ApiResponse.ok(exceptionService.dispose(tenantId, exceptionId, req.disposition(), req.note(),
                 "wms-operator"));
     }

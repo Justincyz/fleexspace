@@ -31,8 +31,12 @@ import com.fleexspace.masterdata.repo.LocationRepository;
 import com.fleexspace.masterdata.repo.ProductRepository;
 import com.fleexspace.masterdata.repo.WarehouseRepository;
 import com.fleexspace.masterdata.repo.ZoneRepository;
+import com.fleexspace.platform.domain.OmsAccount;
 import com.fleexspace.platform.domain.Tenant;
+import com.fleexspace.platform.domain.TrustedDevice;
+import com.fleexspace.platform.repo.OmsAccountRepository;
 import com.fleexspace.platform.repo.TenantRepository;
+import com.fleexspace.platform.repo.TrustedDeviceRepository;
 import com.fleexspace.platform.service.TenantService;
 import com.fleexspace.masterdata.service.CustomerService;
 import org.slf4j.Logger;
@@ -78,6 +82,15 @@ public class DevSeedRunner implements ApplicationRunner {
     public static final String PLAN_CODE_2 = "DEV-QS-002";
     public static final String OMS_ACCOUNT_2 = "devcust2";
     public static final String OMS_PASSWORD_2 = "DevCust!2345";
+    public static final String OMS_ACCOUNT_3 = "devcust3";
+    public static final String OMS_PASSWORD_3 = "DevCust!2345";
+    /**
+     * QA automation 专用受信任设备 ID（dev 种子口径，backend/README §23.4 方案②，总控确认）：
+     * 为两个 OMS 演示账号预置该 deviceId 的设备信任，automation 的 loginOms 带同一
+     * deviceId 调 /login 即 stage=SUCCESS 直达。仅 devseed 演示数据，不改变任何
+     * 真实账号的登录链口径（不带 / 异 deviceId 仍走二次验证）。
+     */
+    public static final String AUTOMATION_DEVICE_ID = "dev-automation-device";
     private static final String OPERATOR = "dev-seed";
 
     private final TenantRepository tenantRepository;
@@ -98,6 +111,8 @@ public class DevSeedRunner implements ApplicationRunner {
     private final PlanFreightRepository planFreightRepository;
     private final InventoryService inventoryService;
     private final InboundService inboundService;
+    private final OmsAccountRepository omsAccountRepository;
+    private final TrustedDeviceRepository trustedDeviceRepository;
 
     public DevSeedRunner(TenantRepository tenantRepository, TenantService tenantService,
                          WarehouseRepository warehouseRepository, ZoneRepository zoneRepository,
@@ -107,7 +122,9 @@ public class DevSeedRunner implements ApplicationRunner {
                          PricingPlanService planService, FeeItemService feeItemService,
                          FreightRepository freightRepository, FreightZoneRowRepository zoneRowRepository,
                          FreightBandRepository bandRepository, PlanFreightRepository planFreightRepository,
-                         InventoryService inventoryService, InboundService inboundService) {
+                         InventoryService inventoryService, InboundService inboundService,
+                         OmsAccountRepository omsAccountRepository,
+                         TrustedDeviceRepository trustedDeviceRepository) {
         this.tenantRepository = tenantRepository;
         this.tenantService = tenantService;
         this.warehouseRepository = warehouseRepository;
@@ -126,6 +143,8 @@ public class DevSeedRunner implements ApplicationRunner {
         this.planFreightRepository = planFreightRepository;
         this.inventoryService = inventoryService;
         this.inboundService = inboundService;
+        this.omsAccountRepository = omsAccountRepository;
+        this.trustedDeviceRepository = trustedDeviceRepository;
     }
 
     @Override
@@ -153,7 +172,7 @@ public class DevSeedRunner implements ApplicationRunner {
         Zone positiveZone = saveZone(tid, warehouse.getId(), WAREHOUSE_CODE + "-ZP", Zone.ZoneType.POSITIVE);
         Location positiveLocation = saveLocation(tid, positiveZone.getId(), WAREHOUSE_CODE + "-KW01", false);
         Zone defectiveZone = saveZone(tid, warehouse.getId(), WAREHOUSE_CODE + "-ZC", Zone.ZoneType.DEFECTIVE);
-        saveLocation(tid, defectiveZone.getId(), WAREHOUSE_CODE + "-KW02", false);
+        Location defectiveLocation = saveLocation(tid, defectiveZone.getId(), WAREHOUSE_CODE + "-KW02", false);
         saveLocation(tid, positiveZone.getId(), "Virtual_Location", true);
 
         // ---------- 客户（余额 / 授信 / 预警） ----------
@@ -172,10 +191,16 @@ public class DevSeedRunner implements ApplicationRunner {
         c.setWarningBalance(bd("200"));
         customerRepository.save(c);
         balanceWarningService.evaluate(tid, customer.getId());
+        // automation 专用设备信任预置（§23.4 方案②，仅 dev 种子口径）
+        seedAutomationDeviceTrust(tid, OMS_ACCOUNT);
 
         // ---------- 产品 ----------
         Product sku = saveProduct(tid, customer.getId(), "DEV-SKU-001", "0.5", "10", "8", "5");
         Product heavy = saveProduct(tid, customer.getId(), "DEV-SKU-HEAVY", "35", "50", "40", "30");
+        // QA 自动化夹具产品（TC-WP05-002 专用）：仅次品库存（见下方 putaway），正品可用恒 0，
+        // 钉「次品不可出库」口径——可选品目录不含该产品、提交走截断确认且可用为 0、
+        // 确认后回 INSUFFICIENT_STOCK。仅 devseed 演示数据，不动真实口径。
+        Product defect = saveProduct(tid, customer.getId(), "DEV-SKU-DEFECT", "0.5", "10", "8", "5");
 
         // ---------- 已审核报价方案（QS 式：燃油 10% + 出库操作费 $1/件 + 物流费段价） ----------
         PricingPlan plan = buildQsPlan(tid, customer, warehouse.getId(), PLAN_CODE);
@@ -187,6 +212,11 @@ public class DevSeedRunner implements ApplicationRunner {
         inventoryService.putaway(tid, new InventoryService.PutawayCommand(
                 customer.getId(), warehouse.getId(), heavy.getId(), positiveLocation.getId(),
                 LocalDate.now(), null, Inventory.Quality.POSITIVE, 10, "SEED", "DEV-SEED-002"), OPERATOR);
+        // TC-WP05-002 夹具库存：DEV-SKU-DEFECT 仅次品 ×5 入次品区库位 KW02（经库存内核
+        // putaway 以 DEFECTIVE 质量入账，有流水可重演对账，不直插账本）；无任何正品行。
+        inventoryService.putaway(tid, new InventoryService.PutawayCommand(
+                customer.getId(), warehouse.getId(), defect.getId(), defectiveLocation.getId(),
+                LocalDate.now(), null, Inventory.Quality.DEFECTIVE, 5, "SEED", "DEV-SEED-005"), OPERATOR);
 
         // ---------- 客户二（低余额，D0007 可下单拦截演示坐标） ----------
         // 余额 10、无授信、无限制下单金额；同构成方案 DEV-QS-002 + HEAVY 库存：
@@ -204,6 +234,26 @@ public class DevSeedRunner implements ApplicationRunner {
         inventoryService.putaway(tid, new InventoryService.PutawayCommand(
                 customer2.getId(), warehouse.getId(), heavy2.getId(), positiveLocation.getId(),
                 LocalDate.now(), null, Inventory.Quality.POSITIVE, 5, "SEED", "DEV-SEED-003"), OPERATOR);
+        seedAutomationDeviceTrust(tid, OMS_ACCOUNT_2);
+
+        // ---------- 客户三（QA 自动化夹具客户，TC-WP06-005 专用） ----------
+        // 无报价方案客户：不配任何方案、无授信、无限制下单金额；余额基线 -0.1200
+        // → 可下单金额 = -0.12 ≤ 0（用例 (a) 段口径，源出批次 J10 补验）：
+        // 提交出库在门槛第一步即抛 ORDERABLE_INSUFFICIENT「可下单金额不足」；
+        // (b) 段由 QA 在运行时授信 10 使可下单 = 9.88 后重提（无方案试算 0 → 放行）。
+        // 产品/库存与服务级定论 tc005 同构：0.5kg 产品 ×5 在库，渠道 USPS + ZIP 90210
+        // 的分区覆盖由租户内 DEV-USPS 物流费分区行派生（校验覆盖并集口径，与客户方案无关）。
+        Customer customer3 = customerService.createCustomer(tid, new CustomerService.CreateCustomerCommand(
+                "联调夹具客户（无报价方案）", "Demo No-Plan Fixture Co.", "US", OMS_ACCOUNT_3, OMS_PASSWORD_3,
+                "devcust3@example.com", "18900000003", true,
+                Set.of(warehouse.getId()), "devcust3@example.com", "18900000003"), OPERATOR);
+        customerService.changeStatus(tid, customer3.getId(), Customer.Status.ACTIVE, OPERATOR);
+        customerService.updateBalance(tid, customer3.getId(), "USD", bd("-0.1200"), OPERATOR);
+        Product sku3 = saveProduct(tid, customer3.getId(), "DEV-SKU-001", "0.5", "10", "8", "5");
+        inventoryService.putaway(tid, new InventoryService.PutawayCommand(
+                customer3.getId(), warehouse.getId(), sku3.getId(), positiveLocation.getId(),
+                LocalDate.now(), null, Inventory.Quality.POSITIVE, 5, "SEED", "DEV-SEED-004"), OPERATOR);
+        seedAutomationDeviceTrust(tid, OMS_ACCOUNT_3);
 
         // ---------- 一张已提交入库单（WMS 入库列表 / 上架链联调用） ----------
         InboundOrder inbound = inboundService.createOrder(tid, new InboundService.CreateInboundCommand(
@@ -219,20 +269,46 @@ public class DevSeedRunner implements ApplicationRunner {
                 CUSTOMER2_ID=%d
                 CUSTOMER2_CODE=%s
                 PRODUCT_ID_HEAVY2=%d
+                CUSTOMER3_ID=%d
+                CUSTOMER3_CODE=%s
+                PRODUCT_ID_SKU3=%d
                 WAREHOUSE_ID=%d
                 PRODUCT_ID_SKU=%d
                 PRODUCT_ID_HEAVY=%d
+                PRODUCT_ID_DEFECT=%d
                 INBOUND_ID=%d
                 OMS_ACCOUNT=%s
                 OMS_ACCOUNT2=%s
+                OMS_ACCOUNT3=%s
+                OMS_DEVICE_ID=%s
                 """.formatted(tid, customer.getId(), customer.getCode(), customer2.getId(), customer2.getCode(),
-                heavy2.getId(), warehouse.getId(),
-                sku.getId(), heavy.getId(), inbound.getId(), OMS_ACCOUNT, OMS_ACCOUNT_2);
+                heavy2.getId(), customer3.getId(), customer3.getCode(), sku3.getId(), warehouse.getId(),
+                sku.getId(), heavy.getId(), defect.getId(), inbound.getId(), OMS_ACCOUNT, OMS_ACCOUNT_2, OMS_ACCOUNT_3,
+                AUTOMATION_DEVICE_ID);
         Path envFile = Path.of(System.getenv().getOrDefault("FLEEX_SEED_ENV_FILE", "/tmp/fleex-dev-seed.env"));
         Files.writeString(envFile, env, StandardCharsets.UTF_8);
-        log.info("[devseed] 装载完成：tenant={} customer={}({}) customer2={}({}) warehouse={} plan={} inbound={}，坐标已写 {}",
+        log.info("[devseed] 装载完成：tenant={} customer={}({}) customer2={}({}) customer3={}({}) warehouse={} plan={} inbound={} defect={}，坐标已写 {}",
                 tid, customer.getCode(), customer.getId(), customer2.getCode(), customer2.getId(),
-                warehouse.getId(), PLAN_CODE, inbound.getId(), envFile);
+                customer3.getCode(), customer3.getId(),
+                warehouse.getId(), PLAN_CODE, inbound.getId(), defect.getId(), envFile);
+    }
+
+    /**
+     * 为 OMS 演示账号预置 automation 专用设备信任（§23.4 方案②）：落点与登录链
+     * verifyChallenge 登记信任时完全一致——TrustedDevice 实体（tenantId/accountId/
+     * deviceId）经 TrustedDeviceRepository 落库，不直拼表、不改登录链任何口径。
+     */
+    private void seedAutomationDeviceTrust(Long tid, String accountName) {
+        OmsAccount acc = omsAccountRepository.findByTenantIdAndAccount(tid, accountName).orElseThrow();
+        if (trustedDeviceRepository.existsByTenantIdAndAccountIdAndDeviceId(
+                tid, acc.getId(), AUTOMATION_DEVICE_ID)) {
+            return;
+        }
+        TrustedDevice device = new TrustedDevice();
+        device.setTenantId(tid);
+        device.setAccountId(acc.getId());
+        device.setDeviceId(AUTOMATION_DEVICE_ID);
+        trustedDeviceRepository.save(device);
     }
 
     /** QS 式应收方案：燃油 10%（方案级）+ 出库操作费 $1/件（全渠道）+ USPS 物流费段价，创建后即审核。 */

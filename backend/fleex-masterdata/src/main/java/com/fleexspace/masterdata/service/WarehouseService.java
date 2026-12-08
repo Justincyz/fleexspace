@@ -107,6 +107,13 @@ public class WarehouseService {
     @Transactional
     public Zone createZone(Long tenantId, Long warehouseId, String code, Zone.ZoneType type,
                            boolean systemVirtual, String operator) {
+        // D-20-01 同类排查：库区类型落 md_zone.type NOT NULL 列且决定库存质量归属
+        // （正品/次品），无「常规缺省」口径——省略须明示拦截，不许直传 null 落库回 500，
+        // 更不许静默默认成正品区（次品区误建为正品区的运营风险）。
+        if (type == null) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "库区类型不能为空（POSITIVE 正品区 / DEFECTIVE 次品区）");
+        }
         getWarehouse(tenantId, warehouseId);
         if (zoneRepository.existsByTenantIdAndWarehouseIdAndCode(tenantId, warehouseId, code)) {
             throw new BizException(ErrorCode.DUPLICATE_CODE, "库区编码在该仓库内已存在: " + code);
@@ -209,5 +216,35 @@ public class WarehouseService {
     @Transactional(readOnly = true)
     public List<Location> listLocations(Long tenantId, Long zoneId) {
         return locationRepository.findByTenantIdAndZoneId(tenantId, zoneId);
+    }
+
+    /**
+     * 库位目录条目（目录/列表端点补齐包）：把库位 id 解析为代码呈现所需的扁平字段——
+     * 库位代码 + 所属库区代码/类型 + 所属仓库，一次下发免页面逐级拼装。
+     */
+    public record LocationDirectoryEntry(Long id, String code, Long zoneId, String zoneCode,
+                                         Zone.ZoneType zoneType, Long warehouseId, boolean enabled,
+                                         boolean systemVirtual) {
+    }
+
+    /**
+     * 库位目录·WMS（按仓）：含系统虚拟库位——目录的职责是 id→code 全量解析
+     * （异常队列等页面的 Virtual_Location 落点也须能回显代码），与业务可选口径
+     * （listLocationsForBusiness 排除虚拟位）分工不同，虚拟位以 systemVirtual 标记区分。
+     * 仓库不存在/跨租户回 NOT_FOUND（getWarehouse 口径）；按库区代码、库位代码升序。
+     */
+    @Transactional(readOnly = true)
+    public List<LocationDirectoryEntry> listLocationDirectory(Long tenantId, Long warehouseId) {
+        getWarehouse(tenantId, warehouseId);
+        List<LocationDirectoryEntry> out = new java.util.ArrayList<>();
+        for (Zone zone : listZones(tenantId, warehouseId)) {
+            for (Location loc : locationRepository.findByTenantIdAndZoneId(tenantId, zone.getId())) {
+                out.add(new LocationDirectoryEntry(loc.getId(), loc.getCode(), zone.getId(), zone.getCode(),
+                        zone.getType(), warehouseId, loc.isEnabled(), loc.isSystemVirtual()));
+            }
+        }
+        out.sort(java.util.Comparator.comparing(LocationDirectoryEntry::zoneCode)
+                .thenComparing(LocationDirectoryEntry::code));
+        return out;
     }
 }

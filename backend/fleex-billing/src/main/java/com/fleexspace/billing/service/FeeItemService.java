@@ -19,7 +19,9 @@ import java.util.Comparator;
 import java.util.List;
 
 /**
- * 费用项主数据维护（规格 §7.2）：保存时执行三道配置期校验——
+ * 费用项主数据维护（规格 §7.2）：保存时执行配置期校验——
+ * 0. 必填明示（D-20-01 同类排查）：计费变量、条件字段/条件值、分档单价均落 NOT NULL 列且
+ * 无自然缺省，省略一律明示拦截（400），不许直传 null 落库回 500；
  * 1. 适用渠道必填非空（F14 定论：领星渠道字段必填、默认全选、清空被拦截；「全部渠道」须显式选 ALL_CHANNELS）；
  * 2. 死规则校验（TC-WP07-011 ★）：条件变量必须有单据录入字段，无录入字段的条件保存时报警拦截，不得静默成为永假规则；
  * 3. 结构校验：每规则条件 ≤3 个（规格上限）、分档至少 1 行且区间不重叠、按量计价只用于计数型变量（费用单行数量为整数口径）。
@@ -138,6 +140,12 @@ public class FeeItemService {
     }
 
     private void validate(FeeItem item, List<RuleDraft> rules) {
+        // 校验 0（D-20-01 同类排查）：计费变量落 bl_fee_item.calc_variable NOT NULL 列且无
+        // 自然缺省值（十余种变量无「常规」一项），省略必须明示拦截，不得直传 null 落库回 500。
+        if (item.getCalcVariable() == null) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "费用项「" + item.getName() + "」计费变量不能为空");
+        }
         // 校验 1：适用渠道必填非空（F14）
         if (item.getApplicableChannels() == null || item.getApplicableChannels().isEmpty()) {
             throw new BizException(ErrorCode.VALIDATION_FAILED,
@@ -167,6 +175,16 @@ public class FeeItemService {
             // 校验 2（死规则）：条件字段必须有单据录入字段
             if (rule.conditions() != null) {
                 for (ConditionDraft cd : rule.conditions()) {
+                    // D-20-01 同类排查：条件字段/条件值落 NOT NULL 列——字段省略时注册表
+                    // EnumMap 查 null 会 NPE、值省略会落库回 500，均须先明示拦截。
+                    if (cd.field() == null) {
+                        throw new BizException(ErrorCode.VALIDATION_FAILED,
+                                "费用项「" + item.getName() + "」规则条件变量不能为空");
+                    }
+                    if (cd.value() == null || cd.value().isBlank()) {
+                        throw new BizException(ErrorCode.VALIDATION_FAILED,
+                                "费用项「" + item.getName() + "」条件变量「" + cd.field() + "」的条件值不能为空");
+                    }
                     if (!BillableFieldRegistry.isEnterable(cd.field())) {
                         BillableFieldRegistry.FieldMeta meta = BillableFieldRegistry.meta(cd.field());
                         throw new BizException(ErrorCode.VALIDATION_FAILED,
@@ -180,6 +198,14 @@ public class FeeItemService {
             if (rule.tiers() == null || rule.tiers().isEmpty()) {
                 throw new BizException(ErrorCode.VALIDATION_FAILED,
                         "费用项「" + item.getName() + "」每行规则至少需要一档价格");
+            }
+            // D-20-01 同类排查：分档单价落 bl_fee_item_tier.unit_price NOT NULL 列且无缺省，
+            // 省略须明示拦截，不得直传 null 落库回 500。
+            for (TierDraft td : rule.tiers()) {
+                if (td.unitPrice() == null) {
+                    throw new BizException(ErrorCode.VALIDATION_FAILED,
+                            "费用项「" + item.getName() + "」分档单价不能为空");
+                }
             }
             List<TierDraft> sorted = new ArrayList<>(rule.tiers());
             sorted.sort(Comparator.comparing(t -> t.rangeFrom() == null ? new BigDecimal("-1E+18") : t.rangeFrom()));

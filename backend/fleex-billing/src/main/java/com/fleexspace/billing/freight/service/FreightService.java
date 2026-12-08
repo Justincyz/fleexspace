@@ -49,6 +49,12 @@ public class FreightService {
     public record SaveOutcome(Freight freight, List<String> affectedPlanCodes) {
     }
 
+    /** 附加费回读装配（物流费端点补齐包）：附加费本体 + 生效窗口 + 省州费率子行。 */
+    public record SurchargeView(FreightSurcharge surcharge,
+                                List<com.fleexspace.billing.freight.domain.SurchargeWindow> windows,
+                                List<com.fleexspace.billing.freight.domain.SurchargeProvinceRate> provinceRates) {
+    }
+
     private final FreightRepository freightRepository;
     private final FreightTemplateRepository templateRepository;
     private final ZoneSchemeRepository schemeRepository;
@@ -242,6 +248,20 @@ public class FreightService {
                                      List<com.fleexspace.billing.freight.domain.SurchargeProvinceRate> provinceRates,
                                      String operator) {
         Freight freight = get(tenantId, surcharge.getFreightId());
+        // D-20-01 同类排查：生效窗口起止、省州费率的省份/费率均落 NOT NULL 列且无自然
+        // 缺省——省略须明示拦截（400），不许直传 null 落库回 500。
+        for (var w : windows == null ? List.<com.fleexspace.billing.freight.domain.SurchargeWindow>of() : windows) {
+            if (w.getFromDate() == null || w.getToDate() == null) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "附加费「" + surcharge.getName() + "」生效窗口起止日期不能为空");
+            }
+        }
+        for (var r : provinceRates == null ? List.<com.fleexspace.billing.freight.domain.SurchargeProvinceRate>of() : provinceRates) {
+            if (r.getProvince() == null || r.getProvince().isBlank() || r.getRatePct() == null) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "附加费「" + surcharge.getName() + "」省州费率的省份与费率不能为空");
+            }
+        }
         if (surcharge.isCalcFuel()) {
             boolean hasFuelRule = surchargeRepository
                     .findByTenantIdAndFreightIdOrderBySortOrderAsc(tenantId, freight.getId()).stream()
@@ -275,13 +295,18 @@ public class FreightService {
         return outcome(freight);
     }
 
-    /** 方案挂载物流费（一个方案可挂多条，一渠道一条；同渠道重复挂载拦截）。 */
+    /** 方案挂载物流费（一个方案可挂多条，一渠道一条；同渠道重复挂载拦截；同一物流费重复挂载亦拦截——
+     *  bl_plan_freight 唯一约束 (tenant, plan, freight) 的显式守卫，禁止撞库回 500）。 */
     @Transactional
     public PlanFreight attachToPlan(Long tenantId, Long planId, Long freightId, String operator) {
         PricingPlan plan = planRepository.findByTenantIdAndId(tenantId, planId)
                 .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "报价方案不存在"));
         Freight freight = get(tenantId, freightId);
         for (PlanFreight link : planFreightRepository.findByTenantIdAndPlanId(tenantId, planId)) {
+            if (link.getFreightId().equals(freightId)) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "方案已挂载物流费「" + freight.getName() + "」，请勿重复挂载");
+            }
             Freight other = freightRepository.findByTenantIdAndId(tenantId, link.getFreightId()).orElse(null);
             if (other != null && other.getChannelCode().equals(freight.getChannelCode())
                     && !other.getId().equals(freightId)) {
@@ -297,6 +322,93 @@ public class FreightService {
         link.setCreatedBy(operator);
         link.setUpdatedBy(operator);
         return planFreightRepository.save(link);
+    }
+
+    /**
+     * 方案解绑物流费（物流费端点补齐包）：仓储层 deleteByTenantIdAndPlanIdAndFreightId 已有实物，
+     * 本方法补服务层入口——方案/物流费不存在与未挂载均明示 400，不静默成功。
+     * 返回被解绑的挂载行（删除前快照，供回执呈现）。
+     */
+    @Transactional
+    public PlanFreight detachFromPlan(Long tenantId, Long planId, Long freightId, String operator) {
+        planRepository.findByTenantIdAndId(tenantId, planId)
+                .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "报价方案不存在"));
+        get(tenantId, freightId);
+        PlanFreight link = planFreightRepository.findByTenantIdAndPlanId(tenantId, planId).stream()
+                .filter(l -> l.getFreightId().equals(freightId))
+                .findFirst()
+                .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "方案未挂载该物流费，无法解绑"));
+        planFreightRepository.deleteByTenantIdAndPlanIdAndFreightId(tenantId, planId, freightId);
+        return link;
+    }
+
+    /** 方案已挂载物流费清单（回读面）：方案不存在回 400 明示，不以空列冒充。 */
+    @Transactional(readOnly = true)
+    public List<PlanFreight> planFreights(Long tenantId, Long planId) {
+        planRepository.findByTenantIdAndId(tenantId, planId)
+                .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "报价方案不存在"));
+        return planFreightRepository.findByTenantIdAndPlanId(tenantId, planId);
+    }
+
+    /** 物流费列表（回读面，租户维度、按 id 升序）。 */
+    @Transactional(readOnly = true)
+    public List<Freight> listFreights(Long tenantId) {
+        return freightRepository.findByTenantIdOrderByIdAsc(tenantId);
+    }
+
+    /** 附加费回读（本体 + 窗口 + 省州费率装配）：物流费不存在回 400 明示（get 口径）。 */
+    @Transactional(readOnly = true)
+    public List<SurchargeView> surchargesOf(Long tenantId, Long freightId) {
+        get(tenantId, freightId);
+        List<SurchargeView> views = new ArrayList<>();
+        for (FreightSurcharge surcharge : surchargeRepository
+                .findByTenantIdAndFreightIdOrderBySortOrderAsc(tenantId, freightId)) {
+            views.add(new SurchargeView(surcharge,
+                    windowRepository.findByTenantIdAndSurchargeId(tenantId, surcharge.getId()),
+                    provinceRateRepository.findByTenantIdAndSurchargeId(tenantId, surcharge.getId())));
+        }
+        return views;
+    }
+
+    /**
+     * 分区参数保存（REST 面，物流费端点补齐包）：按 (归属, 分区) upsert——同分区重复保存更新既有行，
+     * 不产生重复行（计算面按分区单行读取，重复行会破坏读取口径）；归属（模板/物流费）不存在回 400 明示。
+     */
+    @Transactional
+    public FreightZoneParam saveZoneParam(Long tenantId, FreightBand.OwnerType ownerType, Long ownerId,
+                                          FreightZoneParam input, String operator) {
+        assertParamOwner(tenantId, ownerType, ownerId);
+        FreightZoneParam param = paramRepository
+                .findByTenantIdAndOwnerTypeAndOwnerIdAndZoneCode(tenantId, ownerType, ownerId, input.getZoneCode())
+                .orElseGet(FreightZoneParam::new);
+        param.setTenantId(tenantId);
+        param.setOwnerType(ownerType);
+        param.setOwnerId(ownerId);
+        param.setZoneCode(input.getZoneCode());
+        param.setBaseFee(input.getBaseFee());
+        param.setUnitPrice(input.getUnitPrice());
+        param.setMinCharge(input.getMinCharge());
+        param.setFirstWeight(input.getFirstWeight());
+        param.setFirstPrice(input.getFirstPrice());
+        param.setContinuedUnitPrice(input.getContinuedUnitPrice());
+        param.setCreatedBy(operator);
+        param.setUpdatedBy(operator);
+        return paramRepository.save(param);
+    }
+
+    /** 分区参数回读（归属不存在回 400 明示）。 */
+    @Transactional(readOnly = true)
+    public List<FreightZoneParam> zoneParamsOf(Long tenantId, FreightBand.OwnerType ownerType, Long ownerId) {
+        assertParamOwner(tenantId, ownerType, ownerId);
+        return paramRepository.findByTenantIdAndOwnerTypeAndOwnerId(tenantId, ownerType, ownerId);
+    }
+
+    private void assertParamOwner(Long tenantId, FreightBand.OwnerType ownerType, Long ownerId) {
+        switch (ownerType) {
+            case TEMPLATE -> templateRepository.findByTenantIdAndId(tenantId, ownerId)
+                    .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "运费模板不存在"));
+            case FREIGHT -> get(tenantId, ownerId);
+        }
     }
 
     @Transactional(readOnly = true)

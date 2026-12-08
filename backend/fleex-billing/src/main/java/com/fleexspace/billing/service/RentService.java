@@ -80,6 +80,39 @@ public class RentService {
     public record RentTableSaveResult(PlanRentTable table, List<String> missingMonthWarnings) {
     }
 
+    /** 仓租表一档的回读视图：库龄区间 + 月费率矩阵（month → rate，仅含已配置月份，缺月即不在 map 中）。 */
+    public record RentTierView(int fromAgeDays, Integer toAgeDays, Map<Integer, BigDecimal> monthlyRates) {
+    }
+
+    /** 仓租表回读视图（REST 查询面，计费侧端点补齐包）：表头 + 全部档（按起始库龄升序）。 */
+    public record RentTableView(PlanRentTable table, List<RentTierView> tiers) {
+    }
+
+    /**
+     * 仓租表回读（REST 查询面）：方案不存在回 404（与 saveRentTable 同口径）；
+     * 方案存在但该库存类型未配表回 404 明示「未配置」，不返回空壳视图冒充已配置。
+     */
+    @Transactional(readOnly = true)
+    public RentTableView getRentTable(Long tenantId, Long planId, PlanRentTable.InventoryType inventoryType) {
+        planRepository.findByTenantIdAndId(tenantId, planId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "报价方案不存在: " + planId));
+        PlanRentTable table = rentTableRepository
+                .findByTenantIdAndPlanIdAndInventoryType(tenantId, planId, inventoryType)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                        "方案仓租表未配置: planId=" + planId + ", inventoryType=" + inventoryType));
+        List<RentTierView> tiers = rentTierRepository.findByTenantIdAndRentTableId(tenantId, table.getId()).stream()
+                .sorted(java.util.Comparator.comparingInt(PlanRentTier::getAgeFromDay))
+                .map(tier -> {
+                    Map<Integer, BigDecimal> rates = new TreeMap<>();
+                    for (PlanRentTierRate rate : rentTierRateRepository.findByTenantIdAndTierId(tenantId, tier.getId())) {
+                        rates.put(rate.getMonth(), rate.getRate());
+                    }
+                    return new RentTierView(tier.getAgeFromDay(), tier.getAgeToDay(), rates);
+                })
+                .toList();
+        return new RentTableView(table, tiers);
+    }
+
     @Transactional
     public RentTableSaveResult saveRentTable(Long tenantId, Long planId, PlanRentTable.InventoryType inventoryType,
                                              BigDecimal minBillableVolumeCbm, List<TierInput> tiers, String operator) {
