@@ -9,4 +9,5 @@ import java.util.Optional;
 public interface FreightRepository extends JpaRepository<Freight, Long> {
     Optional<Freight> findByTenantIdAndId(Long tenantId, Long id);
     List<Freight> findByTenantIdAndChannelCode(Long tenantId, String channelCode);
+    List<Freight> findByTenantIdOrderByIdAsc(Long tenantId);
 }

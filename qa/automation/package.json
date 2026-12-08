@@ -10,6 +10,7 @@
   "name": "fleexspace-qa-automation",
   "private": true,
   "scripts": {
+    "bootstrap:employee": "node bootstrap-employee.mjs",
     "report:api": "playwright show-report",
     "test:api": "playwright test",
     "test:bdd": "NODE_OPTIONS=\"--require ./regression/ts-bootstrap.cjs\" cucumber-js"

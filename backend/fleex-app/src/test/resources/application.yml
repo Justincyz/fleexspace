@@ -1,0 +1,7 @@
+# fleex-app 集成测试口径（安全轮 2026-12-07）：
+# 既有测试套件按骨架期口径（X-Tenant-Id 头 + account 参数）构造请求，
+# 故测试环境打开鉴权过渡开关；严格令牌口径由 TokenAuthTest 以
+# @TestPropertySource 关闭本开关单独验证。生产与默认口径不受此文件影响。
+fleex:
+  security:
+    legacy-header-mode: true
