@@ -29,19 +29,22 @@ public class FeeDocumentService {
     private final InboundDocNoGenerator docNoGenerator;
     private final org.springframework.beans.factory.ObjectProvider<FeeDocumentEnricher> enrichers;
     private final org.springframework.beans.factory.ObjectProvider<ReturnFeeCalculator> returnFeeCalculator;
+    private final org.springframework.beans.factory.ObjectProvider<DisposalFeeCalculator> disposalFeeCalculator;
 
     public FeeDocumentService(FeeDocumentRepository feeDocumentRepository,
                               InboundFeeCalculator inboundFeeCalculator,
                               ReturnFeeItemRegistry returnFeeItemRegistry,
                               InboundDocNoGenerator docNoGenerator,
                               org.springframework.beans.factory.ObjectProvider<FeeDocumentEnricher> enrichers,
-                              org.springframework.beans.factory.ObjectProvider<ReturnFeeCalculator> returnFeeCalculator) {
+                              org.springframework.beans.factory.ObjectProvider<ReturnFeeCalculator> returnFeeCalculator,
+                              org.springframework.beans.factory.ObjectProvider<DisposalFeeCalculator> disposalFeeCalculator) {
         this.feeDocumentRepository = feeDocumentRepository;
         this.inboundFeeCalculator = inboundFeeCalculator;
         this.returnFeeItemRegistry = returnFeeItemRegistry;
         this.docNoGenerator = docNoGenerator;
         this.enrichers = enrichers;
         this.returnFeeCalculator = returnFeeCalculator;
+        this.disposalFeeCalculator = disposalFeeCalculator;
     }
 
     /** 入库主费用单：基数 = 各行实收件数（按实收计费，少收不按预报收费——批次 A 修正口径）。 */
@@ -117,6 +120,28 @@ public class FeeDocumentService {
                     return persist(tenantId, FeeDocument.SourceType.RETURN, order.getId(), order.getDocNo(),
                             order.getDocNo(), order.getCustomerId(), order.getWarehouseId(), false, docLines,
                             operator);
+                });
+    }
+
+    /**
+     * 次品弃置费用单（D0010）：弃置执行时生成且只生成一次（幂等键 = 弃置单）；
+     * 金额由 DisposalFeeCalculator 接缝（方案驱动，事实含 disposedQty）给出，
+     * 未装配或方案未配弃置费用项 → 无行 0 元单，绝不补记。
+     */
+    @Transactional
+    public FeeDocument generateForDefectiveDisposal(Long tenantId,
+                                                      com.fleexspace.inbound.domain.DefectiveDisposal disposal,
+                                                      String operator) {
+        return feeDocumentRepository
+                .findByTenantIdAndSourceTypeAndSourceIdAndSourceRef(tenantId,
+                        FeeDocument.SourceType.DEFECTIVE_DISPOSAL, disposal.getId(), disposal.getDocNo())
+                .orElseGet(() -> {
+                    DisposalFeeCalculator calculator = disposalFeeCalculator.getIfAvailable();
+                    List<FeeDocumentLine> docLines = calculator == null ? List.of()
+                            : calculator.calculate(disposal).stream().map(this::toLine).toList();
+                    return persist(tenantId, FeeDocument.SourceType.DEFECTIVE_DISPOSAL, disposal.getId(),
+                            disposal.getDocNo(), disposal.getDocNo(), disposal.getCustomerId(),
+                            disposal.getWarehouseId(), false, docLines, operator);
                 });
     }
 

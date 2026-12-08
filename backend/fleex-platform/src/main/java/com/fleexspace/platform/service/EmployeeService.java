@@ -7,11 +7,19 @@ import com.fleexspace.platform.domain.PlatformRole;
 import com.fleexspace.platform.permission.PermissionCatalog;
 import com.fleexspace.platform.repo.EmployeeRepository;
 import com.fleexspace.platform.repo.PlatformRoleRepository;
+import jakarta.persistence.criteria.Predicate;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 /** 员工与平台角色（WP-01）：OMP/WMS 共用账号体系。 */
@@ -117,6 +125,42 @@ public class EmployeeService {
     public Employee getEmployee(Long tenantId, String account) {
         return employeeRepository.findByTenantIdAndAccount(tenantId, account)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "员工不存在: " + account));
+    }
+
+    /** 员工列表分页响应（OMP 列表面）：items 为本页员工（id 升序，创建先后），total 为同口径总数。 */
+    public record EmployeePage(List<Employee> items, long total, int page, int size) {
+    }
+
+    /**
+     * 员工列表只读查询（OMP 员工列表端点，契约 OMP v1.0.15）：按租户隔离；
+     * keyword（账号或姓名包含匹配，大小写不敏感）与 status（启停状态）均为可选筛选
+     * （null/空白不过滤）；page 0 起、size 1~200，参数非法直接拒绝不静默钳制
+     * （与审计日志分页同口径，AuditService.pageLogs 先例）。
+     */
+    @Transactional(readOnly = true)
+    public EmployeePage pageEmployees(Long tenantId, String keyword, Employee.Status status, int page, int size) {
+        if (page < 0 || size < 1 || size > 200) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "分页参数非法：page 须 ≥ 0、size 须在 1~200 之间（收到 page=" + page + ", size=" + size + "）");
+        }
+        String kw = (keyword == null || keyword.isBlank()) ? null : keyword.trim().toLowerCase(Locale.ROOT);
+        Specification<Employee> spec = (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            predicates.add(cb.equal(root.get("tenantId"), tenantId));
+            if (kw != null) {
+                String pattern = "%" + kw + "%";
+                predicates.add(cb.or(
+                        cb.like(cb.lower(root.get("account")), pattern),
+                        cb.like(cb.lower(root.get("name")), pattern)));
+            }
+            if (status != null) {
+                predicates.add(cb.equal(root.get("status"), status));
+            }
+            return cb.and(predicates.toArray(new Predicate[0]));
+        };
+        Page<Employee> result = employeeRepository.findAll(spec,
+                PageRequest.of(page, size, Sort.by("id").ascending()));
+        return new EmployeePage(result.getContent(), result.getTotalElements(), page, size);
     }
 
     /** 按 id 取员工（管理面以 id 寻址）：不存在或跨租户一律 NOT_FOUND，不泄露他租户存在性。 */

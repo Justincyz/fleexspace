@@ -44,4 +44,8 @@ public interface InboundOrderRepository extends JpaRepository<InboundOrder, Long
                                      @Param("customerId") Long customerId,
                                      @Param("warehouseId") Long warehouseId,
                                      Pageable pageable);
+
+    /** 预警超时扫描（P0009）：指定状态集内、最近状态时间（updatedAt）早于 cutoff 的单据。 */
+    List<InboundOrder> findByTenantIdAndStatusInAndUpdatedAtBefore(
+            Long tenantId, java.util.Collection<InboundOrder.Status> statuses, java.time.Instant cutoff);
 }

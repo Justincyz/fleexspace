@@ -24,6 +24,11 @@
             <groupId>com.fleexspace</groupId>
             <artifactId>fleex-inventory</artifactId>
         </dependency>
+        <!-- 预警评估接入（P0009）：差异/破损事件点调用 platform 的 WarningEvaluationService -->
+        <dependency>
+            <groupId>com.fleexspace</groupId>
+            <artifactId>fleex-platform</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-data-jpa</artifactId>

@@ -289,6 +289,19 @@ public class ProductService {
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "产品不存在: " + productId));
     }
 
+    /**
+     * 客户范围读取（OMS 产品动作面守卫）：产品不属该客户时与不存在同回 NOT_FOUND——
+     * 跨客户不泄露存在性（与既有 OMS 面范围守卫同口径）。
+     */
+    @Transactional(readOnly = true)
+    public Product getProductForCustomer(Long tenantId, Long customerId, Long productId) {
+        Product p = getProduct(tenantId, productId);
+        if (!p.getCustomerId().equals(customerId)) {
+            throw new BizException(ErrorCode.NOT_FOUND, "产品不存在: " + productId);
+        }
+        return p;
+    }
+
     @Transactional(readOnly = true)
     public List<Product> listByCustomer(Long tenantId, Long customerId) {
         return productRepository.findByTenantIdAndCustomerId(tenantId, customerId);

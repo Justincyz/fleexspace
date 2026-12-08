@@ -1,9 +1,41 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMS 客户端 API
-  version: 1.0.12
+  version: 1.0.13
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.13（2026-12-08，主数据 REST 面补齐包）新增 16 个操作，补齐 QA
+    自动化 B9（WP-02 主数据卷）登记的缺口①~⑤在 OMS 侧的全部对应腿（服务层均有
+    实现、此前无 REST 面；本轮只加 REST 适配层，业务口径不变；箱型「改」腿为
+    服务层同口径补齐，见下）：① 产品管理动作面——PUT /api/oms/products/{id}
+    更新（TC-WP02-003 改码腿：改 SKU 撞同客户已有回 409 DUPLICATE_CODE）、
+    DELETE /api/oms/products/{id} 删除（被库存引用回 400 明示仅可废弃）、
+    POST /api/oms/products/{id}/retire 废弃/恢复、POST /api/oms/products/combo
+    建组合产品 + GET /api/oms/products/{id}/expand 组合展开（TC-WP02-005）、
+    GET /api/oms/products/approvable-for-inbound 入库可选产品面（TC-WP02-004：
+    仅已审核且未废弃）；审核动作 approve/reject 在 OMP 面（见 OMP 契约
+    v1.0.13）。按 id 的动作先过客户范围守卫：产品不属请求 customerId 回 404，
+    不泄露存在性。② 箱型主数据——POST/GET /api/oms/box-types、PUT/DELETE
+    /api/oms/box-types/{id}（TC-WP02-008：条码客户内唯一、撞码 409 原文透出；
+    被入库单引用删除 400 拦截为服务层 SPI 既有口径；「改」腿服务层此前缺失，
+    本轮按建同口径补 updateBoxType，非口径变更）。③ 店铺主数据——POST/GET
+    /api/oms/stores、GET/PUT /api/oms/stores/{id}（TC-WP02-010：shopCode 携带
+    异值回 400 IMMUTABLE_FIELD 原文；回读走 StoreView——credentialRef 只出
+    掩码 credentialRefMasked + 在册标记，引用全文不出回读面，与 API Key 面
+    同口径）；来源（平台/ERP）维度维护在 OMP 面（见 OMP 契约 v1.0.13）。
+    ④ GET /api/oms/warehouses/business 仓库业务下拉（TC-WP02-001：仅启用仓，
+    供建单页选仓）。⑤ GET /api/oms/api-keys 客户 API Key 查询面
+    （TC-WP02-002：appKey 全文、appSecret 只回 appSecretLength + 固定掩码，
+    原文永不出服务端；B9 的 DbTool 只读回读代偿自此转正）。另：停用仓服务端
+    守卫同包落地（总控裁定）——POST /api/oms/inbound-orders、
+    /api/oms/outbound-orders、/api/oms/transshipment-orders、
+    /api/oms/return-orders 建单引用停用仓一律回 400 WAREHOUSE_DISABLED
+    （文案含仓库代码），仓库不存在回 404（端点形态不变，仅行为补强）。
+    OMS 操作数 54 → 70。Backend 按 AGENTS.md §6 升版，需知会 QA
+    （TC-WP02-001 业务下拉/停用仓服务端腿、002 API Key 腿、003/004/005 未达腿、
+    008、010 补转）与 Frontend（OMS 产品管理动作、箱型、店铺、API 信息页接线
+    为后续候选）。同包 OMP 侧（产品审核面、仓库业务面、来源维度、建员工响应
+    收口）见 OMP 契约 v1.0.13；WMS 侧（业务可选库位）见 WMS 契约 v1.0.15。
     变更记录：1.0.12（2026-12-08，OMS 账号/角色管理 REST 面补齐包）新增 11 个操作，
     补齐 QA 自动化 B8（WP-01 平台地基卷）登记的缺口①②（OMS 侧）：OMS 权限树无
     枚举面、子账号/角色管理整面无 REST（此前只有服务层，QA 只能 DbTool 夹具造形）。
@@ -295,6 +327,183 @@ paths:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
         '409': {$ref: '#/components/responses/Error'}
+  /api/oms/products/{id}:
+    put:
+      tags: [product]
+      summary: 更新产品（改 SKU 撞同客户已有回 409；customerId 范围守卫，不属回 404；v1.0.13 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: account, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+    delete:
+      tags: [product]
+      summary: 删除产品（被库存引用回 400 明示仅可废弃；未引用物理删除；v1.0.13 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: account, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/products/{id}/retire:
+    post:
+      tags: [product]
+      summary: 废弃（停用）/恢复产品 {retired}（废弃后新单据不可引用、历史单据仍可查；v1.0.13 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: account, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/products/combo:
+    post:
+      tags: [product]
+      summary: 新建组合产品（子件须同客户普通产品、用量为正；组合本体不产生独立库存行；v1.0.13 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: account, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/oms/products/{id}/expand:
+    get:
+      tags: [product]
+      summary: 组合展开（qty 件产品 → 子件产品 id → 所需总量；普通产品恒等展开；v1.0.13 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: qty, in: query, required: true, schema: {type: integer}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/products/approvable-for-inbound:
+    get:
+      tags: [product]
+      summary: 入库可选产品面（仅已审核且未废弃；驳回/待审核/废弃不出现；v1.0.13 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/oms/box-types:
+    get:
+      tags: [masterdata]
+      summary: 箱型列表（客户维度；v1.0.13 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+    post:
+      tags: [masterdata]
+      summary: 新建箱型（条码客户内唯一，撞码回 409 DUPLICATE_CODE 原文；v1.0.13 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: account, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/oms/box-types/{id}:
+    put:
+      tags: [masterdata]
+      summary: 更新箱型（改条码撞同客户已有回 409；不属该客户回 404；v1.0.13 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: account, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+    delete:
+      tags: [masterdata]
+      summary: 删除箱型（被入库单引用回 400 拦截原文；不属该客户回 404；v1.0.13 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: account, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/stores:
+    get:
+      tags: [masterdata]
+      summary: 店铺列表（客户维度；回读走 StoreView，credentialRef 只出掩码；v1.0.13 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+    post:
+      tags: [masterdata]
+      summary: 新建店铺（来源不存在回 404；credentialRef 只存保险库引用；v1.0.13 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: account, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/stores/{id}:
+    get:
+      tags: [masterdata]
+      summary: 店铺详情（StoreView 掩码回读；不属该客户回 404；v1.0.13 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+    put:
+      tags: [masterdata]
+      summary: 更新店铺（shopCode 携带异值回 400 IMMUTABLE_FIELD 原文；凭证只换引用；v1.0.13 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: account, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/warehouses/business:
+    get:
+      tags: [masterdata]
+      summary: 仓库业务下拉（仅启用仓，供建单页选仓；停用仓另有建单服务端守卫；v1.0.13 新增）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/oms/api-keys:
+    get:
+      tags: [masterdata]
+      summary: 客户 API Key 查询（appKey 全文；appSecret 只回长度 + 掩码，原文不出服务端；客户不存在回 404；v1.0.13 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/oms/report/stock:
     get:
       tags: [product]

@@ -16,6 +16,7 @@ import com.fleexspace.inbound.repo.PutawayLineRepository;
 import com.fleexspace.inbound.repo.PutawayOrderRepository;
 import com.fleexspace.masterdata.domain.Product;
 import com.fleexspace.masterdata.repo.ProductRepository;
+import com.fleexspace.masterdata.service.WarehouseService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -74,20 +75,24 @@ public class InboundService {
     private final PutawayOrderRepository putawayOrderRepository;
     private final PutawayLineRepository putawayLineRepository;
     private final ProductRepository productRepository;
+    private final WarehouseService warehouseService;
     private final InboundSettingsService settingsService;
     private final InboundDocNoGenerator docNoGenerator;
     private final BlockedReasonRecorder blockedReasonRecorder;
     /** 前置计费接缝（WP-09）：装配计费域且对客户生效时，费用单在收货完成时点提前生成。 */
     private final org.springframework.beans.factory.ObjectProvider<InboundPreChargePolicy> preChargePolicy;
     private final FeeDocumentService feeDocumentService;
+    private final com.fleexspace.platform.service.WarningEvaluationService warningEvaluationService;
 
     public InboundService(InboundOrderRepository orderRepository, InboundLineRepository lineRepository,
                           InboundBoxRepository boxRepository, InboundDiscrepancyRepository discrepancyRepository,
                           PutawayOrderRepository putawayOrderRepository, PutawayLineRepository putawayLineRepository,
-                          ProductRepository productRepository, InboundSettingsService settingsService,
+                          ProductRepository productRepository, WarehouseService warehouseService,
+                          InboundSettingsService settingsService,
                           InboundDocNoGenerator docNoGenerator, BlockedReasonRecorder blockedReasonRecorder,
                           org.springframework.beans.factory.ObjectProvider<InboundPreChargePolicy> preChargePolicy,
-                          FeeDocumentService feeDocumentService) {
+                          FeeDocumentService feeDocumentService,
+                          com.fleexspace.platform.service.WarningEvaluationService warningEvaluationService) {
         this.orderRepository = orderRepository;
         this.lineRepository = lineRepository;
         this.boxRepository = boxRepository;
@@ -95,17 +100,22 @@ public class InboundService {
         this.putawayOrderRepository = putawayOrderRepository;
         this.putawayLineRepository = putawayLineRepository;
         this.productRepository = productRepository;
+        this.warehouseService = warehouseService;
         this.settingsService = settingsService;
         this.docNoGenerator = docNoGenerator;
         this.blockedReasonRecorder = blockedReasonRecorder;
         this.preChargePolicy = preChargePolicy;
         this.feeDocumentService = feeDocumentService;
+        this.warningEvaluationService = warningEvaluationService;
     }
 
     // ---------------------------------------------------------------- 生命周期
 
     @Transactional
     public InboundOrder createOrder(Long tenantId, CreateInboundCommand cmd, String operator) {
+        // 停用仓服务端守卫（TC-WP02-001 服务端腿）：仓库不存在 404 / 已停用 WAREHOUSE_DISABLED，
+        // 不许只靠前端下拉过滤（B9 探针实测停用仓曾可建单）。
+        warehouseService.assertWarehouseEnabled(tenantId, cmd.warehouseId());
         if (cmd.lines() == null) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "入库单行不能为空");
         }
@@ -313,6 +323,15 @@ public class InboundService {
                 d.setUpdatedBy(operator);
                 discrepancyRepository.save(d);
                 abnormal = true;
+                // 预警即时评估（P0009）：差异落记录即评估「入库差异异常」——同单多行差异
+                // 由评估侧去重键（规则 × 单据 × 条件）收敛为每规则一条未处理消息。
+                warningEvaluationService.evaluate(tenantId,
+                        new com.fleexspace.platform.service.WarningEvaluationService.Fact(
+                                com.fleexspace.platform.domain.WarningCondition.INBOUND_DISCREPANCY,
+                                order.getDocNo(), "INBOUND_ORDER", order.getWarehouseId(), order.getCustomerId(),
+                                com.fleexspace.platform.service.WarningEvaluationService.JobTimestamps
+                                        .received(java.time.Instant.now())),
+                        operator);
             }
         }
         order.setHasAbnormal(abnormal);

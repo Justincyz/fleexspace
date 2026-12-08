@@ -20,4 +20,8 @@ public interface TransshipmentOrderRepository extends JpaRepository<Transshipmen
 
     List<TransshipmentOrder> findByTenantIdAndWarehouseIdAndStatus(Long tenantId, Long warehouseId,
                                                                    TransshipmentOrder.Status status);
+
+    /** 预警超时扫描（P0009）：指定状态集内、最近状态时间（updatedAt）早于 cutoff 的单据。 */
+    List<TransshipmentOrder> findByTenantIdAndStatusInAndUpdatedAtBefore(
+            Long tenantId, java.util.Collection<TransshipmentOrder.Status> statuses, java.time.Instant cutoff);
 }

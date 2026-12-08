@@ -94,6 +94,7 @@ public class ExceptionParcelService {
     private final ZoneRepository zoneRepository;
     private final LocationRepository locationRepository;
     private final InboundDocNoGenerator docNoGenerator;
+    private final com.fleexspace.platform.service.WarningEvaluationService warningEvaluationService;
 
     public ExceptionParcelService(ExceptionParcelRepository parcelRepository,
                                   ExceptionParcelActionRepository actionRepository,
@@ -105,7 +106,8 @@ public class ExceptionParcelService {
                                   WarehouseRepository warehouseRepository,
                                   ZoneRepository zoneRepository,
                                   LocationRepository locationRepository,
-                                  InboundDocNoGenerator docNoGenerator) {
+                                  InboundDocNoGenerator docNoGenerator,
+                                  com.fleexspace.platform.service.WarningEvaluationService warningEvaluationService) {
         this.parcelRepository = parcelRepository;
         this.actionRepository = actionRepository;
         this.claimRepository = claimRepository;
@@ -117,6 +119,7 @@ public class ExceptionParcelService {
         this.zoneRepository = zoneRepository;
         this.locationRepository = locationRepository;
         this.docNoGenerator = docNoGenerator;
+        this.warningEvaluationService = warningEvaluationService;
     }
 
     // ---------------------------------------------------------------- 登记
@@ -151,6 +154,16 @@ public class ExceptionParcelService {
         log(tenantId, parcel, ExceptionParcelAction.Action.REGISTER, null,
                 ExceptionParcel.Status.PENDING.name(),
                 "locationId=" + cmd.locationId(), cmd.remark(), operator);
+        // 预警即时评估（P0009）：破损件登记即评估「入库破损异常」。无客户归属的现场件
+        // 不走预警——其落点就是异常件队列本身（预警消息强制绑客户，见评估服务落点口径）。
+        if (parcel.getType() == ExceptionParcel.Type.DAMAGED && parcel.getCustomerId() != null) {
+            warningEvaluationService.evaluate(tenantId,
+                    new com.fleexspace.platform.service.WarningEvaluationService.Fact(
+                            com.fleexspace.platform.domain.WarningCondition.INBOUND_DAMAGE,
+                            parcel.getDocNo(), "EXCEPTION_PARCEL", parcel.getWarehouseId(), parcel.getCustomerId(),
+                            com.fleexspace.platform.service.WarningEvaluationService.JobTimestamps.empty()),
+                    operator);
+        }
         return parcel;
     }
 

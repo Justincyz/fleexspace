@@ -12,6 +12,7 @@ import com.fleexspace.masterdata.domain.Customer;
 import com.fleexspace.masterdata.repo.CustomerRepository;
 import com.fleexspace.masterdata.domain.Product;
 import com.fleexspace.masterdata.repo.ProductRepository;
+import com.fleexspace.masterdata.service.WarehouseService;
 import com.fleexspace.outbound.domain.OutboundException;
 import com.fleexspace.outbound.domain.OutboundLine;
 import com.fleexspace.outbound.domain.OutboundOrder;
@@ -131,8 +132,10 @@ public class OutboundService {
     private final OmsOutboundAccessGuard accessGuard;
     private final OutboundValidationService validationService;
     private final OutboundDocNoGenerator docNoGenerator;
+    private final WarehouseService warehouseService;
     /** D0007 提交试算接缝（WP-09）：装配计费域时非空，提交按试算金额校验；未装配回落过渡口径。 */
     private final org.springframework.beans.factory.ObjectProvider<OutboundSubmitTrialPort> submitTrialPort;
+    private final com.fleexspace.platform.service.WarningEvaluationService warningEvaluationService;
 
     public OutboundService(OutboundOrderRepository orderRepository,
                            OutboundLineRepository lineRepository,
@@ -149,7 +152,9 @@ public class OutboundService {
                            OmsOutboundAccessGuard accessGuard,
                            OutboundValidationService validationService,
                            OutboundDocNoGenerator docNoGenerator,
-                           org.springframework.beans.factory.ObjectProvider<OutboundSubmitTrialPort> submitTrialPort) {
+                           WarehouseService warehouseService,
+                           org.springframework.beans.factory.ObjectProvider<OutboundSubmitTrialPort> submitTrialPort,
+                           com.fleexspace.platform.service.WarningEvaluationService warningEvaluationService) {
         this.orderRepository = orderRepository;
         this.lineRepository = lineRepository;
         this.parcelRepository = parcelRepository;
@@ -165,7 +170,19 @@ public class OutboundService {
         this.accessGuard = accessGuard;
         this.validationService = validationService;
         this.docNoGenerator = docNoGenerator;
+        this.warehouseService = warehouseService;
         this.submitTrialPort = submitTrialPort;
+        this.warningEvaluationService = warningEvaluationService;
+    }
+
+    /** 预警即时评估接入（P0009）：出库异常单落库点统一评估「订单异常（一件代发）」。 */
+    private void evaluateOrderException(Long tenantId, OutboundOrder order, String operator) {
+        warningEvaluationService.evaluate(tenantId,
+                new com.fleexspace.platform.service.WarningEvaluationService.Fact(
+                        com.fleexspace.platform.domain.WarningCondition.ORDER_EXCEPTION_DROPSHIP,
+                        order.getDocNo(), "OUTBOUND_ORDER", order.getWarehouseId(), order.getCustomerId(),
+                        com.fleexspace.platform.service.WarningEvaluationService.JobTimestamps.empty()),
+                operator);
     }
 
     // ---------------------------------------------------------------- 建单
@@ -181,6 +198,8 @@ public class OutboundService {
         if (!account.getCustomerId().equals(cmd.customerId())) {
             throw new BizException(ErrorCode.FORBIDDEN, "账号与单据客户不一致，不可代下单");
         }
+        // 停用仓服务端守卫（TC-WP02-001 服务端腿，与入库建单同簇同口径）
+        warehouseService.assertWarehouseEnabled(tenantId, cmd.warehouseId());
         if (cmd.lines() == null || cmd.lines().isEmpty()) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "出库单至少需要一行明细");
         }
@@ -310,6 +329,7 @@ public class OutboundService {
             order.setOmsStatus(OutboundOrder.OmsStatus.ABNORMAL);
             order.setUpdatedBy(operator);
             orderRepository.save(order);
+            evaluateOrderException(tenantId, order, operator);
             return new SubmitResult(SubmitOutcome.VALIDATION_FAILED_ABNORMAL, List.of(), failure.getMessage());
         }
         order.setBillingWeightKg(validation.billingWeightKg());
@@ -622,6 +642,7 @@ public class OutboundService {
             exception.setCreatedBy(operator);
             exception.setUpdatedBy(operator);
             exceptionRepository.save(exception);
+            evaluateOrderException(tenantId, order, operator);
         }
         if (feeDoc.getCurrency() != null) {
             BigDecimal balance = customer.getBalances()
@@ -641,6 +662,7 @@ public class OutboundService {
                 exception.setCreatedBy(operator);
                 exception.setUpdatedBy(operator);
                 exceptionRepository.save(exception);
+                evaluateOrderException(tenantId, order, operator);
             }
         }
     }

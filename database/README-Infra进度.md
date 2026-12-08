@@ -529,3 +529,40 @@ Backend 在分支 `feat/backend-p0005-billing-weights` @ 63697ae 交付 P0005 �
 ### 遗留（不变，转总控）
 
 - 既有待办（条件必填 DB 兜底、bl_freight_band 段界唯一兜底、counted_qty 非负口径）不变；本支第 6 项结论与「条件必填 DB 兜底」待办同族，维持应用层口径至该待办有裁定为止。
+
+## 2026-12-08 · P0007 处置数据化迁移草案 Infra 审核与落定（Infra Owner，分支 feat/infra-migration-disposal）
+
+审核对象：`V20261208101500__add_defective_disposal.sql`（第十四支，Backend「P0007 裁定落地包」草案，决策 D0010）。**结论：审核通过，落定，无修正项打回**（落定仅改文件头注与回滚段措辞补全，DDL 与草案一字未动，机械 diff 核对一致）。本支未应用于任何共享/生产环境；曾以草案形态在本机 dev 库（fleex_dev）应用过的，落定头注变更后校验和变化，须 reset 该库后重跑全链（QA run-all 自带 reset，不受影响）。
+
+### §8 基础审核
+
+- **版本号唯一性与顺序**：`V20261208101500` 全目录仅此一支（机械核对），时间戳格式合规，衔接第十三支 V20261207223000 之后，无冲突；全链 14 支版本单调递增。
+- **与既有迁移衔接**：新建 2 表与既有 13 支无建表重叠；三处存量扩展均按既有先例以 ALTER 换约束/改列，不动已应用迁移原文（先例：V20261206161520 扩 OUTBOUND、V20261206171131 扩 RENT）。被改约束名逐项核对与基线一致：`ck_in_return_line_disposition`（V20261206142422）、`ck_in_fee_document_source_type`（同支建、第五/七支两度换值集）、`ck_bl_fee_item_calc_variable`（V20261206171131）。
+- **回滚影响**：文件文末头注已写明并经本次补全——drop 两新表 + drop `bl_fee_item.disposition_action` 列；CHECK 改回原值集前须确认无新值存量行；退件行处置列回滚映射 DISPOSE → DESTROY、null → NONE（无损）、PUTAWAY_DEFECTIVE 不变；**不可逆点如实标注**：迁移后由运营自定义处置状态写入的代码无旧枚举对应值，回滚前须逐行人工裁定，且 disposition_doc_no / disposition_destination 留痕列随回滚 drop 前应先导出留档。
+
+### 逐项审核结论（全部认可，无修正项）
+
+1. **两新表与实体逐列一致——认可。** `in_disposition_state` 15 列 = BaseEntity 公共 6 列（id identity 主键 / tenant_id not null / created_at、updated_at timestamptz not null / created_by、updated_by varchar(64)，与 BaseEntity 定义逐项相符）+ 实体 9 列（code varchar(32) not null / name varchar(64) not null / action_type varchar(24) not null / target_part varchar(16) not null / billing_action varchar(32) / destination_required、built_in、enabled boolean not null / sort_order integer not null）；`in_defective_disposal` 21 列 = 公共 6 列 + 实体 15 列（doc_no varchar(32) not null / inventory_id、customer_id、warehouse_id、product_id、location_id bigint not null / qty integer not null / destination varchar(128) not null / remark varchar(255) / operator varchar(64) not null / approver varchar(64) / status varchar(20) not null / requested_at timestamptz not null / executed_at timestamptz / fee_doc_no varchar(32)），列名、类型、长度、可空逐项核对无差。跨表引用一律 id 列、无 DB 外键，合全仓约定；status 的 Java 初始化默认值（PENDING_APPROVAL）不落 DB DEFAULT，与既有迁移口径一致。
+2. **枚举 CHECK 值集与实体逐字一致——认可。** action_type 4 值 ↔ `DispositionState.ActionType`（PUTAWAY_POSITIVE / PUTAWAY_DEFECTIVE / RETURN_TO_MERCHANT / DISPOSE；最长 RETURN_TO_MERCHANT 18 ≤ varchar(24)）；target_part 2 值 ↔ `TargetPart`；status 3 值 ↔ `DefectiveDisposal.Status`（PENDING_APPROVAL 16 ≤ varchar(20)）；`ck_in_fee_document_source_type` 新值集 = 现行 4 值（INBOUND / RETURN / OUTBOUND / RENT）+ DEFECTIVE_DISPOSAL ↔ `FeeDocument.SourceType` 5 值，且 'DEFECTIVE_DISPOSAL' 长 18 > 原列宽 16、扩至 32 与实体 `@Column length = 32` 同步；`ck_bl_fee_item_calc_variable` 新值集 = 原 9 值 + DISPOSED_QTY / DISPOSITION_QTY ↔ `FeeItem.CalcVariable` 11 值逐字一致（DISPOSITION_QTY 15 ≤ 列宽 24）；`bl_fee_item.disposition_action` varchar(32) 与实体 `@Column length = 32` 一致。
+3. **doc_no 唯一约束 + 2 条索引——采纳提议方建议，认可。** `uq_in_defective_disposal_doc_no (tenant_id, doc_no)` 与全仓单据表既定口径一致；`uq_in_disposition_state_code (tenant_id, code)` 支撑状态代码租户内唯一（服务层 resolve 按租户 + code 取行，DB 兜底防并发重复）。索引 2 条逐条对应真实查询路径：`idx_in_defective_disposal_queue (tenant_id, warehouse_id, status, created_at)` ↔ 弃置队列按仓 + 状态汇集、登记时间排序；`idx_in_defective_disposal_inventory (tenant_id, inventory_id)` ↔ 同库存行待审批去重与行处置史回查。qty 非负 CHECK `ck_in_defective_disposal_qty (qty >= 0)` 与既有先例同式（纯件数列、服务层另校验 > 0），采纳。
+4. **存量映射覆盖旧枚举全集——认可（本支关键项）。** 旧 `DefectiveDisposition` 枚举与基线 CHECK 均为三值（NONE / PUTAWAY_DEFECTIVE / DESTROY），草案映射逐值覆盖无遗漏：NONE → null（与新口径「未处置 = null」同义）、DESTROY → 'DISPOSE'、PUTAWAY_DEFECTIVE 保留原值（历史留痕）。与新代码 resolve 口径兼容性逐项核对：种子态代码 `DispositionStateService.CODE_DISPOSE = "DISPOSE"` 与映射目标逐字一致；销毁三段执行后回填亦经 `findEnabledByAction(DISPOSE)` 取种子态 code 写入，同为 'DISPOSE'；PUTAWAY_DEFECTIVE 遗留行均为已处置历史行（defective_processed = true），新代码仅对未处置行按入参 code 解析，不回读遗留值作状态解析，兼容。处置列去 CHECK、放宽可空、改名 defective_disposition_code 与实体 `@Column(name = "defective_disposition_code", length = 32)`（可空 String）一致；新增 disposition_doc_no varchar(32) / disposition_destination varchar(128) 与实体两列逐项一致。
+
+### Infra 独立复验（不引用 Backend 自报数字）
+
+一次性 PG 16.4.0 实例（端口 15631、数据目录 /tmp/fleex-infra14-pgdata、socket /tmp，与 dev 15457 及并行批次错开；zonky 二进制不含 psql，经项目 DbTool + JDBC 文件执行器操作）：
+
+- **空库全链 + validate**：本 worktree 构建的 fleex-app jar 以 dev+devseed profile、`SPRING_JPA_HIBERNATE_DDL_AUTO=validate`、应用端口 18031 独立实跑（库 fleex_chain）。Flyway 日志原文：`Migrating schema "public" to version "20261208101500 - add defective disposal"`、尾行 `Successfully applied 14 migrations to schema "public", now at version v20261208101500`。DbTool 巡检原文：`flyway_schema_history WHERE success` 计数 = **14**；public BASE TABLE 计数 = **105**（104 实体/集合表 + 历史表；较第十三支落定时的 103 恰 +2 本支新表）。validate 启动：`Started FleexApplication`、健康检查 UP、日志无 SchemaManagementException——全应用 validate 在含新两表与三处扩展的 14 支全链库上通过。种子装载日志原文：`[devseed] 装载完成：tenant=1 customer=5PAE001(1) customer2=5PAE002(2) customer3=5PAE003(3) warehouse=1 plan=DEV-QS-001 inbound=1 defect=3`。`scripts/dev-smoke.sh`（BASE 指向 18031）：尾行原文 `SMOKE ALL PASS`。
+- **存量映射实测**（库 fleex_map：以 JDBC 逐支应用前 13 支 → 插入存量行 → 应用第十四支）：映射前回读原文 `101:NONE / 102:PUTAWAY_DEFECTIVE / 103:DESTROY`，映射后回读原文 `101:<NULL> / 102:PUTAWAY_DEFECTIVE / 103:DISPOSE`，与口径逐行相符。pg_catalog 实建核对：两新表列数 15 / 21；`in_return_line` 新列 defective_disposition_code varchar(32) 可空 + disposition_doc_no varchar(32) + disposition_destination varchar(128)，旧 CHECK `ck_in_return_line_disposition` 计数 = 0（已除）；6 条 CHECK（source_type / calc_variable / action / target / status / qty）实建定义与文件逐字相符；2 条唯一约束与 2 条索引实建在册；source_type 列宽实测 32；该库 public 表计数 = 104（无 Flyway 历史表，恰 102 + 2）。
+- **新值写入与负向拦截冒烟**（同库）：source_type = 'DEFECTIVE_DISPOSAL' 费用单、calc_variable = 'DISPOSITION_QTY'（带 disposition_action）/ 'DISPOSED_QTY' 费用项、自定义代码 'GRADE_B_STOCK' 退件行、种子态行、弃置单行均写入成功；负向三例均被 DB 拦截且报错点名对应约束：qty = -1 → `ck_in_defective_disposal_qty`、action_type = 'FLY_AWAY' → `ck_in_disposition_state_action`、doc_no 重复 → `uq_in_defective_disposal_doc_no`。
+- 复验后已停应用、停实例、删数据目录，环境复原；未动 ~/.m2 的 zonky PG 16.4.0；未动其余 13 支迁移一字；构建与验证均与并行批次（masterdata 测试、QA run-all）错峰执行。
+
+### 落定处置（本批同批完成）
+
+- 迁移文件头改为落定版并注明审核结论与复验摘要、回滚段补全不可逆点（DDL 一字未动，机械 diff 核对一致）。
+- `database/migrations/README.md` 补第十四支状态行：「14 支覆盖全部 104 实体/集合表」。
+- `database/schema/` 同步（§8.5）：`inbound-tables.md` 更新 in_return_line 处置列口径与 in_fee_document.source_type 值集/列宽，新增 in_disposition_state / in_defective_disposal 两节；`billing-tables.md` bl_fee_item 补 calc_variable 两新值与 disposition_action 列行。
+- 本包范围外提示：`backend/fleex-app/src/main/resources/application-dev.yml` 头注仍述「13 支，102 表」，属 backend/ 目录，按本包范围纪律未动，待 Backend/总控随下一后端包顺手同步为 14 支 104 表。
+
+### 遗留（不变，转总控）
+
+- 既有待办（条件必填 DB 兜底、bl_freight_band 段界唯一兜底、counted_qty 非负口径）不变；本支 disposition_action「DISPOSITION_QTY 时必填」属同族状态条件语义，维持应用层校验口径（FeeItemService 已校验），不抢跑落 DB 条件 CHECK。

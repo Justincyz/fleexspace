@@ -17,4 +17,7 @@ public interface BoxInventoryRepository extends JpaRepository<BoxInventory, Long
     Optional<BoxInventory> findByTenantIdAndCustomerIdAndWarehouseIdAndProductIdAndLocationIdAndBatchNoAndBoxBarcode(
             Long tenantId, Long customerId, Long warehouseId, Long productId, Long locationId,
             LocalDate batchNo, String boxBarcode);
+
+    /** 箱型引用判定（TC-WP02-008）：该客户名下只要有以此箱条码记账的箱库存行即视为被引用（含已耗尽行，历史不抹）。 */
+    boolean existsByTenantIdAndCustomerIdAndBoxBarcode(Long tenantId, Long customerId, String boxBarcode);
 }

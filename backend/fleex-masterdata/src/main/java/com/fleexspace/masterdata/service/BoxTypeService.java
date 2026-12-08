@@ -55,7 +55,43 @@ public class BoxTypeService {
         return saved;
     }
 
-    /** 删除箱型：被入库单引用（WP-04 接入 SPI 后生效）→ 拦截；未引用 → 放行。 */
+    /**
+     * 更新箱型（主数据 REST 面补齐包补服务层「改」腿，与 create 同口径）：
+     * 改条码时按客户内唯一校验（撞已有条码回 DUPLICATE_CODE 原文）；名称/尺寸/重量直改。
+     */
+    @Transactional
+    public BoxType updateBoxType(Long tenantId, Long boxTypeId, String barcode, String name,
+                                 BigDecimal lengthCm, BigDecimal widthCm, BigDecimal heightCm,
+                                 BigDecimal weightKg, String operator) {
+        BoxType box = getBoxType(tenantId, boxTypeId);
+        if (barcode != null && !barcode.equals(box.getBarcode())
+                && repository.existsByTenantIdAndCustomerIdAndBarcode(tenantId, box.getCustomerId(), barcode)) {
+            throw new BizException(ErrorCode.DUPLICATE_CODE, "箱条码在该客户内已存在: " + barcode);
+        }
+        if (barcode != null) {
+            box.setBarcode(barcode);
+        }
+        if (name != null) {
+            box.setName(name);
+        }
+        box.setLengthCm(lengthCm);
+        box.setWidthCm(widthCm);
+        box.setHeightCm(heightCm);
+        box.setWeightKg(weightKg);
+        box.setUpdatedBy(operator);
+        BoxType saved = repository.save(box);
+        auditService.record(tenantId, "OMS_ACCOUNT", operator, "BOX_TYPE_UPDATED",
+                "BoxType", String.valueOf(saved.getId()), "barcode=" + saved.getBarcode());
+        return saved;
+    }
+
+    @Transactional(readOnly = true)
+    public BoxType getBoxType(Long tenantId, Long boxTypeId) {
+        return repository.findByTenantIdAndId(tenantId, boxTypeId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "箱型不存在: " + boxTypeId));
+    }
+
+    /** 删除箱型：被入库单引用（SPI 实现 InboundBoxTypeReferenceChecker 按箱条码判定）→ 拦截；未引用 → 放行。 */
     @Transactional
     public void deleteBoxType(Long tenantId, Long boxTypeId, String operator) {
         BoxType box = repository.findByTenantIdAndId(tenantId, boxTypeId)

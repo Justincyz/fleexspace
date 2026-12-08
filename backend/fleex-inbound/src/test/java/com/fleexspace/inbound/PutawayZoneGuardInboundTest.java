@@ -2,13 +2,14 @@ package com.fleexspace.inbound;
 
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.inbound.domain.DispositionState;
 import com.fleexspace.inbound.domain.ExceptionParcel;
 import com.fleexspace.inbound.domain.InboundOrder;
-import com.fleexspace.inbound.domain.ReturnLine;
 import com.fleexspace.inbound.domain.ReturnOrder;
 import com.fleexspace.inbound.repo.InboundLineRepository;
 import com.fleexspace.inbound.repo.ReturnLineRepository;
 import com.fleexspace.inbound.service.BoxInventoryService;
+import com.fleexspace.inbound.service.DispositionStateService;
 import com.fleexspace.inbound.service.ExceptionParcelService;
 import com.fleexspace.inbound.service.InboundService;
 import com.fleexspace.inbound.service.PutawayService;
@@ -36,7 +37,18 @@ class PutawayZoneGuardInboundTest extends AbstractInboundTest {
     @Autowired
     private ReturnService returnService;
     @Autowired
+    private DispositionStateService dispositionStateService;
+    @Autowired
     private InboundService inboundService;
+
+    /** D0010 数据化口径：次品上架以运营自定义状态承接（PUTAWAY_DEFECTIVE 动作）。 */
+    private String defectiveStockState() {
+        return dispositionStateService.list(TENANT).stream()
+                .filter(s -> s.getCode().equals("DEFECTIVE_STOCK")).findFirst()
+                .orElseGet(() -> dispositionStateService.create(TENANT, "DEFECTIVE_STOCK", "次品入库",
+                        DispositionState.ActionType.PUTAWAY_DEFECTIVE, DispositionState.TargetPart.DEFECTIVE,
+                        null, false, 10, OPERATOR)).getCode();
+    }
     @Autowired
     private PutawayService putawayService;
     @Autowired
@@ -106,14 +118,14 @@ class PutawayZoneGuardInboundTest extends AbstractInboundTest {
         Long line = returnLineId(order.getId());
 
         BizException ex = assertThrows(BizException.class, () -> returnService.processDefectivePart(
-                TENANT, order.getId(), line, ReturnLine.DefectiveDisposition.PUTAWAY_DEFECTIVE,
-                fx.positiveLocation().getId(), OPERATOR));
+                TENANT, order.getId(), line, defectiveStockState(),
+                fx.positiveLocation().getId(), null, OPERATOR));
         assertEquals(ErrorCode.VALIDATION_FAILED, ex.errorCode());
         assertEquals(0, inventoryTotal(customer, fx, product, Inventory.Quality.DEFECTIVE));
         assertEquals(3, returnService.stagingQty(TENANT, order.getId()));
 
         returnService.processDefectivePart(TENANT, order.getId(), line,
-                ReturnLine.DefectiveDisposition.PUTAWAY_DEFECTIVE, fx.defectiveLocation().getId(), OPERATOR);
+                defectiveStockState(), fx.defectiveLocation().getId(), null, OPERATOR);
         assertEquals(1, inventoryTotal(customer, fx, product, Inventory.Quality.DEFECTIVE));
     }
 

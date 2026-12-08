@@ -1,9 +1,59 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · WMS 仓库作业端 API
-  version: 1.0.14
+  version: 1.0.16
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.15（2026-12-08，P0007 裁定落地包 / 决策 D0010 定案版）新增 8 个
+    操作并变更 1 个既有操作入参。用户裁定（两次发言、定案为准）：次品处理与客户
+    退货处理同一模型——核查处置做成动态可扩展的状态集（处置状态为可配置数据、
+    可新增、不写死枚举），初始三态：全新→直接入库、没有原则性破坏→返修商家、
+    无法返修→弃置；每个状态对应价格表不同计费动作；不建领星式独立次品处理单、
+    无翻新/转售路径。本版落点分三组：
+    【处置状态配置组 +3】处置状态集数据化（状态绑定落点动作/去向口径/计费动作
+    标识；首访懒种子三内置态 BRAND_NEW / REPAIR_RETURN / DISPOSE）：
+    ⑥ GET /api/wms/disposition-states 状态列表（sortOrder 升序）；
+    ⑦ POST /api/wms/disposition-states 新增自定义状态（code 大写蛇形、租户内
+    唯一，重复回 400；actionType 落点动作与 targetPart 适用部分建后不可变）；
+    ⑧ PUT /api/wms/disposition-states/{id} 修改可变字段（name / billingAction /
+    destinationRequired / sortOrder / enabled；不存在回 404）。
+    【既有操作入参变更】POST /api/wms/return-orders/{id}/process-defective：
+    disposition（写死枚举 PUTAWAY_DEFECTIVE/DESTROY）改为 dispositionCode
+    （处置状态代码，数据驱动）；locationId 改为可选（仅入库类动作需要）；
+    新增 destination（返修/弃置等要求去向的状态必填，缺失回 400 原文）；
+    DISPOSE 动作经本端点提交仍回 400 并指向 request-destruction 三段链。
+    【次品弃置单组 +5】已入次品区库存的弃置以弃置单承接（申请二次确认 → 审批
+    → 执行，治理口径同销毁三段），执行接库存层 disposeDefective 出仓并落
+    DEFECTIVE_DISPOSE 一等流水（单据号 = 弃置单号）——该库存动作此前无任何生产
+    调用方，TC-WP03-011 末腿 REST 不可达：
+    ① POST /api/wms/inventory/defective-disposals 弃置申请（inventoryId / qty /
+    destination 必填，confirmed=false 回 DESTRUCTION_APPROVAL_REQUIRED；仅次品行
+    可申请、正品行回 400；数量超可用回 INSUFFICIENT_STOCK；库存行不存在回 404；
+    同行已有待审批申请回既有单）；
+    ② POST /api/wms/inventory/defective-disposals/{id}/approve 审批执行（同事务
+    出仓 + 生成弃置费用单，费用单号回填弃置单 feeDocNo；执行时复核可用量）；
+    ③ POST /api/wms/inventory/defective-disposals/{id}/reject 审批驳回（库存不动）；
+    ④ GET /api/wms/inventory/defective-disposals/{id} 弃置单详情（不存在/跨租户 404）；
+    ⑤ GET /api/wms/inventory/defective-disposals 弃置单列表（warehouseId 必填，
+    status 可选筛选，id 降序；待审批列表即弃置队列）。
+    配套口径（无端点增减的事实层变更）：计费事实按处置状态发出（FeeFacts 处置量
+    映射 + disposedQty 别名），费用项计费变量新增 DISPOSED_QTY 与 DISPOSITION_QTY
+    （后者按费用项 dispositionAction 标识取量，自定义状态经此接入计费）——处置类
+    费用项归 RETURN_OPERATION 类目（退件费用单计各状态处置量、弃置费用单来源
+    类型新增 DEFECTIVE_DISPOSAL）。
+    WMS 操作数 85 → 93。Backend 按 AGENTS.md §6 升版，需知会 QA（TC-WP03-011 末腿
+    补转、处置状态配置面与返修路径用例）与 Frontend（WMS 处置状态配置页、退件
+    处置面按状态集渲染、次品弃置申请/审批入口为后续候选）。OMP 契约侧费用项
+    dispositionAction 字段随集成批统一升版（避免与并行分支契约冲突）。
+    变更记录：1.0.16（2026-12-08，主数据 REST 面补齐包；与 P0007 包同取 1.0.15，合并时顺延）新增 1 个操作，补齐 QA
+    自动化 B9（WP-02 主数据卷）登记的缺口④在 WMS 侧的对应腿：GET
+    /api/wms/locations/business 业务可选库位（TC-WP02-009：zoneId 必填；排除
+    系统虚拟库位——虚拟位只由系统流程写入（异常落点），WMS 作业选位面不得
+    误选；与既有全量目录 GET /api/wms/locations（含虚拟位、供 id→code 解析）
+    分工不同。服务层 listLocationsForBusiness 此前无 REST 面，本轮只加适配
+    层，业务口径不变）。WMS 操作数 93 → 94（本包 +1）。Backend 按 AGENTS.md §6 升版，
+    需知会 QA（TC-WP02-009 业务可选腿补转）与 Frontend（WMS 选位面接线为
+    后续候选）。同包 OMP/OMS 侧见 OMP 契约 v1.0.14 / OMS 契约 v1.0.13。
     变更记录：1.0.13（2026-12-08，库存调整 REST 端点小包）新增 3 个操作，补齐 QA B4
     登记的 TC-WP03-008 端点缺口（服务层均有实现、此前无控制器）：
     ① POST /api/wms/inventory/adjustments 库存调整提交——即时生效、流水留痕
@@ -505,7 +555,7 @@ paths:
   /api/wms/return-orders/{id}/process-defective:
     post:
       tags: [returns]
-      summary: 处理次品部分（按处置方式入次品区等落点）
+      summary: 处理次品部分（D0010 数据化：按 dispositionCode 解析处置状态并执行其落点动作——入库次品区 / 返修出仓（生成 RPR 单号、destination 去向必填）/ 自定义状态；DISPOSE 动作回 400 指向 request-destruction 三段链；状态不存在/已停用/不适用次品部分均 400 原文；v1.0.15 入参变更，原 disposition 写死枚举废止）
       parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
       requestBody:
         required: true
@@ -513,14 +563,76 @@ paths:
           application/json:
             schema:
               type: object
-              required: [lineId, disposition, locationId]
+              required: [lineId, dispositionCode]
               properties:
                 lineId: {type: integer, format: int64}
-                disposition: {type: string}
-                locationId: {type: integer, format: int64}
+                dispositionCode: {type: string}
+                locationId: {type: integer, format: int64, nullable: true}
+                destination: {type: string, nullable: true}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+  /api/wms/disposition-states:
+    get:
+      tags: [returns]
+      summary: 核查处置状态列表（D0010 数据化配置集；首访懒种子三内置态 BRAND_NEW 全新入库 / REPAIR_RETURN 返修商家 / DISPOSE 弃置；sortOrder 升序；v1.0.15 新增）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200':
+          description: 'DispositionState[]'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+    post:
+      tags: [returns]
+      summary: 新增自定义处置状态（code 大写蛇形、租户内唯一，重复回 400；actionType 落点动作 PUTAWAY_POSITIVE/PUTAWAY_DEFECTIVE/RETURN_TO_MERCHANT/DISPOSE 与 targetPart 适用部分 GOOD/DEFECTIVE 建后不可变；billingAction 为计费动作标识可空；v1.0.15 新增）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, name, actionType, targetPart]
+              properties:
+                code: {type: string}
+                name: {type: string}
+                actionType: {type: string, enum: [PUTAWAY_POSITIVE, PUTAWAY_DEFECTIVE, RETURN_TO_MERCHANT, DISPOSE]}
+                targetPart: {type: string, enum: [GOOD, DEFECTIVE]}
+                billingAction: {type: string, nullable: true}
+                destinationRequired: {type: boolean}
+                sortOrder: {type: integer}
+      responses:
+        '200':
+          description: 'DispositionState'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/disposition-states/{id}:
+    put:
+      tags: [returns]
+      summary: 修改处置状态可变字段（name / billingAction / destinationRequired / sortOrder / enabled 启停；code、落点动作、适用部分不可变；不存在/跨租户 404；v1.0.15 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string, nullable: true}
+                billingAction: {type: string, nullable: true}
+                destinationRequired: {type: boolean, nullable: true}
+                sortOrder: {type: integer, nullable: true}
+                enabled: {type: boolean, nullable: true}
+      responses:
+        '200':
+          description: 'DispositionState'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/wms/return-orders/{id}/request-destruction:
     post:
       tags: [returns]
@@ -1157,6 +1269,85 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ApiResponse'}
         '404': {$ref: '#/components/responses/Error'}
+  /api/wms/inventory/defective-disposals:
+    post:
+      tags: [inventory]
+      summary: 次品弃置申请（D0010；已入次品区库存核查判定不可入库后的弃置路径：须二次确认 confirmed=true，未确认回 DESTRUCTION_APPROVAL_REQUIRED；destination 弃置去向必填；仅次品行可申请、正品行 400；qty 超可用回 INSUFFICIENT_STOCK；库存行不存在/跨租户 404；同行已有待审批申请回既有单不重复建；v1.0.15 新增）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [inventoryId, qty, destination]
+              properties:
+                inventoryId: {type: integer, format: int64}
+                qty: {type: integer}
+                destination: {type: string}
+                remark: {type: string, nullable: true}
+                confirmed: {type: boolean}
+      responses:
+        '200':
+          description: 'DefectiveDisposal 弃置单（status=PENDING_APPROVAL）'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [inventory]
+      summary: 弃置单列表（仓库维度 id 降序；warehouseId 必填，status 可选筛选 PENDING_APPROVAL/EXECUTED/REJECTED；待审批列表即弃置队列；v1.0.15 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: status, in: query, required: false, schema: {type: string, enum: [PENDING_APPROVAL, EXECUTED, REJECTED]}}
+      responses:
+        '200':
+          description: 'DefectiveDisposal[]'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/inventory/defective-disposals/{id}:
+    get:
+      tags: [inventory]
+      summary: 弃置单详情（单头全字段：库存行/客户/仓/产品/库位快照、弃置去向、申请人/审批人、申请与执行时间、执行后回填的 feeDocNo；不存在/跨租户 404；v1.0.15 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200':
+          description: 'DefectiveDisposal'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/wms/inventory/defective-disposals/{id}/approve:
+    post:
+      tags: [inventory]
+      summary: 弃置审批通过（同事务执行：disposeDefective 出仓落 DEFECTIVE_DISPOSE 流水（单据号=弃置单号）+ 生成弃置费用单（来源 DEFECTIVE_DISPOSAL，事实 disposedQty）并回填 feeDocNo；执行时复核可用量、不足回 INSUFFICIENT_STOCK 且弃置单保持待审批；非待审批状态回 409 ILLEGAL_STATE_TRANSITION；v1.0.15 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200':
+          description: 'DefectiveDisposal（status=EXECUTED）'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/wms/inventory/defective-disposals/{id}/reject:
+    post:
+      tags: [inventory]
+      summary: 弃置审批驳回（弃置单落 REJECTED 终态、库存不动；非待审批状态回 409；不存在/跨租户 404；v1.0.15 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200':
+          description: 'DefectiveDisposal（status=REJECTED）'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
   /api/wms/products:
     get:
       tags: [inbound]
@@ -1188,6 +1379,15 @@ paths:
               schema: {$ref: '#/components/schemas/ApiResponse'}
         '400': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
+  /api/wms/locations/business:
+    get:
+      tags: [inbound]
+      summary: 业务可选库位（排除系统虚拟位；zoneId 必填；与全量目录分工见 info 1.0.15 变更记录；v1.0.15 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: zoneId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
   /api/wms/inventory/stock:
     get:
       tags: [inventory]

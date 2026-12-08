@@ -42,11 +42,12 @@ public class ReturnService {
     private final FeeDocumentService feeDocumentService;
     private final WarehouseRepository warehouseRepository;
     private final InboundDocNoGenerator docNoGenerator;
+    private final DispositionStateService dispositionStateService;
 
     public ReturnService(ReturnOrderRepository orderRepository, ReturnLineRepository lineRepository,
                          DestructionAuditRepository auditRepository, InventoryService inventoryService,
                          FeeDocumentService feeDocumentService, WarehouseRepository warehouseRepository,
-                         InboundDocNoGenerator docNoGenerator) {
+                         InboundDocNoGenerator docNoGenerator, DispositionStateService dispositionStateService) {
         this.orderRepository = orderRepository;
         this.lineRepository = lineRepository;
         this.auditRepository = auditRepository;
@@ -54,6 +55,7 @@ public class ReturnService {
         this.feeDocumentService = feeDocumentService;
         this.warehouseRepository = warehouseRepository;
         this.docNoGenerator = docNoGenerator;
+        this.dispositionStateService = dispositionStateService;
     }
 
     // ---------------------------------------------------------------- 建单
@@ -72,6 +74,15 @@ public class ReturnService {
         if (cmd.type() == ReturnOrder.Type.PROVIDER) {
             throw new BizException(ErrorCode.MANUAL_CREATE_FORBIDDEN,
                     "服务商退件无人工建单入口：由系统按原路退回自动归类产生（跟踪号不变）");
+        }
+        // 停用仓服务端守卫（TC-WP02-001 服务端腿，与入库/出库/转运建单同簇同口径）：
+        // 只拦人工建单路径；classifyProviderReturn 系统归类不走本守卫——退件包裹已
+        // 物理到仓，归类是其唯一落点，拦截将制造无落点孤儿件（异常必有落点）。
+        Warehouse warehouse = warehouseRepository.findByTenantIdAndId(tenantId, cmd.warehouseId())
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "仓库不存在: " + cmd.warehouseId()));
+        if (!warehouse.isEnabled()) {
+            throw new BizException(ErrorCode.WAREHOUSE_DISABLED,
+                    "仓库已停用，不可新建业务单据: " + warehouse.getCode());
         }
         return doCreate(tenantId, cmd, operator);
     }
@@ -228,9 +239,16 @@ public class ReturnService {
         return order;
     }
 
+    /**
+     * 次品部分处置（D0010 数据化口径）：处置状态按 code 从配置集解析（不写死枚举），
+     * 按状态绑定的落点动作执行——PUTAWAY_DEFECTIVE 次品上架；RETURN_TO_MERCHANT 返修出仓
+     * （生成 RPR 返修单号 + 去向留痕，货物未入账不产生库存流水，物理出仓以本行留痕为据）；
+     * DISPOSE 不可直接执行（走 requestDestruction 二次确认 + 审批三段，执行后回填本状态代码）。
+     * 状态要求留去向而未提供 → 原文拦截（异常必有落点）。
+     */
     @Transactional
     public ReturnOrder processDefectivePart(Long tenantId, Long returnId, Long lineId,
-                                            ReturnLine.DefectiveDisposition disposition, Long locationId,
+                                            String dispositionCode, Long locationId, String destination,
                                             String operator) {
         ReturnOrder order = get(tenantId, returnId);
         requireCounted(order);
@@ -238,8 +256,24 @@ public class ReturnService {
         if (line.isDefectiveProcessed()) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "次品部分已处置");
         }
-        switch (disposition) {
+        if (dispositionCode == null || dispositionCode.isBlank()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "请选择次品处置状态");
+        }
+        com.fleexspace.inbound.domain.DispositionState state =
+                dispositionStateService.resolve(tenantId, dispositionCode.trim());
+        if (state.getTargetPart() != com.fleexspace.inbound.domain.DispositionState.TargetPart.DEFECTIVE) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "处置状态不适用于次品部分: " + state.getCode());
+        }
+        if (state.isDestinationRequired() && (destination == null || destination.isBlank())) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "处置状态「" + state.getName() + "」必须指定去向（处置必有落点）");
+        }
+        switch (state.getActionType()) {
             case PUTAWAY_DEFECTIVE -> {
+                if (locationId == null) {
+                    throw new BizException(ErrorCode.VALIDATION_FAILED, "次品上架必须指定次品区库位");
+                }
                 if (line.getCountedDefectiveQty() > 0) {
                     inventoryService.putaway(tenantId, new InventoryService.PutawayCommand(
                             order.getCustomerId(), order.getWarehouseId(), line.getProductId(), locationId,
@@ -247,12 +281,17 @@ public class ReturnService {
                             line.getCountedDefectiveQty(), "RETURN", order.getDocNo()), operator);
                 }
             }
-            case DESTROY -> throw new BizException(ErrorCode.VALIDATION_FAILED,
-                    "销毁须走二次确认 + 审批流程（requestDestruction），不可直接处置");
-            case NONE -> throw new BizException(ErrorCode.VALIDATION_FAILED, "请选择次品处置方式");
+            case RETURN_TO_MERCHANT -> {
+                line.setDispositionDocNo(docNoGenerator.docNo(tenantId, "REPAIR_RETURN", "RPR"));
+                line.setDispositionDestination(destination.trim());
+            }
+            case DISPOSE -> throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "弃置须走二次确认 + 审批流程（requestDestruction），不可直接处置");
+            case PUTAWAY_POSITIVE -> throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "处置状态不适用于次品部分: " + state.getCode());
         }
         line.setDefectiveProcessed(true);
-        line.setDefectiveDisposition(disposition);
+        line.setDefectiveDispositionCode(state.getCode());
         line.setUpdatedBy(operator);
         lineRepository.save(line);
         maybeComplete(tenantId, order, operator);
@@ -308,7 +347,8 @@ public class ReturnService {
                 audit.getQty(), "RETURN", order.getDocNo()), audit.getOperator());
         inventoryService.destroyDefective(tenantId, row.getId(), audit.getQty(), order.getDocNo(), approver);
         line.setDefectiveProcessed(true);
-        line.setDefectiveDisposition(ReturnLine.DefectiveDisposition.DESTROY);
+        line.setDefectiveDispositionCode(dispositionStateService.findEnabledByAction(tenantId,
+                com.fleexspace.inbound.domain.DispositionState.ActionType.DISPOSE).getCode());
         line.setUpdatedBy(approver);
         lineRepository.save(line);
         audit.setStatus(DestructionAudit.Status.EXECUTED);

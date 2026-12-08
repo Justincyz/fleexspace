@@ -23,14 +23,18 @@ public class OutboundExceptionService {
     private final InventoryService inventoryService;
     private final OutboundDocNoGenerator docNoGenerator;
 
+    private final com.fleexspace.platform.service.WarningEvaluationService warningEvaluationService;
+
     public OutboundExceptionService(OutboundExceptionRepository exceptionRepository,
                                     OutboundOrderRepository orderRepository,
                                     InventoryService inventoryService,
-                                    OutboundDocNoGenerator docNoGenerator) {
+                                    OutboundDocNoGenerator docNoGenerator,
+                                    com.fleexspace.platform.service.WarningEvaluationService warningEvaluationService) {
         this.exceptionRepository = exceptionRepository;
         this.orderRepository = orderRepository;
         this.inventoryService = inventoryService;
         this.docNoGenerator = docNoGenerator;
+        this.warningEvaluationService = warningEvaluationService;
     }
 
     /** 确认异常：订单须处于异常挂起（已标记异常移出波次）；原因必填。 */
@@ -59,6 +63,13 @@ public class OutboundExceptionService {
         order.setOmsStatus(OutboundOrder.OmsStatus.ABNORMAL);
         order.setUpdatedBy(operator);
         orderRepository.save(order);
+        // 预警即时评估（P0009）：异常确认即评估「订单异常（一件代发）」。
+        warningEvaluationService.evaluate(tenantId,
+                new com.fleexspace.platform.service.WarningEvaluationService.Fact(
+                        com.fleexspace.platform.domain.WarningCondition.ORDER_EXCEPTION_DROPSHIP,
+                        order.getDocNo(), "OUTBOUND_ORDER", order.getWarehouseId(), order.getCustomerId(),
+                        com.fleexspace.platform.service.WarningEvaluationService.JobTimestamps.empty()),
+                operator);
         return exception;
     }
 

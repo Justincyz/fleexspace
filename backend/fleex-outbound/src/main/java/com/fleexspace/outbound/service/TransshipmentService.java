@@ -5,6 +5,7 @@ import com.fleexspace.common.error.ErrorCode;
 import com.fleexspace.inbound.service.TransshipmentGuardService;
 import com.fleexspace.masterdata.domain.Product;
 import com.fleexspace.masterdata.repo.ProductRepository;
+import com.fleexspace.masterdata.service.WarehouseService;
 import com.fleexspace.outbound.domain.TransshipmentBox;
 import com.fleexspace.outbound.domain.TransshipmentLine;
 import com.fleexspace.outbound.domain.TransshipmentOrder;
@@ -45,6 +46,7 @@ public class TransshipmentService {
     private final OutboundDocNoGenerator docNoGenerator;
     private final TransshipmentTraceRecorder traceRecorder;
     private final OmsOutboundAccessGuard accessGuard;
+    private final WarehouseService warehouseService;
 
     public TransshipmentService(TransshipmentOrderRepository orderRepository,
                                 TransshipmentLineRepository lineRepository,
@@ -54,7 +56,8 @@ public class TransshipmentService {
                                 TransshipmentGuardService guardService,
                                 OutboundDocNoGenerator docNoGenerator,
                                 TransshipmentTraceRecorder traceRecorder,
-                                OmsOutboundAccessGuard accessGuard) {
+                                OmsOutboundAccessGuard accessGuard,
+                                WarehouseService warehouseService) {
         this.orderRepository = orderRepository;
         this.lineRepository = lineRepository;
         this.boxRepository = boxRepository;
@@ -64,10 +67,13 @@ public class TransshipmentService {
         this.docNoGenerator = docNoGenerator;
         this.traceRecorder = traceRecorder;
         this.accessGuard = accessGuard;
+        this.warehouseService = warehouseService;
     }
 
     @Transactional
     public TransshipmentOrder createOrder(Long tenantId, CreateTransshipmentCommand cmd, String operator) {
+        // 停用仓服务端守卫（TC-WP02-001 服务端腿，与入库/出库建单同簇同口径）
+        warehouseService.assertWarehouseEnabled(tenantId, cmd.warehouseId());
         guardService.validateDraft(cmd.destinationType(), cmd.attachmentCount());
         if (cmd.lines() == null || cmd.lines().isEmpty()) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "转运单至少需要一行");

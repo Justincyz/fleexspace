@@ -5,7 +5,7 @@
  "specRef": "规格 §7.4 计费方式 1（段总价）；盘点对照 #1/#2",
  "version": "0.1.0",
  "generatedDate": "2026-12-06",
- "status": "DRAFT-待批准（总控审核后按 §7.3 生效）",
+ "status": "APPROVED v0.1.0（批准人：用户，批准日期：2026-12-08）",
  "description": "按计费机制组织的黄金数据集分册：用例取自多家供应商结构与领星实测，金额只作机制载体、来源逐条标注；验的是机制行为，不是任何单一供应商的价格标准。",
  "idConvention": {
   "pattern": "GDS-MECH-BAND-<NNN>",
@@ -51,6 +51,11 @@
    "version": "0.1.0",
    "date": "2026-12-06",
    "change": "机制版黄金数据集首建：框架建立，首批已验证用例落数 5 条；证据不足/规格未落的机制只建框架并在 pending 标注，不编造数字。"
+  },
+  {
+   "version": "0.1.0",
+   "date": "2026-12-08",
+   "change": "批准生效：用户于 2026-12-08 批准机制黄金数据集 v0.1.0（24 条），本分册状态由 DRAFT-待批准 改为 APPROVED；source-data.json / expected-results.json 内容逐字未动，无任何数字修正。批准后 QA 按本版本逐条钉入计费金额断言（qa/automation/regression 黄金卷）。"
   }
  ]
 }

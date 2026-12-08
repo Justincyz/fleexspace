@@ -24,6 +24,8 @@ public enum ErrorCode {
     SESSION_INVALID("SESSION_INVALID", "会话已失效，请重新登录"),
     /** 系统内置对象（虚拟库区/库位）受保护，不可删除（规格 §4.1） */
     SYSTEM_OBJECT_PROTECTED("SYSTEM_OBJECT_PROTECTED", "系统内置对象不可删除"),
+    /** 停用仓服务端守卫：停用仓不得被新建业务单据引用（TC-WP02-001 服务端腿，总控裁定 2026-12-08） */
+    WAREHOUSE_DISABLED("WAREHOUSE_DISABLED", "仓库已停用，不可新建业务单据"),
 
     /** 账号与登录（OMS 口径见开发文档 §33 定论） */
     AUTH_FAILED("AUTH_FAILED", "账号或密码错误"),

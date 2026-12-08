@@ -277,6 +277,15 @@ public class InventoryService {
         }
     }
 
+    // ---------------------------------------------------------------- 查询
+
+    /** 库存行只读回读（单据层校验/装配用，如次品弃置申请时核对行质量与可用量）；不存在回 404。 */
+    @Transactional(readOnly = true)
+    public Inventory getRow(Long tenantId, Long inventoryId) {
+        return inventoryRepository.findByTenantIdAndId(tenantId, inventoryId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "库存行不存在: " + inventoryId));
+    }
+
     // ---------------------------------------------------------------- 调整
 
     /**

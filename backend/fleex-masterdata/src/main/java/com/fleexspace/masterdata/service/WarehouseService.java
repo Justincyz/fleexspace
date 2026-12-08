@@ -129,6 +129,24 @@ public class WarehouseService {
     }
 
     /**
+     * 停用仓服务端守卫（TC-WP02-001 服务端腿，总控裁定 2026-12-08）：新建业务单据
+     * （入库单 / 出库单 / 转运单 / 人工建退件单）引用仓库时调用——仓库不存在回
+     * NOT_FOUND（getWarehouse 口径）；已停用回 WAREHOUSE_DISABLED 明示拦截，
+     * 不许仅靠前端下拉过滤（B9 探针实测：停用仓经 OMS 建入库单曾 200 建单成功）。
+     * 历史单据的后续作业（收货/上架/出库处理等）不走本守卫：停用仓内既有单据与
+     * 库存仍须可出清（异常必有落点），守卫只拦「新建引用」。
+     */
+    @Transactional(readOnly = true)
+    public Warehouse assertWarehouseEnabled(Long tenantId, Long warehouseId) {
+        Warehouse w = getWarehouse(tenantId, warehouseId);
+        if (!w.isEnabled()) {
+            throw new BizException(ErrorCode.WAREHOUSE_DISABLED,
+                    "仓库已停用，不可新建业务单据: " + w.getCode());
+        }
+        return w;
+    }
+
+    /**
      * 业务下拉数据源（TC-WP02-001）：仅启用仓——停用仓不得进业务下拉与 OMS 建单页；
      * 历史单据查全量走 listWarehouses（含停用）。
      */

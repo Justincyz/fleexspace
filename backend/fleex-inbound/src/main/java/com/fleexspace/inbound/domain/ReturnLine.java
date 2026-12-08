@@ -3,19 +3,18 @@ package com.fleexspace.inbound.domain;
 import com.fleexspace.common.domain.BaseEntity;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
-import jakarta.persistence.EnumType;
-import jakarta.persistence.Enumerated;
 import jakarta.persistence.Table;
 
 /**
- * 退件行：清点分正品/次品两数（次品数可编辑，TC-WP04-009）；处置分开推进——
- * 正品上架正品区、次品上架次品区或销毁（销毁走 DestructionAudit 审批流，不经本行的直接处置）。
+ * 退件行：清点分正品/次品两数（次品数可编辑，TC-WP04-009）；处置分开推进。
+ * 次品处置状态自 D0010 起<b>数据化</b>：defectiveDispositionCode 存处置状态代码
+ * （DispositionState.code，如 REPAIR_RETURN / DISPOSE 或运营自定义态），不再写死枚举；
+ * dispositionDocNo / dispositionDestination 为出仓类处置（返修/弃置）的单据与去向留痕
+ * （异常必有落点）。销毁类处置走 DestructionAudit 审批流，执行后回填 DISPOSE 态代码。
  */
 @Entity
 @Table(name = "in_return_line")
 public class ReturnLine extends BaseEntity {
-
-    public enum DefectiveDisposition { NONE, PUTAWAY_DEFECTIVE, DESTROY }
 
     @Column(nullable = false)
     private Long returnOrderId;
@@ -38,9 +37,17 @@ public class ReturnLine extends BaseEntity {
     @Column(nullable = false)
     private boolean defectiveProcessed;
 
-    @Enumerated(EnumType.STRING)
-    @Column(nullable = false, length = 20)
-    private DefectiveDisposition defectiveDisposition = DefectiveDisposition.NONE;
+    /** 次品处置状态代码（DispositionState.code；未处置为 null，D0010 数据化口径）。 */
+    @Column(name = "defective_disposition_code", length = 32)
+    private String defectiveDispositionCode;
+
+    /** 出仓类处置的执行单据号（返修 = RPR 单号；留痕回查）。 */
+    @Column(length = 32)
+    private String dispositionDocNo;
+
+    /** 出仓类处置的去向（返修商家地址/弃置去向；落点留痕）。 */
+    @Column(length = 128)
+    private String dispositionDestination;
 
     public Long getReturnOrderId() { return returnOrderId; }
     public void setReturnOrderId(Long v) { this.returnOrderId = v; }
@@ -56,6 +63,10 @@ public class ReturnLine extends BaseEntity {
     public void setGoodProcessed(boolean v) { this.goodProcessed = v; }
     public boolean isDefectiveProcessed() { return defectiveProcessed; }
     public void setDefectiveProcessed(boolean v) { this.defectiveProcessed = v; }
-    public DefectiveDisposition getDefectiveDisposition() { return defectiveDisposition; }
-    public void setDefectiveDisposition(DefectiveDisposition v) { this.defectiveDisposition = v; }
+    public String getDefectiveDispositionCode() { return defectiveDispositionCode; }
+    public void setDefectiveDispositionCode(String v) { this.defectiveDispositionCode = v; }
+    public String getDispositionDocNo() { return dispositionDocNo; }
+    public void setDispositionDocNo(String v) { this.dispositionDocNo = v; }
+    public String getDispositionDestination() { return dispositionDestination; }
+    public void setDispositionDestination(String v) { this.dispositionDestination = v; }
 }

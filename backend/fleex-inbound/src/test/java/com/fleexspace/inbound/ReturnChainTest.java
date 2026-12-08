@@ -3,13 +3,14 @@ package com.fleexspace.inbound;
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
 import com.fleexspace.inbound.domain.DestructionAudit;
+import com.fleexspace.inbound.domain.DispositionState;
 import com.fleexspace.inbound.domain.FeeDocument;
-import com.fleexspace.inbound.domain.ReturnLine;
 import com.fleexspace.inbound.domain.ReturnOrder;
 import com.fleexspace.inbound.repo.DestructionAuditRepository;
 import com.fleexspace.inbound.repo.FeeDocumentRepository;
 import com.fleexspace.inbound.repo.ReturnLineRepository;
 import com.fleexspace.inbound.repo.ReturnOrderRepository;
+import com.fleexspace.inbound.service.DispositionStateService;
 import com.fleexspace.inbound.service.ReturnFeeItemRegistry;
 import com.fleexspace.inbound.service.ReturnService;
 import com.fleexspace.inventory.domain.Inventory;
@@ -38,7 +39,18 @@ class ReturnChainTest extends AbstractInboundTest {
     @Autowired
     private ReturnService returnService;
     @Autowired
+    private DispositionStateService dispositionStateService;
+    @Autowired
     private ReturnFeeItemRegistry returnFeeItemRegistry;
+
+    /** D0010 数据化口径：次品上架不再是写死枚举——测试以运营自定义状态承接（PUTAWAY_DEFECTIVE 动作）。 */
+    private String defectiveStockState() {
+        return dispositionStateService.list(TENANT).stream()
+                .filter(s -> s.getCode().equals("DEFECTIVE_STOCK")).findFirst()
+                .orElseGet(() -> dispositionStateService.create(TENANT, "DEFECTIVE_STOCK", "次品入库",
+                        DispositionState.ActionType.PUTAWAY_DEFECTIVE, DispositionState.TargetPart.DEFECTIVE,
+                        null, false, 10, OPERATOR)).getCode();
+    }
     @Autowired
     private ReturnOrderRepository returnOrderRepository;
     @Autowired
@@ -118,7 +130,7 @@ class ReturnChainTest extends AbstractInboundTest {
         assertEquals(1, returnService.stagingQty(TENANT, order.getId()));
 
         returnService.processDefectivePart(TENANT, order.getId(), line,
-                ReturnLine.DefectiveDisposition.PUTAWAY_DEFECTIVE, fx.defectiveLocation().getId(), OPERATOR);
+                defectiveStockState(), fx.defectiveLocation().getId(), null, OPERATOR);
         assertEquals(1, inventoryTotal(customer, fx, product, Inventory.Quality.DEFECTIVE));
         assertEquals(0, returnService.stagingQty(TENANT, order.getId()), "处理完暂存清零");
         assertEquals(ReturnOrder.Status.PROCESSED,

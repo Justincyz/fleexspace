@@ -1,9 +1,86 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMP 管理后台 API
-  version: 1.0.12
+  version: 1.0.16
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.16（2026-12-08，预警模块实现包·后端）新增 11 个操作，落地
+    P0009 预警模块功能补丁（用户 2026-12-08 批准）与 D0011 渠道/协议口径：
+    ① 预警规则面（预警设置）——POST/GET /api/omp/warning-rules、
+    GET/PUT/DELETE /api/omp/warning-rules/{id}、POST /api/omp/warning-rules/
+    {id}/enabled（启停）、POST /api/omp/warning-rules/{id}/test-push（测试推送）；
+    规则 = 名称 + 提醒方式（SYSTEM_NOTICE 系统提示 / WECOM_WEBHOOK 企业微信群
+    机器人 webhook）+ 提醒对象 + 条件集（条件代码全集 24 项见
+    WarningConditionSpec：入库 3、出库超时 15、异常 6；阈值型必填＞0 小时阈值、
+    事件型不得带阈值，违规回 400 VALIDATION_FAILED 明示）。webhook 地址即凭证
+    （D0011）：视图只出 remindTargetMasked（固定掩码 ********）+ 长度 + 是否已
+    设置，永不回明文；更新时 remindTarget 未提供 = 保留原值、空串 = 清空、
+    非空 = 换新。测试推送：WEBHOOK 同步试发、以响应体 errcode 判定成败并原文
+    返回（HTTP 恒 200 不作数）；SYSTEM_NOTICE 生成 docType=TEST 测试消息入队；
+    WEBHOOK 地址未填回 400 明示「webhook 地址未填，测试不可用」。
+    ② 预警消息面（预警消息队列）——GET /api/omp/warning-messages（按
+    warningType/status/handlerId/warehouseId/customerId/ruleId/docNo/预警时间窗
+    组合筛选）、GET /api/omp/warning-messages/{id}、POST /api/omp/warning-
+    messages/{id}/handle（标记已处理，处理人 = 当前登录员工）、POST /api/omp/
+    warning-messages/{id}/unhandle（回退待处理、清空处理痕）。消息必绑单据 +
+    仓库 + 客户 + 来源规则（异常必有落点），含作业时间戳组与群推送留痕
+    （pushStatus/pushError/pushedAt）。与既有 /api/omp/warnings（WarningEvent
+    平台记录底座）分工并存、不互替。OMP 操作数 117 → 128。Backend 按
+    AGENTS.md §6 升版，需知会 Frontend（预警设置/预警消息两页接线另包）与 QA
+    （规则命中/队列闭环/errcode 判定/限流聚合转化候选；实现与测试见
+    backend/README §47）。
+    变更记录：1.0.15（2026-12-08，OMP 员工列表端点小包）新增 1 个操作，补齐账号簇
+    前端包登记的缺口：OMP 员工面此前只有 POST /api/omp/employees 建员工与 GET
+    /api/omp/employees/{id} 详情，无列表端点，前端 real 模式只能按 ID 直查过渡。
+    本版新增 GET /api/omp/employees 员工列表——分页口径与审计日志端点一致
+    （page 0 起、size 1~200，非法回 400 VALIDATION_FAILED 明示），可选筛选
+    keyword（账号或姓名包含匹配，大小写不敏感）与 status（ENABLED/DISABLED）；
+    响应为 {items: EmployeeView[], total, page, size}，EmployeeView 与详情面
+    一致、不含 passwordHash；按租户隔离，他租户员工不可见。OMP 操作数
+    116 → 117。Backend 按 AGENTS.md §6 升版，需知会 Frontend（EmployeesView
+    real 模式自此可由 ID 直查升级为列表呈现）与 QA（员工列表面纳入后续转化
+    候选；实现与测试见 backend/README §45）。
+    变更记录：1.0.13（2026-12-08，OMP 契约补升版 · P0007 集成收尾）无端点增减，
+    补齐 P0007 裁定落地包（决策 D0010 定案）当时为避并行分支冲突未升版的费用项
+    字段——实现已先行就位（FeeItemController 的 SaveFeeItemRequest 已透传、费用项
+    响应实体自带该字段、FeeItemService 校验在位），本版仅契约文本与实现对齐：
+    ① FeeItemSave 新增 dispositionAction（计费动作标识，string，maxLength 32
+    （实体列长），可空；计费量命中处置状态 billingAction 相同的事实量）；
+    ② 计费变量 calcVariable 枚举补 DISPOSED_QTY（弃置件数：核查后不可入库、
+    走弃置路径的件数，DISPOSE 态专用别名）与 DISPOSITION_QTY（按处置状态
+    计费：计费量取本费用项 dispositionAction 标识对应的处置量，自定义处置
+    状态经此变量接入计费）。校验语义与实现一致：calcVariable = DISPOSITION_QTY
+    时 dispositionAction 必填非空，缺失由服务层回 400 VALIDATION_FAILED 明示
+    （防静默 0 量不计费）；其余计费变量下该字段可空置。OMP 操作数不变
+    （108）。与 WMS 契约 v1.0.15 变更记录互引（处置状态集数据化、次品弃置单
+    与计费事实按处置状态发出的落点在 WMS 侧，同源于 P0007 / D0010）。Backend
+    按 AGENTS.md §6 升版，需知会 QA（费用项按处置状态计费的契约面对齐；
+    DISPOSITION_QTY 全链补转样板见 backend/README §42）与 Frontend（费用项
+    编辑面补 dispositionAction 输入为后续候选）。
+    变更记录：1.0.14（2026-12-08，主数据 REST 面补齐包；与 P0007 补升版同取 1.0.13，合并时顺延）新增 8 个操作 + 1 处响应
+    收口，补齐 QA 自动化 B9（WP-02 主数据卷）登记的缺口①~④在 OMP 侧的对应腿
+    与 B8 观察项（backend/README §41.7）经总控裁定的两项收口（服务层均有实现、
+    此前无 REST 面；本轮只加 REST 适配层，业务口径不变）：① 产品审核动作面——
+    POST /api/omp/products/{id}/approve 审核通过、POST /api/omp/products/{id}/
+    reject 审核驳回（TC-WP02-004：仅待审核可流转、其余回 409
+    ILLEGAL_STATE_TRANSITION；驳回原因必填、空回 400，驳回后状态与原因对 OMS
+    可见；审核为运营侧动作，建/改/删/废弃/组合/入库可选面在 OMS，见 OMS 契约
+    v1.0.13）；② 仓库业务面——GET /api/omp/warehouses/business 业务下拉
+    （TC-WP02-001：仅启用仓）、DELETE /api/omp/zones/{zoneId} 删除库区 +
+    DELETE /api/omp/locations/{locationId} 删除库位（TC-WP02-009：系统虚拟
+    区/位回 SYSTEM_OBJECT_PROTECTED 码）、GET /api/omp/zones/{zoneId}/
+    locations/business 业务可选库位（排除系统虚拟位；WMS 作业面同源端点见
+    WMS 契约 v1.0.16）；③ 来源平台/ERP 维度——POST/GET /api/omp/source-
+    platforms（规格 §4.5 / TC-WP01-016 平台面：代码租户内唯一、撞码 409；
+    店铺本体在 OMS 面）；④ 建员工响应收口（总控裁定）——POST /api/omp/
+    employees 响应由直回实体改为 EmployeeView（与员工回读面一致），
+    passwordHash 自此不出现在任何端点响应中（响应字段收口，请求与业务口径
+    不变）。另：停用仓服务端守卫同包落地（总控裁定，端点形态不变、行为
+    补强）——入库/出库/转运/人工建退件四建单入口引用停用仓回 400
+    WAREHOUSE_DISABLED（OMS 侧端点见 OMS 契约 v1.0.13 变更记录）。OMP 操作
+    数 108 → 116。Backend 按 AGENTS.md §6 升版，需知会 QA（TC-WP02-001/
+    004/009 未达腿、TC-WP01-016 平台面补转）与 Frontend（OMP 产品审核、仓库
+    业务面、来源维度维护接线为后续候选）。
     变更记录：1.0.12（2026-12-08，OMS 账号/角色管理 REST 面补齐包）新增 7 个操作，
     补齐 QA 自动化 B8（WP-01 平台地基卷）登记的缺口②⑤⑥在 OMP 侧的对应腿与
     缺口③：① 员工管理面——GET /api/omp/employees/{id} 员工详情（身份 + 状态 +
@@ -230,6 +307,13 @@ paths:
       parameters: [$ref: '#/components/parameters/TenantId']
       responses:
         '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/warehouses/business:
+    get:
+      tags: [masterdata]
+      summary: 仓库业务下拉（仅启用仓；全量含停用走列表面；v1.0.13 新增）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
   /api/omp/warehouses/{id}:
     put:
       tags: [masterdata]
@@ -274,6 +358,37 @@ paths:
         - {name: zoneId, in: path, required: true, schema: {type: integer, format: int64}}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/zones/{zoneId}:
+    delete:
+      tags: [masterdata]
+      summary: 删除库区（系统虚拟库区回 SYSTEM_OBJECT_PROTECTED 码；不存在回 404；v1.0.13 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: zoneId, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/zones/{zoneId}/locations/business:
+    get:
+      tags: [masterdata]
+      summary: 业务可选库位（排除系统虚拟位；全量走库位列表面；v1.0.13 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: zoneId, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/locations/{locationId}:
+    delete:
+      tags: [masterdata]
+      summary: 删除库位（系统虚拟库位回 SYSTEM_OBJECT_PROTECTED 码；不存在回 404；v1.0.13 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: locationId, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/omp/customers:
     post:
       tags: [masterdata]
@@ -477,13 +592,69 @@ paths:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
   /api/omp/employees:
+    get:
+      tags: [masterdata]
+      summary: 员工列表（分页 + keyword/status 可选筛选，id 升序；响应 EmployeeView 不含 passwordHash；租户隔离；v1.0.15 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: keyword, in: query, required: false, schema: {type: string}, description: 账号或姓名包含匹配（大小写不敏感），空白不过滤}
+        - {name: status, in: query, required: false, schema: {type: string, enum: [ENABLED, DISABLED]}}
+        - {name: page, in: query, required: false, schema: {type: integer, default: 0}}
+        - {name: size, in: query, required: false, schema: {type: integer, default: 50, description: 1~200，非法回 400 明示}}
+      responses:
+        '200':
+          description: '{items: EmployeeView[], total, page, size}；EmployeeView{id, account, name, status, roleId, wmsVisibleWarehouseIds, ompVisibleWarehouseIds, visibleCustomerIds}'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
     post:
       tags: [masterdata]
-      summary: 新建员工
+      summary: 新建员工（v1.0.13 起响应收口为 EmployeeView，不含 passwordHash；口径见 info 变更记录）
       parameters: [$ref: '#/components/parameters/TenantId']
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+  /api/omp/products/{id}/approve:
+    post:
+      tags: [masterdata]
+      summary: 产品审核通过（仅待审核可流转，其余回 409 ILLEGAL_STATE_TRANSITION；v1.0.13 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/omp/products/{id}/reject:
+    post:
+      tags: [masterdata]
+      summary: 产品审核驳回 {reason 必填，空回 400}（驳回后状态与原因对 OMS 可见；v1.0.13 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/omp/source-platforms:
+    post:
+      tags: [masterdata]
+      summary: 新建来源平台/ERP（代码租户内唯一，撞码回 409 DUPLICATE_CODE；v1.0.13 新增）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [masterdata]
+      summary: 来源列表（sourceType 必填：PLATFORM / ERP 分面；v1.0.13 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: sourceType, in: query, required: true, schema: {type: string, enum: [PLATFORM, ERP]}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
   /api/omp/inventory/stock:
     get:
       tags: [inventory]
@@ -1357,6 +1528,120 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '404': {$ref: '#/components/responses/Error'}
+  /api/omp/warning-rules:
+    get:
+      tags: [system]
+      summary: 预警规则列表（预警设置；按 id 升序；webhook 地址只出掩码 + 长度，永不回明文；v1.0.16 新增）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+    post:
+      tags: [system]
+      summary: 新建预警规则（校验：名称必填、条件集非空不重复、阈值型必填＞0 小时阈值、事件型不得带阈值、WECOM_WEBHOOK 必填 https webhook 地址，违规 400 VALIDATION_FAILED 明示；v1.0.16 新增）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/WarningRuleSave'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/warning-rules/{id}:
+    get:
+      tags: [system]
+      summary: 预警规则详情（不存在 404 NOT_FOUND；v1.0.16 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+    put:
+      tags: [system]
+      summary: 更新预警规则（remindTarget 未提供 = 保留原值、空串 = 清空、非空 = 换新；切 SYSTEM_NOTICE 自动清空对象；校验同新建；v1.0.16 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/WarningRuleSave'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+    delete:
+      tags: [system]
+      summary: 删除预警规则（已产生消息为历史记录、按 ruleId 保留可筛，不随删；v1.0.16 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/warning-rules/{id}/enabled:
+    post:
+      tags: [system]
+      summary: 预警规则启停（body {enabled}；停用规则不参与评估命中；v1.0.16 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              properties:
+                enabled: {type: boolean}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/warning-rules/{id}/test-push:
+    post:
+      tags: [system]
+      summary: 测试推送（WEBHOOK 试发一条、以响应体 errcode 判定成败并原文返回 errcode/errmsg；SYSTEM_NOTICE 生成 TEST 测试消息入队回 warningMessageId；WEBHOOK 地址未填 400 明示；v1.0.16 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/warning-messages:
+    get:
+      tags: [system]
+      summary: 预警消息队列（按 warningType/status/handlerId/warehouseId/customerId/ruleId/docNo/warnedFrom/warnedTo 组合筛选，均可空；按预警时间倒序；v1.0.16 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warningType, in: query, schema: {type: string}, description: '预警类型 = 条件代码，如 INBOUND_DISCREPANCY / DROPSHIP_PICKING_TIMEOUT'}
+        - {name: status, in: query, schema: {type: string, enum: [PENDING, HANDLED]}}
+        - {name: handlerId, in: query, schema: {type: integer, format: int64}}
+        - {name: warehouseId, in: query, schema: {type: integer, format: int64}}
+        - {name: customerId, in: query, schema: {type: integer, format: int64}}
+        - {name: ruleId, in: query, schema: {type: integer, format: int64}}
+        - {name: docNo, in: query, schema: {type: string}}
+        - {name: warnedFrom, in: query, schema: {type: string, format: date-time}}
+        - {name: warnedTo, in: query, schema: {type: string, format: date-time}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/warning-messages/{id}:
+    get:
+      tags: [system]
+      summary: 预警消息详情（不存在 404 NOT_FOUND；v1.0.16 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/warning-messages/{id}/handle:
+    post:
+      tags: [system]
+      summary: 标记已处理（处理人 = 当前登录员工：令牌身份优先、过渡口径 X-Operator 头；落处理人 + 处理时间；已处理再标记幂等不改写；v1.0.16 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/warning-messages/{id}/unhandle:
+    post:
+      tags: [system]
+      summary: 标记待处理（回退：清空处理人/处理时间，重回待处理队列；v1.0.16 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/omp/ops/claim-expiry/run:
     post:
       tags: [system]
@@ -1459,6 +1744,61 @@ components:
         code: {type: string, description: '"0"=成功；否则为错误码枚举名，如 ORDERABLE_INSUFFICIENT'}
         message: {type: string}
         data: {description: 业务数据（成功时）, nullable: true}
+    WarningConditionSpec:
+      type: object
+      required: [code]
+      properties:
+        code: {type: string, enum: [INBOUND_PUTAWAY_TIMEOUT, INBOUND_DAMAGE, INBOUND_DISCREPANCY, DROPSHIP_WAVE_TIMEOUT, DROPSHIP_PICKING_TIMEOUT, DROPSHIP_OUTBOUND_TIMEOUT, DROPSHIP_INTERCEPT_TIMEOUT, DROPSHIP_COLLECTION_TIMEOUT, DROPSHIP_SIGNING_TIMEOUT, DROPSHIP_RETENTION_TIMEOUT, DROPSHIP_RETURN_SIGNING_TIMEOUT, WAVE_PICKING_TIMEOUT, TRANSFER_OUTBOUND_TIMEOUT, TRANSFER_INTERCEPT_TIMEOUT, TRANSFER_COLLECTION_TIMEOUT, TRANSFER_SIGNING_TIMEOUT, TRANSFER_RETENTION_TIMEOUT, TRANSFER_RETURN_SIGNING_TIMEOUT, ORDER_EXCEPTION_DROPSHIP, ORDER_EXCEPTION_TRANSFER, SHIPMENT_FAILURE_DROPSHIP, SHIPMENT_FAILURE_TRANSFER, ORDER_CANCEL_FAILURE, CHANNEL_AUDIT_TIMEOUT], description: '条件代码全集（P0009 实测枚举 24 项）：阈值型 16 项（入库上架超时 + 一件代发超时 8 + 波次单拣货超时 + 备货中转超时 6）；事件型 8 项（INBOUND_DAMAGE、INBOUND_DISCREPANCY、ORDER_EXCEPTION_*、SHIPMENT_FAILURE_*、ORDER_CANCEL_FAILURE、CHANNEL_AUDIT_TIMEOUT——批次X 归异常类复选组、无阈值字段）'}
+        thresholdHours: {type: integer, nullable: true, description: '超时小时阈值：阈值型必填且＞0；事件型必须为空（带值回 400 VALIDATION_FAILED 明示）'}
+    WarningRuleSave:
+      type: object
+      required: [name, remindType, conditions]
+      properties:
+        name: {type: string, maxLength: 128}
+        remindType: {type: string, enum: [SYSTEM_NOTICE, WECOM_WEBHOOK]}
+        remindTarget: {type: string, maxLength: 512, nullable: true, description: 'webhook 地址（密钥规格，永不回显明文）：新建时 WECOM_WEBHOOK 必填；更新时 null = 保留原值、空串 = 清空、非空 = 换新'}
+        conditions: {type: array, items: {$ref: '#/components/schemas/WarningConditionSpec'}, description: '条件集：非空、代码不重复'}
+        enabled: {type: boolean, nullable: true, description: '新建默认 true；更新时 null = 不改'}
+    WarningRuleView:
+      type: object
+      properties:
+        id: {type: integer, format: int64}
+        name: {type: string}
+        remindType: {type: string, enum: [SYSTEM_NOTICE, WECOM_WEBHOOK]}
+        remindTargetPresent: {type: boolean}
+        remindTargetMasked: {type: string, nullable: true, description: '固定掩码 ********（已设置时）；明文永不回显（D0011）'}
+        remindTargetLength: {type: integer, nullable: true}
+        conditions: {type: array, items: {$ref: '#/components/schemas/WarningConditionSpec'}}
+        enabled: {type: boolean}
+        lastPushAt: {type: string, format: date-time, nullable: true, description: '最近一次群聊推送成功时间'}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    WarningMessage:
+      type: object
+      properties:
+        id: {type: integer, format: int64}
+        ruleId: {type: integer, format: int64}
+        warningType: {type: string, description: '触发条件代码（WarningConditionSpec.code）或 TEST（测试消息）'}
+        docNo: {type: string}
+        docType: {type: string, description: 'INBOUND_ORDER / OUTBOUND_ORDER / EXCEPTION_PARCEL / TRANSSHIPMENT_ORDER / TEST'}
+        warehouseId: {type: integer, format: int64, nullable: true, description: '真实单据消息必填；仅 TEST 消息可空'}
+        customerId: {type: integer, format: int64, nullable: true}
+        summary: {type: string}
+        warnedAt: {type: string, format: date-time}
+        status: {type: string, enum: [PENDING, HANDLED]}
+        handlerId: {type: integer, format: int64, nullable: true}
+        handlerName: {type: string, nullable: true}
+        handledAt: {type: string, format: date-time, nullable: true}
+        waveAt: {type: string, format: date-time, nullable: true}
+        pickedAt: {type: string, format: date-time, nullable: true}
+        outboundAt: {type: string, format: date-time, nullable: true}
+        onlineAt: {type: string, format: date-time, nullable: true}
+        deliveredAt: {type: string, format: date-time, nullable: true}
+        receivedAt: {type: string, format: date-time, nullable: true}
+        countedAt: {type: string, format: date-time, nullable: true}
+        pushStatus: {type: string, enum: [NOT_REQUIRED, PENDING, SENT, FAILED], description: '群推送留痕：系统提示渠道恒 NOT_REQUIRED'}
+        pushError: {type: string, nullable: true, description: '推送失败原文（errcode + errmsg，不含地址与 key）'}
+        pushedAt: {type: string, format: date-time, nullable: true}
     WarehouseCreate:
       type: object
       required: [code, name]
@@ -1502,7 +1842,8 @@ components:
       properties:
         name: {type: string}
         category: {type: string, enum: [INBOUND_OPERATION, OUTBOUND_OPERATION, RETURN_OPERATION, VALUE_ADDED]}
-        calcVariable: {type: string, enum: [QTY, BOX_QTY, ELIGIBLE_BOX_QTY, SKU_KIND_COUNT, TICKET_WEIGHT, MAX_SKU_WEIGHT, RELABEL_QTY, COUNTED_QTY, TICKET], nullable: true}
+        calcVariable: {type: string, enum: [QTY, BOX_QTY, ELIGIBLE_BOX_QTY, SKU_KIND_COUNT, TICKET_WEIGHT, MAX_SKU_WEIGHT, RELABEL_QTY, COUNTED_QTY, DISPOSED_QTY, DISPOSITION_QTY, TICKET], nullable: true, description: 'D0010 补 DISPOSED_QTY（弃置件数）与 DISPOSITION_QTY（按处置状态计费，须配 dispositionAction）'}
+        dispositionAction: {type: string, maxLength: 32, nullable: true, description: '计费动作标识（D0010）：calcVariable=DISPOSITION_QTY 时必填非空，缺失回 400 VALIDATION_FAILED 明示；命中处置状态 billingAction 相同的事实量'}
         pricingMode: {type: string, enum: [PER_UNIT, FLAT_PER_TICKET], default: PER_UNIT}
         weightUnit: {type: string, enum: [KG, LB], default: KG}
         weightBasis: {type: string, enum: [ACTUAL, MAX_ACTUAL_VOLUMETRIC], default: ACTUAL}
