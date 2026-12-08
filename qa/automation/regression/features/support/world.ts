@@ -114,6 +114,28 @@ export class FleexWorld extends World {
   wp03GhostRowId?: number;
   wp03ForeignRowId?: number;
 
+  // ---- WP-03 处置新面场景状态（wp03-disposition.steps.ts，D0010 / P0007 落地） ----
+  /** 本场景最近一次处置面「尝试类」动作结果（拦截断言用）。 */
+  dspAttempt?: ApiResult;
+  /** 本场景新建的自定义处置状态（代码 / id / 计费动作标识，RUN 后缀隔离）。 */
+  dspStateCode?: string;
+  dspStateId?: number;
+  dspBillingAction?: string;
+  /** 本场景最近一次处置状态列表回读（配置面断言用）。 */
+  dspStates?: any[];
+  /** 本场景弃置单 id / 单号 / 最近一次弃置动作结果。 */
+  dspDisposalId?: number;
+  dspDisposalDocNo?: string;
+  dspDisposalResult?: ApiResult;
+  /** 本场景解析出的账本行 id（弃置申请入参；正品行守卫场景与次品行共用落点）。 */
+  dspDefectiveRowId?: number;
+  /** 处置计费场景：隔离仓/库区/库位、方案与费用项 id（场景自建、独立于种子仓）。 */
+  dspWarehouseId?: number;
+  dspPositiveLocationId?: number;
+  dspDefectiveLocationId?: number;
+  dspPlanId?: number;
+  dspFeeItemId?: number;
+
   // ---- WP-07 场景状态（wp07.steps.ts，TC-WP07-001~025） ----
   /** 本场景隔离计费仓库 id / 正品库位 id（场景自建、独立于种子仓）。 */
   wp07WarehouseId?: number;
@@ -246,6 +268,41 @@ export class FleexWorld extends World {
   /** 本场景停用过种子客户二（After 钩子必须恢复 ACTIVE 并失效令牌缓存）。 */
   wp01Customer2Disabled = false;
 
+  // ---- WP-01 B8/B9 补转场景状态（wp01-followup.steps.ts） ----
+  /** 本场景隔离客户：别名 → id / 管理员账号 / 系统生成代码（REST 建号面造景）。 */
+  wp01fCustomers: Record<string, number> = {};
+  wp01fAdminAccounts: Record<string, string> = {};
+  wp01fCustomerCodes: Record<string, string> = {};
+  /** 本场景经 REST 建的 OMS 角色 id / 子账号名与 id（按场景内别名存）。 */
+  wp01fRoleId?: number;
+  wp01fSubAccount?: string;
+  wp01fSubAccountId?: number;
+  /** 本场景第二仓（TC-WP01-004 设置腿场景内新建）。 */
+  wp01fSecondWarehouseId?: number;
+  wp01fSecondWarehouseCode?: string;
+  /** 本场景新建员工 id（TC-WP01-002 员工腿）。 */
+  wp01fEmployeeId?: number;
+  /** 本场景补过设备信任夹具的账号 id（After 钩子据此逐条删除夹具行）。 */
+  wp01fTrustedAccountIds: number[] = [];
+  /** 最近一次权限树 / SSO / 会话装配结果（data）。 */
+  wp01fTree?: any;
+  wp01fSso?: any;
+  wp01fSubMe?: any;
+  wp01fSubMeBefore?: any;
+  /** 建子账号响应原文（passwordHash 不回显断言面）与范围设置响应（data）。 */
+  wp01fLastCreateRaw?: string;
+  wp01fScopeView?: any;
+  /** 强制改密结果 StageView（data）与软删响应实体（data）。 */
+  wp01fChangeResult?: any;
+  wp01fDeleteView?: any;
+  /** 软删后新建客户的系统生成代码（代码不复用断言面）。 */
+  wp01fNewCustomerCode?: string;
+  /** 子账号本人令牌原件（范围守卫场景：以子账号身份调管理面断 403）。 */
+  wp01fSubToken?: string;
+  /** 跨客户读角色/账号的原文结果（范围守卫 404 断言面）。 */
+  wp01fForeignRoleResult?: ApiResult;
+  wp01fForeignAccountResult?: ApiResult;
+
   // ---- WP-02 场景状态（wp02.steps.ts，TC-WP02-001~010） ----
   /** 本场景自建仓库 id / 编码（编码唯一与停用断言面）。 */
   wp02WarehouseId?: number;
@@ -263,6 +320,30 @@ export class FleexWorld extends World {
   /** 本场景 OMS 建入库单的单号（三端同源断言面）。 */
   wp02InboundDocNo?: string;
   wp02InboundId?: number;
+
+  // ---- WP-02 收官补转场景状态（wp02-followup.steps.ts） ----
+  /** 本场景箱型 id（按条码存）与最近一次箱型回读实体。 */
+  wp02BoxTypes: Record<string, number> = {};
+  wp02BoxTypeView?: any;
+  /** 本场景来源平台/ERP：别名 → 完整代码（带 RUN 后缀）与最近一次来源列表。 */
+  wp02SourceCodes: Record<string, string> = {};
+  wp02SourceList?: any[];
+  /** 本场景店铺 id（按客户别名存）与建店时提交的凭证引用原文（不回显否定断言面，绝不打印）。 */
+  wp02StoreIds: Record<string, number> = {};
+  wp02CredentialRef?: string;
+  /** 本场景 API Key 查询面回读行（TC-WP02-002 转正断言面）。 */
+  wp02ApiKeyRows?: any[];
+  /** 本场景组合产品 id 与最近一次展开结果（子件 id → 总量）。 */
+  wp02ComboId?: number;
+  wp02Expand?: Record<string, number>;
+  /** TC-WP02-003 库存行造数：本场景为隔离客户产品建的入库单 id。 */
+  wp02StockInboundId?: number;
+  /** TC-WP02-009 删除/业务可选腿：本场景解析出的虚拟位 id 与自建区/位 id。 */
+  wp02VirtualLocationId?: number;
+  wp02ZoneId?: number;
+  wp02LocationId?: number;
+  /** 补转场景自建产品的 SKU 原文（键 = 「别名:前缀」，列表回读断言面）。 */
+  wp02FollowSkus: Record<string, string> = {};
 
   constructor(options: IWorldOptions) {
     super(options);

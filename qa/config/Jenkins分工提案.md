@@ -1,7 +1,7 @@
-# Jenkins 与 GitHub Actions 分工提案（待用户/总控确认）
+# Jenkins 与 GitHub Actions 分工提案（已批准）
 
-> 状态：**提案，未生效**。用户 2026-12-06 定调自动化方向为「Cucumber + Jenkins 之类组合」，
-> 本提案把分工落细，待用户/总控确认后再建 Jenkins job；确认前不搭 Jenkins、不改 ci.yml。
+> 状态：**已批准（用户 2026-12-08 全部批准）**。用户 2026-12-06 定调自动化方向为「Cucumber + Jenkins 之类组合」，
+> 本提案分工定案生效；Jenkins job 本体搭建另行排期，搭建前不改 ci.yml。
 
 ## 分工
 

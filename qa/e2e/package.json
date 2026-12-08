@@ -1,0 +1,1 @@
+{"description":"飞思博物流管理体系 · QA 浏览器 E2E 套件（Playwright，B10 页面/UI 卷前置基建）","devDependencies":{"@playwright/test":"^1.49.0","@types/node":"^22.10.0","typescript":"^5.7.0"},"name":"fleexspace-qa-e2e","private":true,"scripts":{"report":"playwright show-report","run":"./run-e2e.sh","stop":"./run-e2e.sh --stop","test":"playwright test"},"version":"0.1.0"}
