@@ -9,6 +9,7 @@ import {
   createOutboundOrder,
   formatMoney,
   getApiClient,
+  getOmsOutboundOrderDetail,
   isRealApiMode,
   listOmsOutboundOrders,
   listSelectableProducts,
@@ -19,6 +20,7 @@ import {
   MOCK_OUTBOUND_EXCEPTIONS,
   MOCK_OUTBOUND_ORDERS,
   OMS_STATUS_TO_API,
+  omsOutboundDetailToRecord,
   outboundOrderFromDto,
   outboundSelectableProducts,
   requestInterception,
@@ -51,8 +53,12 @@ import { session } from '../session'
  * 列表走 GET /api/oms/outbound-orders（OMS 契约 v1.0.2，联调缺口②销项）：客户范围由
  * 账号归属在服务端定；页签即状态筛选——切页签按 OMS 状态枚举名作为 status 参数重新
  * 拉取，页签计数另取不带 status 的全量；账号不存在（404 ACCOUNT_NOT_FOUND）等加载
- * 失败落页内错误区（oms-outbound-list-error）明示。列表 DTO 无行数据，real 行明细列
- * 为空（行级接入待逐单端点含行时再接，与 WMS 入库列表同一口径）。mock 模式行为不变。
+ * 失败落页内错误区（oms-outbound-list-error）明示。mock 模式行为不变。
+ *
+ * 行级数据接线（§16.8 前端侧销项）：选中单据时改取详情端点
+ * GET /api/oms/outbound-orders/{id}?account=（OMS v1.0.3，account 必填范围守卫）——
+ * 明细行（数量/已锁定）与包裹行回填详情区两张表；详情 403 FORBIDDEN（单据属他人
+ * 客户）等加载失败落页内错误区（oms-outbound-detail-error），错误码 + 后端文案明示。
  */
 const realMode = isRealApiMode()
 const apiContext = resolveApiConfig().context
@@ -155,6 +161,32 @@ const selected = computed(() => myOrders.value.find((o) => o.code === selectedCo
 function replaceOrder(next: OutboundOrderRecord) {
   const idx = orders.value.findIndex((o) => o.code === next.code)
   if (idx >= 0) orders.value[idx] = next
+}
+
+/** real 模式详情加载失败明示区（403 FORBIDDEN 等错误码 + 后端文案原文） */
+const detailError = ref('')
+function onCurrentChange(row: OutboundOrderRecord | null) {
+  selectedCode.value = row?.code ?? ''
+  if (realMode && row) void loadDetail(row)
+}
+
+/** real 模式行级详情：选中即拉详情端点回填明细行/包裹行（account 守卫在服务端） */
+async function loadDetail(row: OutboundOrderRecord) {
+  if (!account.value) return
+  try {
+    const dto = await getOmsOutboundOrderDetail(getApiClient(), account.value, row.id)
+    const mapped = omsOutboundDetailToRecord(dto, {
+      customerCode: customerCode.value,
+      warehouseCode: warehouseCode.value,
+    })
+    // 原地回填、不替换行对象：el-table 以行对象引用跟踪当前行，替换对象会触发
+    // current-change(null) 清空选中、详情区随之消失——只覆写字段，保留行身份
+    Object.assign(row, mapped)
+    detailError.value = ''
+  } catch (error) {
+    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    detailError.value = `出库单详情加载失败：${text}`
+  }
 }
 
 // --- 提交（含截断确认协议与两错误码透传） --------------------------------------
@@ -457,6 +489,15 @@ function submitCreate() {
       data-testid="oms-outbound-list-error"
       @close="listError = ''"
     />
+    <el-alert
+      v-if="detailError"
+      :title="detailError"
+      type="error"
+      show-icon
+      class="submit-error"
+      data-testid="oms-outbound-detail-error"
+      @close="detailError = ''"
+    />
     <el-tabs v-model="tab" class="tabs" data-testid="oms-outbound-tabs">
       <el-tab-pane
         v-for="t in TABS"
@@ -471,7 +512,7 @@ function submitCreate() {
       border
       data-testid="oms-outbound-table"
       highlight-current-row
-      @current-change="(r: OutboundOrderRecord) => (selectedCode = r?.code ?? '')"
+      @current-change="onCurrentChange"
     >
       <el-table-column prop="code" label="出库单号" width="150" />
       <el-table-column label="物流渠道" min-width="170">
@@ -568,7 +609,9 @@ function submitCreate() {
         <el-descriptions-item label="分区">{{
           selected?.zone ?? '出库时定格'
         }}</el-descriptions-item>
-        <el-descriptions-item label="波次">{{ selected?.waveCode ?? '-' }}</el-descriptions-item>
+        <el-descriptions-item label="波次">{{
+          selected?.waveCode ?? '未入波次'
+        }}</el-descriptions-item>
       </el-descriptions>
       <el-table
         :data="selected?.lines ?? []"

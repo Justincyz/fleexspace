@@ -1,9 +1,154 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · WMS 仓库作业端 API
-  version: 1.0.3
+  version: 1.0.14
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.13（2026-12-08，库存调整 REST 端点小包）新增 3 个操作，补齐 QA B4
+    登记的 TC-WP03-008 端点缺口（服务层均有实现、此前无控制器）：
+    ① POST /api/wms/inventory/adjustments 库存调整提交——即时生效、流水留痕
+    （type=ADJUST）、不收费；守卫原文由服务层透出（调整量不可为 0、无流水的幽灵行
+    拒绝调整、负调整不得击穿可用量，均回 400 VALIDATION_FAILED；库存行不存在/
+    跨租户回 404）；入参 inventoryId 必填、delta 可正可负、docNo 可选（省略时
+    服务端生成 ADJ-<行号>-<毫秒时间戳>）；
+    ② GET /api/wms/inventory/adjustments 调整记录列表——流水 type=ADJUST 子集，
+    warehouseId 必填，productId / docNo 可选筛选，page/size 分页同流水列表；
+    ③ GET /api/wms/inventory/stocktakes/{id} 盘点单详情——单头 + 全部盘点行留痕
+    （bookQty / countedQty / diffQty），盘点行查询此前无 REST 面（QA 以 DbTool
+    只读代偿），不存在/跨租户回 404。本轮只加 REST 适配层与只读查询，服务层
+    调整与盘点口径不变（D0002 盘亏超可用拒绝经既有 submit 端点原文透出）。
+    WMS 操作数 82 → 85。Backend 按 AGENTS.md §6 升版，需知会 QA（TC-WP03-008
+    补转、盘点行查询切换 REST）与 Frontend（库存调整/盘点详情接线为后续候选）。
+    变更记录：1.0.14（2026-12-08，出库队列波次代码回填小包；与 1.0.13 同日并行开发，合并时顺延版本号，内容不变）无端点增减，响应字段
+    扩展：WmsOrderView（GET /api/wms/outbound-orders 列表与
+    /processing-queue 队列）与 WmsOrderDetailView（GET /api/wms/outbound-orders/{id}
+    详情）新增只读回填字段 waveCode——值 = 订单所属波次的单号（WaveOrder.docNo，
+    WAV + 8 位流水；波次实体无独立 code 字段，单号即其实物代码），未入波次为
+    null。此前 DTO 只回 order.waveId，前端队列行只能以 String(waveId) 数值冒充
+    波次代码（frontend/README §20 登记的最后一处数值呈现）；本版补齐后前端可
+    销项。回填为只读呈现，不改变波次/出库任何业务口径；波次消散（DISSOLVED）
+    后实体仍在、代码仍可回填。WMS 操作数不变（82）。Backend 按 AGENTS.md §6
+    升版，需知会 Frontend（队列/列表/详情 waveCode 呈现销项）与 QA（抽验）。
+    变更记录：1.0.12（2026-12-08，目录/列表端点补齐包）新增 4 个操作，补齐多轮前端
+    接线反复登记的 WMS 侧目录/列表缺口（均为只读查询，服务层只加只读口径）：
+    ① GET /api/wms/inventory/location-stock 库位库存列表——账本行粒度（客户 × 产品 ×
+    库位 × 批次 × 质量，质量与总/可用/锁定/在途分列），warehouseId 必填、
+    customerId / productId / locationId 可选筛选，page（0 起）/ size（1~200）服务端
+    分页（非法回 400 明示），回 {items, total, page, size}；
+    ② GET /api/wms/inventory/transactions 库存流水列表——warehouseId 必填，
+    productId / docNo / type 与 occurredAt 时间窗 from/to（ISO-8601 UTC）可选筛选，
+    按 id 降序分页，同上分页响应形；
+    ③ GET /api/wms/products 产品目录——按仓可见客户（可用仓库集合含该仓的客户）
+    范围的只读轻量目录（id / customerId / sku / barcode / name / status / kind /
+    retired / newPending），warehouseId 必填（仓库不存在/跨租户回 404），
+    customerId 可选筛选（范围外回空列，不泄露其在其他仓的存在性）；
+    ④ GET /api/wms/locations 库位目录——按仓扁平目录（id / code / zoneId / zoneCode /
+    zoneType / warehouseId / enabled / systemVirtual），含系统虚拟库位（异常落点
+    Virtual_Location 也须能回显代码），仓库不存在/跨租户回 404。
+    WMS 操作数 78 → 82。Backend 按 AGENTS.md §6 升版，需知会 Frontend（库存页库位/
+    流水两 tab 改 real 拉取、收货等页产品/库位改目录回填）与 QA（目录/列表抽验）。
+    变更记录：1.0.10（2026-12-08，D-23-01 修复 + 库存分质量查询面包）两项：
+    ① GET /api/wms/inventory/stock 的 StockSummary 响应扩展分质量字段
+    （O-23-01 总控裁定：分质量呈现，与 OMP 1.0.7 同步）：新增 positiveTotal /
+    positiveAvailable / positiveLocked 与 defectiveTotal / defectiveAvailable /
+    defectiveLocked；既有 total / available / locked / inTransit 仍为全质量
+    汇总、口径不变，分项之和恒等于全质量汇总；可出库量以 positiveAvailable
+    为准。② 库存入账质量↔库区守卫落地（D-23-01，后端行为变更、无端点签名
+    变化）：正品入次品区库位 / 次品入正品区库位统一回 400 VALIDATION_FAILED
+    并明示质量与库区（如「正品库存只能入正品区库位（目标库位 … 位于次品
+    区）」）；系统虚拟库位/库区为异常与暂存的既定落点、豁免匹配。受影响的
+    入账端点：入库上架完成、退件正品/次品处置、退件销毁审批入账、异常件转
+    次品、按箱上架与拆箱转产品。WMS 操作数不变（73）。Backend 按 AGENTS.md
+    §6 升版，需知会 Frontend（WMS 库存页按分质量字段对齐、入账 400 文案可
+    直接呈现）与 QA（TC-WP04-010 补守卫断言、分质量字段复核）。
+    变更记录：1.0.11（2026-12-08，WP-04 缺口端点补齐包；与 1.0.10 同日并行开发，合并时顺延版本号，内容不变）新增 5 个操作，补齐 QA
+    第 23 轮 §五登记的 WMS 侧三项 REST 缺口（服务层均有实现、此前无控制器）：
+    ① 仓库入库设置——GET /api/wms/inbound-settings 读超收开关（warehouseId
+    必填；无设置行默认关，与领星 WMS 设置默认口径一致）、POST
+    /api/wms/inbound-settings/over-receipt 设超收开关（TC-WP04-002 开启腿；
+    开启后收货超收仍须收货员二次确认，服务层双闸口径不变）；
+    ② 箱库存——GET /api/wms/inventory/boxes 查询（客户 × 仓 × 产品维度，
+    只回尚有箱数的行）、POST /api/wms/inventory/boxes/{id}/convert 拆箱转
+    产品（TC-WP04-016 查询/转换腿；按整箱扣减箱库存，件数 = 箱数 × 每箱件数
+    入产品库存同库位同批次；箱数越界 400、行不存在 404）；
+    ③ 转运选箱引导——GET /api/wms/transshipment/box-frame（TC-WP04-017 引导
+    腿；有箱库存回 BOX_FRAME + boxInventoryIds、无箱库存但有散件回
+    LOOSE_PRODUCT_GUIDANCE + productLocationIds、两者皆无回 NONE，任何情况
+    不留空框无路）。本轮只加 REST 适配层，服务层业务口径不变。WMS 操作数
+    73 → 78。Backend 按 AGENTS.md §6 升版，需知会 QA（TC-WP04-002/016/017
+    补转对应腿）与 Frontend（入库设置页 / 箱库存页 / 转运选箱引导接线为后续候选）。
+    变更记录：1.0.9（2026-12-07，转运单 REST 端点补齐包）新增转运单端点组
+    （4 个操作）：GET /api/wms/transshipment-orders 列表（仓库维度，可按
+    转运单状态筛选）、GET /api/wms/transshipment-orders/{id} 详情（仓库
+    维度，warehouseId 必填，单据不属该仓 404；单头 + 行[逐箱明细与计费
+    留痕 feeTraceNote] + 全程留痕 traces）、POST
+    /api/wms/transshipment-orders/{id}/lines/{lineId}/receive-boxes 逐箱
+    收货登记（一次至少 1 箱，0 箱 400；行不属该单 404）、POST
+    /api/wms/transshipment-orders/{id}/lines/{lineId}/ship-line 按行出库/
+    关单（★未收齐禁止出库关单：任一行未收齐 409 ILLEGAL_STATE_TRANSITION
+    并原文透出服务层文案，拦截落 SHIP_BLOCKED 留痕、单据保持待收；全部行
+    出库后关单 SHIPPED，中间态 PARTIALLY_SHIPPED）。转运服务层（WP-05
+    TransshipmentService）此前无 REST 暴露，本轮只加适配层、业务口径不变；
+    注意 /api/wms/inventory/transfers 是库内调拨、与转运单无关。WMS 操作数
+    69 → 73。Backend 按 AGENTS.md §6 升版，需知会 QA（TC-WP05-012/013/014
+    补转）与 Frontend（WMS 转运作业页面接线为后续候选，字段口径见
+    backend/README §28）。
+    变更记录：1.0.8（2026-12-07，D-20-01 修复 + 落点口径收口包）表述对齐级升版，
+    无端点增减：POST /api/wms/claims 的 operationType（nullable）省略口径与实现
+    对齐——服务层默认 DIRECT_CREATE（常规建单类型），不再回 500；stagingLocationId
+    省略口径补明——认领单创建时即默认落本仓异常区虚拟库位（O-20-01 总控裁定：
+    异常必有落点，队列行落点不得为空）。异常件队列 CLAIM_ORDER /
+    INBOUND_DISCREPANCY 行落点口径同步补明：来源未带暂存库位时呈现回落异常区
+    虚拟库位。WMS 操作数不变（69）。Backend 按 AGENTS.md §6 升版，需知会 QA
+    （以「省略可空字段建单」口径复验 D-20-01）与 Frontend（接线口径不变）。
+    变更记录：1.0.7（2026-12-07，二期候选·WMS 异常件处理后端包）新增异常件处理
+    端点组（10 个操作）：GET /api/wms/exception-parcels 异常件队列——汇集三类
+    包裹级现场异常（现场登记异常件 SITE_PARCEL / 待认领与到期认领单 CLAIM_ORDER /
+    待确认收货差异 INBOUND_DISCREPANCY），每行带落点库位（locationId+locationCode）、
+    关联单据（refDocNo）、登记时间与责任队列（queue），type/status 可筛
+    （status 缺省 OPEN）；POST /api/wms/exception-parcels 登记现场异常件
+    （破损 DAMAGED/缺货 SHORTAGE，落点库位必填——异常必有落点）；
+    GET /{id} 详情（单据 + 动作留痕）、GET /{id}/actions 留痕列表；处理动作
+    POST /{id}/move-to-abnormal-zone（落点转系统虚拟库位）、/{id}/convert-to-claim
+    （生成认领单承接并以认领单号为去向关闭）、/{id}/confirm-disposition
+    （处置去向 TO_DEFECTIVE 转次品入账/RETURNED 退回/RESTORED 移除异常恢复，
+    关闭必须有去向，无去向 400）、/{id}/request-destruction（须 confirmed=true
+    二次确认，未确认 400 DESTRUCTION_APPROVAL_REQUIRED）、/{id}/approve-destruction
+    与 /{id}/reject-destruction（销毁审批闭环，规格 §10.1/§10.2 #10）。处理动作
+    只作用于现场登记异常件；认领单与差异在队列中只读汇集，处置走各自既有流程。
+    新增表 in_exception_parcel / in_exception_parcel_action（迁移
+    V20261207223000，草案·待 Infra 审核）。WMS 操作数 59 → 69。Backend 按
+    AGENTS.md §6 升版，需知会 Frontend（下一包接 WMS「异常件处理」占位页，
+    real 模式数据源即本组端点）与 QA（联合实跑复核队列汇集与处置闭环）。
+    变更记录：1.0.6（2026-12-07，安全轮·鉴权缺口补齐包）新增 GET /api/wms/auth/me
+    会话装配端点——补前端令牌接线登记的缺口①（frontend/README §16.9）。口径与
+    OMP /me 同构：凭 Bearer 令牌（员工令牌两端通用）回当前员工装配
+    {end=WMS, account, name, roleId, roleName, permissions, warehouses, customers}；
+    permissions 为角色在 WMS 端的权限节点集（按端取，不串 OMP 树，排序下发）；
+    warehouses 按规格 §8.2 的 WMS 可见仓维（与 OMP 维独立，空集=不限制回租户
+    全量），customers 按可见客户维。装配只做下发，授权边界仍在服务端。
+    无/失效令牌 401 SESSION_INVALID。WMS 操作数 58 → 59。Backend 按
+    AGENTS.md §6 升版，需知会 Frontend（real 模式以 /me 下发替换过渡装配）
+    与 QA（严格模式实跑复核装配内容）。
+    变更记录：1.0.5（2026-12-07，安全轮·后端令牌鉴权包）正式令牌鉴权落地：
+    新增 POST /api/wms/auth/login（员工登录，公开端点）与 POST /api/wms/auth/logout；
+    全部业务端点默认要求 Authorization: Bearer <token>（不透明服务端会话令牌，
+    服务端只存 SHA-256 哈希、可即时吊销，不用 JWT）。与 OMP 同一员工账号体系：
+    员工令牌在 OMP/WMS 两端通用（顶左切换同会话），登录时按端校验角色权限
+    （角色在 WMS 端无任何权限节点返回 403 FORBIDDEN）。身份一律以令牌解析为准：
+    X-Tenant-Id 头在令牌模式下由服务端按令牌租户覆写，仅登录端点作租户定位、
+    过渡开关 legacy-header-mode 开启时作骨架期身份。令牌有效期 12 小时
+    （服务端配置可调）；未带/伪造/过期令牌返回 401 SESSION_INVALID；员工被
+    停用后令牌即时失效，返回 403 ACCOUNT_DISABLED。WMS 操作数 56 → 58。
+    Backend 按 AGENTS.md §6 升版，需知会 Frontend（登录与令牌存储、401 跳登录，
+    下一包接线）与 QA（automation 头口径调用改走登录拿令牌）。
+    变更记录：1.0.4（2026-12-07，联调轮·行级数据端点包）新增 GET /api/wms/inbound-orders/{id}
+    （入库单行级详情：单头 + 明细行 + 差异/补收记录行），并变更 GET /api/wms/outbound-orders/{id}
+    为行级详情（单头 + 客户停用标记 + 明细行 + 包裹行）——列表端点只回单头，前端 real 模式
+    行数据无从取数（frontend/README §16.6/§16.7 登记限制），本版补行级读口径。两个详情
+    端点的数据范围均与各自列表同口径（仓库维度）：query 参数 warehouseId 必填，单据不属
+    该仓按 404 NOT_FOUND 处理（不泄露他仓单据存在性）。Backend 按 AGENTS.md §6 升版，
+    需知会 Frontend（入库/出库详情接线）与 QA（联合实跑复核）。
     变更记录：1.0.3（2026-12-07，联调轮·契约缺口补齐包）新增 GET /api/wms/outbound-orders
     （按仓出库单列表，可按 WMS 状态筛选）——补前端联调登记的契约缺口（frontend/README
     §16.3 缺口 3：已出库页签在 real 模式无从取数）。选型：不给 processing-queue 加状态
@@ -21,20 +166,62 @@ info:
     变更记录：1.0.0（2026-12-06）由骨架落为正式版，覆盖一期核心链：客户视图
     （WP-01/02 既有）、到仓扫描/收货/上架/新品维护/认领/退件作业（WP-04）、
     出库队列/波次/复核/称重打包/出库/截单/异常处置（WP-05/06）、库存作业（WP-03）。
-    通用约定：请求头 X-Tenant-Id 必填；响应统一 {code, message, data}，
+    通用约定：业务接口须带 Authorization: Bearer <token>（见 1.0.5 变更记录）；
+    X-Tenant-Id 头保留在参数表中仅为兼容——令牌模式下服务端以令牌租户覆写，
+    过渡开关关闭时缺令牌直接 401。响应统一 {code, message, data}，
     message 为明示文案原文。
     修正口径提示：复核支持扫码与手工录入双通道（channel=SCAN/MANUAL，领星无
     手工兜底为缺陷不复刻）；截单处理中订单被波次/复核/出库四路硬排除（服务层）；
     销毁须二次确认（confirmed=true）+ 审批，留痕可查。
 servers:
   - url: /
+security:
+  - BearerAuth: []
 tags:
+  - name: auth
   - name: inbound
   - name: outbound
   - name: inventory
   - name: claims
   - name: returns
+  - name: exceptions
 paths:
+  /api/wms/auth/login:
+    post:
+      tags: [auth]
+      summary: 员工登录（公开端点；X-Tenant-Id 仅作租户定位；成功签发 Bearer 令牌）
+      security: []
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [account, password]
+              properties:
+                account: {type: string}
+                password: {type: string}
+                deviceId: {type: string}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+  /api/wms/auth/logout:
+    post:
+      tags: [auth]
+      summary: 登出（令牌立即失效）
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '401': {$ref: '#/components/responses/Error'}
+  /api/wms/auth/me:
+    get:
+      tags: [auth]
+      summary: 当前会话装配（凭令牌回身份/角色与 WMS 权限节点集/WMS 可见仓/可见客户清单）
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
   /api/wms/customers:
     get:
       tags: [inbound]
@@ -54,6 +241,21 @@ paths:
         - {name: status, in: query, required: false, schema: {type: string}}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
+  /api/wms/inbound-orders/{id}:
+    get:
+      tags: [inbound]
+      summary: 入库单行级详情（单头+明细行+差异/补收记录行；联调轮 v1.0.4 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200':
+          description: InboundOrderDetail{order, lines[], discrepancies[]}；lines[] 含 productId/forecastQty/receivedQty/putawayQty（库位/批次不在入库行上，上架落点经 putaway-orders 子端点取）；discrepancies[] 为差异/补收记录行（type/forecastQty/receivedQty/diffQty/status）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/wms/arrival-scans:
     post:
       tags: [inbound]
@@ -216,9 +418,9 @@ paths:
               properties:
                 warehouseId: {type: integer, format: int64}
                 trackingNo: {type: string}
-                operationType: {type: string, nullable: true}
+                operationType: {type: string, nullable: true, description: '省略时服务层默认 DIRECT_CREATE（常规建单类型）；UNPACK_COUNT 拆包清点须显式传'}
                 customerId: {type: integer, format: int64, nullable: true}
-                stagingLocationId: {type: integer, format: int64, nullable: true}
+                stagingLocationId: {type: integer, format: int64, nullable: true, description: '省略时创建即默认落本仓异常区虚拟库位（O-20-01：异常必有落点）'}
                 remark: {type: string, nullable: true}
                 imageUrls: {type: array, items: {type: string}}
                 expiryDate: {type: string, format: date, nullable: true}
@@ -358,10 +560,37 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+  /api/wms/inbound-settings:
+    get:
+      tags: [inbound]
+      summary: 仓库入库设置读取（当前只含超收开关 allowOverReceipt；无设置行默认关；v1.0.10 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200':
+          description: InboundSettingsView{warehouseId, allowOverReceipt}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+  /api/wms/inbound-settings/over-receipt:
+    post:
+      tags: [inbound]
+      summary: 超收开关设置（TC-WP04-002 开启腿；开启后超收仍须收货员二次确认，双闸口径不变；v1.0.10 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InboundSettingsOverReceipt'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
   /api/wms/outbound-orders:
     get:
       tags: [outbound]
-      summary: 出库单列表（按仓全量台账，可按 WMS 状态筛选；已出库取 status=SHIPPED；v1.0.3 新增）
+      summary: 出库单列表（按仓全量台账，可按 WMS 状态筛选；已出库取 status=SHIPPED；v1.0.3 新增；v1.0.13 起行带 waveCode 波次代码回填）
       parameters:
         - $ref: '#/components/parameters/TenantId'
         - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
@@ -371,7 +600,7 @@ paths:
   /api/wms/outbound-orders/processing-queue:
     get:
       tags: [outbound]
-      summary: 待处理队列（客户被停用单带 disabled 标记，不静默推进）
+      summary: 待处理队列（客户被停用单带 disabled 标记，不静默推进；v1.0.13 起行带 waveCode 波次代码回填）
       parameters:
         - $ref: '#/components/parameters/TenantId'
         - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
@@ -380,10 +609,17 @@ paths:
   /api/wms/outbound-orders/{id}:
     get:
       tags: [outbound]
-      summary: 出库单 WMS 视图
-      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      summary: 出库单 WMS 行级详情（单头+停用标记+明细行+包裹行；v1.0.4 起 warehouseId 必填）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
       responses:
-        '200': {$ref: '#/components/responses/Ok'}
+        '200':
+          description: WmsOrderDetailView{order, customerDisabled, disabledNotice, lines[], parcels[], waveCode}；lines[] 含 sku/requestedQty/confirmedQty/reviewedQty，parcels[] 含 parcelNo/weightKg/lengthCm/widthCm/heightCm/trackingNo/status（计费重/渠道在单头 order.billingWeightKg/order.channelCode）；waveCode 为波次代码回填（= 所属波次单号 WaveOrder.docNo，未入波次为 null，v1.0.13 新增）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
         '404': {$ref: '#/components/responses/Error'}
   /api/wms/wave-rules:
     post:
@@ -648,10 +884,314 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+  /api/wms/exception-parcels:
+    get:
+      tags: [exceptions]
+      summary: 异常件队列（仓库维度，三来源汇集：现场登记异常件/待认领与到期认领单/待确认收货差异；每行带落点库位、关联单据、登记时间、责任队列）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: type, in: query, required: false, schema: {type: string, enum: [DAMAGED, SHORTAGE, OVERAGE, UNCLAIMED, EXPIRED_UNCLAIMED]}}
+        - {name: status, in: query, required: false, schema: {type: string, enum: [OPEN, CLOSED, ALL], default: OPEN}}
+      responses:
+        '200':
+          description: 成功（data 为 ExceptionParcelQueueItem 数组，按登记时间倒序）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: {$ref: '#/components/schemas/ExceptionParcelQueueItem'}
+        '400': {$ref: '#/components/responses/Error'}
+    post:
+      tags: [exceptions]
+      summary: 登记现场异常件（破损/缺货；落点库位必填，登记即入队并留痕）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [warehouseId, type, locationId]
+              properties:
+                warehouseId: {type: integer, format: int64}
+                type: {type: string, enum: [DAMAGED, SHORTAGE]}
+                trackingNo: {type: string, nullable: true}
+                customerId: {type: integer, format: int64, nullable: true}
+                productId: {type: integer, format: int64, nullable: true}
+                qty: {type: integer, default: 1}
+                locationId: {type: integer, format: int64}
+                sourceDocNo: {type: string, nullable: true}
+                remark: {type: string, nullable: true}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/exception-parcels/{id}:
+    get:
+      tags: [exceptions]
+      summary: 异常件详情（现场登记异常件单据 + 全部处理留痕 actions）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/exception-parcels/{id}/actions:
+    get:
+      tags: [exceptions]
+      summary: 异常件处理留痕列表（谁/何时/动作/状态迁移/备注/细节，id 升序）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/exception-parcels/{id}/move-to-abnormal-zone:
+    post:
+      tags: [exceptions]
+      summary: 移入异常区（落点转本仓系统虚拟库位；已在异常区重复移入 400；已关闭/销毁审批中 400 ILLEGAL_STATE_TRANSITION）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                remark: {type: string, nullable: true}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/exception-parcels/{id}/convert-to-claim:
+    post:
+      tags: [exceptions]
+      summary: 转认领（生成入库认领单承接，异常件以认领单号为去向关闭；无跟踪号 400）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                remark: {type: string, nullable: true}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/exception-parcels/{id}/confirm-disposition:
+    post:
+      tags: [exceptions]
+      summary: 确认异常处置并关闭（TO_DEFECTIVE 转次品入账至次品区库位/RETURNED 退回/RESTORED 移除异常恢复；disposition 必填，无去向关闭不存在；DESTRUCTION 在此入口 400，须走销毁申请+审批）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [disposition]
+              properties:
+                disposition: {type: string, enum: [TO_DEFECTIVE, RETURNED, RESTORED]}
+                defectiveLocationId: {type: integer, format: int64, nullable: true, description: 转次品入账库位（须次品区库位；缺省取当前落点且必须是次品区库位）}
+                remark: {type: string, nullable: true}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/exception-parcels/{id}/request-destruction:
+    post:
+      tags: [exceptions]
+      summary: 销毁申请（须二次确认 confirmed=true，未确认 400 DESTRUCTION_APPROVAL_REQUIRED；提交后状态 DESTRUCTION_PENDING）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirmed]
+              properties:
+                confirmed: {type: boolean}
+                remark: {type: string, nullable: true}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/exception-parcels/{id}/approve-destruction:
+    post:
+      tags: [exceptions]
+      summary: 销毁审批通过（以销毁为去向关闭；不在待审批状态 400 ILLEGAL_STATE_TRANSITION）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                remark: {type: string, nullable: true}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/exception-parcels/{id}/reject-destruction:
+    post:
+      tags: [exceptions]
+      summary: 销毁审批驳回（回待处理，落点不变，继续留在队列）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                remark: {type: string, nullable: true}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/inventory/location-stock:
+    get:
+      tags: [inventory]
+      summary: 库位库存列表（账本行粒度：客户×产品×库位×批次×质量，总/可用/锁定/在途分列；warehouseId 必填，customerId/productId/locationId 可选筛选，page 0 起、size 1~200 分页，非法回 400；v1.0.12 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: customerId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: productId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: locationId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: page, in: query, required: false, schema: {type: integer, default: 0}}
+        - {name: size, in: query, required: false, schema: {type: integer, default: 50}}
+      responses:
+        '200':
+          description: '{items: Inventory[], total, page, size}'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/inventory/transactions:
+    get:
+      tags: [inventory]
+      summary: 库存流水列表（warehouseId 必填；productId/docNo/type 与 occurredAt 时间窗 from/to（ISO-8601 UTC）可选筛选；按 id 降序，page/size 分页同 location-stock；v1.0.12 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: productId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: docNo, in: query, required: false, schema: {type: string}}
+        - {name: type, in: query, required: false, schema: {type: string}}
+        - {name: from, in: query, required: false, schema: {type: string, format: date-time}}
+        - {name: to, in: query, required: false, schema: {type: string, format: date-time}}
+        - {name: page, in: query, required: false, schema: {type: integer, default: 0}}
+        - {name: size, in: query, required: false, schema: {type: integer, default: 50}}
+      responses:
+        '200':
+          description: '{items: InventoryTransaction[], total, page, size}'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/inventory/adjustments:
+    post:
+      tags: [inventory]
+      summary: 库存调整提交（TC-WP03-008；即时生效、流水留痕 type=ADJUST、不收费；调整量不可为 0、无流水幽灵行拒绝、负调整不得击穿可用量，均 400；库存行不存在/跨租户 404；docNo 省略时服务端生成 ADJ-<行号>-<毫秒时间戳>；v1.0.13 新增）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [inventoryId, delta]
+              properties:
+                inventoryId: {type: integer, format: int64}
+                delta: {type: integer}
+                docNo: {type: string, nullable: true}
+      responses:
+        '200':
+          description: '调整后的 Inventory 行'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [inventory]
+      summary: 调整记录列表（流水 type=ADJUST 子集；warehouseId 必填，productId/docNo 可选筛选；按 id 降序，page/size 分页同 transactions；v1.0.13 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: productId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: docNo, in: query, required: false, schema: {type: string}}
+        - {name: page, in: query, required: false, schema: {type: integer, default: 0}}
+        - {name: size, in: query, required: false, schema: {type: integer, default: 50}}
+      responses:
+        '200':
+          description: '{items: InventoryTransaction[], total, page, size}'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/inventory/stocktakes/{id}:
+    get:
+      tags: [inventory]
+      summary: 盘点单详情（单头 + 全部盘点行留痕 bookQty/countedQty/diffQty；盘点行查询此前无 REST 面；不存在/跨租户 404；v1.0.13 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200':
+          description: '{order: StocktakeOrder, lines: StocktakeLine[]}'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/wms/products:
+    get:
+      tags: [inbound]
+      summary: 产品目录（按仓可见客户范围的只读轻量目录：id/customerId/sku/barcode/name/status/kind/retired/newPending；warehouseId 必填，仓库不存在/跨租户回 404；customerId 可选筛选，范围外回空列；v1.0.12 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: customerId, in: query, required: false, schema: {type: integer, format: int64}}
+      responses:
+        '200':
+          description: ProductDirectoryEntry[]
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/wms/locations:
+    get:
+      tags: [inbound]
+      summary: 库位目录（按仓扁平目录：id/code/zoneId/zoneCode/zoneType/warehouseId/enabled/systemVirtual，含系统虚拟库位；warehouseId 必填，仓库不存在/跨租户回 404；v1.0.12 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200':
+          description: LocationDirectoryEntry[]
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/wms/inventory/stock:
     get:
       tags: [inventory]
-      summary: 库存汇总查询（与 OMP 同源）
+      summary: 库存汇总查询（与 OMP 同源；total/available/locked/inTransit 为全质量汇总，另带 positive*/defective* 分质量字段，见 info 1.0.10 变更记录）
       parameters:
         - $ref: '#/components/parameters/TenantId'
         - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
@@ -659,6 +1199,37 @@ paths:
         - {name: productId, in: query, required: true, schema: {type: integer, format: int64}}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
+  /api/wms/inventory/boxes:
+    get:
+      tags: [inventory]
+      summary: 箱库存查询（TC-WP04-016 查询腿；客户 × 仓 × 产品维度，只回尚有箱数的行；v1.0.10 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: productId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200':
+          description: BoxInventory[]（id/customerId/warehouseId/productId/locationId/batchNo/boxBarcode/qtyBoxes/qtyPerBox/status）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+  /api/wms/inventory/boxes/{id}/convert:
+    post:
+      tags: [inventory]
+      summary: 拆箱转产品（TC-WP04-016 转换腿；按整箱扣减箱库存，件数入产品库存同库位同批次；箱数越界 400、行不存在 404；v1.0.10 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BoxInventoryConvert'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/wms/inventory/transfers:
     post:
       tags: [inventory]
@@ -729,13 +1300,94 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+  /api/wms/transshipment-orders:
+    get:
+      tags: [transshipment]
+      summary: 转运单列表（仓库维度台账，可按转运单状态筛选；v1.0.9 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: status, in: query, required: false, schema: {type: string, enum: [DRAFT, PENDING_RECEIPT, PARTIALLY_RECEIVED, RECEIVED, PARTIALLY_SHIPPED, SHIPPED]}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/wms/transshipment-orders/{id}:
+    get:
+      tags: [transshipment]
+      summary: 转运单详情（单头+行[逐箱明细与计费留痕 feeTraceNote]+全程留痕 traces；单据不属入参仓库 404；v1.0.9 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200':
+          description: TransshipmentView{order, lines[{line, boxes[]}], traces[]}；line 含 sku/boxCount/receivedBoxCount/relabelQty/feeTraceNote，traces 含 SHIP_BLOCKED 拦截留痕
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/wms/transshipment-orders/{id}/lines/{lineId}/receive-boxes:
+    post:
+      tags: [transshipment]
+      summary: 逐箱收货登记（一次至少收 1 箱，0 箱 400；按箱号顺序收未收箱；行不属该单 404）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+        - {name: lineId, in: path, required: true, schema: {type: integer, format: int64}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TransshipmentReceiveBoxes'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/wms/transshipment-orders/{id}/lines/{lineId}/ship-line:
+    post:
+      tags: [transshipment]
+      summary: 按行出库/关单（★未收齐禁止出库关单：409 + 服务层原文文案，拦截落 SHIP_BLOCKED 留痕；全行出库后关单 SHIPPED，中间态 PARTIALLY_SHIPPED）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+        - {name: lineId, in: path, required: true, schema: {type: integer, format: int64}}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TransshipmentShipLine'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/wms/transshipment/box-frame:
+    get:
+      tags: [transshipment]
+      summary: 按箱出库选箱引导（TC-WP04-017 引导腿；有箱库存 BOX_FRAME、无箱有散件 LOOSE_PRODUCT_GUIDANCE、皆无 NONE；v1.0.10 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: productId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200':
+          description: BoxFrameSelection{kind, boxInventoryIds[], productLocationIds[]}；kind=BOX_FRAME 时 boxInventoryIds 为可用箱库存行 id，kind=LOOSE_PRODUCT_GUIDANCE 时 productLocationIds 为有散件可用量的库位 id，kind=NONE 时两列皆空
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
 components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: 登录端点签发的不透明服务端会话令牌（服务端存哈希、可即时吊销）
   parameters:
     TenantId:
       name: X-Tenant-Id
       in: header
       required: true
       schema: {type: integer, format: int64}
+      description: 租户 id；令牌模式下以令牌租户为准（服务端覆写），仅登录端点作租户定位、过渡开关开启时作身份
     Id:
       name: id
       in: path
@@ -765,3 +1417,77 @@ components:
       properties:
         lineId: {type: integer, format: int64}
         locationId: {type: integer, format: int64}
+    ExceptionParcelQueueItem:
+      type: object
+      description: 异常件队列行（三来源归一视图；处置动作仅对 source=SITE_PARCEL 的 sourceId 有效，CLAIM_ORDER/INBOUND_DISCREPANCY 走各自既有流程）
+      required: [source, sourceId, type, status, queue, warehouseId, qty, registeredAt]
+      properties:
+        source: {type: string, enum: [SITE_PARCEL, CLAIM_ORDER, INBOUND_DISCREPANCY]}
+        sourceId: {type: integer, format: int64}
+        docNo: {type: string, nullable: true, description: 来源单据号（差异行无独立单号，为 null）}
+        type: {type: string, enum: [DAMAGED, SHORTAGE, OVERAGE, UNCLAIMED, EXPIRED_UNCLAIMED]}
+        status: {type: string, description: 来源实体状态原文（现场件 PENDING/DESTRUCTION_PENDING/CLOSED；认领单 PENDING_CLAIM/EXPIRED/CLAIMED/CONVERTED；差异 PENDING_CONFIRM/CONFIRMED/TOPUP_RECEIVED）}
+        queue: {type: string, enum: [WMS_EXCEPTION, CLAIM, DISCREPANCY_CONFIRM], description: 责任队列}
+        warehouseId: {type: integer, format: int64}
+        customerId: {type: integer, format: int64, nullable: true}
+        trackingNo: {type: string, nullable: true}
+        productId: {type: integer, format: int64, nullable: true}
+        qty: {type: integer, description: 件数（差异行为差异件数；认领单为 1）}
+        locationId: {type: integer, format: int64, nullable: true, description: 物理落点库位（差异行为来源入库单收货暂存库位）}
+        locationCode: {type: string, nullable: true}
+        refDocNo: {type: string, nullable: true, description: 关联单据号（差异行为来源入库单号；认领单为自身单号；现场件为登记时录入的来源单号）}
+        registeredAt: {type: string, format: date-time, description: 登记时间（来源实体 createdAt，UTC）}
+        disposition: {type: string, nullable: true, enum: [TO_DEFECTIVE, DESTRUCTION, RETURNED, RESTORED], description: 现场件关闭去向（未关闭或转认领关闭时为 null）}
+    ExceptionParcel:
+      type: object
+      description: 现场登记异常件（in_exception_parcel）
+      properties:
+        id: {type: integer, format: int64}
+        docNo: {type: string}
+        warehouseId: {type: integer, format: int64}
+        customerId: {type: integer, format: int64, nullable: true}
+        trackingNo: {type: string, nullable: true}
+        productId: {type: integer, format: int64, nullable: true}
+        qty: {type: integer}
+        type: {type: string, enum: [DAMAGED, SHORTAGE]}
+        sourceDocNo: {type: string, nullable: true}
+        locationId: {type: integer, format: int64, description: 当前物理落点库位}
+        status: {type: string, enum: [PENDING, DESTRUCTION_PENDING, CLOSED]}
+        disposition: {type: string, nullable: true, enum: [TO_DEFECTIVE, DESTRUCTION, RETURNED, RESTORED]}
+        defectiveLocationId: {type: integer, format: int64, nullable: true}
+        convertedClaimDocNo: {type: string, nullable: true, description: 转认领关闭的去向凭证（认领单号）}
+        remark: {type: string, nullable: true}
+        closedAt: {type: string, format: date-time, nullable: true}
+    ExceptionParcelAction:
+      type: object
+      description: 异常件处理留痕（in_exception_parcel_action；createdBy/createdAt 即谁/何时）
+      properties:
+        id: {type: integer, format: int64}
+        parcelId: {type: integer, format: int64}
+        action: {type: string, enum: [REGISTER, MOVE_TO_ABNORMAL_ZONE, CONVERT_TO_CLAIM, CONFIRM_DISPOSITION, REQUEST_DESTRUCTION, APPROVE_DESTRUCTION, REJECT_DESTRUCTION]}
+        fromStatus: {type: string, nullable: true}
+        toStatus: {type: string, nullable: true}
+        detail: {type: string, nullable: true}
+        remark: {type: string, nullable: true}
+        createdBy: {type: string, nullable: true}
+        createdAt: {type: string, format: date-time}
+    TransshipmentReceiveBoxes:
+      type: object
+      required: [boxCount]
+      properties:
+        boxCount: {type: integer, description: 本次收货箱数，至少 1（0 箱回 400）；按箱号顺序收未收箱，不得超过待收箱数}
+    TransshipmentShipLine:
+      type: object
+      properties:
+        relabelQty: {type: integer, default: 0, description: 本行实际换标件数（出库时登记为计费留痕基数，缺省 0）}
+    InboundSettingsOverReceipt:
+      type: object
+      required: [warehouseId, allowOverReceipt]
+      properties:
+        warehouseId: {type: integer, format: int64}
+        allowOverReceipt: {type: boolean, description: 超收开关；true 开启（收货超收仍须二次确认），false 关闭（超收直接拒绝）}
+    BoxInventoryConvert:
+      type: object
+      required: [boxes]
+      properties:
+        boxes: {type: integer, description: 本次拆箱转产品的整箱数，须在 1..当前箱数之间，越界回 400}

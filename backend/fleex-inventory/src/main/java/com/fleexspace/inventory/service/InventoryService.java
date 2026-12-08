@@ -87,14 +87,43 @@ public class InventoryService {
     // ---------------------------------------------------------------- 上架
 
     /**
+     * 质量↔库区守卫（D-23-01，总控裁定内核一处收口）：POSITIVE 质量只能入 POSITIVE 库区、
+     * DEFECTIVE 只能入 DEFECTIVE 库区（规格 §4.1 库区类型 / TC-WP02-009）。
+     * 系统虚拟库位/库区是异常与暂存的既定落点（规格 §1.2 第一原则「异常必有落点」），
+     * 物理上承载未定质量的异常件，豁免匹配、质量不限。
+     * 一切入账路径（putaway 本体、箱库存 putawayBox 以正品口径）共用本守卫，不在各服务层散补；
+     * 移库 completeTransfer 的目标质量由目标库区反推、天然匹配；盘点/调整只动既有行不换落点，
+     * 均不在本守卫范围。
+     */
+    public void assertQualityMatchesZone(Long tenantId, Long locationId, Inventory.Quality quality) {
+        Location location = locationRepository.findByTenantIdAndId(tenantId, locationId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "库位不存在: " + locationId));
+        Zone zone = zoneRepository.findByTenantIdAndId(tenantId, location.getZoneId())
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "库区不存在: " + location.getZoneId()));
+        if (location.isSystemVirtual() || zone.isSystemVirtual()) {
+            return;
+        }
+        if (quality == Inventory.Quality.DEFECTIVE && zone.getType() != Zone.ZoneType.DEFECTIVE) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "次品库存只能入次品区库位（目标库位 " + location.getCode() + " 位于正品区）");
+        }
+        if (quality == Inventory.Quality.POSITIVE && zone.getType() != Zone.ZoneType.POSITIVE) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "正品库存只能入正品区库位（目标库位 " + location.getCode() + " 位于次品区）");
+        }
+    }
+
+    /**
      * 上架入库（WP-04 入库链的落点）：同 客户×仓×产品×库位×批次×质量 归并一行；
      * 批次号 = 上架日期（batchDate 由上架完成日传入）。次品落 DEFECTIVE_IN 流水（F4 一等类型）。
+     * 入账前先过质量↔库区守卫（D-23-01），被拦时账本与流水分毫不动。
      */
     @Transactional
     public Inventory putaway(Long tenantId, PutawayCommand cmd, String operator) {
         if (cmd.qty() <= 0) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "上架数量必须为正: " + cmd.qty());
         }
+        assertQualityMatchesZone(tenantId, cmd.locationId(), cmd.quality());
         Inventory row = inventoryRepository
                 .findByTenantIdAndCustomerIdAndWarehouseIdAndProductIdAndLocationIdAndBatchNoAndQuality(
                         tenantId, cmd.customerId(), cmd.warehouseId(), cmd.productId(),

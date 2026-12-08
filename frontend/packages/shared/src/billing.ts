@@ -1189,3 +1189,69 @@ export function globalOrderRows(): GlobalOrderRow[] {
   }))
   return [...inbound, ...outbound].sort((a, b) => (a.createdAtIso < b.createdAtIso ? 1 : -1))
 }
+
+// ---------------------------------------------------------------------------
+// 计费全局设置（计费设置面接线包 2026-12-08，契约 OMP v1.0.10，后端
+// backend/README §39⑥）：租户级一行——前置计费开关 + 指定客户名单；
+// 名单空 = 开关开启时对全客户生效（服务层既有口径，TC-WP07-025）。
+// 未保存过时后端回默认（关、名单空）。预扣/轧差执行属 WP-09，不在本面。
+// 页面记录以客户代码承载名单（real 模式经客户目录与数值 ID 互转）。
+// ---------------------------------------------------------------------------
+
+export interface BillingSettingsRecord {
+  preChargeEnabled: boolean
+  /** 指定客户名单（客户代码）；空 = 全客户 */
+  preChargeCustomerCodes: string[]
+}
+
+/**
+ * 计费设置 mock 样例：前置计费开启、名单仅 5PAE002——与入库样例
+ * IB2612060004（5PAE002、preCharge 快照 true）及其余单据 false 同源保形。
+ */
+export const MOCK_BILLING_SETTINGS: BillingSettingsRecord = {
+  preChargeEnabled: true,
+  preChargeCustomerCodes: ['5PAE002'],
+}
+
+/** 某客户是否命中前置计费（与 BillingSettings.preChargeAppliesTo 同口径） */
+export function preChargeAppliesToLocal(
+  settings: BillingSettingsRecord,
+  customerCode: string,
+): boolean {
+  return (
+    settings.preChargeEnabled &&
+    (settings.preChargeCustomerCodes.length === 0 ||
+      settings.preChargeCustomerCodes.includes(customerCode))
+  )
+}
+
+// ---------------------------------------------------------------------------
+// 仓租日结手动触发（计费设置面接线包 2026-12-08，契约 OMP v1.0.10，后端
+// §39④）：POST /api/omp/ops/rent-settlement/run 与定时任务同一 service
+// 方法 generateDailyRent；rentDate 省略 = 前一日（T+1 同口径），重复调用
+// 不重复出单（幂等）。mock 本地规则以「待结批次」样例表保形：某仓租日
+// 的待结数在首跑生成、同日重跑 0。
+// ---------------------------------------------------------------------------
+
+/** 待结仓租样例：仓租日 → 待生成仓租费用单数（演示时点前一日有 2 单待结） */
+export const MOCK_RENT_SETTLEMENT_PENDING: Record<string, number> = {
+  '2026-12-05': 2,
+}
+
+export interface RentSettlementRunLocalResult {
+  rentDate: string
+  createdCount: number
+}
+
+/**
+ * 仓租日结本地规则：rentDate 由调用方定（显式日期或仓库时区前一日）；
+ * 已结日期（settledDates）重跑回 0；未登记日期回 0（无可计批次）。
+ */
+export function rentSettlementRunLocal(
+  pending: Record<string, number>,
+  settledDates: ReadonlySet<string>,
+  rentDate: string,
+): RentSettlementRunLocalResult {
+  if (settledDates.has(rentDate)) return { rentDate, createdCount: 0 }
+  return { rentDate, createdCount: pending[rentDate] ?? 0 }
+}

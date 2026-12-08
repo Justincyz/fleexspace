@@ -1,32 +1,659 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import {
+  adjustableRowFromLocationStock,
+  adjustInventoryLocal,
+  ApiError,
+  boxFrameFromDto,
+  boxInventoryFromDto,
+  convertBoxInventoryLocal,
+  convertWmsBoxInventory,
+  customerCodeDirectory,
   formatDateTimeInTimeZone,
+  getApiClient,
+  getWmsBoxFrame,
+  getWmsStockSummary,
+  getWmsStocktakeDetail,
+  isRealApiMode,
+  listWmsBoxInventory,
+  listWmsCustomers,
+  listWmsInventoryAdjustments,
+  listWmsLocations,
+  listWmsLocationStock,
+  listWmsProducts,
+  listWmsStockTransactions,
+  locationCodeDirectory,
+  locationStockFromDto,
+  MOCK_ADJUSTABLE_ROWS,
+  MOCK_BOX_INVENTORY,
+  MOCK_INVENTORY_ADJUSTMENTS,
   MOCK_LOCATION_STOCK,
   MOCK_STOCK,
   MOCK_STOCK_FLOWS,
+  MOCK_STOCKTAKES,
+  productSkuDirectory,
+  resolveApiConfig,
+  selectBoxFrameLocal,
+  stockSummaryFromDto,
+  stockSummaryFromStockRecord,
+  stocktakeDetailFromDto,
+  stocktakeDetailLocal,
+  stockTransactionFromDto,
+  submitWmsInventoryAdjustment,
+  wmsBoxInventoryRows,
+  type AdjustableInventoryRow,
+  type BoxFrameGuideRecord,
+  type BoxInventoryRecord,
+  type LocationDirectoryEntryDto,
+  type LocationStockRecord,
+  type ProductDirectoryEntryDto,
+  type StockSummaryRecord,
+  type StocktakeDetailRecord,
+  type StockTransactionRecord,
 } from '@fleex/shared'
 import { session } from '../session'
 
 /**
- * 库存查询（第 3 波 #22）：产品库存 / 库位库存 / 库存流水三视图。
- * 总库存 = 可用 + 锁定（不含在途）；次品单列。
+ * 库存查询（第 3 波 #22 + 库存分质量对齐 + WP-04 新端点接线包 2026-12-08，
+ * 契约 WMS v1.0.11，后端 backend/README §33.2 / §34；目录端点接线包
+ * 2026-12-08 升契约 WMS v1.0.12，后端 §35）：
+ * - 产品库存：分质量呈现——可出库可用以正品可用（positiveAvailable）为准、
+ *   次品单列，全量总量/可用/锁定为全质量汇总并标注口径（O-23-01 裁定）。
+ *   real 模式走 GET /api/wms/inventory/stock（客户 × 仓 × 产品汇总查询；
+ *   产品改经产品目录 GET /api/wms/products 选择、结果以 SKU 呈现）；
+ *   mock 模式由 MOCK_STOCK 按派生口径（stockSummaryFromStockRecord）供数。
+ * - 箱库存：GET /api/wms/inventory/boxes（只回尚有箱数行）+ 拆箱转产品
+ *   POST /{id}/convert（越界/不存在原文落错误区）；选箱引导
+ *   GET /api/wms/transshipment/box-frame 三态呈现（整箱/散件/无库存，
+ *   每态带下一步路径，不留空框无路，TC-WP04-016/017）。产品维度同走
+ *   产品目录选择，箱行 SKU / 库位与引导散件库位经目录回填代码。
+ * - 库位库存 / 库存流水：real 模式接列表端点 GET /api/wms/inventory/
+ *   location-stock 与 /transactions（§35.4 口径，两处 real-notice 缺口
+ *   提示退役），行上产品 / 库位 / 库区经目录回填；mock 模式演示数据不变。
+ * - 库存调整（waveCode 销项 + 库存调整/盘点详情接线包 2026-12-08，契约
+ *   WMS v1.0.13，后端 §36）：POST /api/wms/inventory/adjustments 即时
+ *   生效、流水留痕；三守卫（调整量不可为 0 / 无流水幽灵行 / 负调整击穿
+ *   可用）与行不存在的后端原文落错误区；调整记录走 GET 同路径（流水
+ *   ADJUST 子集）。调整行选择 real 由库位库存列表供行、mock 由样例行
+ *   供行（本地规则与服务层逐条同源，含幽灵行样例）。
+ * - 盘点单：GET /api/wms/inventory/stocktakes/{id} 详情（单头 + 行级
+ *   账面 / 实盘 / 差异留痕）；盘点单无列表端点，real 以 ID 直查（不存在
+ *   / 跨租户 404 原文呈现），mock 以样例单本地查询同文案运行。盘点单
+ *   发起 / 提交 / 取消端点接线不在本包范围。
  */
+const realMode = isRealApiMode()
 const activeTab = ref('products')
 const warehouseTz = computed(
   () =>
     session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode)?.timeZone ??
     'UTC',
 )
-const stock = computed(() =>
-  MOCK_STOCK.filter((s) => s.warehouseCode === session.currentWarehouseCode),
+
+function warehouseIdOrError(setError: (text: string) => void): number | null {
+  const warehouseId = resolveApiConfig().context.warehouseId
+  if (warehouseId === undefined) {
+    setError('联调上下文缺失：未配置 warehouseId（VITE_WAREHOUSE_ID），无法加载库存数据')
+    return null
+  }
+  return warehouseId
+}
+
+function errorText(error: unknown): string {
+  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+}
+
+// ---------------------------------------------------------------------------
+// 产品库存（分质量呈现）
+// ---------------------------------------------------------------------------
+
+const mockSummaries = computed<StockSummaryRecord[]>(() =>
+  MOCK_STOCK.filter((s) => s.warehouseCode === session.currentWarehouseCode).map(
+    stockSummaryFromStockRecord,
+  ),
 )
+const realSummaries = ref<StockSummaryRecord[]>([])
+const summaries = computed(() => (realMode ? realSummaries.value : mockSummaries.value))
+
+interface CustomerOption {
+  id: number
+  code: string
+  name: string
+}
+const customerOptions = ref<CustomerOption[]>([])
+const stockQuery = reactive({
+  customerId: undefined as number | undefined,
+  productId: undefined as number | undefined,
+})
+const stockError = ref('')
+
+/** real 模式产品 / 库位目录（各 tab 产品选择、SKU / 库位代码回填共用） */
+const productEntries = ref<ProductDirectoryEntryDto[]>([])
+const locationEntries = ref<LocationDirectoryEntryDto[]>([])
+const skuDirectory = computed(() => productSkuDirectory(productEntries.value))
+const locationDirectory = computed(() => locationCodeDirectory(locationEntries.value))
+const locationById = computed(() => new Map(locationEntries.value.map((e) => [e.id, e] as const)))
+const customerDirectory = computed(
+  () => new Map(customerOptions.value.map((c) => [c.id, c.code] as const)),
+)
+
+async function loadCustomers() {
+  try {
+    const customers = await listWmsCustomers(getApiClient())
+    customerOptions.value = customers.map((c) => ({ id: c.id, code: c.code, name: c.name }))
+    if (stockQuery.customerId === undefined) {
+      stockQuery.customerId = customerOptions.value[0]?.id
+    }
+    if (boxQuery.customerId === undefined) {
+      boxQuery.customerId = customerOptions.value[0]?.id
+    }
+  } catch {
+    // 客户目录失败不阻塞页面：查询时以空目录如实报错（见 queryStock）
+    customerOptions.value = []
+  }
+}
+
+async function loadDirectories() {
+  const warehouseId = resolveApiConfig().context.warehouseId
+  if (warehouseId === undefined) return
+  const client = getApiClient()
+  const [products, locations] = await Promise.all([
+    listWmsProducts(client, warehouseId).catch(() => []),
+    listWmsLocations(client, warehouseId).catch(() => []),
+  ])
+  productEntries.value = products
+  locationEntries.value = locations
+}
+
+async function queryStock() {
+  const warehouseId = warehouseIdOrError((t) => (stockError.value = t))
+  if (warehouseId === null) return
+  if (stockQuery.customerId === undefined || stockQuery.productId === undefined) {
+    stockError.value = '请选择客户与产品后查询'
+    return
+  }
+  try {
+    const dto = await getWmsStockSummary(getApiClient(), {
+      customerId: stockQuery.customerId,
+      warehouseId,
+      productId: stockQuery.productId,
+    })
+    const customer = customerOptions.value.find((c) => c.id === stockQuery.customerId)
+    realSummaries.value = [
+      stockSummaryFromDto(dto, {
+        customerCode: customer?.code ?? String(stockQuery.customerId),
+        sku: skuDirectory.value.get(stockQuery.productId) ?? String(stockQuery.productId),
+        warehouseCode: session.currentWarehouseCode,
+      }),
+    ]
+    stockError.value = ''
+  } catch (error) {
+    stockError.value = `库存汇总查询失败：${errorText(error)}`
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 箱库存 + 拆箱转产品 + 选箱引导
+// ---------------------------------------------------------------------------
+
+const mockBoxRows = ref<BoxInventoryRecord[]>(MOCK_BOX_INVENTORY.map((r) => ({ ...r })))
+const realBoxRows = ref<BoxInventoryRecord[]>([])
+const boxGuide = ref<BoxFrameGuideRecord | null>(null)
+const boxError = ref('')
+const convertCounts = reactive<Record<number, number>>({})
+
+/** mock 查询条件：客户（当前仓有箱/有库存的客户）× 产品 SKU；real 模式产品以数值 ID 输入 */
+const mockBoxCustomers = computed(() =>
+  [...new Set(MOCK_BOX_INVENTORY.map((r) => r.customerCode))].sort(),
+)
+/** 产品选项 = 当前客户的库存产品 ∪ 箱库存产品；默认落在有箱库存的产品上 */
+const mockBoxSkus = computed(() => {
+  const fromStock = MOCK_STOCK.filter(
+    (s) =>
+      s.customerCode === boxQuery.customerCode && s.warehouseCode === session.currentWarehouseCode,
+  ).map((s) => s.sku)
+  const fromBoxes = MOCK_BOX_INVENTORY.filter(
+    (r) =>
+      r.customerCode === boxQuery.customerCode && r.warehouseCode === session.currentWarehouseCode,
+  ).map((r) => r.sku)
+  return [...new Set([...fromBoxes, ...fromStock])].sort()
+})
+const boxQuery = reactive({
+  customerCode: mockBoxCustomers.value[0] ?? '',
+  sku: 'MUSETESTSKU01',
+  customerId: undefined as number | undefined,
+  productId: undefined as number | undefined,
+})
+
+const boxRows = computed(() => (realMode ? realBoxRows.value : mockBoxRows.value))
+
+function mockGuideForCurrentQuery(): BoxFrameGuideRecord {
+  const boxes = wmsBoxInventoryRows(mockBoxRows.value, {
+    customerCode: boxQuery.customerCode,
+    warehouseCode: session.currentWarehouseCode,
+    sku: boxQuery.sku,
+  })
+  const stockRec = MOCK_STOCK.find(
+    (s) =>
+      s.customerCode === boxQuery.customerCode &&
+      s.warehouseCode === session.currentWarehouseCode &&
+      s.sku === boxQuery.sku,
+  )
+  return selectBoxFrameLocal({
+    boxes,
+    stock: stockRec ? stockSummaryFromStockRecord(stockRec) : null,
+    stockLocationCode: stockRec?.locationCode,
+    stockLocationId: stockRec
+      ? (MOCK_BOX_INVENTORY.find((b) => b.sku === stockRec.sku)?.locationId ?? 101)
+      : undefined,
+  })
+}
+
+async function queryBoxes() {
+  if (!realMode) {
+    boxGuide.value = mockGuideForCurrentQuery()
+    boxError.value = ''
+    return
+  }
+  const warehouseId = warehouseIdOrError((t) => (boxError.value = t))
+  if (warehouseId === null) return
+  if (boxQuery.customerId === undefined || boxQuery.productId === undefined) {
+    boxError.value = '请选择客户与产品后查询'
+    return
+  }
+  const query = { customerId: boxQuery.customerId, warehouseId, productId: boxQuery.productId }
+  const client = getApiClient()
+  try {
+    const [dtos, frame, customers] = await Promise.all([
+      listWmsBoxInventory(client, query),
+      getWmsBoxFrame(client, query),
+      listWmsCustomers(client).catch(() => []),
+    ])
+    const directory = customerCodeDirectory(customers)
+    realBoxRows.value = dtos.map((dto) =>
+      boxInventoryFromDto(dto, {
+        warehouseCode: session.currentWarehouseCode,
+        customerCodeById: directory,
+        skuByProductId: skuDirectory.value,
+        locationCodeById: locationDirectory.value,
+      }),
+    )
+    boxGuide.value = boxFrameFromDto(frame, locationDirectory.value)
+    boxError.value = ''
+  } catch (error) {
+    boxError.value = `箱库存查询失败：${errorText(error)}`
+  }
+}
+
+async function convertBox(row: BoxInventoryRecord) {
+  const boxes = convertCounts[row.id] ?? 1
+  boxError.value = ''
+  if (realMode) {
+    try {
+      const dto = await convertWmsBoxInventory(getApiClient(), row.id, boxes)
+      const next = boxInventoryFromDto(dto, {
+        warehouseCode: session.currentWarehouseCode,
+        customerCodeById: new Map([[row.customerId, row.customerCode]]),
+        skuByProductId: new Map([[row.productId, row.sku]]),
+        locationCodeById: new Map([[row.locationId, row.locationCode]]),
+      })
+      realBoxRows.value = realBoxRows.value
+        .map((r) => (r.id === next.id ? next : r))
+        .filter((r) => r.qtyBoxes > 0)
+      ElMessage.success(`已拆 ${boxes} 箱转产品库存（+${boxes * row.qtyPerBox} 件）`)
+      await queryBoxes()
+    } catch (error) {
+      boxError.value = `拆箱转产品失败：${errorText(error)}`
+    }
+    return
+  }
+  const res = convertBoxInventoryLocal(mockBoxRows.value, row.id, boxes)
+  if (!res.ok || !res.row) {
+    boxError.value = `拆箱转产品失败：[VALIDATION_FAILED] ${res.message}`
+    return
+  }
+  mockBoxRows.value = mockBoxRows.value.map((r) =>
+    r.id === res.row?.id ? (res.row as BoxInventoryRecord) : r,
+  )
+  ElMessage.success(`已拆 ${boxes} 箱转产品库存（+${res.convertedQty ?? 0} 件，同库位同批次入账）`)
+  boxGuide.value = mockGuideForCurrentQuery()
+}
+
+const GUIDE_TITLES: Record<BoxFrameGuideRecord['kind'], string> = {
+  BOX_FRAME: '整箱出库引导：该产品有整箱库存，优先整箱拣选出库',
+  LOOSE_PRODUCT_GUIDANCE: '散件拣选引导：无整箱库存，按库位散件可用量拣选',
+  NONE: '暂无可用库存：既无整箱库存，也无散件可用',
+}
+const GUIDE_NEXT_STEPS: Record<BoxFrameGuideRecord['kind'], string> = {
+  BOX_FRAME: '下一步：在下方箱库存表中按箱作业（整箱拣选）；整箱不足时可拆箱转产品补散件。',
+  LOOSE_PRODUCT_GUIDANCE: '下一步：按所列库位拣选散件；如需整箱出库，先收货上架形成箱库存。',
+  NONE: '下一步：请先完成收货/上架形成库存，或核对客户与产品是否选错。',
+}
+
+// ---------------------------------------------------------------------------
+// 库位库存 / 库存流水（real 接列表端点 §35；mock 演示数据不变）
+// ---------------------------------------------------------------------------
+
 const locationStock = computed(() =>
   MOCK_LOCATION_STOCK.map((r) => {
     const zone = r.locationCode === 'MUSEKW02' ? 'MUSEAQ02（次品区）' : 'MUSEAQ01（正品区）'
     return { ...r, zone }
   }),
 )
+
+const QUALITY_LABELS: Record<string, string> = {
+  POSITIVE: '正品',
+  DEFECTIVE: '次品',
+}
+const ZONE_TYPE_LABELS: Record<string, string> = {
+  POSITIVE: '正品区',
+  DEFECTIVE: '次品区',
+}
+
+const locQuery = reactive({
+  customerId: undefined as number | undefined,
+  productId: undefined as number | undefined,
+  locationId: undefined as number | undefined,
+})
+const realLocationRows = ref<LocationStockRecord[]>([])
+const locTotal = ref(0)
+const locError = ref('')
+
+async function queryLocationStock() {
+  const warehouseId = warehouseIdOrError((t) => (locError.value = t))
+  if (warehouseId === null) return
+  try {
+    const page = await listWmsLocationStock(getApiClient(), {
+      warehouseId,
+      customerId: locQuery.customerId,
+      productId: locQuery.productId,
+      locationId: locQuery.locationId,
+      page: 0,
+      size: 50,
+    })
+    realLocationRows.value = page.items.map((dto) =>
+      locationStockFromDto(dto, {
+        customerCodeById: customerDirectory.value,
+        skuByProductId: skuDirectory.value,
+        locationById: locationById.value,
+      }),
+    )
+    locTotal.value = page.total
+    locError.value = ''
+  } catch (error) {
+    locError.value = `库位库存查询失败：${errorText(error)}`
+  }
+}
+
+/** 流水类型标签（后端 TxType 枚举名 → 中文；未登记值回落原文，不硬套） */
+const TX_TYPE_LABELS: Record<string, string> = {
+  PUTAWAY_IN: '上架入库',
+  DEFECTIVE_IN: '次品生成',
+  LOCK: '锁定',
+  RELEASE: '释放锁定',
+  DEDUCT_OUT: '出库扣减',
+  TRANSFER_OUT: '移库出',
+  TRANSFER_IN: '移库入',
+  ADJUST: '库存调整',
+  STOCKTAKE_LOSS: '盘亏出库',
+  STOCKTAKE_GAIN: '盘盈入库',
+  DEFECTIVE_DESTROY: '次品销毁',
+  DEFECTIVE_DISPOSE: '次品处置',
+}
+const TX_TYPE_OPTIONS = Object.entries(TX_TYPE_LABELS).map(([value, label]) => ({ value, label }))
+
+const flowQuery = reactive({
+  productId: undefined as number | undefined,
+  docNo: '',
+  type: '',
+})
+const realFlowRows = ref<StockTransactionRecord[]>([])
+const flowTotal = ref(0)
+const flowError = ref('')
+
+async function queryFlows() {
+  const warehouseId = warehouseIdOrError((t) => (flowError.value = t))
+  if (warehouseId === null) return
+  try {
+    const page = await listWmsStockTransactions(getApiClient(), {
+      warehouseId,
+      productId: flowQuery.productId,
+      docNo: flowQuery.docNo.trim() || undefined,
+      type: flowQuery.type || undefined,
+      page: 0,
+      size: 50,
+    })
+    realFlowRows.value = page.items.map((dto) =>
+      stockTransactionFromDto(dto, {
+        customerCodeById: customerDirectory.value,
+        skuByProductId: skuDirectory.value,
+      }),
+    )
+    flowTotal.value = page.total
+    flowError.value = ''
+  } catch (error) {
+    flowError.value = `库存流水查询失败：${errorText(error)}`
+  }
+}
+
+function signed(value: number): string {
+  return value > 0 ? `+${value}` : String(value)
+}
+
+// ---------------------------------------------------------------------------
+// 库存调整（real 接 POST/GET /api/wms/inventory/adjustments；mock 本地规则）
+// ---------------------------------------------------------------------------
+
+const mockAdjustRows = ref<AdjustableInventoryRow[]>(MOCK_ADJUSTABLE_ROWS.map((r) => ({ ...r })))
+const mockAdjustRecords = ref<StockTransactionRecord[]>(
+  MOCK_INVENTORY_ADJUSTMENTS.map((r) => ({ ...r })),
+)
+const realAdjustRows = ref<AdjustableInventoryRow[]>([])
+const realAdjustRecords = ref<StockTransactionRecord[]>([])
+const adjustRows = computed(() => (realMode ? realAdjustRows.value : mockAdjustRows.value))
+const adjustForm = reactive({
+  inventoryId: undefined as number | undefined,
+  delta: undefined as number | undefined,
+  docNo: '',
+})
+const adjustError = ref('')
+const adjustResult = ref('')
+const adjustQuery = reactive({
+  productId: undefined as number | undefined,
+  docNo: '',
+})
+const adjustTotal = ref(0)
+const adjustListError = ref('')
+
+function adjustRowLabel(row: AdjustableInventoryRow): string {
+  const batch = row.batchNo ? ` · 批次 ${row.batchNo}` : ''
+  return `${row.sku} · ${row.locationCode}${batch} · ${QUALITY_LABELS[row.quality] ?? row.quality} · 可用 ${row.qtyAvailable}`
+}
+
+async function loadAdjustableRows() {
+  const warehouseId = resolveApiConfig().context.warehouseId
+  if (warehouseId === undefined) return
+  try {
+    const page = await listWmsLocationStock(getApiClient(), {
+      warehouseId,
+      page: 0,
+      size: 200,
+    })
+    realAdjustRows.value = page.items.map((dto) =>
+      adjustableRowFromLocationStock(
+        locationStockFromDto(dto, {
+          customerCodeById: customerDirectory.value,
+          skuByProductId: skuDirectory.value,
+          locationById: locationById.value,
+        }),
+      ),
+    )
+  } catch {
+    // 行加载失败不阻塞页面：提交时以空行清单如实提示（见 submitAdjustment）
+    realAdjustRows.value = []
+  }
+}
+
+async function queryAdjustments() {
+  if (!realMode) {
+    adjustListError.value = ''
+    return
+  }
+  const warehouseId = warehouseIdOrError((t) => (adjustListError.value = t))
+  if (warehouseId === null) return
+  try {
+    const page = await listWmsInventoryAdjustments(getApiClient(), {
+      warehouseId,
+      productId: adjustQuery.productId,
+      docNo: adjustQuery.docNo.trim() || undefined,
+      page: 0,
+      size: 50,
+    })
+    realAdjustRecords.value = page.items.map((dto) =>
+      stockTransactionFromDto(dto, {
+        customerCodeById: customerDirectory.value,
+        skuByProductId: skuDirectory.value,
+      }),
+    )
+    adjustTotal.value = page.total
+    adjustListError.value = ''
+  } catch (error) {
+    adjustListError.value = `调整记录查询失败：${errorText(error)}`
+  }
+}
+
+const mockAdjustRecordsView = computed(() => {
+  const docNo = adjustQuery.docNo.trim()
+  return mockAdjustRecords.value.filter((r) => !docNo || r.docNo?.includes(docNo))
+})
+
+async function submitAdjustment() {
+  adjustError.value = ''
+  adjustResult.value = ''
+  if (adjustForm.inventoryId === undefined) {
+    adjustError.value = '请选择库存行后调整'
+    return
+  }
+  if (adjustForm.delta === undefined || adjustForm.delta === null) {
+    adjustError.value = '请输入调整量（可正可负，不可为 0）'
+    return
+  }
+  const row = adjustRows.value.find((r) => r.id === adjustForm.inventoryId)
+  if (realMode) {
+    try {
+      const dto = await submitWmsInventoryAdjustment(getApiClient(), {
+        inventoryId: adjustForm.inventoryId,
+        delta: adjustForm.delta,
+        docNo: adjustForm.docNo.trim() || undefined,
+      })
+      adjustResult.value =
+        `调整完成：${row?.sku ?? dto.productId} · ${row?.locationCode ?? dto.locationId} ` +
+        `总量 ${row?.qtyTotal ?? '—'} → ${dto.qtyTotal}，可用 ${row?.qtyAvailable ?? '—'} → ${dto.qtyAvailable}，` +
+        `锁定 ${dto.qtyLocked}（单据号 ${adjustForm.docNo.trim() || '由服务端生成，见调整记录'}）`
+      ElMessage.success('库存调整完成')
+      adjustForm.delta = undefined
+      adjustForm.docNo = ''
+      await loadAdjustableRows()
+      await queryAdjustments()
+    } catch (error) {
+      adjustError.value = `库存调整失败：${errorText(error)}`
+    }
+    return
+  }
+  if (!row) {
+    adjustError.value = `[NOT_FOUND] 库存行不存在: ${adjustForm.inventoryId}`
+    return
+  }
+  const res = adjustInventoryLocal(
+    mockAdjustRows.value,
+    {
+      inventoryId: adjustForm.inventoryId,
+      delta: adjustForm.delta,
+      docNo: adjustForm.docNo.trim() || undefined,
+    },
+    {
+      operator: '仓库主管',
+      nowMs: Date.now(),
+      nextRecordId: Math.max(0, ...mockAdjustRecords.value.map((r) => r.id)) + 1,
+    },
+  )
+  if (!res.ok || !res.row || !res.record) {
+    adjustError.value = `[${res.code ?? 'VALIDATION_FAILED'}] ${res.message}`
+    return
+  }
+  mockAdjustRows.value = mockAdjustRows.value.map((r) => (r.id === res.row?.id ? res.row : r))
+  mockAdjustRecords.value = [res.record, ...mockAdjustRecords.value]
+  adjustResult.value =
+    `调整完成：${res.row.sku} · ${res.row.locationCode} 总量 ${row.qtyTotal} → ${res.row.qtyTotal}，` +
+    `可用 ${row.qtyAvailable} → ${res.row.qtyAvailable}，锁定 ${res.row.qtyLocked}（单据号 ${res.record.docNo}）`
+  ElMessage.success('库存调整完成')
+  adjustForm.delta = undefined
+  adjustForm.docNo = ''
+}
+
+// ---------------------------------------------------------------------------
+// 盘点单详情（real 接 GET /api/wms/inventory/stocktakes/{id}；mock 本地查询）
+// ---------------------------------------------------------------------------
+
+const STOCKTAKE_STATUS_LABELS: Record<string, string> = {
+  IN_PROGRESS: '进行中',
+  COMPLETED: '已完成',
+  CANCELLED: '已取消',
+}
+const STOCKTAKE_SCOPE_LABELS: Record<string, string> = {
+  PRODUCT: '按产品',
+  LOCATION: '按库位',
+}
+
+const stocktakeIdInput = ref<number | undefined>(undefined)
+const stocktakeDetail = ref<StocktakeDetailRecord | null>(null)
+const stocktakeError = ref('')
+
+async function queryStocktake() {
+  stocktakeError.value = ''
+  stocktakeDetail.value = null
+  if (stocktakeIdInput.value === undefined || stocktakeIdInput.value === null) {
+    stocktakeError.value = '请输入盘点单 ID 后查询'
+    return
+  }
+  const id = stocktakeIdInput.value
+  if (!realMode) {
+    const found = stocktakeDetailLocal(MOCK_STOCKTAKES, id)
+    if (!found) {
+      stocktakeError.value = `[NOT_FOUND] 盘点单不存在: ${id}`
+      return
+    }
+    stocktakeDetail.value = found
+    return
+  }
+  try {
+    const dto = await getWmsStocktakeDetail(getApiClient(), id)
+    stocktakeDetail.value = stocktakeDetailFromDto(dto, {
+      customerCodeById: customerDirectory.value,
+      warehouseCode: session.currentWarehouseCode,
+      skuByProductId: skuDirectory.value,
+      locationCodeById: locationDirectory.value,
+    })
+  } catch (error) {
+    stocktakeError.value = `盘点单详情查询失败：${errorText(error)}`
+  }
+}
+
+/** 调整行清单懒加载：首次切到库存调整 tab 时才拉（不污染其他 tab 的端点调用序） */
+const adjustRowsLoaded = ref(false)
+watch(activeTab, (tab) => {
+  if (realMode && tab === 'adjustments' && !adjustRowsLoaded.value) {
+    adjustRowsLoaded.value = true
+    void loadAdjustableRows()
+  }
+})
+
+onMounted(() => {
+  if (realMode) {
+    void loadCustomers()
+    void loadDirectories()
+  } else boxGuide.value = mockGuideForCurrentQuery()
+})
 </script>
 
 <template>
@@ -34,21 +661,295 @@ const locationStock = computed(() =>
     <h2 class="page-title">库存查询（{{ session.currentWarehouseCode }}）</h2>
     <el-tabs v-model="activeTab" data-testid="wms-stock-tabs">
       <el-tab-pane label="产品库存" name="products" data-testid="wms-stock-tab-products">
-        <el-table :data="stock" border data-testid="wms-stock-products-table">
-          <el-table-column prop="sku" label="SKU" min-width="200" />
-          <el-table-column prop="customerCode" label="客户" width="110" />
-          <el-table-column prop="availableQty" label="可用" width="90" />
-          <el-table-column prop="lockedQty" label="锁定" width="90" />
-          <el-table-column label="总库存" width="100">
-            <template #default="{ row }">{{ row.availableQty + row.lockedQty }}</template>
-          </el-table-column>
-          <el-table-column prop="defectiveQty" label="次品" width="90" />
-          <el-table-column prop="locationCode" label="主库位" width="130" />
+        <el-form v-if="realMode" inline class="filter-form">
+          <el-form-item label="客户">
+            <el-select
+              v-model="stockQuery.customerId"
+              data-testid="wms-stock-customer-select"
+              placeholder="选择客户"
+              style="width: 200px"
+            >
+              <el-option
+                v-for="c in customerOptions"
+                :key="c.id"
+                :label="`${c.name}（${c.code}）`"
+                :value="c.id"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="产品">
+            <el-select
+              v-model="stockQuery.productId"
+              data-testid="wms-stock-product-select"
+              placeholder="选择产品"
+              style="width: 240px"
+            >
+              <el-option
+                v-for="p in productEntries"
+                :key="p.id"
+                :label="`${p.sku}（${p.name}）`"
+                :value="p.id"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item>
+            <el-button type="primary" data-testid="wms-stock-query" @click="queryStock"
+              >查询</el-button
+            >
+          </el-form-item>
+          <span class="note">产品经产品目录（GET /api/wms/products）选择，结果以 SKU 呈现。</span>
+        </el-form>
+        <el-alert
+          v-if="realMode && stockError"
+          type="error"
+          :closable="false"
+          :title="stockError"
+          data-testid="wms-stock-error"
+          class="load-error"
+        />
+        <el-table :data="summaries" border data-testid="wms-stock-products-table">
+          <el-table-column prop="sku" label="SKU / 产品" min-width="170" />
+          <el-table-column prop="customerCode" label="客户" width="100" />
+          <el-table-column prop="positiveTotal" label="正品总量" width="90" />
+          <el-table-column prop="positiveAvailable" label="正品可用（可出库）" width="140" />
+          <el-table-column prop="positiveLocked" label="正品锁定" width="90" />
+          <el-table-column prop="defectiveTotal" label="次品总量" width="90" />
+          <el-table-column prop="defectiveAvailable" label="次品可用" width="90" />
+          <el-table-column prop="defectiveLocked" label="次品锁定" width="90" />
+          <el-table-column prop="total" label="全量总量" width="90" />
+          <el-table-column prop="available" label="全量可用" width="90" />
+          <el-table-column prop="locked" label="全量锁定" width="90" />
+          <el-table-column prop="inTransit" label="在途" width="80" />
         </el-table>
-        <p class="note">总库存 = 可用 + 锁定，不含在途（在途 = Σ(预报−实收) + Σ(实收−已上架)）。</p>
+        <p class="note">
+          分质量口径：正品可用即出库链可用量（positiveAvailable），次品单列、不可出库；全量三列为
+          全质量汇总（总量 = 正品总量 + 次品总量），不得以全量可用推断可出库量。在途不在汇总账面内
+          （在途 = Σ(预报−实收) + Σ(实收−已上架)，见入库链）。
+        </p>
+      </el-tab-pane>
+      <el-tab-pane label="箱库存" name="boxes" data-testid="wms-stock-tab-boxes">
+        <el-form inline class="filter-form">
+          <template v-if="realMode">
+            <el-form-item label="客户">
+              <el-select
+                v-model="boxQuery.customerId"
+                data-testid="wms-stock-boxes-customer-select"
+                placeholder="选择客户"
+                style="width: 200px"
+              >
+                <el-option
+                  v-for="c in customerOptions"
+                  :key="c.id"
+                  :label="`${c.name}（${c.code}）`"
+                  :value="c.id"
+                />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="产品">
+              <el-select
+                v-model="boxQuery.productId"
+                data-testid="wms-stock-boxes-product-select"
+                placeholder="选择产品"
+                style="width: 240px"
+              >
+                <el-option
+                  v-for="p in productEntries"
+                  :key="p.id"
+                  :label="`${p.sku}（${p.name}）`"
+                  :value="p.id"
+                />
+              </el-select>
+            </el-form-item>
+          </template>
+          <template v-else>
+            <el-form-item label="客户">
+              <el-select
+                v-model="boxQuery.customerCode"
+                data-testid="wms-stock-boxes-customer-select"
+                style="width: 160px"
+              >
+                <el-option v-for="c in mockBoxCustomers" :key="c" :label="c" :value="c" />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="产品">
+              <el-select
+                v-model="boxQuery.sku"
+                data-testid="wms-stock-boxes-product-select"
+                style="width: 220px"
+              >
+                <el-option v-for="s in mockBoxSkus" :key="s" :label="s" :value="s" />
+              </el-select>
+            </el-form-item>
+          </template>
+          <el-form-item>
+            <el-button type="primary" data-testid="wms-stock-boxes-query" @click="queryBoxes"
+              >查询</el-button
+            >
+          </el-form-item>
+        </el-form>
+        <el-alert
+          v-if="boxError"
+          type="error"
+          :closable="false"
+          :title="boxError"
+          data-testid="wms-stock-boxes-error"
+          class="load-error"
+        />
+        <div v-if="boxGuide" class="guide-panel" data-testid="wms-stock-box-frame-panel">
+          <p class="guide-title">{{ GUIDE_TITLES[boxGuide.kind] }}</p>
+          <p v-if="boxGuide.kind === 'BOX_FRAME'" class="guide-detail">
+            可用箱库存行 ID：{{ boxGuide.boxInventoryIds.join('、') }}
+          </p>
+          <p v-if="boxGuide.kind === 'LOOSE_PRODUCT_GUIDANCE'" class="guide-detail">
+            散件可用库位：{{
+              boxGuide.productLocationCodes.length
+                ? boxGuide.productLocationCodes.join('、')
+                : boxGuide.productLocationIds.map((id) => `#${id}`).join('、')
+            }}
+          </p>
+          <p class="guide-next">{{ GUIDE_NEXT_STEPS[boxGuide.kind] }}</p>
+        </div>
+        <el-table
+          :data="
+            realMode
+              ? boxRows
+              : wmsBoxInventoryRows(boxRows, {
+                  customerCode: boxQuery.customerCode,
+                  warehouseCode: session.currentWarehouseCode,
+                  sku: boxQuery.sku,
+                })
+          "
+          border
+          data-testid="wms-stock-boxes-table"
+        >
+          <el-table-column prop="boxBarcode" label="箱条码" min-width="170" />
+          <el-table-column prop="sku" label="SKU / 产品" min-width="150" />
+          <el-table-column prop="customerCode" label="客户" width="100" />
+          <el-table-column prop="locationCode" label="库位" width="110" />
+          <el-table-column prop="batchNo" label="批次（上架日）" width="130" />
+          <el-table-column prop="qtyBoxes" label="在箱数" width="80" />
+          <el-table-column prop="qtyPerBox" label="每箱件数" width="90" />
+          <el-table-column label="拆箱转产品" width="230">
+            <template #default="{ row }">
+              <el-input-number
+                v-model="convertCounts[row.id]"
+                :min="0"
+                size="small"
+                style="width: 100px"
+                :data-testid="`wms-stock-boxes-row-convert-count-${row.id}`"
+              />
+              <el-button
+                size="small"
+                type="primary"
+                :data-testid="`wms-stock-boxes-row-convert-${row.id}`"
+                @click="convertBox(row)"
+                >拆箱转产品</el-button
+              >
+            </template>
+          </el-table-column>
+        </el-table>
+        <p class="note">
+          箱库存只回尚有箱数的行；拆箱转产品按整箱扣减、件数（箱数 × 每箱件数）入产品库存同库位
+          同批次（正品口径），转换错误原文在上方错误区呈现。
+        </p>
       </el-tab-pane>
       <el-tab-pane label="库位库存" name="locations" data-testid="wms-stock-tab-locations">
-        <el-table :data="locationStock" border data-testid="wms-stock-locations-table">
+        <template v-if="realMode">
+          <el-form inline class="filter-form">
+            <el-form-item label="客户">
+              <el-select
+                v-model="locQuery.customerId"
+                data-testid="wms-stock-locations-customer-select"
+                placeholder="全部客户"
+                clearable
+                style="width: 180px"
+              >
+                <el-option
+                  v-for="c in customerOptions"
+                  :key="c.id"
+                  :label="`${c.name}（${c.code}）`"
+                  :value="c.id"
+                />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="产品">
+              <el-select
+                v-model="locQuery.productId"
+                data-testid="wms-stock-locations-product-select"
+                placeholder="全部产品"
+                clearable
+                style="width: 220px"
+              >
+                <el-option
+                  v-for="p in productEntries"
+                  :key="p.id"
+                  :label="`${p.sku}（${p.name}）`"
+                  :value="p.id"
+                />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="库位">
+              <el-select
+                v-model="locQuery.locationId"
+                data-testid="wms-stock-locations-location-select"
+                placeholder="全部库位"
+                clearable
+                style="width: 200px"
+              >
+                <el-option
+                  v-for="l in locationEntries"
+                  :key="l.id"
+                  :label="`${l.code}（${l.zoneCode}）`"
+                  :value="l.id"
+                />
+              </el-select>
+            </el-form-item>
+            <el-form-item>
+              <el-button
+                type="primary"
+                data-testid="wms-stock-locations-query"
+                @click="queryLocationStock"
+                >查询</el-button
+              >
+            </el-form-item>
+          </el-form>
+          <el-alert
+            v-if="locError"
+            type="error"
+            :closable="false"
+            :title="locError"
+            data-testid="wms-stock-locations-error"
+            class="load-error"
+          />
+          <el-table :data="realLocationRows" border data-testid="wms-stock-locations-table">
+            <el-table-column prop="locationCode" label="库位" width="140" />
+            <el-table-column label="库区" width="170">
+              <template #default="{ row }">
+                {{
+                  row.zoneCode
+                    ? `${row.zoneCode}（${ZONE_TYPE_LABELS[row.zoneType ?? ''] ?? row.zoneType ?? ''}）`
+                    : '—'
+                }}
+              </template>
+            </el-table-column>
+            <el-table-column prop="customerCode" label="客户" width="100" />
+            <el-table-column prop="sku" label="SKU" min-width="170" />
+            <el-table-column prop="batchNo" label="批次" width="110" />
+            <el-table-column label="质量" width="80">
+              <template #default="{ row }">
+                {{ QUALITY_LABELS[row.quality] ?? row.quality }}
+              </template>
+            </el-table-column>
+            <el-table-column prop="qtyTotal" label="总量" width="80" />
+            <el-table-column prop="qtyAvailable" label="可用" width="80" />
+            <el-table-column prop="qtyLocked" label="锁定" width="80" />
+            <el-table-column prop="qtyInTransit" label="在途" width="80" />
+          </el-table>
+          <p class="note" data-testid="wms-stock-locations-total">
+            共 {{ locTotal }} 行（账本行粒度：客户 × 产品 × 库位 × 批次 × 质量；每页 50 行）。
+          </p>
+        </template>
+        <el-table v-else :data="locationStock" border data-testid="wms-stock-locations-table">
           <el-table-column prop="locationCode" label="库位" width="150" />
           <el-table-column prop="zone" label="库区" width="180" />
           <el-table-column prop="sku" label="SKU" min-width="200" />
@@ -56,7 +957,96 @@ const locationStock = computed(() =>
         </el-table>
       </el-tab-pane>
       <el-tab-pane label="库存流水" name="flows" data-testid="wms-stock-tab-flows">
-        <el-table :data="MOCK_STOCK_FLOWS" border data-testid="wms-stock-flows-table">
+        <template v-if="realMode">
+          <el-form inline class="filter-form">
+            <el-form-item label="产品">
+              <el-select
+                v-model="flowQuery.productId"
+                data-testid="wms-stock-flows-product-select"
+                placeholder="全部产品"
+                clearable
+                style="width: 220px"
+              >
+                <el-option
+                  v-for="p in productEntries"
+                  :key="p.id"
+                  :label="`${p.sku}（${p.name}）`"
+                  :value="p.id"
+                />
+              </el-select>
+            </el-form-item>
+            <el-form-item label="单据号">
+              <el-input
+                v-model="flowQuery.docNo"
+                data-testid="wms-stock-flows-docno-input"
+                placeholder="关联单据号"
+                clearable
+                style="width: 180px"
+              />
+            </el-form-item>
+            <el-form-item label="类型">
+              <el-select
+                v-model="flowQuery.type"
+                data-testid="wms-stock-flows-type-select"
+                placeholder="全部类型"
+                clearable
+                style="width: 160px"
+              >
+                <el-option
+                  v-for="opt in TX_TYPE_OPTIONS"
+                  :key="opt.value"
+                  :label="opt.label"
+                  :value="opt.value"
+                />
+              </el-select>
+            </el-form-item>
+            <el-form-item>
+              <el-button type="primary" data-testid="wms-stock-flows-query" @click="queryFlows"
+                >查询</el-button
+              >
+            </el-form-item>
+          </el-form>
+          <el-alert
+            v-if="flowError"
+            type="error"
+            :closable="false"
+            :title="flowError"
+            data-testid="wms-stock-flows-error"
+            class="load-error"
+          />
+          <el-table :data="realFlowRows" border data-testid="wms-stock-flows-table">
+            <el-table-column prop="id" label="流水号" width="90" />
+            <el-table-column prop="sku" label="SKU" min-width="170" />
+            <el-table-column label="类型" width="100">
+              <template #default="{ row }">{{ TX_TYPE_LABELS[row.type] ?? row.type }}</template>
+            </el-table-column>
+            <el-table-column prop="docNo" label="关联单据" width="150" />
+            <el-table-column label="总量变动" width="90">
+              <template #default="{ row }">{{ signed(row.deltaTotal) }}</template>
+            </el-table-column>
+            <el-table-column label="可用变动" width="90">
+              <template #default="{ row }">{{ signed(row.deltaAvailable) }}</template>
+            </el-table-column>
+            <el-table-column label="锁定变动" width="90">
+              <template #default="{ row }">{{ signed(row.deltaLocked) }}</template>
+            </el-table-column>
+            <el-table-column label="变动后（总/可用/锁定）" width="170">
+              <template #default="{ row }">
+                {{ row.afterTotal }} / {{ row.afterAvailable }} / {{ row.afterLocked }}
+              </template>
+            </el-table-column>
+            <el-table-column prop="operator" label="操作人" width="120" />
+            <el-table-column label="时间（仓库时区）" width="170">
+              <template #default="{ row }">
+                {{ row.warehouseLocalTime?.replace('T', ' ') ?? '—' }}
+              </template>
+            </el-table-column>
+          </el-table>
+          <p class="note" data-testid="wms-stock-flows-total">
+            共 {{ flowTotal }} 条（按发生时刻倒序；每页 50 条）。
+          </p>
+        </template>
+        <el-table v-else :data="MOCK_STOCK_FLOWS" border data-testid="wms-stock-flows-table">
           <el-table-column prop="id" label="流水号" width="100" />
           <el-table-column prop="sku" label="SKU" min-width="190" />
           <el-table-column prop="type" label="类型" width="90" />
@@ -71,6 +1061,214 @@ const locationStock = computed(() =>
           <el-table-column prop="refCode" label="关联单据" width="150" />
         </el-table>
       </el-tab-pane>
+      <el-tab-pane label="库存调整" name="adjustments" data-testid="wms-stock-tab-adjustments">
+        <el-form inline class="filter-form">
+          <el-form-item label="库存行">
+            <el-select
+              v-model="adjustForm.inventoryId"
+              data-testid="wms-stock-adjust-row-select"
+              placeholder="选择库存行"
+              style="width: 340px"
+            >
+              <el-option
+                v-for="row in adjustRows"
+                :key="row.id"
+                :label="adjustRowLabel(row)"
+                :value="row.id"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="调整量">
+            <el-input-number
+              v-model="adjustForm.delta"
+              data-testid="wms-stock-adjust-delta-input"
+              :step="1"
+              placeholder="可正可负"
+              style="width: 150px"
+            />
+          </el-form-item>
+          <el-form-item label="单据号">
+            <el-input
+              v-model="adjustForm.docNo"
+              data-testid="wms-stock-adjust-docno-input"
+              placeholder="可选，省略时服务端生成"
+              clearable
+              style="width: 200px"
+            />
+          </el-form-item>
+          <el-form-item>
+            <el-button
+              type="primary"
+              data-testid="wms-stock-adjust-submit"
+              @click="submitAdjustment"
+              >提交调整</el-button
+            >
+          </el-form-item>
+        </el-form>
+        <el-alert
+          v-if="adjustError"
+          type="error"
+          :closable="false"
+          :title="adjustError"
+          data-testid="wms-stock-adjust-error"
+          class="load-error"
+        />
+        <p v-if="adjustResult" class="guide-panel" data-testid="wms-stock-adjust-result">
+          {{ adjustResult }}
+        </p>
+        <el-form inline class="filter-form">
+          <el-form-item v-if="realMode" label="产品">
+            <el-select
+              v-model="adjustQuery.productId"
+              data-testid="wms-stock-adjustments-product-select"
+              placeholder="全部产品"
+              clearable
+              style="width: 220px"
+            >
+              <el-option
+                v-for="p in productEntries"
+                :key="p.id"
+                :label="`${p.sku}（${p.name}）`"
+                :value="p.id"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="单据号">
+            <el-input
+              v-model="adjustQuery.docNo"
+              data-testid="wms-stock-adjustments-docno-input"
+              placeholder="调整单据号"
+              clearable
+              style="width: 180px"
+            />
+          </el-form-item>
+          <el-form-item>
+            <el-button
+              type="primary"
+              data-testid="wms-stock-adjustments-query"
+              @click="queryAdjustments"
+              >查询调整记录</el-button
+            >
+          </el-form-item>
+        </el-form>
+        <el-alert
+          v-if="adjustListError"
+          type="error"
+          :closable="false"
+          :title="adjustListError"
+          data-testid="wms-stock-adjustments-error"
+          class="load-error"
+        />
+        <el-table
+          :data="realMode ? realAdjustRecords : mockAdjustRecordsView"
+          border
+          data-testid="wms-stock-adjustments-table"
+        >
+          <el-table-column prop="id" label="流水号" width="90" />
+          <el-table-column prop="sku" label="SKU" min-width="170" />
+          <el-table-column prop="docNo" label="关联单据" width="170" />
+          <el-table-column label="总量变动" width="90">
+            <template #default="{ row }">{{ signed(row.deltaTotal) }}</template>
+          </el-table-column>
+          <el-table-column label="可用变动" width="90">
+            <template #default="{ row }">{{ signed(row.deltaAvailable) }}</template>
+          </el-table-column>
+          <el-table-column label="变动后（总/可用/锁定）" width="170">
+            <template #default="{ row }">
+              {{ row.afterTotal }} / {{ row.afterAvailable }} / {{ row.afterLocked }}
+            </template>
+          </el-table-column>
+          <el-table-column prop="operator" label="操作人" width="120" />
+          <el-table-column label="时间（仓库时区）" width="170">
+            <template #default="{ row }">
+              {{ row.warehouseLocalTime?.replace('T', ' ') ?? '—' }}
+            </template>
+          </el-table-column>
+        </el-table>
+        <p v-if="realMode" class="note" data-testid="wms-stock-adjustments-total">
+          共 {{ adjustTotal }} 条（调整记录 = 库存流水 type=ADJUST 子集，按发生时刻倒序；每页 50
+          条）。
+        </p>
+        <p class="note">
+          库存调整即时生效、流水留痕、不收费：调整量不可为 0；无流水的库存行（幽灵行）拒绝调整；
+          负调整不得击穿可用量（锁定量不动）。守卫原文在上方错误区呈现。
+        </p>
+      </el-tab-pane>
+      <el-tab-pane label="盘点单" name="stocktakes" data-testid="wms-stock-tab-stocktakes">
+        <el-form inline class="filter-form">
+          <el-form-item label="盘点单 ID">
+            <el-input-number
+              v-model="stocktakeIdInput"
+              data-testid="wms-stocktake-id-input"
+              :min="1"
+              :step="1"
+              placeholder="盘点单 ID"
+              style="width: 180px"
+            />
+          </el-form-item>
+          <el-form-item>
+            <el-button type="primary" data-testid="wms-stocktake-query" @click="queryStocktake"
+              >查询盘点单</el-button
+            >
+          </el-form-item>
+          <span class="note">盘点单无列表端点，按 ID 直查详情（单头 + 全部盘点行留痕）。</span>
+        </el-form>
+        <el-alert
+          v-if="stocktakeError"
+          type="error"
+          :closable="false"
+          :title="stocktakeError"
+          data-testid="wms-stocktake-error"
+          class="load-error"
+        />
+        <template v-if="stocktakeDetail">
+          <el-descriptions :column="3" border data-testid="wms-stocktake-detail">
+            <el-descriptions-item label="盘点单 ID">{{ stocktakeDetail.id }}</el-descriptions-item>
+            <el-descriptions-item label="状态">
+              {{ STOCKTAKE_STATUS_LABELS[stocktakeDetail.status] ?? stocktakeDetail.status }}
+            </el-descriptions-item>
+            <el-descriptions-item label="范围">
+              {{ STOCKTAKE_SCOPE_LABELS[stocktakeDetail.scopeType] ?? stocktakeDetail.scopeType }}
+            </el-descriptions-item>
+            <el-descriptions-item label="客户">{{
+              stocktakeDetail.customerCode
+            }}</el-descriptions-item>
+            <el-descriptions-item label="仓库">{{
+              stocktakeDetail.warehouseCode
+            }}</el-descriptions-item>
+            <el-descriptions-item label="产品">{{
+              stocktakeDetail.sku ?? '—'
+            }}</el-descriptions-item>
+            <el-descriptions-item label="库位">
+              {{ stocktakeDetail.locationCode ?? '—' }}
+            </el-descriptions-item>
+            <el-descriptions-item label="创建时间">
+              {{ stocktakeDetail.createdAtIso.replace('T', ' ').slice(0, 19) }}
+            </el-descriptions-item>
+          </el-descriptions>
+          <el-table
+            :data="stocktakeDetail.lines"
+            border
+            data-testid="wms-stocktake-lines-table"
+            style="margin-top: 12px"
+          >
+            <el-table-column prop="inventoryId" label="库存行 ID" width="110" />
+            <el-table-column prop="bookQty" label="账面数" width="100" />
+            <el-table-column label="实盘数" width="100">
+              <template #default="{ row }">{{ row.countedQty ?? '—' }}</template>
+            </el-table-column>
+            <el-table-column label="差异（实盘 − 账面）" width="150">
+              <template #default="{ row }">
+                {{ row.diffQty === null ? '—' : signed(row.diffQty) }}
+              </template>
+            </el-table-column>
+          </el-table>
+          <p class="note">
+            盘点行留痕：账面数为盘点开始时点的总量快照；实盘数 / 差异在提交盘点时落账，
+            进行中的盘点单实盘与差异为空。盘点单发起 / 提交 / 取消不在本页范围。
+          </p>
+        </template>
+      </el-tab-pane>
     </el-tabs>
   </div>
 </template>
@@ -84,5 +1282,36 @@ const locationStock = computed(() =>
   color: #8492a6;
   font-size: 13px;
   margin-top: 10px;
+}
+.filter-form {
+  margin-bottom: 4px;
+}
+.filter-form .note {
+  margin-top: 0;
+  line-height: 32px;
+}
+.load-error {
+  margin-bottom: 12px;
+}
+.guide-panel {
+  border: 1px solid #dcdfe6;
+  border-left: 4px solid #409eff;
+  background: #f5f7fa;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+}
+.guide-title {
+  margin: 0 0 4px;
+  font-weight: 600;
+}
+.guide-detail {
+  margin: 0 0 4px;
+  color: #606266;
+  font-size: 13px;
+}
+.guide-next {
+  margin: 0;
+  color: #606266;
+  font-size: 13px;
 }
 </style>

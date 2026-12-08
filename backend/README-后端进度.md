@@ -988,3 +988,1326 @@ scripts/dev-smoke.sh
 ### 19.3 需要接力
 
 - **总控**：本分支集成把关。validate 转绿后，dev profile 的 ddl-auto 口径（现 application-dev.yml 仍为 update，在全迁移库上为无操作）可与基线迁移落定同批收口（归 Infra 落定批次，本轮未动 dev profile）。
+
+## 20. 联调轮·行级数据端点包记录（2026-12-07，分支 feat/backend-line-endpoints）
+
+承接 frontend/README §16.6/§16.7 登记限制：列表端点只回单头——WMS 入库列表 real 模式行数据（预报/实收/已上架）显示 0、OMS/WMS 出库列表 real 模式行列为空。本轮补单据行级详情端点，后端侧销项；前端接线随后（前端包）。
+
+### 20.1 端点与契约（AGENTS.md §6 升版并知会 Frontend/QA）
+
+| 端点 | 契约 | 口径 |
+|---|---|---|
+| `GET /api/wms/inbound-orders/{id}?warehouseId=`（新增） | WMS v1.0.3 → **v1.0.4** | 单头 + 明细行 + 差异/补收记录行；仓库维度与列表一致：warehouseId 必填，单据不属该仓按 404 NOT_FOUND（不泄露他仓存在性） |
+| `GET /api/wms/outbound-orders/{id}?warehouseId=`（变更） | WMS v1.0.4 | 响应由 WmsOrderView 升级为 WmsOrderDetailView（单头 + 停用标记 + 明细行 + 包裹行）；warehouseId 必填，跨仓 404 |
+| `GET /api/oms/outbound-orders/{id}?account=`（变更） | OMS v1.0.2 → **v1.0.3** | 响应内容不变（OmsOrderView：单头 + 明细行 + 包裹行 + 异常行）；新增 account 必填参数做范围守卫——此前详情无守卫，与列表口径不一致，本轮补齐 |
+
+OMP 契约本轮无变更（无 OMP 端点在范围内），仍 v1.0.4。契约↔实现机械比对（路径+方法集）：OMP 76/76、OMS 34/34、WMS 56/56，零差异。
+
+### 20.2 DTO 字段口径（供前端接线包直接用）
+
+- **InboundOrderDetail** `{order, lines[], discrepancies[]}`：order = InboundOrder 全字段（id/docNo/customerId/warehouseId/arrivalType/trackingNo/status/hasAbnormal 等）；lines[] = InboundLine（id/inboundOrderId/productId/**forecastQty/receivedQty/putawayQty**）——前端 ReceivingView 行数据取此三量；discrepancies[] = InboundDiscrepancy（id/inboundLineId/type[SHORTAGE/OVERAGE]/forecastQty/receivedQty/diffQty/status[PENDING_CONFIRM/CONFIRMED/TOPUP_RECEIVED]）。注意：库位/批次不在入库行上，上架落点仍经既有 `GET /inbound-orders/{id}/putaway-orders` + `GET /putaway-orders/{id}/lines` 取。
+- **OmsOrderView** `{order, lines[], parcels[], exceptions[]}`：lines[] = OutboundLine（id/productId/sku/requestedQty/confirmedQty/reviewedQty）；parcels[] = OutboundParcel（id/parcelNo/weightKg/lengthCm/widthCm/heightCm/trackingNo/status）；exceptions[] = OutboundException 全量（含已出清，与异常队列的 OPEN-only 口径不同）。**调用须带 account 参数**（前端 api.ts 现行 OMS 详情调用如有，需补 account）。
+- **WmsOrderDetailView** `{order, customerDisabled, disabledNotice, lines[], parcels[]}`：lines/parcels 同 OMS 口径；计费重与渠道在单头（order.billingWeightKg / order.channelCode / order.channelType），包裹行本身无计费重字段。**调用须带 warehouseId 参数**。
+- 错误口径：OMS 详情——账号不存在 404 `ACCOUNT_NOT_FOUND`、单据不存在 404 `NOT_FOUND`、单据属他人客户 403 `FORBIDDEN`（message「账号与单据客户不一致，不可查看他人单据」）；WMS 两详情——单据不存在或不属入参仓库均 404 `NOT_FOUND`。
+
+### 20.3 实现与验证
+
+- 服务层：`InboundQueryService.getDetailForWarehouse`（新增，含 InboundOrderDetail record）；`OutboundService.getWmsDetail` + `WmsOrderDetailView` record、`OutboundService.getOmsViewForAccount`（resolveAccount 守卫后委托既有 getOmsView 组装）。既有 getOmsView/getWmsView 与列表/队列端点未动。
+- 新增测试 `LineDetailEndpointsTest`（fleex-app，7 例）：入库详情回行+差异行、空行单据、入库跨仓/不存在 404；OMS 详情回行+包裹、跨客户 403、未知账号 404、不存在 404；WMS 详情回行+包裹、跨仓/不存在 404。
+- 后端全量回归：282 例全绿（基线 275 + 新增 7，只增不减）。
+- 真服务抽验（dev-db reset → dev-up --seed → curl → 停服）：入库详情 lines[0] = productId 1 / forecastQty 5，与种子（DEV-TRK-001、SKU×5）一致；OMS 建单 OBS00000001 后两端详情 lines[0] = sku DEV-SKU-001 / requestedQty 1 / confirmedQty 1，与种子实物一致；OMS 他人账号（devcust2）查本单回 403 FORBIDDEN 原文；WMS 入库详情跨仓（warehouseId=999）回 404 NOT_FOUND 原文。
+
+### 20.4 需要接力
+
+- **Frontend**：按 §20.2 口径接线——WMS ReceivingView 行数据改取入库详情、OMS/WMS 出库列表行展开改取各自详情（OMS 调用补 account、WMS 调用补 warehouseId），销 frontend/README §16.6/§16.7 行级限制的前端侧。
+- **QA**：联合实跑复核三详情端点（含越权口径）。
+- **总控**：本分支集成把关与统一推送。
+
+## 21. 安全轮·后端令牌鉴权包记录（2026-12-07，分支 feat/backend-token-auth）
+
+承接 WP-10 装配期欠账：三端 REST 此前无正式鉴权，靠 X-Tenant-Id 头 + OMS account 参数（骨架期约定）。本轮后端落地正式令牌鉴权，前端接线随后一包。
+
+### 21.1 设计口径（总控定）与实现
+
+- **不透明服务端会话令牌**（不用 JWT）：新表 `platform_auth_session`（实体 `AuthSession`，fleex-platform）——令牌为 32 字节 SecureRandom、Base64URL 呈现，服务端**只存 SHA-256 哈希**，明文仅出现在签发响应一次；字段含主体类型（EMPLOYEE/OMS_ACCOUNT）、主体 id、账号快照、客户 id（OMS 主体）、签发端、expires_at、active 失效位。与 `oms_session` 同族：服务端会话可即时吊销，支撑 SSO 互斥与停用即时失效口径。
+- **底座服务** `AuthTokenService`（fleex-masterdata，与 OmsSessionService 同模块同先例）：issueForEmployee / issueForOmsAccount / resolve / logout / revokeAll。resolve 时复查主体状态（与 `OmsSessionService.requireActiveSession` 同口径）：员工停用 / OMS 账号停用 / 客户停用 → 独立事务（REQUIRES_NEW）失效该令牌并抛 ACCOUNT_DISABLED（客户停用带原文「账号已经被停用，请联系WMS管理员」）；过期 → 失效 + SESSION_INVALID。TTL 配置 `fleex.security.token-ttl-hours`，默认 12 小时。签发/登出写审计，日志不落令牌明文。
+- **登录端点**：
+  - OMP `POST /api/omp/auth/login` / WMS `POST /api/wms/auth/login`（新增 `OmpAuthController`/`WmsAuthController` + `EmployeeAuthService`）：同一员工账号体系；校验顺序 = 密码（AUTH_FAILED，不区分账号不存在/密码错）→ 停用（ACCOUNT_DISABLED）→ **按端校验角色权限**（角色须在该端权限树至少持有一个节点，无角色/无该端节点 → 403 FORBIDDEN）。员工令牌在 OMP/WMS 两端通用（领星顶左切换同会话口径），签发端记录在会话上。
+  - OMS `POST /api/oms/auth/login`（既有 `OmsAuthController` 扩展）：校验链仍走 `OmsAuthService` 既有口径（停用拦截顺序不变），响应新增 `token`/`expiresAt`；三端均新增 `POST /api/{end}/auth/logout`（令牌立即失效）。
+  - **既有登录链末端签发**：`OmsSessionService.issueSession`（密码/强制改密/二次验证/SSO 四条路径的共同落点）同步签发同族令牌，`LoginOutcome` 新增 `bearerToken` 字段——登录链本体未重写。
+- **保护接入** `TokenAuthFilter`（fleex-app web 层，OncePerRequestFilter）：/api/** 默认要求 Bearer 令牌；公开清单 = 三端登录端点（健康检查 /actuator 不在其范围）。身份以令牌为准——请求包装器以令牌租户**覆写 X-Tenant-Id 头**（167 处控制器签名零改动，客户端自报租户不再被信任，令牌请求可不带该头）；OMS 端 `account` 参数改为与令牌账号核对，不一致 403 FORBIDDEN；令牌与端不匹配（员工令牌打 OMS / OMS 令牌打 OMP·WMS）403 FORBIDDEN。错误响应沿统一 {code,message,data} 结构与 GlobalExceptionHandler 同一状态映射（SESSION_INVALID 本轮同步补入处理器 401 映射）。
+- **过渡开关** `fleex.security.legacy-header-mode`（默认关，application.yml）：开启时无令牌请求按骨架期口径放行；**仅 application-dev.yml 打开**（dev 联调与 QA automation 过渡）；一旦请求携带令牌，令牌口径优先（伪造令牌在开态下照样 401）。fleex-app 测试资源同开（既有套件按头口径构造请求），严格口径由 TokenAuthTest 单独关开关验证。
+
+### 21.2 契约（AGENTS.md §6 升版并知会）
+
+- OMP v1.0.4 → **v1.0.5**（+login/logout，76 → 78 操作）；WMS v1.0.4 → **v1.0.5**（+login/logout，56 → 58）；OMS v1.0.3 → **v1.0.4**（login 响应增 token/expiresAt、+logout，34 → 35）。三份均增 `securitySchemes.BearerAuth` 与全局 security 要求、登录端点标 `security: []` 公开，通用约定与 TenantId/Account 参数描述同步改令牌口径。契约↔实现机械比对（路径+方法集）：OMP 78/78、OMS 35/35、WMS 58/58，零差异（合计 171 操作 = 原 165 + 新增 6）。
+- **知会 Frontend**：下一包接线口径——登录页调各端 `/auth/login`（仍带 X-Tenant-Id 作租户定位）拿 `data.token`；令牌存前端会话存储（sessionStorage 级别即可，不落持久明文盘），每个业务请求带 `Authorization: Bearer <token>`（X-Tenant-Id 头可停发，服务端以令牌为准）；任一请求回 401（SESSION_INVALID）→ 清令牌并跳登录页；403 ACCOUNT_DISABLED → 展示后端 message 原文不跳登录；登出调各端 `/auth/logout` 后清本地令牌。OMS 业务调用保留 account 参数（与令牌核对）。
+- **知会 QA**：automation 现行以 X-Tenant-Id 头 + account 参数的调用需改走登录端点拿令牌（dev 种子账号 devcust/devcust2 密码见 database/seed/dev-demo-dataset.md；员工账号需先经 OMP 建角色/员工）；dev profile 在过渡期仍开 legacy 开关，automation 适配完成后应在 dev 关开关复验一轮。
+
+### 21.3 迁移
+
+- 新迁移 `database/migrations/V20261207210000__add_auth_session_table.sql`（新表 platform_auth_session）——**草案·待 Infra 审核**（已登记 migrations/README；文件头与 README 均标注）。dev 联调库 Flyway 全链实跑 12 支成功（含本支）。
+
+### 21.4 验证
+
+- 新增测试 15 例：`TokenAuthTest`（13 例，严格模式 @TestPropertySource 关过渡开关）——无令牌/伪造/过期 401、员工登录错密 401、员工令牌两端通用且免租户头、自报他租户头被覆写、WMS 登录角色无该端权限 403、员工令牌打 OMS 403、OMS 令牌 account 一致放行/不一致 403、OMS 令牌打 OMP 403、登出失效、员工停用后令牌即时失效（首报 ACCOUNT_DISABLED、次报 SESSION_INVALID 证失效已提交）、客户停用后 OMS 令牌带原文失效；`TokenAuthLegacyModeTest`（2 例）——开态头口径放行、开态伪造令牌仍 401。
+- 后端全量回归：**297 例全绿**（基线 282 + 新增 15，只增不减；surefire 聚合 failures=0 errors=0 skipped=0）。
+- 真服务抽验（dev-db reset → dev-up --seed → curl → 严格模式重启复验 → 停服）：Flyway 12 支全链成功；dev-smoke（legacy 开态）SMOKE ALL PASS；OMS 登录 devcust 回 token → 仅 Bearer 打出库列表 200、account=devcust2 回 403 FORBIDDEN 原文；经 OMP 建角色/员工后员工登录回 token → 仅 Bearer 打 OMP 客户列表 200、同一令牌打 WMS 入库列表 200；以 `--fleex.security.legacy-header-mode=false` 重启后：无令牌（带租户头）回 401 SESSION_INVALID「未携带令牌，请先登录」、重启前签发的员工令牌仍 200（会话在库）、伪造令牌 401。
+
+### 21.5 需要接力
+
+- **Frontend**：按 §21.2 口径接三端登录与令牌存储/401 跳登录。
+- **QA**：automation 改走令牌（见 §21.2 知会）；联合实跑复核严格模式全端点。
+- **Infra**：审核迁移 V20261207210000（草案）后落定。
+- **总控**：本分支集成把关与统一推送。
+
+## 22. 安全轮·鉴权缺口补齐包记录（2026-12-07，分支 feat/backend-auth-gaps）
+
+承接前端令牌接线（frontend/README §16.9）登记的两项契约缺口：①登录响应只有令牌与账号身份，无会话装配下发，real 模式只能过渡装配（菜单全量骨架、仓库/客户清单留空）；②OMS 强制改密/二次验证只有服务层链（OmsSessionService），无 REST 端点，须改密账号在单步登录只回 MUST_CHANGE_PASSWORD、页面无法页内续走。本轮后端补齐两项，链本体与既有口径一律不重写。
+
+### 22.1 会话装配端点（缺口①销项）
+
+- 新增 `SessionAssemblyService`（fleex-masterdata）：凭 Bearer 令牌解析主体（`AuthTokenService.resolve`，解析时已复查主体状态）后装配下发——
+  - 员工（OMP/WMS 共用）：`GET /api/omp/auth/me` / `GET /api/wms/auth/me` 回 `{end, account, name, roleId, roleName, permissions, warehouses[{id,code,name}], customers[{id,code,name}]}`。permissions 按**请求端**取角色对应权限树节点集（OMP 端回 OMP 集、WMS 端回 WMS 集，两棵树不串，排序下发）；warehouses 按规格 §8.2 对应端的可见仓维（OMP 维 / WMS 维各自独立，空集 = 不限制回租户全量）；customers 按可见客户维（空集 = 不限制回未软删全量，软删客户不入清单，TC-WP01-012 口径）；非空范围中不存在/跨租户的 id 静默剔除。
+  - OMS：`GET /api/oms/auth/me` 回 `{account, type, email, phone, roleId, roleName, permissions, customer{id,code,name,status}, warehouses}`。email/phone 为账号本人字段（F5）；子账号回其客户内角色名 + 菜单权限节点集（排序下发），管理员账号无角色（roleId/roleName 为 null、permissions 空集，前端按管理员口径呈现）；warehouses 为账号有效范围（warehouseScopeAll 时回客户可用仓，否则回账号限定子集）。
+- 装配只做下发：菜单可见性仍只是呈现层，授权边界在服务端各业务端点（规格 §8.2），不因下发清单放宽任何校验。无令牌/失效令牌 401 SESSION_INVALID（/me 控制器内 resolve 兜底，legacy 过渡模式下同样成立）；跨端令牌（OMS 令牌打员工端）由 TokenAuthFilter 端匹配回 403 FORBIDDEN。
+- **前端接线口径**：real 模式登录后调本端 `/auth/me`，以 `permissions` 驱动菜单呈现、以 `warehouses`/`customers`（OMS 为 `warehouses` + `customer`）替换 §16.9 第 8 项的过渡装配（全量骨架 + 清单留空）。
+
+### 22.2 OMS 多阶段链 REST 暴露（缺口②销项）
+
+- 新增 `OmsStagedLoginService`（fleex-masterdata，REST 适配层）：只包既有 `OmsSessionService.beginLogin / completeForcedChange / verifyChallenge` 做结果整形，不改链本体、不新增状态、无新表新列（**本轮零迁移**）。三个公开端点（TokenAuthFilter 公开清单同步扩充，X-Tenant-Id 仅作租户定位）：
+  - `POST /api/oms/auth/login/begin` {account, password, deviceId?} → StageView；
+  - `POST /api/oms/auth/login/change-password` {account, oldPassword, newPassword, deviceId?} → StageView（改密凭账号 + 旧密码完成，服务层改密入口自带旧密校验与密码策略；任务书所述「临时凭据」在既有链中即旧密码复验，无独立阶段令牌，不臆造）；
+  - `POST /api/oms/auth/login/verify` {challengeId, code} → StageView。
+- StageView = `{stage, account, token, challengeId, channel, targetMasked}`：stage 沿服务层 LoginStage 三值（SUCCESS / MUST_CHANGE_PASSWORD / VERIFICATION_REQUIRED）；token 仅 SUCCESS 非空（链末端签发的同族 REST 令牌，与单步登录同口径）；challengeId/channel/targetMasked 仅 VERIFICATION_REQUIRED 非空——channel 为 SMS/EMAIL，targetMasked 为掩码投递目标（手机留首 3 尾 4、邮箱留首字符与域名），**不回明文目标、不回验证码**。前端凭 stage 区分阶段续走：MUST_CHANGE_PASSWORD → 改密页；VERIFICATION_REQUIRED → 验证码页（带 challengeId 提交 verify）；SUCCESS → 落令牌进应用。
+- 错误口径全沿服务层既有定义：密码错 401 AUTH_FAILED；账号/客户停用 403 ACCOUNT_DISABLED（客户停用原文不变，拦截在密码之后、验证发起之前）；弱密 400 PASSWORD_POLICY_VIOLATION；验证码错/过期/已用/挑战不存在一律 400 VERIFICATION_FAILED。`POST /api/oms/auth/login` 单步口径**不变**（须改密仍回 MUST_CHANGE_PASSWORD，页面据此切入多阶段链；普通账号单步登录仍直发令牌——与多阶段链的设备验证口径并存，收敛与否待总控/QA 在后续轮次定，本轮登记不擅改）。
+- 验证码卫生：挑战只存哈希（既有口径，本轮测试断言落库 codeHash ≠ 明文）；投递沿既有桩（LoggingVerificationCodeSender）。**顺手收口**：该桩此前把验证码明文打进日志——多阶段链经 REST 暴露后可被真实 HTTP 流触发，本轮改为只记通道 + 掩码目标，验证码明文绝不落日志；dev/测试驱动验证链仍走捕获型替身（测试）或错码口径（真服务抽验），本轮不真实发码。
+
+### 22.3 契约（AGENTS.md §6 升版并知会）
+
+- OMP v1.0.5 → **v1.0.6**（+GET /api/omp/auth/me，78 → 79 操作）；WMS v1.0.5 → **v1.0.6**（+GET /api/wms/auth/me，58 → 59）；OMS v1.0.4 → **v1.0.5**（+GET /api/oms/auth/me、+POST login/begin、login/change-password、login/verify，35 → 39）。契约↔实现机械比对（路径 + 方法集）：OMP 79/79、OMS 39/39、WMS 59/59，零差异（合计 177 = 原 171 + 新增 6）。
+- **知会 Frontend**：按 §22.1/§22.2 口径接线——/me 替换过渡装配；OMS 登录页按 MUST_CHANGE_PASSWORD 切入多阶段链，凭 StageView.stage 续走改密/验证阶段页，verify 成功落 token。
+- **知会 QA**：严格模式（legacy-header-mode=false）实跑复核——三端 /me 装配内容与数据范围、多阶段全链（改密 → 挑战 → 错码拦截 → 对码签发 → 设备信任免验）。
+
+### 22.4 验证
+
+- 新增测试 12 例：`AuthMeTest`（9 例，严格模式）——OMP/WMS 装配内容与按端权限集（同令牌两端回不同集）、不同角色权限集不同、§8.2 范围过滤（OMP 维收窄不串 WMS 维）、未收窄回全量、OMS 管理员装配（客户 + 可用仓、无角色口径）、OMS 子账号装配（角色菜单权限 + 本人联系方式 + 仓库子集）、无令牌 401、OMS 令牌打 OMP /me 403；`OmsStagedLoginRestTest`（3 例，严格模式 + 捕获型验证码替身）——强制改密全链（单步登录 MUST_CHANGE_PASSWORD → begin 回阶段 → 旧密错 AUTH_FAILED / 弱密 PASSWORD_POLICY_VIOLATION → 改密成功回挑战（通道 + 掩码目标断言）→ 错码与不存在挑战 VERIFICATION_FAILED → 对码 SUCCESS 签发令牌 → 令牌打 /me 与出库列表 200 → 同码重放被拒；挑战 codeHash ≠ 明文断言）、改密后同设备 begin 直达 SUCCESS（设备信任免验）、普通账号新设备验证链。
+- 后端全量回归：**309 例全绿**（基线 297 + 新增 12，只增不减；surefire 聚合 Tests run: 309, Failures: 0, Errors: 0, Skipped: 0）。
+- 真服务抽验（dev-db reset → dev-up --seed → curl → 停服）：种子 OMS 账号 devcust2 经一次性 JDBC 小工具置 must_change_password=true 造须改密状态（种子手段，方法在此登记：zonky 二进制包无 psql、DbTool.sql 只走查询，故用同 classpath 的 executeUpdate 小工具直改 dev 库标志位，密码哈希不动，与 OMP 重置后的状态等价）——单步 login 回 400 MUST_CHANGE_PASSWORD；begin 回 stage=MUST_CHANGE_PASSWORD；change-password 旧密错 401 AUTH_FAILED、新密含连续段「6789」被 400 PASSWORD_POLICY_VIOLATION 拦截（策略原文）、换不连续新密后回 stage=VERIFICATION_REQUIRED + challengeId=1 + channel=SMS + targetMasked=189****0002；verify 错码回 400 VERIFICATION_FAILED「验证码错误」。**对码成功一腿不在真服务走**：验证码经日志桩投递且本轮已收口不落明文日志，dev 无从读码——该腿由 OmsStagedLoginRestTest 以捕获型替身全链覆盖（见上）。/me 三端实打：OMS devcust 登录 → /me 回客户 5PAE001 + 可用仓 DEVWH01 + 管理员无角色口径；经 OMP 接口建角色（OMP/WMS 权限集不同）+ 员工 → 登录令牌打 OMP /me 回 permissions=[OMP-LIVE-A]、打 WMS /me 回 [WMS-LIVE-A, WMS-LIVE-B]（按端分离实证），未收窄员工回全部仓库/客户；无令牌打 /me 回 401 SESSION_INVALID。dev-smoke：SMOKE ALL PASS。
+
+### 22.5 需要接力
+
+- **Frontend**：按 §22.1/§22.2 接线（/me 替换过渡装配、OMS 多阶段阶段页面），销 frontend/README §16.9 两项缺口登记。
+- **QA**：严格模式联合实跑复核（装配内容/数据范围/多阶段全链）；单步登录与多阶段链的设备验证口径并存问题请在报告中登记，由总控裁定是否收敛。
+- **Infra**：本轮零迁移，无审核项。
+- **总控**：本分支集成把关与统一推送。
+
+## 23. OMS 单步登录口径收敛包记录（2026-12-07，分支 fix/backend-login-converge）
+
+承接 §22.5 登记的待裁定项：单步登录（POST /api/oms/auth/login 走 OmsAuthService 直发令牌）与多阶段链（OmsSessionService：强制改密 → 新设备二次验证 → 设备信任免验）口径并存——单步路径对普通账号直发令牌等于绕过二次验证，自相矛盾。总控裁定：**单步 /login 收敛到多阶段链口径**（WP-01 实测登录链为权威口径）。本轮按裁定执行，链本体不改。
+
+### 23.1 收敛实现
+
+- `OmsAuthController.login` 改为内部委托 `OmsStagedLoginService.begin`（= 链本体 beginLogin 的 begin 语义），响应由旧 `LoginView{account,type,customerId,token,expiresAt}` 改为与 /login/begin 同形的 `StageView{stage,account,token,challengeId,channel,targetMasked}`；端点保留不删。控制器不再依赖 OmsAuthService（该服务本身保留，服务层口径与 OmsAuthCornerCaseTest 不动）。
+- 行为口径：设备已信任/无需验证 → stage=SUCCESS 带正式令牌，一步到位、调用方无感；未信任设备（含未传 deviceId）→ stage=VERIFICATION_REQUIRED，不发令牌，回挑战 id + 通道 + 掩码目标，调用方转 /login/verify 续走；须改密账号 → stage=MUST_CHANGE_PASSWORD，不发令牌、不发挑战（旧口径为 400 错误码 MUST_CHANGE_PASSWORD 直回，就此退役），调用方转 /login/change-password 续走。
+- **兼容字段去留（对旧 LoginView 逐项）**：account —— 保留（StageView 同名字段）；token —— 保留（StageView 同名字段，仅 SUCCESS 非空）；type —— 去（StageView 无此字段，登录后 GET /api/oms/auth/me 会话装配提供）；customerId —— 去（同上，/me 回 customer 对象）；expiresAt —— 去（StageView 无此字段，不再随登录响应下发；令牌有效期仍为服务端配置 12 小时）。保留 expiresAt 须改 StageView 与 LoginOutcome 全链形状，超出收敛口径，故去。
+- 错误口径不变（沿链本体 authenticate，与旧 OmsAuthService 同序）：错密/账号不存在 401 AUTH_FAILED（不区分、避免枚举）；账号停用 403 ACCOUNT_DISABLED；客户停用 403 ACCOUNT_DISABLED 且文案原文「账号已经被停用，请联系WMS管理员」（拦截在密码之后、验证发起之前；停用客户 + 错密只报 AUTH_FAILED 不泄露停用状态）；客户待激活 403 ACCOUNT_PENDING_ACTIVATION。**本轮零迁移、零新表**。
+
+### 23.2 契约（AGENTS.md §6 升版并知会）
+
+- OMS v1.0.5 → **v1.0.6**：/login 摘要改收敛口径 + 补 requestBody（account/password/deviceId）；操作数不变（39）。契约↔实现比对：/login 与 begin/change-password/verify 四端点响应同为 StageView，路径 + 方法集与实现一致。
+- **知会 Frontend**：登录页接线包按收敛后口径接 /login——按 stage 分流：SUCCESS 取 token 落存储；MUST_CHANGE_PASSWORD 转改密阶段；VERIFICATION_REQUIRED 转验证码阶段（带 challengeId 调 verify）。旧 OmsLoginDto{type,customerId,expiresAt} 字段按 §23.1 去留表调整（type/customerId 改由 /me 取）。
+- **知会 QA**：automation lib/auth.ts 受影响（见 §23.4），适配另行小包。
+
+### 23.3 验证
+
+- 新增 `OmsLoginConvergeTest`（4 例，严格模式 + 捕获型验证码替身）：①已信任设备单步直达——先 begin+verify 信任设备，再 /login 同设备回 SUCCESS + 令牌且不再发挑战，令牌打 /me 与出库列表 200；②未信任设备 /login 回 VERIFICATION_REQUIRED、token 为 null、challengeId/channel/targetMasked 齐备，无令牌打业务端点 401 SESSION_INVALID；③须改密账号 /login 回 200 + stage=MUST_CHANGE_PASSWORD、token/challengeId 皆 null、零挑战发送；④错密 401 AUTH_FAILED、停用客户 403 ACCOUNT_DISABLED 文案原文、停用 + 错密只报 AUTH_FAILED。
+- 既有测试按新口径改断言（点名）：`OmsStagedLoginRestTest.forcedChangeFullChain_viaRest`——单步 /login 对须改密账号的断言由「400 MUST_CHANGE_PASSWORD」改为「200 + StageView stage=MUST_CHANGE_PASSWORD + token null」；`AuthMeTest`、`TokenAuthTest` 的 login 辅助——OMS 路径改带 deviceId 调 /login，未信任回 VERIFICATION_REQUIRED 时经 /login/verify（捕获型替身取码）补完阶段取令牌（两类各加 @Primary 捕获型 VerificationCodeSender 配置），员工端路径不变。ApiSmokeTest 两处 /login 用例（缺租户头、停用客户文案）为错误路径，口径不变、未改。
+- 后端全量回归：**313 例全绿**（基线 309 + 新增 4，只增不减；surefire 聚合 Tests run: 313, Failures: 0, Errors: 0, Skipped: 0）。
+- 真服务抽验（dev-db reset → dev-up --seed → curl → 停服）：未信任上下文（新 deviceId）单步登录 devcust 回 `{"stage":"VERIFICATION_REQUIRED","account":"devcust","token":null,"challengeId":1,"channel":"SMS","targetMasked":"189****0001"}`；无 deviceId 同口径（challengeId=2）；错密回 HTTP 401 `{"code":"AUTH_FAILED","message":"账号或密码错误"}`。dev-smoke：SMOKE ALL PASS（dev-smoke 不走 /login 取令牌，不受收敛影响）。
+
+### 23.4 QA automation 影响（明确登记，本轮不改 qa/）
+
+- **受影响**：qa/automation/lib/auth.ts 的 `loginOms` 走 POST /api/oms/auth/login（不带 deviceId）并要求 `data.token` 非空——收敛后种子账号 devcust/devcust2 在未信任上下文只回 VERIFICATION_REQUIRED、无 token，该函数将抛「登录失败」。种子侧未给演示账号预置任何设备信任（DevSeedRunner 无 TrustedDevice 落点），故不存在「种子账号已信任所以不受影响」的情形。员工路径 loginEmployee 走 OMP/WMS 端点，不受影响。
+- **适配点（供 QA 后续小包，二选一或组合）**：①lib/auth.ts 的 loginOms 改走分阶段——带固定 deviceId 调 /login，VERIFICATION_REQUIRED 时续调 verify；但 dev 环境验证码经 LoggingVerificationCodeSender 只落日志，automation 无从读码，此路需后端/种子先提供可编程取码口径；②种子侧为演示账号预置固定 deviceId 的设备信任（DevSeedRunner 落 TrustedDevice），automation 带同一 deviceId 调 /login 即 SUCCESS 直达——改动最小，推荐此路（属种子口径变更，须经总控确认后由 Backend/QA 落地）。
+
+### 23.5 需要接力
+
+- **Frontend**：登录页接线包按 §23.1/§23.2 收敛口径接 /login（stage 分流 + DTO 去留表）。
+- **QA**：automation 适配小包按 §23.4 适配点处理（推荐②，须总控确认种子口径）；严格模式复跑时以 OmsLoginConvergeTest 四场景为蓝本核对。
+- **Infra**：本轮零迁移，无审核项。
+- **总控**：本分支集成把关与统一推送。
+
+## 24. dev 种子设备信任小包记录（2026-12-07，分支 feat/backend-seed-device-trust）
+
+总控确认口径：§23.4 方案②落地——种子侧为演示账号预置固定 deviceId 的设备信任，
+automation 带同一 deviceId 单步登录即 SUCCESS 直达。此为 **dev 种子口径**
+（仅 devseed profile 的演示数据），不改变任何真实账号的登录链口径。
+
+### 24.1 实现
+
+- `DevSeedRunner` 新增常量 `AUTOMATION_DEVICE_ID = "dev-automation-device"`，并为
+  OMS 演示账号 `devcust` / `devcust2` 预置设备信任：落点与登录链 verifyChallenge
+  登记信任完全一致——按账号查 `OmsAccount` 后以 `TrustedDevice` 实体
+  （tenantId / accountId / deviceId）经 `TrustedDeviceRepository` 落库，
+  不直拼表、不改登录链任何代码。种子 env 文件新增输出 `OMS_DEVICE_ID`。
+- `database/seed/dev-demo-dataset.md` 同步登记：deviceId 值、适用账号、用途
+  （automation 登录直达）与仅 dev 口径声明。
+
+### 24.2 验证
+
+- 新增种子断言测试 `DevSeedDeviceTrustTest`（fleex-app，1 例）：空库手动装配
+  DevSeedRunner 跑种子后断言——两账号信任行已落；带预置 deviceId 的
+  beginLogin 回 SUCCESS + 正式令牌；不带 deviceId / 异 deviceId 仍回
+  VERIFICATION_REQUIRED（信任不外溢）。
+- 真服务实跑（dev-db reset → dev-up --seed → curl → 停服）：devcust 带
+  deviceId 单步 /login 回 `{"stage":"SUCCESS","account":"devcust","token":"…","challengeId":null}`；
+  令牌打 GET /api/oms/auth/me 与 GET /api/oms/outbound-orders 均 HTTP 200；
+  devcust2 带同一 deviceId 同样 SUCCESS 直达；devcust 不带 deviceId 回
+  `{"stage":"VERIFICATION_REQUIRED","token":null,"challengeId":1,"channel":"SMS","targetMasked":"189****0001"}`。
+  dev-smoke：SMOKE ALL PASS（种子变更无副作用）。
+- 后端全量回归：**314 例全绿**（基线 313 + 新增 1，只增不减；surefire 聚合
+  Tests run: 314, Failures: 0, Errors: 0, Skipped: 0，BUILD SUCCESS）。
+
+### 24.3 需要接力
+
+- **QA**：automation 适配——`qa/automation/lib/auth.ts` 的 `loginOms` 改为带
+  deviceId `dev-automation-device`（或读种子 env 的 `OMS_DEVICE_ID`）调
+  /login，即按单步 SUCCESS 取令牌；§23.4 适配点②就此具备落地条件。
+- **总控**：本分支集成把关与统一推送。
+- **Infra**：本轮零迁移，无审核项。
+
+## 25. WMS 异常件处理后端包记录（2026-12-07，分支 feat/backend-wms-exception）
+
+一期收官遗留候选：前端 WMS「异常件处理」页（规格 §3.3 出库组，菜单
+`wms.outbound.exceptions` / `/outbound/exceptions`）为占位页、后端无端点。本轮补后端。
+
+### 25.1 盘点结论（既有异常载体与本包分工）
+
+| 载体 | 性质 | 落点/队列 | 本包关系 |
+|---|---|---|---|
+| `ClaimOrder` 入库认领单（§5.6） | 无主包裹（单据级） | 暂存库位 → 到期转异常区虚拟库位；入库认领列表双端 | 队列**汇集**（待认领/已到期）；处置走既有认领流程（认领/转退件/转 FBA），本包不代行 |
+| `InboundDiscrepancy` 收货差异 | 入库**行级**数量差异（少收/超收） | 落点 = 来源入库单收货暂存库位；差异待确认队列（OMS+OMP） | 队列**汇集**（待确认）；处置走既有差异流程（确认/补收），本包不代行 |
+| `DestructionAudit` 销毁审批 | 退件行销毁（二次确认+审批+留痕） | 异常/销毁区库位 | 口径参照（本包销毁闭环同构实现，见 25.3） |
+| `OutboundException` 出库异常单 | **OMS 单据级**异常（校验失败/截单） | OMS 异常单队列 | **不进本队列**——与包裹级现场异常严格区分 |
+| 系统虚拟库区/库位（Virtual_Zone/Virtual_Location） | 异常落点基础设施 | — | 本包移入异常区与认领到期共用同一落点口径 |
+| **（缺口）破损登记** | 无既有实体 | — | 本包新建 `ExceptionParcel` 承接（下） |
+
+### 25.2 做了什么
+
+- **新实体**（fleex-inbound）：`ExceptionParcel`（现场异常件：类型 DAMAGED 破损 /
+  SHORTAGE 缺货——规格 §10.1 原文两类；登记时 locationId 必填；状态
+  PENDING / DESTRUCTION_PENDING / CLOSED；关闭去向 disposition 四选一
+  TO_DEFECTIVE / DESTRUCTION / RETURNED / RESTORED 或 convertedClaimDocNo 转认领，
+  二者必居其一由服务层关闭事务维护）+ `ExceptionParcelAction`（处理留痕：
+  REGISTER / MOVE_TO_ABNORMAL_ZONE / CONVERT_TO_CLAIM / CONFIRM_DISPOSITION /
+  REQUEST_DESTRUCTION / APPROVE_DESTRUCTION / REJECT_DESTRUCTION，每行带
+  谁 createdBy / 何时 createdAt / 状态迁移 / detail / remark）。
+- **服务** `ExceptionParcelService`：
+  - 队列汇集 `listQueue`：三来源按仓汇集，type（归一 QueueType：DAMAGED /
+    SHORTAGE / OVERAGE / UNCLAIMED / EXPIRED_UNCLAIMED）与 status（OPEN 缺省 /
+    CLOSED / ALL）筛选；每行带 locationId + locationCode、refDocNo 关联单据、
+    registeredAt 登记时间、queue 责任队列（WMS_EXCEPTION / CLAIM /
+    DISCREPANCY_CONFIRM）；差异行 qty = 差异件数、落点取来源入库单暂存库位，
+    认领行到期后落点取 abnormalLocationId。
+  - 处理闭环（仅现场件）：移入异常区（落点转系统虚拟库位，已在异常区重复移入
+    400）；转认领（调 ClaimService 建单承接，落点承接当前库位，以认领单号关闭）；
+    确认处置（转次品 = InventoryService.putaway 以 Quality.DEFECTIVE 入账次品区
+    库位——目标库位非次品区 400、缺客户/产品 400；退回；移除异常恢复）；
+    销毁（requestDestruction 须 confirmed=true，未确认 400
+    DESTRUCTION_APPROVAL_REQUIRED → DESTRUCTION_PENDING → approve 以销毁去向
+    关闭 / reject 回 PENDING）。confirmDisposition 传 DESTRUCTION 或 null 均
+    400——**无去向关闭在服务层不存在入口**；已关闭/审批中再动作一律
+    ILLEGAL_STATE_TRANSITION。
+- **端点**（fleex-api-wms `WmsExceptionParcelController`，10 个操作）：
+  GET/POST `/api/wms/exception-parcels`、GET `/{id}`（单据+留痕）、
+  GET `/{id}/actions`、POST `/{id}/move-to-abnormal-zone`、`/{id}/convert-to-claim`、
+  `/{id}/confirm-disposition`、`/{id}/request-destruction`、`/{id}/approve-destruction`、
+  `/{id}/reject-destruction`。操作人口径与既有 WMS 控制器一致（过渡期
+  `wms-operator`，令牌模式下服务端覆写租户）。
+- **契约**：WMS OpenAPI v1.0.6 → **v1.0.7**（操作数 59 → 69），新增
+  ExceptionParcelQueueItem / ExceptionParcel / ExceptionParcelAction 三 schema，
+  变更记录已写明知会 Frontend / QA。
+- **迁移**：`V20261207223000__add_exception_parcel_tables.sql`（新表
+  in_exception_parcel / in_exception_parcel_action）——**草案·待 Infra 审核**
+  （AGENTS.md §8 提议/审核分离）；文件头含提议方建议（doc_no 唯一、索引 3、
+  qty 非负 CHECK）与条件必填不落 DB CHECK 的既定口径。
+
+### 25.3 验证（全部实跑）
+
+- 新增测试 `ExceptionParcelQueueTest`（fleex-inbound，9 例）：登记落点/件数/
+  跨仓库位校验 + 登记留痕；队列三来源汇集口径（落点/责任队列/关联单据逐项
+  断言）+ 类型筛选 + 跨仓隔离；移入异常区与重复移入拦截；转认领关闭去向与
+  认领单承接落点；转次品入账次品库存（数量断言）与非次品区落点拦截；
+  RETURNED / RESTORED 关闭去向；无去向关闭与销毁直关双拦截；销毁未确认拦截、
+  审批时序（驳回回队列、再申请审批关闭、五段留痕顺序）；已关闭件全部动作拦截。
+- 后端全量回归：**323 例全绿**（基线 314 + 新增 9，只增不减；surefire 聚合
+  Tests run: 323, Failures: 0, Errors: 0, Skipped: 0，BUILD SUCCESS）。
+- 真服务抽验（dev-db reset → dev-up --seed → curl → 停服；dev profile
+  legacy-header-mode 过渡口径）：登记破损件 EX00000001（落点 DEVWH01-KW01）
+  → 队列查到（queue=WMS_EXCEPTION、locationCode 回显）→ 移入异常区
+  （locationId 1 → 3 Virtual_Location，状态仍 PENDING）→ 确认处置转次品
+  （CLOSED / TO_DEFECTIVE / defectiveLocationId=2）→ 详情留痕三段齐全
+  （REGISTER / MOVE_TO_ABNORMAL_ZONE / CONFIRM_DISPOSITION，含操作人/细节/
+  备注）→ 直查 inv_inventory：DEFECTIVE qty_total=2 @ 次品库位，与登记件数
+  一致。Flyway 全链含新草案支 V20261207223000 success=t（13 支）；
+  scripts/dev-smoke.sh 复跑 SMOKE ALL PASS（本包无副作用）。
+
+### 25.4 前端接线口径（下一包直接用）
+
+- 队列页数据源：`GET /api/wms/exception-parcels?warehouseId=&type=&status=`
+  （status 缺省 OPEN）；行字段即 QueueItem（source 决定行内可执行动作：
+  SITE_PARCEL 可处置，另两类只读并跳转各自既有页面——认领单走 claims 端点、
+  差异走入库单详情的差异行）。
+- 登记表单：POST 同路径，warehouseId/type/locationId 必填，qty 缺省 1；
+  type 枚举 DAMAGED / SHORTAGE。
+- 详情抽屉：GET `/{id}` 一次拿单据 + actions 留痕（动作枚举与状态迁移原文
+  可直接渲染时间线）。
+- 动作按钮与端点一一对应（见 25.2）；销毁申请须先弹二次确认再带
+  confirmed=true 提交；错误码口径：无去向/参数问题 400 VALIDATION_FAILED、
+  状态不许 409 ILLEGAL_STATE_TRANSITION、销毁未确认 400
+  DESTRUCTION_APPROVAL_REQUIRED，message 均为明示文案可直显。
+
+### 25.5 规格缺口登记（未臆造）
+
+- 规格 §10.1 只给异常件四条出清路径，未定义「现场异常件」的独立登记单据形态
+  （单号/字段集）——本包按 §10.1 行口径最小落地（登记字段 = 落点 + 类型 +
+  追溯引用），字段集如需扩展走规格补丁单。
+- §10.1 异常件队列要求「OMS 可见」：本包只落 WMS 队列端点；OMS 侧可见性
+  （客户维度过滤的只读端点）未做，登记为后续项（需 OMS 契约升版时一并处理）。
+- 销毁执行在本包为「审批通过即关闭 + 留痕」（异常件本身不在库存账上，无库存
+  扣减动作）；若后续异常件与库存行绑定（如已上架件破损），销毁/转次品需与
+  库存调整联动，规格未明示，未臆造。
+
+### 25.6 需要接力
+
+- **Frontend**：接 WMS「异常件处理」占位页（口径见 25.4）。
+- **Infra**：按 §8 审核迁移草案 V20261207223000 并落定。
+- **总控**：本分支集成把关与统一推送；OMS 可见性后续项排期裁定。
+
+## 26. QA 夹具种子补齐小包记录（2026-12-07，分支 feat/backend-seed-fixture）
+
+背景：QA 自动化 B1 批次登记 TC-WP06-005 未覆盖（FEATURE-MAP 注记），原因是
+种子缺三样夹具——① 无「无报价方案客户」（种子两客户都有已审核方案）；
+② 新客户 OMS 账号无预置设备信任，REST 拿不到令牌；③ 无可控余额基线
+（余额 −0.1200 / 可下单 ≤0）。本轮在 DevSeedRunner 补专用夹具客户，
+**仅 devseed profile 演示数据**，不动既有两客户与任何真实口径。
+
+### 26.1 实现
+
+- `DevSeedRunner` 新增客户三「联调夹具客户（无报价方案）」（空库首装代码
+  5PAE003，租户序列生成）：OMS 账号 `devcust3`（常量 `OMS_ACCOUNT_3`，
+  密码同演示账号口径）；状态 ACTIVE、产品免审；**不配任何报价方案**、
+  无授信、无限制下单金额、无预警余额；余额经 `updateBalance` 钉为
+  USD **−0.1200** → 可下单金额 = −0.12 ≤ 0（TC-WP06-005 (a) 段基线，
+  源出用例原文/批次 J10 补验）。
+- 在库产品：客户内 SKU `DEV-SKU-001`（0.5kg，10×8×5cm，与服务级定论
+  `ExceptionLandingTest.tc005` 同构），经库存内核 putaway ×5 入正品库位
+  （单据 SEED/DEV-SEED-004）——提交造单所需；渠道 USPS + ZIP 90210 的
+  分区覆盖由租户内 DEV-USPS 物流费分区行派生（校验覆盖并集口径，
+  与客户三自身无方案无关），(b) 段重提的分区校验由此通过。
+- 设备信任：复用 §24 口径，为 `devcust3` 预置 `AUTOMATION_DEVICE_ID`
+  （`dev-automation-device`）信任行（同一 `seedAutomationDeviceTrust` 落点）。
+- 种子 env 新增输出：`CUSTOMER3_ID` / `CUSTOMER3_CODE` / `PRODUCT_ID_SKU3`
+  / `OMS_ACCOUNT3`。
+- `database/seed/dev-demo-dataset.md` 同步登记客户三全坐标，并新增
+  「TC-WP06-005 夹具坐标」节（(a)/(b) 两段造单与期望，含 (b) 授信动作
+  不在种子内、由 QA 运行时执行的注记）。
+
+### 26.2 验证
+
+- `DevSeedDeviceTrustTest` 守卫扩展至三账号（信任行 + devcust3 带预置
+  deviceId beginLogin 回 SUCCESS + 令牌）：Tests run: 1, Failures: 0。
+- 真服务实跑（dev-db reset → dev-up --seed → curl → 停服）：种子坐标
+  `CUSTOMER3_ID=3 / CUSTOMER3_CODE=5PAE003 / PRODUCT_ID_SKU3=4`；
+  devcust3 带 deviceId 单步 /login 回 `{"stage":"SUCCESS",...,"token":"…"}`；
+  以其令牌建单成功（OBS00000001），提交回
+  `{"code":"ORDERABLE_INSUFFICIENT","message":"可下单金额不足（余额+授信 <= 0），无法提交出库单"}`
+  ——TC-WP06-005 (a) 段预期口径命中（拦截 + 原因明确为「可下单金额不足」）。
+- 既有两客户不回归：`scripts/dev-smoke.sh` → SMOKE ALL PASS（11 项，
+  含 D0007 两错误码演示坐标）。
+- 后端全量回归：**323 例全绿**（与基线 323 持平——本轮为既有
+  DevSeedDeviceTrustTest 内断言扩展，无新增测试方法、无删减；
+  surefire 聚合 Tests run: 323, Failures: 0, Errors: 0, Skipped: 0，
+  BUILD SUCCESS）。
+
+### 26.3 需要接力（QA 接法）
+
+- **QA**：补转 TC-WP06-005——feature 以 `devcust3` + deviceId
+  `dev-automation-device`（或种子 env `OMS_DEVICE_ID`）登录取令牌，
+  坐标读种子 env `CUSTOMER3_ID` / `PRODUCT_ID_SKU3`，造单
+  DEV-SKU-001 ×1 / USPS / ZIP 90210：(a) 断言提交回 ORDERABLE_INSUFFICIENT
+  且文案含「可下单金额不足」；(b) 运行时为客户三授信 USD 10
+  （可下单 = 9.88）后重提断言放行（授信路径按 QA 运行时口径，
+  种子只钉 (a) 段基线）。FEATURE-MAP 的 TC-WP06-005 夹具缺口注记
+  可随补转销项。
+- **总控**：本分支集成把关与统一推送。
+- **Infra**：本轮零迁移，无审核项。
+
+## 27. D-20-01 修复 + 落点口径收口包记录（2026-12-07，分支 fix/backend-nullable-defaults）
+
+QA 第 20 轮登记 S3 缺陷 D-20-01（契约标 nullable 的字段省略时建单回 500，两实例）
++ 总控裁定 O-20-01（异常件队列行落点不得为空）+ 文档修正 O-20-02 / O-20-03，本轮一并收口。
+
+### 27.1 D-20-01 两端点修复（服务层设默认）
+
+- `POST /api/wms/claims` 省略 `operationType`：ClaimService 建单默认
+  `DIRECT_CREATE`（依据：批次 T 实测两类操作类型中的常规建单路径；UNPACK_COUNT
+  为拆包清点专用途，须显式传）。
+- `POST /api/oms/inbound-orders` 省略 `arrivalType`：InboundService 建单默认
+  `CARTON`（依据：既有缺省到仓方式——联调种子常规建单 DevSeedRunner 与历轮
+  实测造数均以 CARTON 为常规到仓口径；整柜/快递小包须显式传）。
+- 契约表述对齐级升版（AGENTS.md §6）：WMS v1.0.7 → **v1.0.8**、OMS v1.0.6 →
+  **v1.0.7**，两字段 description 补明省略口径，变更记录知会 QA 以「省略可空
+  字段建单」口径复验、Frontend 接线口径不变。
+
+### 27.2 同类排查（全端点请求 DTO × DB NOT NULL 无默认）结论
+
+排查方法：三端全部控制器请求 DTO 逐字段过——无 Bean Validation 守卫的字段，
+顺控制器/服务映射追到落库列，比对迁移 DDL 的 NOT NULL 与实体初始化器/服务
+默认值。命中并已修 12 处（连同 §27.1 两端点共 14 处）：
+
+| # | 位置 | 省略后果（修前） | 处置 |
+|---|---|---|---|
+| 1 | FeeItemService 计费变量 calcVariable | 直传 null 落 bl_fee_item.calc_variable → 500 | 无自然缺省（十余种变量）→ validate 明示 400 |
+| 2 | FeeItemService 条件字段 field | 注册表 EnumMap 查 null → NPE 500 | 明示 400（先于死规则校验） |
+| 3 | FeeItemService 条件值 value | 直传 null 落 bl_fee_item_condition.value → 500 | 明示 400 |
+| 4 | FeeItemService 分档单价 unitPrice | 直传 null 落 bl_fee_item_tier.unit_price → 500 | 明示 400 |
+| 5 | FreightTemplateService method / unitSystem | 无条件 setter 覆盖实体缺省 → 500 | 空值不覆盖：新建保实体缺省 BAND_TOTAL/KG、更新保既有值（与 createDirect 及本方法 volumetricTriggerMode 守卫同口径） |
+| 6 | ZoneSchemeService 国家 country | 直传 null 落 bl_zone_scheme.country → 500 | 明示 400 |
+| 7 | ZoneSchemeService 分区行 zoneCode | 直传 null 落 bl_zone_row.zone_code → 500 | 明示 400 |
+| 8 | FuelRateTableService periodTo | 直传 null 落 bl_fuel_rate_row.period_to → 500 | 服务层设默认：省略 = 开放区间，落迁移 V20261206175103 定案哨兵 9999-12-31（OPEN_ENDED_SENTINEL） |
+| 9 | FreightService 附加费窗口 fromDate/toDate | 直传 null 落 bl_surcharge_window → 500 | 明示 400 |
+| 10 | FreightService 省州费率 province/ratePct | 直传 null 落 bl_surcharge_province_rate → 500 | 明示 400 |
+| 11 | BandImportService 段行 unit / priceByZone / 价格值 | unit 空 → 换算 NPE；价格空 → 直传 null 落 bl_freight_band.price → 500 | 进既有整批校验段：收集错误、整批 400 明示（不静默吞行） |
+| 12 | WarehouseService 库区类型 type | 直传 null 落 md_zone.type → 500 | 明示 400（类型决定库存质量归属，无常规缺省；不静默默认正品区） |
+
+核过不适用（字段可空落库、已有守卫/默认值或省略回明示错误码，不产生 500）：
+出库建单 channelType/currency（OutboundService 已设默认）、复核录入通道
+channel（控制器默认 SCAN）、方案 type/currency（控制器默认 RECEIVABLE/USD）、
+物流费直建 method/unitSystem/divisor（控制器空值守卫 + 实体缺省）、附加费
+category/calcType（控制器空值守卫）、分区行 matchType/listValues（RowInput
+紧凑构造器已归一 RANGE/空表）、打包尺寸（OutboundService 明示 400）、客户状态
+流转 target（省略回 409 ILLEGAL_STATE_TRANSITION 明示）、入库 trackingNo /
+退件 trackingNo / 移库 docNo / 员工 roleId（落库列可空）、费用单调整 feeItemId
+（人工行口径可空）、各登录端点 deviceId（不无条件落库，既有登录链口径）。
+
+### 27.3 O-20-01 落点收口
+
+- 认领单（创建默认）：ClaimService.createClaim 未带 stagingLocationId 时，
+  创建时即默认落本仓异常区虚拟库位（系统虚拟库位）并持久化——队列 CLAIM_ORDER
+  行同源回显。历史行兜底：队列呈现层在暂存与到期落点均空时回落虚拟库位。
+- 入库差异行（呈现回落）：ExceptionParcelService.listQueue 沿来源入库单
+  stagingLocationId 呈现；来源单未带时回落其仓库异常区虚拟库位（不改入库单
+  本体口径）。现场异常件登记本就强制落点必填，不受影响。
+
+### 27.4 文档修正
+
+- O-20-02：database/seed/dev-demo-dataset.md TC-WP06-005 (a) 期望文案改为与
+  实现一致——只明示原因「可下单金额不足（余额+授信 <= 0），无法提交出库单」，
+  不 claim 明示金额（门槛第一步不做试算；金额明示在试算门 003/004 路径）。
+- O-20-03：本文件 §25.4 的 ILLEGAL_STATE_TRANSITION 状态码 400 → **409**
+  （GlobalExceptionHandler 映射 CONFLICT，QA 第 20 轮实测为准）。
+
+### 27.5 验证
+
+- 新增测试 14 例：fleex-inbound `NullableDefaultsInboundTest` 4 例（两端点省略
+  建单成功 + 认领无库位创建落虚拟库位断言 + 差异行队列回落断言）、
+  fleex-billing `NullableDefaultsBillingTest` 9 例（§27.2 修复项逐项）、
+  fleex-app `WarehouseZoneProtectionTest` +1 例（库区类型省略明示拦截）。
+- 后端全量回归：**337 例全绿**（基线 323 + 新增 14；surefire 聚合
+  Tests run: 337, Failures: 0, Errors: 0, Skipped: 0，BUILD SUCCESS）。
+- 真服务抽验（dev-db reset → dev-up --seed → curl → 停服）：POST
+  /api/wms/claims 省略 operationType+stagingLocationId → 200，
+  `operationType:"DIRECT_CREATE"`、`stagingLocationId:3`（种子仓虚拟库位）；
+  POST /api/oms/inbound-orders?account=devcust 省略 arrivalType → 200，
+  `arrivalType:"CARTON"`；GET /api/wms/exception-parcels?warehouseId=1 认领行
+  `locationId:3, locationCode:"Virtual_Location"`；dev-smoke → SMOKE ALL PASS。
+
+## 28. 仅次品库存种子夹具小包记录（2026-12-07，分支 feat/backend-seed-defective）
+
+背景：QA 自动化 B2 批次登记 TC-WP05-002 未转（FEATURE-MAP B2 注记），
+原因是种子没有「只有次品库存」的产品，该条断言次品不可出库口径；
+QA 已在 wp05 feature 头部写定补转断言口径（可选品目录不含该产品 →
+提交走截断确认且可用为 0 → 确认后 INSUFFICIENT_STOCK 明示），且库存
+账本有流水重演对账口径，不以直插 inv_inventory 造无流水的幻影库存行。
+本轮在 DevSeedRunner 补该夹具，**仅 devseed profile 演示数据**，
+不动既有客户/产品与任何真实口径。
+
+### 28.1 实现
+
+- `DevSeedRunner` 为主客户（5PAE001）新增产品 `DEV-SKU-DEFECT`
+  （0.5kg，10×8×5cm，APPROVED，与 DEV-SKU-001 同规格参数）；
+  经库存内核 `InventoryService.putaway` 以 `Quality.DEFECTIVE` 入
+  次品区库位 `DEVWH01-KW02` ×5（单据 SEED/DEV-SEED-005），有流水
+  可重演对账；**不建任何正品库存行，正品可用恒 0**。
+- 种子 env 新增输出：`PRODUCT_ID_DEFECT`（键名与 QA 注记口径对齐）。
+- `database/seed/dev-demo-dataset.md` 同步登记：数据清单新增夹具
+  产品行、env 产物清单补 `PRODUCT_ID_DEFECT`、新增「TC-WP05-002
+  夹具坐标」节。
+- 守卫测试：`DevSeedDeviceTrustTest` 新增
+  `seededDefectiveOnlyProduct_defectiveFiveAtKw02_positiveZero`
+  ——手动装配跑一遍种子后断言：主客户 DEV-SKU-DEFECT 次品行恰一行
+  （总量 = 可用 = 5、落在 DEVWH01-KW02）、无任何正品库存行。
+
+### 28.2 验证
+
+- 守卫测试定向跑：`DevSeedDeviceTrustTest` Tests run: 2,
+  Failures: 0, Errors: 0（原设备信任守卫 + 本轮新断言同绿）。
+- 真服务实跑（dev-db reset → dev-up --seed → curl/DbTool → 停服）：
+  - 种子坐标 `PRODUCT_ID_DEFECT=3`（CUSTOMER_ID=1 / 5PAE001）；
+  - 库存账面（DbTool 查 inv_inventory）：产品 3 恰一行
+    `DEFECTIVE | DEVWH01-KW02 | qty_total 5 | qty_available 5 |
+    qty_locked 0`，无 POSITIVE 行（正品可用 0）；
+  - 流水（inv_inventory_transaction）：`DEV-SEED-005 | SEED |
+    DEFECTIVE_IN | delta_total 5 | after_total 5 | after_available 5`
+    ——经库存内核入账、非直插；
+  - 可选品目录 `GET /api/oms/outbound-orders/selectable-products`
+    只回 DEV-SKU-001（可用 20）与 DEV-SKU-HEAVY（可用 10），
+    **不含 DEV-SKU-DEFECT**；
+  - 以 devcust 令牌建单（DEV-SKU-DEFECT ×1，USPS / ZIP 90210）后
+    首次提交回 `{"outcome":"TRUNCATION_CONFIRMATION_REQUIRED",
+    "truncations":[{"productId":3,"sku":"DEV-SKU-DEFECT",
+    "requestedQty":1,"availableQty":0}], ...}`；确认截断回执
+    `truncationNotice: "DEV-SKU-DEFECT: 申请 1 → 截断至可用 0"`、
+    `truncationConfirmed: true`；再次提交回
+    `{"code":"INSUFFICIENT_STOCK","message":"产品 DEV-SKU-DEFECT
+    可用库存为 0，截断后无量可发，请调整订单"}`——QA 写定的补转
+    断言口径逐项命中。
+- 既有种子不回归：`scripts/dev-smoke.sh` → **SMOKE ALL PASS**
+  （11 项，含 D0007 两错误码演示坐标）。
+- 后端全量回归：**338 例全绿**（基线 337 + 本轮新增守卫断言 1；
+  surefire 聚合 Tests run: 338, Failures: 0, Errors: 0,
+  Skipped: 0，BUILD SUCCESS）。
+
+### 28.3 需要接力（QA 接法）
+
+- **QA**：补转 TC-WP05-002——坐标读种子 env `PRODUCT_ID_DEFECT`
+  （QA 侧 seed-env 如需类型声明按可选键口径补一行），按 wp05
+  feature 头部已定口径落场景：可选品目录不含该产品、提交回
+  TRUNCATION_CONFIRMATION_REQUIRED 且 truncations 明示
+  requestedQty/availableQty=0、确认截断后重提回 INSUFFICIENT_STOCK。
+  FEATURE-MAP 的 B2 注记 TC-WP05-002 夹具缺口可随补转销项。
+- **总控**：本分支集成把关与统一推送。
+- **Infra**：本轮零迁移，无审核项。
+## 29. D-21-01 修复：REST 层校验统一收口包记录（2026-12-07，分支 fix/backend-valid-sweep）
+
+QA 第 21 轮登记 S3 缺陷 D-21-01（契约 required 字段省略仍可回 500，实例：
+`POST /api/omp/freight/freights/from-template` 省略 `channelCode` 撞 DB NOT NULL）
++ S4 观察 O-21-01（必填查询参数缺失回 Spring 原生错误体），总控裁定本轮一并收口。
+根因：三端控制器 `@Valid` 全文 0 处——DTO 上的 @NotNull/@NotBlank 在 REST 层根本
+不生效，必填全靠服务层手写守卫；§27 修的是 nullable 省略路径，required 省略是
+同类问题的另一半。
+
+### 28.1 @Valid 统一接入
+
+- 三端 21 个控制器全部 65 处 `@RequestBody` 参数统一补 `@Valid`（含
+  `required=false` 的可选体与 List/Map 体），DTO 校验注解经
+  GlobalExceptionHandler 既有 MethodArgumentNotValidException 映射统一回
+  信封 400 VALIDATION_FAILED，文案格式「字段名: 校验说明」（与既有手写守卫
+  明示风格一致）。
+- 嵌套级联补齐：OMS 出库/入库/退件、WMS 收货的明细行集合补 `@Valid` 级联
+  （元素 productId/lineId 的既有 @NotNull 就此生效）；WMS 打包行数组参数
+  `@Valid` 级联（元素 weightKg @NotNull 生效）。
+- WmsInboundController 补类级 `@Validated`，激活全仓唯一的参数级约束
+  （到仓扫描 `@NotBlank barcode`），违反经新增 ConstraintViolationException
+  映射回统一信封。
+
+### 28.2 required 省略排查清单（与 §27.2 nullable 清单互补成全集）
+
+排查方法：三份契约全部操作的 requestBody required 字段 + required 查询参数
+逐一对 DTO 注解与服务守卫。结论分三类——**既有注解**（本轮 @Valid 激活）、
+**本轮新增**、**服务层守卫承接**（§27 定案口径，不加 DTO 注解以免遮蔽定案文案）。
+
+请求体 required 字段（按端点）：
+- OMP：login account/password 既有；warehouses code/name 既有；customers
+  name/adminAccount 既有；pricing-plans code/name/customerId/warehouseId/
+  validFrom/validTo 既有；validity validFrom/validTo 既有；fee-items 挂项
+  feeItemId 既有；adjustment-preview unitPrice 既有；fee-items 保存
+  name/category 既有、applicableChannels 服务层 F14 守卫承接（控制器
+  null→空集、服务明示 400，本轮加测试钉死不被 @Valid 遮蔽）；zone-schemes
+  name 既有（country 服务层 §27.2#6）；templates name 既有（method/unitSystem
+  服务层缺省 §27.2#5）；段表导入 targetUnit 既有、**rows 本轮新增
+  @NotNull+@Valid 级联**；from-template templateId/name/channelCode 既有
+  （D-21-01 实例）；freights name/channelCode 既有（zone-rows 行内 zoneCode
+  服务层 §27.2#7）；surcharges freightId/name 既有（windows 起止、provinceRates
+  服务层 §27.2#9/#10）；fuel-rate-tables sourceCode/name 既有；费率行
+  periodFrom/ratePct 既有（periodTo 服务层哨兵 §27.2#8）；trial 五字段既有；
+  费用单调整 name/amount 既有（feeItemId 契约非 required）；bills
+  customerId/feeDocIds 既有；write-off amount 既有；recharges correct
+  amount 既有（reject 无 required 字段）。
+- OMS：login/begin account/password 既有；change-password 三字段既有；
+  verify challengeId/code 既有；inbound customerId/warehouseId 既有
+  （arrivalType 服务层默认 §27.1；lines 本轮加 @Valid 级联）；returns
+  type/customerId/warehouseId 既有（lines 级联同上）；outbound
+  customerId/warehouseId/channelCode 既有、**lines 本轮新增
+  @NotNull+@Valid 级联**（契约 required）；billing recharges
+  currency/amount 既有。
+- WMS：login 既有；receive orderId 既有（lines 级联）；receive-box
+  orderId/boxMarkNo/productId 既有（qty 基本类型省略为 0 走服务口径）；
+  complete-line lineId/locationId 既有（qty 同上）；maintain 四字段既有；
+  claims warehouseId/trackingNo 既有（operationType 服务层默认 §27.1）；
+  count lineId 既有；process-good lineId/locationId 既有；process-defective
+  三字段既有；request-destruction（退件）lineId/locationId 既有（confirmed
+  基本类型，省略=false 由服务二次确认守卫拦截）；wave-rules name/warehouseId
+  既有；waves/manual 为 List<Long> 行数组无字段级 required；review-scan
+  code 既有（channel 控制器默认 §27.2）；weigh actualWeightKg 既有；pack
+  行数组本轮 @Valid 级联；dispose disposition 既有；exception-parcels
+  warehouseId/type/locationId 既有；confirm-disposition disposition 既有；
+  request-destruction（异常件）confirmed 基本类型同上；transfers
+  fromInventoryId/toLocationId 既有（qty 基本类型）；stocktakes
+  customerId/warehouseId/scopeType 既有（submit 为 Map 体无字段级 required）。
+- 契约未声明 required 列表的端点（roles/employees、customers/{id}/status、
+  oms products）：DTO 注解既有者（name/account/password/sku 等）本轮随
+  @Valid 一并激活；status 的 target 省略维持服务层 409 明示口径（§27.2
+  核过不适用），不加注解。
+- **DTO 注解严于契约（点名）**：CreateCustomerRequest.adminPassword
+  @NotBlank（契约仅 required name/adminAccount）；CreateWarehouseRequest
+  .currency/timezone @NotBlank（契约仅 required code/name）。均为既有注解，
+  本轮随 @Valid 生效，口径保留（建客户须设管理员初始密码、建仓须定币种
+  时区，属合理必填），在此点名备查。
+- 必填查询参数（O-21-01）：契约声明 required 的查询参数 OMP 16 处 / OMS
+  17 处 / WMS 27 处，连同实现侧全部必填 @RequestParam，统一由 §29.3 的
+  处理器收口（缺失回信封明示参数名）；路径参数由路由保证存在、类型不匹配
+  由既有 MethodArgumentTypeMismatch 映射承接。
+
+### 28.3 O-21-01 收口（GlobalExceptionHandler 新增两映射）
+
+- `MissingServletRequestParameterException` → 400 VALIDATION_FAILED
+  「缺少必填参数: <参数名>」（口径与既有 MissingRequestHeaderException 一致）。
+- `ConstraintViolationException` → 400 VALIDATION_FAILED「<参数名>: <原因>」
+  （@Validated 参数级约束）。
+- 原生错误体外泄路径收口范围（全集）：MethodArgumentNotValid（既有）、
+  MissingRequestHeader（既有）、HttpMessageNotReadable（既有，含体内枚举
+  非法值/JSON 语法错误）、MethodArgumentTypeMismatch（既有，含查询参数
+  类型不匹配）、MissingServletRequestParameter（本轮）、ConstraintViolation
+  （本轮）。路由级 404/405（未知路径/方法不允许）非参数校验范畴，不在本轮
+  范围。
+- 契约不升版：本轮为实现向契约既有 required 声明对齐，无字段与口径变更，
+  按 §6 无需升版（QA/Frontend 知会以本节为准）。
+
+### 28.4 防回归守卫与验证
+
+- 结构守卫 `RestValidationGuardTest`（纯反射扫描 com.fleexspace.api 三包）：
+  断言全部 @RestController 的每个 @RequestBody 参数均带 @Valid，新端点漏标
+  直接红灯。1 例通过。
+- 行为测试 `RestRequiredValidationTest` 13 例：D-21-01 实例（from-template
+  省略 channelCode）、抽样 required 省略（客户 name、方案 customerId、段表
+  rows、OMS 出库 lines、认领 trackingNo）、嵌套级联（行内 productId）、
+  O-21-01 实例（入库详情/列表缺 warehouseId）、参数级约束（barcode 空值）、
+  服务层守卫不被遮蔽（费用项适用渠道 F14 文案）、正对照 2 例（建客户、
+  建认领单合法体仍 200）。13 例全过。
+- 后端全量回归：**351 例全绿**（基线 337 + 新增 14；surefire 聚合
+  Tests run: 351, Failures: 0, Errors: 0, Skipped: 0，BUILD SUCCESS）。
+- 真服务抽验（dev-db reset → dev-up --seed → curl → 停服）：POST
+  /api/omp/freight/freights/from-template 省略 channelCode → HTTP 400
+  `{"code":"VALIDATION_FAILED","message":"channelCode: must not be blank"}`
+  （修前 500）；正对照建模板后带 channelCode 建物流费 → 200（id=3）；
+  GET /api/wms/inbound-orders/1 省略 warehouseId → HTTP 400
+  `{"code":"VALIDATION_FAILED","message":"缺少必填参数: warehouseId"}`
+  （修前 Spring 原生错误体）；dev-smoke → SMOKE ALL PASS。
+## 30. 转运单 REST 端点补齐包记录（2026-12-07，分支 feat/backend-transshipment-rest）
+
+QA 自动化 B2 登记端点缺口销项：TransshipmentService（WP-05，转运全链）此前只有服务层、
+三端契约与控制器均无转运单 REST 端点，TC-WP05-012/013/014 REST 不可达。本轮只加 REST
+适配层暴露既有服务，**服务层业务口径一字未改**（createOrder / receiveBoxes / shipLine
+原样复用）；TransshipmentService 新增的仅是范围守卫包装与只读视图组装，仓储层新增四个
+列表派生查询。
+
+### 28.1 端点（契约 OMS v1.0.7 → v1.0.8、WMS v1.0.8 → v1.0.9，AGENTS.md §6 升版）
+
+| 端 | 端点 | 口径 |
+|---|---|---|
+| OMS | POST /api/oms/transshipment-orders | 建单；account 必填定归属：账号不存在 404 ACCOUNT_NOT_FOUND、建单客户与账号归属不一致 403 FORBIDDEN；目的地 FBA 须 attachmentCount ≥ 1，无附件 400（WP-04 守卫）；destinationType 缺失 400 明示 |
+| OMS | GET /api/oms/transshipment-orders | 列表，客户维度由账号归属定（不接受自报 customerId），status 可选按转运单状态筛选 |
+| OMS | GET /api/oms/transshipment-orders/{id} | 详情 TransshipmentView（见 28.2）；属他人客户 403 FORBIDDEN |
+| WMS | GET /api/wms/transshipment-orders | 列表，warehouseId 必填，status 可选筛选 |
+| WMS | GET /api/wms/transshipment-orders/{id} | 详情，warehouseId 必填；单据不属该仓 404 NOT_FOUND（不泄露他仓存在性，与出库行级详情同口径） |
+| WMS | POST /api/wms/transshipment-orders/{id}/lines/{lineId}/receive-boxes | 逐箱收货 {boxCount}：一次至少 1 箱（0 箱 400），按箱号顺序收未收箱；行不属该单 404 |
+| WMS | POST /api/wms/transshipment-orders/{id}/lines/{lineId}/ship-line | 按行出库/关单 {relabelQty 缺省 0}：★未收齐 409 ILLEGAL_STATE_TRANSITION + 服务层原文文案；全行出库 SHIPPED，中间态 PARTIALLY_SHIPPED |
+
+OMS 操作数 39 → 42，WMS 操作数 69 → 73（机械计数与契约解析双核）。注意
+/api/wms/inventory/transfers 是库内调拨、与转运单无关（FEATURE-MAP 既有注记）。
+
+### 28.2 详情视图与留痕查询路径（QA 补转接法）
+
+详情响应 `TransshipmentView{order, lines[{line, boxes[]}], traces[]}`：
+- lines[].line 含 sku / boxCount / receivedBoxCount / relabelQty / status / **feeTraceNote**
+  （出库时落的计费基数：逐箱重量、散箱箱数、实际换标件数）；
+- lines[].boxes[] 逐箱 boxNo / boxWeightKg / received / shipped；
+- traces[] 全程留痕（CREATE / RECEIVE / SHIP_LINE / **SHIP_BLOCKED**）——★013 的拦截
+  留痕经详情 traces 断言（拦截走独立事务落痕，不随 409 回滚消失）。
+- **费用单留痕查询路径**：转运全程**不生成费用单**（服务层红线，TC-WP05-014 断言费用单
+  计数为 0），故费用单端点（OMP /api/omp/fee-documents、OMS /api/oms/billing/fee-documents）
+  不覆盖转运；012/014 的计费留痕只经转运单详情（OMS/WMS 任一侧）查询。012 的费用**金额**
+  构成仍受机制版黄金数据集批准门——REST 只销可达性与留痕结构，不断金额。
+
+### 28.3 前端接线口径（后续候选）
+
+- OMS 转运单页：列表 GET /api/oms/transshipment-orders（account 参数沿既有 OMS 口径）、
+  建单表单字段 = TransshipmentCreate（destinationType FBA/OTHER、attachmentCount、
+  lines[].boxWeightsKg 逐箱重量数组，数组长度即箱数）、详情用 TransshipmentView。
+- WMS 转运作业页：列表/详情带 warehouseId；收货与出库动作分别打 receive-boxes /
+  ship-line；409 响应 message 即服务层原文（含已收/应收箱数），可直接呈现；
+  状态枚举两侧一致：PENDING_RECEIPT / PARTIALLY_RECEIVED / RECEIVED /
+  PARTIALLY_SHIPPED / SHIPPED。
+
+### 28.4 验证
+
+- 新增 REST 级测试 TransshipmentRestEndpointsTest（fleex-app，11 例）：OMS 建单全链 +
+  FBA 附件守卫 + 跨客户 403/未知账号 404 + 列表范围与状态筛选；WMS 仓库维度（跨仓
+  404）+ 逐箱收货（0 箱 400、部分收/收齐）+ 行不属单 404 + ★013（409 + 原文文案 +
+  SHIP_BLOCKED 留痕 + 未收箱入口保留）+ 014（部分转运、全程零费用单）+ 012（feeTraceNote
+  基数经详情下发）。
+- 后端全量回归：**348 例全绿**（基线 337 + 本轮 11；中途一次全量跑被运行时重启打断、
+  结果未落盘，错峰后重跑落定）。
+- 真服务抽验（dev-db reset → dev-up --seed → curl 全链）：建单 TOO00000001 /
+  PENDING_RECEIPT → 收 1/2 箱 PARTIALLY_RECEIVED → 未收齐出库 HTTP 409
+  ILLEGAL_STATE_TRANSITION「未收齐禁止出库关单：尚有箱未到仓（行 DEV-SKU-001 已收
+  1/2 箱），未收箱保留收货入口」→ traces=[CREATE, RECEIVE, SHIP_BLOCKED] →
+  补收 RECEIVED → 出库（换标 4 件）SHIPPED → OMS 详情 feeTraceNote
+  「箱重(kg)=1.814,27.216; 散箱出库=2箱; 实际换标件数=4」→ TRANSSHIPMENT SMOKE ALL PASS。
+
+## 31. 转运建单子账号角色断言小包记录（2026-12-08，分支 fix/backend-transshipment-role）
+
+§30 转运 REST 包登记的待裁量项销项。总控裁定：转运建单与出库建单同口径——按决策
+D0004（F13=A：子账号能否下单取决于子账号权限），OMS 转运建单加子账号角色断言。
+
+### 31.1 裁定落点
+
+- **守卫同源复用**：`OmsOutboundAccessGuard` 抽出共用私有断言 `assertRoleMenuAccess`
+  （管理员直通；子账号角色授权集合命中目标节点本身 / 任一子孙 / 祖先任一即放行），
+  `assertCanPlaceOrder`（「仓储服务 / 小包出库单」）与新增
+  `assertCanCreateTransshipment`（「转运管理 / 转运单」）共用同一实现，不另起一套。
+  权限节点以权限目录实物为准：OMS 树「转运管理（一级）> 转运单（二级）> 新建 / 提交
+  （三级按钮）」；未持有抛既有越权口径 FORBIDDEN + 文案
+  「无权限：当前账号角色无「转运单」建单权限」（与出库单文案同风格）。
+- **建单路径接入**：`TransshipmentService.createOrderForAccount` 首步由
+  `resolveAccount` 换为 `assertCanCreateTransshipment`（断言在客户一致性校验之前，
+  与 OutboundService.createOrder 的守卫顺序一致）；列表/详情的只读范围口径不变，
+  仍走 resolveAccount。内部 `createOrder`（WMS/服务层路径）不加断言。
+
+### 31.2 附带修复（main 既有红灯，非本包引入）
+
+全量回归发现 `RestValidationGuardTest`（D-21-01 结构守卫）在 main 上即为红：转运
+REST 包（§30）的三个 `@RequestBody` 参数漏加 `@Valid`（OmsTransshipmentController.create、
+WmsTransshipmentController.receiveBoxes / shipLine）——§29 守卫与 §30 控制器分属两条
+分支、合并后组合成红。本轮顺手补齐三处 `@Valid`（DTO 约束本已写好：OMS 建单 DTO 的
+@NotNull 就此生效；WMS 两 DTO 无约束、行为不变），守卫转绿，顺带使 D-21-01 口径在
+转运端点闭合。总控集成时请知悉此三处附带改动。
+
+### 31.3 验证
+
+- 新增 `TransshipmentSubAccountRoleTest`（fleex-outbound，3 例）：管理员建单直通；
+  子账号角色含「新建」/「提交」/「转运单」二级节点三种授予均可建单；子账号无转运
+  节点被拦（FORBIDDEN + 文案断言），且只有出库单权限的子账号同样被拦（两子树不串扰）。
+- 后端全量回归：**366 例全绿**（基线 363 + 本轮 3；inventory 18 / inbound 35 /
+  outbound 49 / billing 112 / app 152，failures=0 errors=0，BUILD SUCCESS）。
+  过程注记：首次全量跑与并行 worktree（fleexspace-qa22）的测试撞车、fleex-app forked
+  JVM 中途死（已跑完的类全过），按错峰纪律等对方跑完后重跑落定。
+## 32. D-22-01 修复小包记录（2026-12-08，分支 fix/backend-transshipment-valid）
+
+QA 第 22 轮登记 S3 缺陷 D-22-01 销项：转运单 REST 端点（§30 包，合并于 §29 @Valid
+收口之后）3 处 `@RequestBody` 漏带 `@Valid`，结构守卫 RestValidationGuardTest 红；
+真服务坐实转运建单省略 warehouseId → 500 + Spring 原生错误体。本轮按 QA 报告口径修复，
+服务层业务逻辑一字未改。
+
+### 31.1 修复内容
+
+| 位置 | 修复 |
+|---|---|
+| OmsTransshipmentController.create | `@RequestBody` → `@Valid @RequestBody` |
+| WmsTransshipmentController.receiveBoxes | `@RequestBody` → `@Valid @RequestBody` |
+| WmsTransshipmentController.shipLine | `@RequestBody(required = false)` → `@Valid @RequestBody(required = false)`（与 WmsExceptionParcelController 既有先例同式，body 缺省时仍走 relabelQty=0 口径） |
+| CreateTransshipmentRequest.lines | 补 `@NotNull(message = "明细行不能为空") @Valid` 级联，与出库 CreateOutboundRequest.lines 口径一致；LineRequest.productId 的 `@NotNull` 本已存在，级联后在 REST 层生效 |
+
+修复后 DTO 注解全面生效：customerId/warehouseId 省略回 400 信封明示；lines 省略回
+400「lines: 明细行不能为空」；行内 productId 省略由级联回 400，不再穿透服务层回
+404「产品不存在: null」。
+
+### 31.2 验证
+
+- 守卫与端点定向跑：RestValidationGuardTest 1/1 转绿；TransshipmentRestEndpointsTest
+  14/14（原 11 + 本轮新增 3：省略 warehouseId 回 400 信封明示、省略 lines 回 400、
+  行内省略 productId 级联回 400）。
+- 后端全量回归：**366 例全绿**（合并基线 363 含 1 红 → 本轮 +3 新例、0 红）。
+  注：首轮定向跑曾与并行 worktree（转运角色断言包）的嵌入式 PG 撞车出现 14 例环境性
+  报错（relation "platform_tenant" does not exist），错峰重跑后全绿，非本轮代码问题。
+- 真服务抽验（dev-db reset → dev-up --seed → curl）：省略 warehouseId →
+  HTTP 400 `{"code":"VALIDATION_FAILED","message":"warehouseId: must not be null"}`
+  （修复前为 500 + 原生错误体）；省略 lines → HTTP 400「lines: 明细行不能为空」；
+  正对照正常建单 HTTP 200（TOO00000001 / PENDING_RECEIPT）。抽验后服务已停。
+
+## 33. D-23-01 修复 + 库存分质量查询面包记录（2026-12-08，分支 fix/backend-putaway-guard）
+
+QA 第 23 轮登记 D-23-01（S3：退件处置/入库上架的库位与质量库区匹配无守卫，正品处置入次品区库位回 200 并真实入账，与 TC-WP02-009 相悖）与 O-23-01（S4：stockOf 的 available 为全质量汇总、与出库正品口径不一致；总控裁定收敛为分质量呈现）一并修复。
+
+### 33.1 质量↔库区守卫（内核一处收口）
+
+- 落点：`InventoryService.assertQualityMatchesZone(tenantId, locationId, quality)`，`putaway` 入账前先行调用。口径：POSITIVE 质量只能入 POSITIVE 库区、DEFECTIVE 只能入 DEFECTIVE 库区；不匹配回 `VALIDATION_FAILED`（HTTP 400）并明示质量与库区——「正品库存只能入正品区库位（目标库位 <code> 位于次品区）」/「次品库存只能入次品区库位（目标库位 <code> 位于正品区）」；库位/库区不存在回 NOT_FOUND（与 WarehouseService.zoneTypeOfLocation 既有文案同式）。被拦时账本与流水分毫不动（事务回滚 + 测试钉死）。
+- **豁免口径（异常区核对结论）**：库区类型只有 POSITIVE / DEFECTIVE 两类，「异常区」不是独立库区类型——异常落点 = 系统虚拟库位 Virtual_Location（`Location.systemVirtual=true`，种子/夹具中位于正品区）与系统虚拟库区（`Zone.systemVirtual=true`）。守卫对系统虚拟库位/库区豁免匹配、质量不限（虚拟落点承载未定质量的暂存/异常货物，如异常暂存、销毁落点选虚拟库位）。异常件本体（认领单/异常件登记）只占物理落点、不经 putaway 入账（不是库存行），不在守卫面内；异常件转次品才入账，落点必须是真实次品区库位（服务层既有 requireDefectiveLocation 先行拦截、原文案「转次品入账库位必须位于次品区」不变，内核守卫作兜底）。
+- **入账路径全集盘点**（一切经库存内核 putaway/入账的入口）：
+
+| # | 入口 | 质量 | 落点来源 | 守卫路径 |
+|---|---|---|---|---|
+| 1 | PutawayService.completeLine（入库上架） | POSITIVE | 操作员传 locationId | 内核 putaway |
+| 2 | ReturnService.processGoodPart（退件正品处置） | POSITIVE | 操作员传 locationId | 内核 putaway |
+| 3 | ReturnService.processDefectivePart（PUTAWAY_DEFECTIVE） | DEFECTIVE | 操作员传 locationId | 内核 putaway |
+| 4 | ReturnService.approveDestruction（退件销毁审批：先入账后销毁扣减） | DEFECTIVE | 销毁申请 locationId | 内核 putaway |
+| 5 | ExceptionParcelService.confirmDisposition（TO_DEFECTIVE） | DEFECTIVE | 操作员传/缺省当前落点 | 服务层 requireDefectiveLocation 先行 + 内核 putaway 兜底 |
+| 6 | BoxInventoryService.convertToProducts（拆箱转产品） | POSITIVE | 箱库存原库位 | 内核 putaway |
+| 7 | BoxInventoryService.putawayBox（按箱上架，箱账本入账） | POSITIVE（箱货为正品口径） | 操作员传 locationId | 直接调内核 assertQualityMatchesZone（防整箱误入次品区后拆箱被内核卡死成无落点） |
+| 8 | DevSeedRunner 种子入账 ×5 | POSITIVE→KW01 / DEFECTIVE→KW02 | 固定 | 内核 putaway（种子口径与守卫一致，未改） |
+
+- 不在守卫范围（构造上不可能错配或不动落点）：`completeTransfer` 目标质量由目标库区类型反推（DEFECTIVE 区→DEFECTIVE、否则 POSITIVE）；`submitStocktake`/`adjust` 只调既有行数量、不换库位与质量；锁定/释放/扣减不动落点。相邻观察（本轮不扩围）：内核层未做「库位须属本仓」的归属校验——异常件路径已在服务层 requireLocationInWarehouse 校验，其余入口的 locationId 与 warehouseId 一致性如需收口另行立项。
+
+### 33.2 分质量查询面（O-23-01 销项）
+
+- `InventoryQueryService.stockOf` 的 `StockSummary` 扩展 6 字段：positiveTotal / positiveAvailable / positiveLocked、defectiveTotal / defectiveAvailable / defectiveLocked（沿既有 camelCase 命名风格）。既有 total / available / locked / inTransit 仍为全质量汇总、口径不变；分项之和恒等于全质量汇总（测试钉死）；positiveAvailable 与出库链 availablePositiveQty 同源。
+- **前端库存页消费口径（供 Frontend 后续对齐，本轮未改前端）**：可出库可用以 `positiveAvailable` 为准，`defectiveAvailable` 单列次品可用；total/available/locked 作全质量总量展示。`OmsScopedStockService.stockTotalForAccount` 是客户级「在库总数」口径（非可用汇总），不在 O-23-01 范围、未动。
+- 契约升版（§6）：OMP v1.0.6 → **v1.0.7**、WMS v1.0.9 → **v1.0.10**（OMS 不变 v1.0.8），变更记录已写明知会 Frontend（库存页分质量对齐为后续候选）与 QA（见 33.4 接法）。
+
+### 33.3 测试数字
+
+- 新增定向（TDD 先红后绿）：`PutawayZoneGuardTest`（fleex-inventory）`Tests run: 7, Failures: 0`——正品入次品区拦 / 次品入正品区拦 / 库位不存在 NOT_FOUND / 匹配对正常入账 / 次品入虚拟库位豁免 / 次品入虚拟库区豁免 / stockOf 分质量与账本对账（分项和=汇总、逐行账面=流水重演）；`PutawayZoneGuardInboundTest`（fleex-inbound）`Tests run: 5, Failures: 0`——退件正品处置入次品区拦（D-23-01 探针路径，被拦后暂存量不变、改用正品库位成功）/ 退件次品处置入正品区拦 / 入库上架行入次品区拦（doneQty 不推进）/ 按箱上架入次品区拦 + 拆箱转产品不误伤 / 异常件转次品不误伤。
+- 后端全量回归：`Tests run: 381, Failures: 0, Errors: 0`（inventory 25 / inbound 40 / outbound 49 / billing 112 / fleex-app 155；基线 369 + 新增 12，只增不减）。跑法注记（第 23 轮 QA 落定法）：域模块一轮全量 → `mvn install -DskipTests` 刷新构件 → fleex-app 以 `-DforkCount=1` 独占跑；跑前已查无其他 surefire 进程。
+
+### 33.4 真服务抽验与 QA 接法
+
+- 真服务抽验（dev-db reset → dev-up --seed → curl → 已停服务）：分质量基线回读——仅次品产品（PRODUCT_ID_DEFECT=3）`{"total":5,"available":5,"locked":0,"inTransit":0,"positiveTotal":0,"positiveAvailable":0,"positiveLocked":0,"defectiveTotal":5,"defectiveAvailable":5,"defectiveLocked":0}`；退件全链（OMS 建单 → WMS 到仓/清点正品 1/结束清点）后 process-good 传次品库位 DEVWH01-KW02 → **HTTP 400** `{"code":"VALIDATION_FAILED","message":"正品库存只能入正品区库位（目标库位 DEVWH01-KW02 位于次品区）","data":null}`（修复前为 200 并真实入账）；改传正品库位 → HTTP 200 PROCESSED，回读 SKU `positiveTotal/positiveAvailable 20 → 21`；`scripts/dev-smoke.sh` → SMOKE ALL PASS。
+- **QA 补 TC-WP04-010 守卫断言接法**：退件 counted 态下 process-good 传种子次品库位（seedDefectiveLocationId 既有解析）→ 期望 400 VALIDATION_FAILED 且文案含「正品库存只能入正品区库位」；process-defective（PUTAWAY_DEFECTIVE）传正品库位 → 400 文案含「次品库存只能入次品区库位」；被拦后单据仍 COUNTED、stagingQty 不变，改用正确库位可继续处置。分质量字段复核：GET /api/wms/inventory/stock 对仅次品产品断言 positiveTotal/positiveAvailable=0、defectiveAvailable=5（种子口径）。
+## 34. WP-04 缺口端点补齐包记录（2026-12-08，分支 feat/backend-wp04-endpoint-gaps）
+
+QA 第 23 轮 §五登记 5 项 REST 缺口（TC-WP04-002/004/015/016/017 只能部分转）逐项盘点：
+服务层实物全部存在（InboundSettingsService / InboundService.completeCancel /
+ClaimService.expireClaims / BoxInventoryService / TransshipmentGuardService），本轮只加
+REST 适配层，**服务层业务口径一字未改**，无服务层缺口。契约按 §6 升版：WMS v1.0.9 →
+**v1.0.10**（+5 操作，73 → 78）、OMP v1.0.6 → **v1.0.7**（+2 操作，79 → 81）。
+
+### 33.1 端点清单（逐项签名与归属）
+
+| # | 缺口 | 端点 | 归属依据 |
+|---|---|---|---|
+| ① | 超收开关（TC-WP04-002 开启腿） | `GET /api/wms/inbound-settings?warehouseId=` → `{warehouseId, allowOverReceipt}`（无设置行默认关）；`POST /api/wms/inbound-settings/over-receipt {warehouseId*, allowOverReceipt}` → InboundWarehouseSettings | 实体注释实测口径「超收开关只存在于 WMS 设置」；开关开启后超收仍须二次确认（双闸不变） |
+| ② | completeCancel（TC-WP04-004 终态腿） | `POST /api/omp/inbound-orders/{id}/complete-cancel` → InboundOrder（CANCELLING → CANCELLED；非 CANCELLING 409、不存在 404） | 与既有 OMP cancel 同控制器相邻落位（两段式同面收口） |
+| ③ | 认领到期手动触发（TC-WP04-015 流转腿） | `POST /api/omp/ops/claim-expiry/run` → `{expiredCount}`（新控制器 OmpOpsController，运维触发面） | 任务口径 OMP 运维/测试触发；与 ScheduledJobs 同一 service 方法，生产调度配置不变 |
+| ④ | 箱库存查询/转换（TC-WP04-016） | `GET /api/wms/inventory/boxes?customerId&warehouseId&productId` → BoxInventory[]（只回尚有箱数行）；`POST /api/wms/inventory/boxes/{id}/convert {boxes}` → BoxInventory（越界 400、行不存在 404） | WMS 库存作业面（WmsInventoryController） |
+| ⑤ | 选箱引导（TC-WP04-017 引导腿） | `GET /api/wms/transshipment/box-frame?customerId&warehouseId&productId` → `{kind, boxInventoryIds, productLocationIds}`（BOX_FRAME / LOOSE_PRODUCT_GUIDANCE / NONE 三态） | 转运按箱出库引导，落 WmsInboundController 转运段；路径避开 /transshipment-orders/{id} 的 id 解析冲突 |
+
+新增请求体均带 `@Valid`（RestValidationGuardTest 口径）；范围守卫与三端既有口径一致
+（租户以令牌/过渡头为准，仓库/客户维度入参明示）。
+
+### 33.2 验证
+
+- 新增 REST 级测试 `Wp04GapEndpointsTest`（fleex-app，MockMvc + 真 PG）：**5/5 全绿**——
+  ① 开关默认关 → 开启 → 开启后未确认超收回 OVER_RECEIPT_CONFIRMATION_REQUIRED → 确认后
+  超收放行、warehouseId 省略 400、跨租户隔离、关回；② DRAFT 直完成 409 → cancel →
+  CANCELLING → complete-cancel → CANCELLED → 再完成 409、不存在 404；③ 昨日到期单
+  触发后 EXPIRED、明日单不动、再触发 0；④ 箱查询行形态、转 4/0 箱 400、转 2 箱后
+  产品库存 +12、不存在 404；⑤ 三态全断言（BOX_FRAME 含箱行 id、LOOSE 含库位 id、NONE 双空）。
+- 后端全量回归：**374 例全绿**（基线 369 + 本轮 5；inventory 18 / inbound 35 /
+  outbound 49 / billing 112 / fleex-app 160），BUILD SUCCESS。开跑前已查无并行
+  surefire（此前为等并行 worktree fleexspace-d2301 的全量跑完工错峰约 12 分钟）。
+- 真服务抽验（dev-db reset → dev-up --seed → curl → 已停服）：设置 GET 默认
+  `allowOverReceipt:false` → POST 开 → GET `true` → 关回；OMS 建单 → OMP cancel
+  `CANCELLING` → complete-cancel `CANCELLED` → 再完成 HTTP 409 原文「入库单处于
+  「已取消」状态，不可完成取消」；WMS 建认领单（失效日 = 仓时区昨日）→ 触发
+  `expiredCount:1` → 单据 EXPIRED 且 abnormalLocationId 落虚拟库位 → 再触发 0；
+  箱全链：OMS 建单 → 提交 → OMP 审核 → WMS 逐箱收货（asBox）→ 结束收货 → 上架
+  完成行 → GET boxes 回 1 行（SMKBOX1 ×1 箱 ×6 件）→ box-frame 转 BOX_FRAME →
+  convert 1 箱后 qtyBoxes 0 / DEPLETED、产品库存 20 → 26、boxes 回空列；无箱时
+  box-frame 回 LOOSE_PRODUCT_GUIDANCE（散件）与 NONE（无库存）两态均实测。
+  `scripts/dev-smoke.sh` → SMOKE ALL PASS（无回归）。
+
+### 33.3 QA 补转接法（逐项）
+
+- TC-WP04-002 开启腿：`POST /api/wms/inbound-settings/over-receipt {warehouseId, allowOverReceipt:true}`
+  后走既有 receive（confirmOverReceipt=true）断超收放行 + 差异落点；关腿已转不变。
+- TC-WP04-004 终态腿：cancel 后加 `POST /api/omp/inbound-orders/{id}/complete-cancel` 断 CANCELLED。
+- TC-WP04-015 流转腿：建单失效日设为仓时区昨日（或缩比 +0 天已过）后
+  `POST /api/omp/ops/claim-expiry/run` 断 expiredCount 与单据 EXPIRED。
+- TC-WP04-016 查询/转换腿：按箱上架后 `GET /api/wms/inventory/boxes` 断行形态，
+  `POST /api/wms/inventory/boxes/{id}/convert {boxes}` 后断箱数扣减与产品库存入账。
+- TC-WP04-017 引导腿：`GET /api/wms/transshipment/box-frame` 三态按库存形态断言。
+
+Frontend 候选（后续排期）：WMS 入库设置页（超收开关）、WMS 箱库存页（查询/转换）、
+转运选箱引导呈现、OMP 完成取消按钮与认领到期手动触发入口。
+
+
+## 35. 目录/列表端点补齐包记录（2026-12-08，分支 feat/backend-directory-endpoints）
+
+多轮前端接线反复登记的同一族缺口一次补齐：real 模式页面缺目录/列表端点，只能呈现
+数值 ID 或缺口提示（frontend/README §16.3 缺口 4、§18/§19 缺口登记）。本轮均为只读
+查询，服务层只加只读口径，**不改任何业务口径**。契约按 §6 升版：OMP v1.0.8 →
+**v1.0.9**（+2 操作，81 → 83）、WMS v1.0.11 → **v1.0.12**（+4 操作，78 → 82）；
+OMS 无新增（既有覆盖见 35.2），版本不变（v1.0.8 / 42 操作）。
+
+### 35.1 端点清单（逐项签名与口径）
+
+| # | 缺口 | 端点 | 口径 |
+|---|---|---|---|
+| ① | OMP 入库单列表 | `GET /api/omp/inbound-orders?status&customerId&warehouseId&page&size` → `{items: InboundOrder[], total, page, size}` | 租户维度；三筛选均可选（null 不过滤）；id 降序；只回单头；分页与 CustomerService.pageCustomers 同口径（page 0 起、size 1~200，非法回 400 VALIDATION_FAILED 明示，不静默钳制） |
+| ② | WMS 库位库存列表 | `GET /api/wms/inventory/location-stock?warehouseId*&customerId&productId&locationId&page&size` → `{items: Inventory[], total, page, size}` | 账本行粒度（客户 × 产品 × 库位 × 批次 × 质量），质量与总/可用/锁定/在途在行上分列；warehouseId 必填（缺失回 400 信封） |
+| ③ | WMS 库存流水列表 | `GET /api/wms/inventory/transactions?warehouseId*&productId&docNo&type&from&to&page&size` → `{items: InventoryTransaction[], total, page, size}` | 时间窗为 occurredAt（UTC）ISO-8601；未给的一端由服务层哨兵收口（EPOCH / 9999-12-31），不走 null 占位（PG 无法推断 null Instant 参数类型，实测报错后改此口径）；id 降序 |
+| ④ | 产品目录 | OMP `GET /api/omp/products?customerId` → `ProductDirectoryEntry[]`（id/customerId/sku/barcode/name/status/kind/retired/newPending）；WMS `GET /api/wms/products?warehouseId*&customerId` → 同形 | OMP 租户维度，customerId 给出时先验客户属本租户（不存在/跨租户 404）；WMS 按仓可见客户 = 可用仓库集合（usableWarehouseIds）含该仓的未软删客户（与 OmsScopedStockService 同源），仓库不存在/跨租户 404，范围外 customerId 回空列（不泄露其在其他仓的存在性） |
+| ⑤ | 库位目录 | WMS `GET /api/wms/locations?warehouseId*` → `LocationDirectoryEntry[]`（id/code/zoneId/zoneCode/zoneType/warehouseId/enabled/systemVirtual） | 按仓扁平化（库区代码/类型一次下发免逐级拼装）；**含系统虚拟库位**——目录职责是 id→code 全量解析（异常落点 Virtual_Location 也须回显），与业务可选口径（listLocationsForBusiness 排除虚拟位）分工不同；仓库不存在/跨租户 404 |
+
+实现落点：InboundQueryService.pageForTenant / InventoryQueryService.locationStock、
+transactions / ProductService.listDirectoryForTenant、listDirectoryForWarehouse /
+WarehouseService.listLocationDirectory；新控制器 OmpProductController、
+WmsProductController、WmsLocationController，列表端点分别挂 OmpInboundController、
+WmsInventoryController。分页参数校验沿 D-21-01 收口后的规矩（服务层明示 400 +
+全局信封）；本轮端点均为 GET 无请求体，RestValidationGuardTest 守卫不涉及。
+
+### 35.2 既有覆盖（盘点结论，不重复建）
+
+- **OMS 产品目录**：`GET /api/oms/products?customerId=`（本客户产品全量实体）+
+  `GET /api/oms/outbound/selectable-products`（出库可选品口径）既有覆盖，本轮不重复建，
+  OMS 契约不升版。
+- **客户目录**：OMP `GET /api/omp/customers`（全量 + 分页两式）、WMS
+  `GET /api/wms/customers`（默认隐藏停用）既有覆盖；OMS 为账号即客户范围、无目录
+  需求。三端客户目录齐备，本轮未新增。
+
+### 35.3 验证
+
+- 新增 REST 级测试 `DirectoryEndpointsTest`（fleex-app，MockMvc + 真 PG）：**5/5 全绿**——
+  ① 列表无筛选 total 4 / id 降序、CANCELLING 筛选命中、客户/仓库/组合筛选、分页三页、
+  size=0 与 page=-1 回 400、status 非法枚举回 400 信封、跨租户 total 0；
+  ② 全仓 3 行、按库位筛中正品行 qtyTotal 10 / qtyAvailable 6 / qtyLocked 4（出库锁定
+  落账后）、次品行独立、产品/客户筛选、缺 warehouseId 回 400 信封、size=201 回 400、
+  跨租户空；③ 流水 3 条（2 上架 + 1 锁定）、docNo/type/productId 筛选（LOCK 行
+  deltaLocked 4 / deltaAvailable −4）、未来时间窗为空 / 全窗命中、分页、跨租户空；
+  ④ OMP 全量 3 产品 + 客户筛选字段形态 + 客户不存在 404 + 跨租户空；WMS 按仓可见
+  （W1 只见客户 A 两产品、W2 只见客户 B 一产品）、范围外客户回空列、跨租户仓 404、
+  缺 warehouseId 回 400 信封；⑤ W1 四库位扁平（次品区 zoneType DEFECTIVE、虚拟库位
+  systemVirtual=true）、W2 单库位、跨租户仓 404、缺参 400 信封。
+- 后端全量回归：**391 例全绿**（基线 386 + 本轮 5；inventory 25 / inbound 40 /
+  outbound 49 / billing 112 / fleex-app 165），BUILD SUCCESS。开跑前已查无并行
+  surefire。过程注记：首跑流水查询曾因 PG 无法推断 null Instant 参数类型报错
+  （`could not determine data type of parameter`），改服务层哨兵收口后转绿（见 35.1③）。
+- 真服务抽验（dev-db reset → dev-up --seed → curl → 已停服）：OMP 列表回种子单
+  `IB00000001`（PENDING_REVIEW）、CANCELLING 筛选 total 0；OMP 产品目录回
+  DEV-SKU-001 / DEV-SKU-HEAVY / DEV-SKU-DEFECT 等轻量字段；库位库存回账本行
+  （POSITIVE 20/20/0 等）；流水回 PUTAWAY_IN 行（docNo DEV-SEED-004）；WMS 产品目录
+  回可见客户产品；库位目录回 KW01（POSITIVE）/ KW02（DEFECTIVE）/ Virtual_Location
+  （systemVirtual=true）。错误路径原文：缺 warehouseId → 400
+  `{"code":"VALIDATION_FAILED","message":"缺少必填参数: warehouseId"}`；跨租户仓 →
+  404 `{"code":"NOT_FOUND","message":"仓库不存在: 1"}`；size=201 → 400
+  「分页参数非法：page 须 ≥ 0、size 须在 1~200 之间（收到 page=0, size=201）」。
+  `scripts/dev-smoke.sh` → SMOKE ALL PASS（无回归）。
+
+### 35.4 Frontend 接线口径（逐页）
+
+- **OMP 运维处置页 OpsView（完成取消）**：改拉 `GET /api/omp/inbound-orders?status=CANCELLING`
+  清单做行级呈现（替代按 ID 直达），行级完成取消端点不变。
+- **WMS StockView 库位库存 tab**：改拉 `GET /api/wms/inventory/location-stock?warehouseId=`
+  （可选 customerId/productId/locationId 筛选 + 分页），撤 `wms-stock-locations-real-notice`；
+  行上 locationId 经库位目录回填代码、productId 经 WMS 产品目录回填 SKU。
+- **WMS StockView 库存流水 tab**：改拉 `GET /api/wms/inventory/transactions?warehouseId=`
+  （可选 productId/docNo/type/from/to），撤 `wms-stock-flows-real-notice`；流水行自带
+  warehouseLocalTime（仓库时区展示口径不变）。
+- **产品数值 ID 回填**：WMS 各页（收货页 SKU 列、库存汇总/箱库存的产品维度）改用
+  `GET /api/wms/products?warehouseId=` 目录 select/回填；OMP 各页（库存页等）改用
+  `GET /api/omp/products`（可带 customerId）。
+- **库位数值 ID 回填**：WMS 各页（异常队列落点、库存行、认领落点等）改用
+  `GET /api/wms/locations?warehouseId=` 回填 code，Virtual_Location 在目录内
+  （systemVirtual=true）可正常回显。
+
+## 36. 库存调整 REST 端点小包记录（2026-12-08，分支 feat/backend-inventory-adjust）
+
+### 36.1 做了什么
+
+QA 自动化 B4 登记 TC-WP03-008 未转：`InventoryService.adjust` 服务层有实现、三端无
+任何库存调整 REST 端点。本轮只加 REST 适配层与只读查询，**服务层调整/盘点口径一字
+未改**（含 D0002 盘亏超可用拒绝，经既有 submit 端点原文透出）。端点归属 WMS 作业面
+（与移库/盘点同控制器 `WmsInventoryController`，仓库维度、租户范围守卫同既有口径）：
+
+- **① POST /api/wms/inventory/adjustments**：库存调整提交。入参
+  `{inventoryId*（@NotNull）, delta（可正可负）, docNo（可选）}`，请求体 @Valid
+  （D-21-01 收口规矩）；docNo 省略时服务端生成 `ADJ-<行号>-<毫秒时间戳>`。
+  即时生效、流水留痕（type=ADJUST）、不收费；守卫原文由服务层透出——调整量不可
+  为 0 / 无流水的幽灵行拒绝调整 / 负调整不得击穿可用量（均 400 VALIDATION_FAILED），
+  库存行不存在/跨租户 404「库存行不存在: <id>」。
+- **② GET /api/wms/inventory/adjustments**：调整记录列表 = 流水 type=ADJUST 子集
+  （`InventoryQueryService.adjustments` 委托既有 transactions 查询，口径一致）：
+  warehouseId 必填，productId / docNo 可选筛选，id 降序、page 0 起 / size 1~200 分页。
+- **③ GET /api/wms/inventory/stocktakes/{id}**：盘点单详情（B4 注记的盘点行查询
+  缺口——盘点行留痕服务层有实物 `StocktakeLine`，此前无 REST 查询面、QA 以 DbTool
+  只读代偿）：回 `{order, lines[]}`（bookQty / countedQty / diffQty 全留痕），
+  不存在/跨租户 404「盘点单不存在: <id>」（文案与服务层一致）。查询落
+  `InventoryQueryService.stocktakeDetail`（只读），控制器不直连仓储。
+
+### 36.2 契约升版（§6）
+
+- **WMS v1.0.12 → v1.0.13**（+3 操作，82 → 85），变更记录已写明知会 QA（TC-WP03-008
+  补转、盘点行查询切换 REST）与 Frontend（库存调整/盘点详情接线为后续候选）。
+  YAML 解析与操作数已机械核对（85）。OMP / OMS 契约不变。
+
+### 36.3 QA 补转接法（TC-WP03-008）
+
+1. 造景：任一有流水的库存行（上架即产生 PUTAWAY 流水）取其 inventoryId（可经
+   `GET /api/wms/inventory/location-stock?warehouseId=` 回读行 id）。
+2. 正向：`POST /api/wms/inventory/adjustments {inventoryId, delta:+1, docNo:<场景单号>}`
+   → 200 且 qtyTotal/qtyAvailable 同步 +1；`GET /api/wms/inventory/adjustments
+   ?warehouseId=&docNo=<场景单号>` → total=1、type=ADJUST、deltaTotal=1（留痕回查）。
+3. 守卫：delta=0 → 400「调整量不可为 0」；delta 击穿可用 → 400「调整后可用库存为负
+   （available=<n>, delta=<m>）」；无流水幽灵行（REST 不可造，经 DbTool 直落行后）
+   → 400「仅可调整产生过流水的库存」。
+4. 盘点行查询切换：盘点详情改走 `GET /api/wms/inventory/stocktakes/{id}` 回读
+   lines[].bookQty/countedQty/diffQty，替代 DbTool 只读解析。
+
+### 36.4 测试与抽验
+
+- 新增 `InventoryAdjustEndpointsTest`（fleex-app，MockMvc + 真 PG）6 例：调整正/负
+  向即时生效 + 按 docNo 回查、docNo 省略服务端生成、服务层三守卫原文透出 +
+  inventoryId 缺失 @Valid 400、跨租户 404/空列、盘点详情提交前后行留痕 +
+  不存在/跨租户 404、D0002 经 submit 端点透出（锁定 4/可用 1、实盘盘亏 2 → 400
+  「盘亏超过可用库存（部分被锁定占用），请先处理锁定单据」）。
+- 后端全量回归：**397 例全绿**（inventory 25 / inbound 40 / outbound 49 /
+  billing 112 / fleex-app 171；基线 391 + 本轮 6，只增不减），BUILD SUCCESS。
+  过程注记：首跑新类 1 例因幽灵行与上架行同批次撞账本唯一键报错（测试造景问题，
+  幽灵行批次错开 +7 天后转绿）；中途一次漏 `-am` 致用本地仓库旧构件跑出 404
+  （已按 -am 重跑落定），均非实现问题。
+- 真服务抽验（dev-db reset → dev-up --seed → curl → 已停服）：种子行
+  inventoryId=1（20/20）→ 调整 +1（docNo=ADJ-LIVE-1）回 200 `qtyTotal:21`；
+  delta=0 → 400 `{"code":"VALIDATION_FAILED","message":"调整量不可为 0"}`；
+  delta=-99 → 400「调整后可用库存为负（available=21, delta=-99）」；按 docNo 回查
+  得 ADJUST 流水（deltaTotal=1、before 20 → after 21）；盘点全链 REST 走通
+  （发起 → 详情 IN_PROGRESS bookQty=21/countedQty=null → 提交实盘 21 → 详情
+  COMPLETED countedQty=21/diffQty=0）；跨租户查详情 → 404「盘点单不存在: 1」。
+  `scripts/dev-smoke.sh` → SMOKE ALL PASS（无回归）。
+## 37. 出库队列波次代码回填小包记录（2026-12-08，分支 fix/backend-wave-code）
+
+### 36.1 做了什么
+
+- **盘点结论（波次呈现字段全集）**：涉及波次呈现的视图只有三处，均在
+  `OutboundService`——`WmsOrderView`（WMS 出库列表 + 处理队列）、
+  `WmsOrderDetailView`（WMS 详情）、`OmsOrderView`（OMS 详情）。三视图此前只透传
+  订单实体（含 `waveId` 数值），前端队列行只能以 `String(waveId)` 冒充波次代码
+  （frontend/README §20 登记的最后一处数值呈现）。
+- **波次实体实物核对**：`WaveOrder` **无独立 code 字段**，其实物代码就是单号
+  `docNo`（`OutboundDocNoGenerator` 以 `WAV` + 8 位流水生成，如 `WAV00000001`；
+  前端 mock 波次代码亦为此形态）。本轮以 docNo 为 waveCode 的数据源，不臆造新字段、
+  不加迁移。
+- **回填实现（只读呈现，业务口径不变）**：三视图各加末位组件 `String waveCode`；
+  `OutboundService` 注入 `WaveOrderRepository`，单单视图走
+  `findByTenantIdAndId` 回填，列表/队列走新增派生查询
+  `findByTenantIdAndIdIn` 一次批量回填（避免逐单 N+1）；未入波次（waveId 为空）
+  或波次不存在回 `null`；波次消散（DISSOLVED）后实体仍在，代码仍可回填。
+- **契约升版（§6）**：WMS v1.0.12 → **v1.0.13**、OMS v1.0.8 → **v1.0.9**（均为响应
+  字段扩展、无端点增减，操作数不变 82 / 42），变更记录已写明知会 Frontend
+  （队列/列表/详情与 OMS 详情 waveCode 呈现销项）与 QA（抽验）。
+
+### 36.2 测试数字
+
+- 新增 REST 级 `WaveCodeViewTest`（fleex-app，直写造景沿 LineDetailEndpointsTest
+  先例：同波次两单 + 未入波次一单）：`Tests run: 4, Failures: 0, Errors: 0`——
+  断言处理队列行、WMS 列表行 waveCode 与波次实体 docNo 逐字一致（同波次两单同值，
+  批量回填路径）、未入波次为 null（不回 waveId 数值冒充）；WMS 详情与 OMS 详情
+  同口径断言。
+- 后端全量回归：**`Tests run: 395, Failures: 0, Errors: 0`，BUILD SUCCESS**
+  （基线 391 + 本轮 4，只增不减；inventory 25 / inbound 40 / outbound 49 /
+  billing 112 / fleex-app 169）。开跑前已查并行 worktree（fleexspace-adjust）
+  surefire 在跑，按纪律等其空闲后才执行（定向跑与全量跑均错峰）。
+- 契约 YAML 机械核对：两文件可解析，version 1.0.13 / 1.0.9，操作数 82 / 42 不变；
+  `Wp10AssemblyContractTest` 9 例全过（在 fleex-app 169 例内）。
+
+### 36.3 Frontend 销项口径
+
+- shared `api.ts` 的 `WmsQueueRowDto` / 详情 DTO 增 `waveCode: string | null`，
+  `outboundOrderFromDto` 改以 `dto.waveCode` 为准（视图行从行级 waveCode 取，
+  不再 `String(dto.waveId)`）；OMS 详情同改。销项后 frontend/README §20 登记的
+  数值呈现全清。
+
+## 38. 次品处置出仓路径补齐包记录（2026-12-08，分支 feat/backend-defective-dispose）——停项登记：规格缺口
+
+### 38.1 结论（先说清）
+
+本包**未落实现**。开工核口径查实：规格未定义次品处置出仓的单据层路径，按任务
+口径与 AGENTS.md §1.1/§10 停项登记，不发明口径。已提规格补丁单
+`开发文档/patches/P0007-20261208-次品处理单规格缺口.md`（待总控攒批报批），
+批准后另行排包实现。本分支无代码/契约/迁移变更，后端全量回归与 main 基线
+一致（401 例，见 §38.3）。
+
+### 38.2 证据链（为什么停）
+
+1. **任务预设路径与实测相悖**：退件行次品处置方式只有「上架（次品区）/销毁」
+   两项——批次 D 实测报告（处理页按属性分行原文）、用例 TC-WP04-010、规格
+   §5.4 三方一致。往 `ReturnLine.DefectiveDisposition` 加「退回/转售」是改
+   实测口径，不做。规格 §4.3/§5.4 的退件 disposition（上架/换标/销毁/退回）
+   是清点货物整体处置，与次品行枚举是两层，不构成次品处置出仓的定义。
+2. **规格只定库存层**：§6.1（304 行）定 DEFECTIVE_DISPOSE 为一等流水类型；
+   §3.2（115 行）菜单含「次品处理」；但 §4.3 无次品处理单实体、第 5 章无其
+   状态机、全规格无 DPR 单号与字段口径。
+3. **真实路径在规格外**：领星为独立**次品处理单**（DPR 前缀）——OMS 建单、
+   WMS 待处理、处理类型 = 次品出库/次品销毁/次品翻新、不自动计费；细节仅见
+   帮助文档研究笔记（help-docs-phase2-notes.md §6，二手）与 UI 界面记录
+   第 109 行（一处页面记录），未进已批规格，不足以由实现方定案。
+4. **实现现状**：`InventoryService.disposeDefective` 已实现 + DefectiveFlowTest
+   单测覆盖，但无生产调用方（与 QA 第 25 轮独立查实一致）。
+
+### 38.3 测试数字
+
+- 本分支零代码变更，未跑新测试；停工留绿核验：后端全量回归
+  `Tests run: 401, Failures: 0, Errors: 0`，BUILD SUCCESS（与 main 基线 401
+  一致，只增不减不适用——本包零新增）。
+
+### 38.4 QA 补转接法（批准并实现后）
+
+- TC-WP03-011 末腿维持部分转登记，待 P0007 批准 + 次品处理单实现包交付后，
+  按届时 README 记录的端点接法补转：OMS 建次品处理单（次品出库）→ WMS 处理
+  完成 → 次品行扣减 + DEFECTIVE_DISPOSE 流水按处理单号回查 + 统计勾稽。
+
+## 39. 计费侧端点补齐包记录（2026-12-08，分支 feat/backend-billing-endpoint-gaps）
+
+### 39.1 做了什么（逐项：端点签名 + 服务层实物 + 口径）
+
+QA 自动化 B5（WP-07 计费基础卷）登记的 5 项可达性缺口①③④⑤⑥全部落地：
+服务层实物逐项盘点均存在（InboundOrder.LoadingType / Customer.warningBalance /
+RentService / CustomerCreditService / BillingSettingsService），本轮只加 REST
+适配层与一处只读回读装配（RentService.getRentTable），**业务口径一字未改**；
+无服务层缺口、无停项。缺口②（退件换标作业记录落点）不在本包范围，维持登记。
+
+- **① 入库单 loadingType 录入面（TC-WP07-011 装柜方式触发腿）**：
+  `POST /api/oms/inbound-orders` 的 CreateInboundRequest 补 `loadingType`
+  （PALLETIZED / FLOOR_LOADED）；`InboundService.CreateInboundCommand` 尾增
+  同名分量（附六参兼容构造，既有约 25 处调用零改动），createOrder 落单据。
+  **省略口径（与 arrivalType 有意不同，任务要求写明）**：arrivalType 省略默认
+  CARTON——列非空、有既有缺省到仓方式（D-20-01）；loadingType 省略 = 未录入
+  （null 落库、无默认值）——装柜方式只对整柜有意义，强行落默认值会伪造条件
+  事实、使整柜卸货费 LOADING_TYPE 条件假命中；FeeCalculationService 条件求值
+  对 null 按不命中处理（stringMatches 实物核对）。回读呈现：建单回执与各端
+  单据视图均为 InboundOrder 实体直出，loadingType 自动随实体呈现（OMP 列表
+  回读已在测试中钉死）。
+- **③ 预警余额设置面（TC-WP07-023 设值腿）**：写面新增
+  `POST /api/omp/customers/{id}/warning-balance {warningBalance}` → Customer；
+  读面 = 既有 `GET /api/omp/customers/{id}` 的 warningBalance 字段（实体直出，
+  不另建读端点）。服务层新增 `CustomerService.updateWarningBalance`（沿
+  updateOrderLimitAmount 同形：校验 + 保存 + 操作日志
+  CUSTOMER_WARNING_BALANCE_UPDATED）。**语义与限制下单金额有意不同**：传 null
+  = 清除为未配置（BalanceWarningService 对 null 按未配置不预警）——预警余额的
+  未配置本身是合法终态，运营需要可达的清除路径；负数回 400 VALIDATION_FAILED。
+  **建客户 DTO 不补字段（一致性盘点结论）**：CreateCustomerRequest 与
+  CreateCustomerCommand 均不带 warningBalance——与 orderLimitAmount 先例一致
+  （同为运营阈值类标量，建客户命令不带、一律走建后专用维护端点），种子经实体
+  直设的现状不变。
+- **④ 仓租表端点 + 日结手动触发（TC-WP07-018~021）**：
+  `POST /api/omp/pricing-plans/{id}/rent-tables {inventoryType*, minBillableVolumeCbm,
+  tiers*[{fromAgeDays, toAgeDays, monthlyRates{"1".."12": rate}}]}` →
+  RentTableSaveResult{table, missingMonthWarnings}（整表替换；缺月不拦截、
+  报警逐条明示，服务层既有口径）；`GET /api/omp/pricing-plans/{id}/rent-tables
+  ?inventoryType=` → RentTableView{table, tiers[{fromAgeDays, toAgeDays,
+  monthlyRates}]}（档按起始库龄升序、费率仅含已配置月份；方案不存在/未配表
+  均 404 明示，不返回空壳——RentService 新增只读装配 getRentTable，保存与
+  日结口径未动）。手动触发：`POST /api/omp/ops/rent-settlement/run
+  {rentDate?}` → {rentDate, createdCount}——沿 claim-expiry/run 先例，与
+  ScheduledJobs 同一 service 方法 generateDailyRent；rentDate 省略 = 前一日
+  （与定时任务 T+1 同口径），显式传日期供补结/验证；生产调度配置不变。
+- **⑤ 授信 REST 读写 + 到期清零触发（TC-WP07-024，D0006 客户 × 币种）**：
+  `GET /api/omp/customers/{id}/credit-limits` → List<CustomerCreditLimit>
+  （客户不存在先经 getCustomer 回 404，不以空列冒充）；`POST
+  /api/omp/customers/{id}/credit-limits {currency*, limitAmount, expiryDate}`
+  → CustomerCreditLimit（新增或覆盖该币种行；currency @NotBlank、limitAmount
+  @PositiveOrZero 走 DTO 校验回 400 信封；limitAmount 省略 = 0 为服务层既有
+  口径）。手动触发：`POST /api/omp/ops/credit-expiry/run` → {clearedCount}——
+  与每日 00:10 定时任务同一 service 方法 expireCreditLimits（今日口径），
+  生产调度配置不变。
+- **⑥ 全局计费设置端点（TC-WP07-025）**：新建 BillingSettingsController——
+  `GET /api/omp/billing-settings` → BillingSettings（未保存过回服务层默认：
+  开关关、名单空）；`POST /api/omp/billing-settings/pre-charge
+  {preChargeEnabled, preChargeCustomerIds}` → 保存后设置（名单空 = 开关开启时
+  对全客户，服务层既有口径）。预扣/轧差执行编排属 WP-09，不在本面。
+
+校验与守卫：全部新请求体带 @Valid（D-21-01 收口规矩，RestValidationGuardTest
+守卫覆盖）；租户一律以 X-Tenant-Id/令牌租户为准，跨租户访问回 404 不泄露。
+
+### 39.2 契约升版（§6）
+
+- OMP v1.0.9 → **v1.0.10**（+9 操作，83 → 92）：warning-balance、credit-limits
+  GET/POST、rent-tables GET/POST、ops rent-settlement/run、ops credit-expiry/run、
+  billing-settings GET、billing-settings/pre-charge；变更记录已写明知会 QA
+  （018~021/023/024/025 补转）与 Frontend（接线候选）。
+- OMS v1.0.9 → **v1.0.10**（操作数不变 42）：InboundCreate 新增可空字段
+  loadingType + 省略口径说明（见 39.1 ①）。
+- WMS 不变（v1.0.14 / 85）。YAML 解析与操作数已机械核对（92 / 42 / 85）。
+
+### 39.3 测试数字
+
+- 新增 `BillingGapEndpointsTest`（fleex-app，MockMvc + 真 PG）：
+  `Tests run: 10, Failures: 0, Errors: 0`——① 带值建单回执 + OMP 列表回读 /
+  省略 null + arrivalType 默认 CARTON；③ 设置/回读/清除、负数 400、跨租户与
+  不存在 404；⑤ 双币种矩阵/覆盖、负额度与空白币种 400 信封、不存在与跨租户
+  404、到期触发仅清过期行（USD 清零 + 到期日清空、EUR 不动）+ 幂等；
+  ④ 未配表 404、保存缺月报警 10 条、回读两档 12 月齐、空档 400、方案不存在
+  与跨租户 404、日结触发显式日期生成 1 单 + 幂等 0 + 无体默认前一日；
+  ⑥ 默认回读、设置/回读、租户隔离、关闭清空。金额断言经 Jackson 解析后
+  BigDecimal.compareTo 比对（PG scale 回读口径）。
+- 后端全量回归：`Tests run: 411, Failures: 0, Errors: 0`，BUILD SUCCESS
+  （基线 401 + 本轮 10，只增不减；inventory 25 / inbound 40 / outbound 49 /
+  billing 112 / fleex-app 185；RestValidationGuardTest 与
+  Wp10AssemblyContractTest 均绿）。跑前已查无并行 surefire。
+- 真服务抽验（dev-db reset → dev-up --seed → curl → 停服务，种子租户 1）：
+  ① 带 loadingType=FLOOR_LOADED 建单回执原文含 `"loadingType":"FLOOR_LOADED"`；
+  省略时 arrivalType=CARTON、loadingType=null。③ POST warning-balance 150 →
+  回执与 GET 回读均 150；负数回 `{"code":"VALIDATION_FAILED","message":"预警
+  余额不可为负"}`。⑤ USD（5000，到期 2025-12-01）/EUR（3000，到期 2027-06-30）
+  两行设定与矩阵回读原文在册；ops/credit-expiry/run 回 `{"clearedCount":1}`，
+  复查 USD 行 limitAmount 0.0 且 expiryDate 清空、EUR 行不动。④ 对种子方案 1
+  保存仓租表回 `table id: 1`、缺月报警 10 条（首条「库龄档 1~45 天缺 3 月费率：
+  该月仓租将按 0 计并在费用单标注原因（禁止静默 0，请补齐费率）」）；回读档数
+  2、档二 12 个月、6 月费率 2.5；BOX 未配置回 `{"code":"NOT_FOUND","message":
+  "方案仓租表未配置: planId=1, inventoryType=BOX"}`；ops/rent-settlement/run
+  显式 2026-12-06 与无体（默认前一日 = 2026-12-06）均回 createdCount 0——种子
+  批次上架日为当日（2026-12-07），仓租日之前无可计批次，口径正确（生成路径
+  由 REST 测试以合格批次钉死 createdCount 1 + 幂等 0）。另：抽验中以新方案
+  建单被既有 PLAN_OVERLAP 守卫拦截（种子已有同客户同仓全年方案），系既有
+  口径正常工作、非本包缺陷。`scripts/dev-smoke.sh` → `SMOKE ALL PASS`。
+
+### 39.4 QA 补转接法（逐项）
+
+- TC-WP07-011 装柜方式触发腿：OMS 建单带 loadingType（整柜 arrivalType +
+  PALLETIZED/FLOOR_LOADED 两单对照）→ 整柜卸货费费用项以 ARRIVAL_TYPE +
+  LOADING_TYPE 双条件配置 → 费用单行命中差异断言；省略 loadingType 的单据
+  LOADING_TYPE 条件不命中（可作反面对照）。
+- TC-WP07-023 设值腿：POST /api/omp/customers/{id}/warning-balance 设阈值 →
+  过账使可下单金额跌破阈值 → BALANCE 预警落记录（既有 REST 腿）；清除走同
+  端点传 null。
+- TC-WP07-018~021：POST rent-tables 保存（含缺月报警断言）→ GET 回读勾稽 →
+  在库批次造景 → POST /api/omp/ops/rent-settlement/run {rentDate} 触发 →
+  仓租费用单按 sourceRef/费用单端点回查（金额断言仍受黄金数据集批准门，
+  按 B5 既有口径只钉结构/时点/数量）。
+- TC-WP07-024：POST credit-limits 设过期行 + 未过期行 → POST
+  /api/omp/ops/credit-expiry/run → GET credit-limits 断言过期行清零 + 到期日
+  清空、未过期行不动（替代原 DbTool 直写授信行的夹具操作）。
+- TC-WP07-025：GET /api/omp/billing-settings 默认回读 → POST
+  /api/omp/billing-settings/pre-charge 设开关/名单 → GET 回读 + 前置计费
+  生效判定随既有 WP-09 链验证。
+
+## 40. 物流费端点补齐包记录（2026-12-08，分支 feat/backend-freight-endpoint-gaps）
+
+### 40.1 做了什么（逐项：端点签名 + 服务层实物 + 口径）
+
+QA 自动化 B6（WP-08 物流费引擎卷）登记的端点缺口①②③与两注记小项全部落地：
+服务层实物逐项盘点均存在（FreightService.attachToPlan / saveZoneParam /
+BillingTrialService），本轮只加 REST 适配层、只读装配与两处服务层补齐（解绑
+入口、重复挂载显式守卫），**业务口径未改**；无服务层缺口、无停项。
+
+- **① 方案↔物流费关联（B6 未转 21 条主因）**：`POST /api/omp/pricing-plans/{id}/freights
+  {freightId*}` → PlanFreight（PricingPlanController，沿 fee-items/rent-tables 的
+  方案子资源先例）；`GET /api/omp/pricing-plans/{id}/freights` → List<PlanFreight>
+  （方案不存在回 400 明示，不以空列冒充）；`DELETE /api/omp/pricing-plans/{id}/freights/{freightId}`
+  → 被解绑的挂载行。服务层：attachToPlan 既有口径不变（一方案多条、一渠道一条、
+  同渠道他费拦截）；**解绑补服务层入口 detachFromPlan**——仓储层
+  deleteByTenantIdAndPlanIdAndFreightId 此前已有实物但无服务层调用方，本轮接通：
+  方案/物流费不存在回 400、未挂载回 400「方案未挂载该物流费，无法解绑」，不静默
+  成功；**重复挂载显式守卫**——同一物流费重复挂载此前会穿透到 bl_plan_freight
+  唯一约束 (tenant, plan, freight) 撞库回 500，本轮在 attachToPlan 既有守卫循环
+  内显式化为 400「方案已挂载物流费「…」，请勿重复挂载」（唯一性口径本身不变，
+  只是把既有约束的出口由 500 收口为明示 400，沿 D-20-01/D-21-01 收口先例）。
+  计算面（FreightCalculationService 按 planId 查 planFreight）自此可经 REST 造景。
+- **② 分区参数（TC-WP08-029~033 配置面）**：`POST/GET /api/omp/freight/templates/{id}/zone-params`
+  与 `POST/GET /api/omp/freight/freights/{id}/zone-params`，请求体
+  {zoneCode*, baseFee, unitPrice, minCharge, firstWeight, firstPrice,
+  continuedUnitPrice}（公式型 B/P/M、首续重 F0/首重价/续重单价，规格 §7.4
+  P0001）。服务层新增 saveZoneParam(归属版)：按 (归属, 分区) **upsert**——计算面
+  按分区单行读取（findBy…AndZoneCode），重复落行会破坏读取口径，故同分区重复
+  保存更新既有行；归属（模板/物流费）不存在回 400 明示。既有
+  saveZoneParam(tenantId, param, operator) 原样保留未动。从模板生成物流费时
+  参数随快照深拷贝（copyParams 既有口径），模板侧配参 → 物流费侧回读可达。
+- **③ OMS 试算（TC-WP08-027 OMS 腿）**：`POST /api/oms/billing/trial?account=`
+  （OmsBillingController），请求形态与 OMP TrialRequest 相同，组装 FeeFacts /
+  FreightFacts 后走同一 BillingTrialService.trialOutbound——与 OMP 试算、实扣
+  同源同值。**客户范围守卫**（与转运/出库同口径）：accessGuard.resolveAccount
+  定账号归属，账号不存在 404 ACCOUNT_NOT_FOUND；试算 customerId 与账号归属
+  不一致 403 FORBIDDEN「账号与试算客户不一致，不可代他人客户试算」。
+- **小项 a 物流费列表**：`GET /api/omp/freight/freights` → List<Freight>（租户
+  维度、id 升序；FreightRepository 新增 findByTenantIdOrderByIdAsc +
+  FreightService.listFreights 只读面）。此前无列表端点，场景只能凭回执 id 回读。
+- **小项 b 附加费回读**：`GET /api/omp/freight/freights/{id}/surcharges` →
+  List<SurchargeView{surcharge, windows[], provinceRates[]}>（服务层只读装配
+  surchargesOf，沿 §39 RentService.getRentTable 先例）；物流费不存在回 400
+  明示。此前保存回执 {freight, affectedPlanCodes} 为唯一确认面。
+
+校验与守卫：全部新请求体带 @Valid（RestValidationGuardTest 守卫覆盖）；
+租户一律以 X-Tenant-Id/令牌租户为准，跨租户访问回 400 不泄露。
+
+### 40.2 观察项核查结论：同步状态段价漂移——维持结构面口径现状（不改）
+
+B6 观察项：FreightService.syncStatus 为结构面比对（方式/除数/进位/触发模式/
+单位/分区行数/段数），纯段价变化不触发未同步提示。本轮按任务要求查已批规格
+与领星实测证据，结论为**证据不要求段价级漂移提示，维持现状**，不出补丁单、
+不改实现：
+
+1. 规格 §7.4（完整开发规格第 191、362 行）：物流费为模板快照副本，「复刻保留
+   快照但须提供『与模板差异』提示与一键同步」——只要求差异提示存在，**未枚举
+   比对粒度**（未点名段价逐值比对）。
+2. 用例 TC-WP08-009 的缺陷锚点是**段数漂移**：领星批次 P 实测「模板重导 36 段、
+   物流费仍 20 段、无提示」（批次P-实测报告 §P1）——属结构面差异，现实现以
+   分区行数/段数比对已覆盖该锚点；用例对段价逐值漂移的表述为「可提示」
+   （permissive），QA B6 注记亦按观察项登记、未立缺口。
+3. 既有实现与测试已按结构面定案：FreightEngineTest 钉死「改模板段价 → 物流费
+   不传播（快照隔离）**且 syncStatus = SYNCED**」，随后改分区行数才转
+   OUT_OF_SYNC——段价不入同步比对是既有明确口径而非遗漏；QA 第 11 轮报告亦
+   只把「syncStatus 逐值 diff」列为「按需深化」项。
+4. 结论：段价级漂移提示如需启用，属**口径变更**（须推翻上述既有断言口径），
+   应由总控裁量、必要时走规格补丁单，不在本包擅自改。分区参数（FreightZoneParam）
+   逐值漂移同理不入比对（现实现连参数行数亦不比，仅比实体级管线参数），随本
+   结论一并登记。
+
+### 40.3 契约升版（§6）
+
+- OMP v1.0.10 → **v1.0.11**（+9 操作，92 → 101）：pricing-plans/{id}/freights
+  POST/GET、pricing-plans/{id}/freights/{freightId} DELETE、freight/freights
+  GET（列表）、templates/{id}/zone-params POST/GET、freights/{id}/zone-params
+  POST/GET、freights/{id}/surcharges GET；新增 schemas AttachFreightRequest /
+  ZoneParamRequest。变更记录已写明知会 QA（B6 补转）与 Frontend（接线候选）。
+- OMS v1.0.10 → **v1.0.11**（+1 操作，42 → 43）：POST /api/oms/billing/trial；
+  新增 schema TrialRequest（与 OMP 同形态）。
+- WMS 不变（v1.0.14 / 85）。YAML 解析与操作数已机械核对（101 / 43 / 85）。
+
+### 40.4 测试数字
+
+- 新增 `FreightGapEndpointsTest`（fleex-app，MockMvc + 真 PG）：`Tests run: 4,
+  Failures: 0, Errors: 0`——① 挂载/回读/重复挂载 400/同渠道他费 400/异渠道
+  挂载/解绑/重复解绑 400/方案与物流费不存在 400/freightId 省略 400 信封/
+  跨租户 400；② 模板参数保存回读、同分区 upsert 不重复落行、从模板生成后
+  物流费侧参数回读、物流费侧首续重字段合并、归属不存在 400、zoneCode 省略
+  400 信封；小项 列表两条 + 租户隔离空列、附加费保存后回读装配（窗口/省州
+  费率逐项）、无附加费空列、不存在 400；③ OMS 试算与 OMP 试算同值 6.5000
+  （0.5kg 落 1kg 段）、他人客户 403 FORBIDDEN、账号不存在 404
+  ACCOUNT_NOT_FOUND、channelCode 省略 400 信封。金额断言经 Jackson 解析后
+  BigDecimal.compareTo 比对（PG scale 回读口径）。
+- 后端全量回归：**`Tests run: 415, Failures: 0, Errors: 0`，BUILD SUCCESS**
+  （基线 411 + 本轮 4，只增不减；域模块 226 = inventory 25 / inbound 40 /
+  outbound 49 / billing 112，fleex-app 189；RestValidationGuardTest、
+  Wp10AssemblyContractTest 均绿）。跑法按落定法：install -DskipTests 刷新
+  构件后分批（域模块一轮、fleex-app 以 forkCount=1 独占）；跑前已查无并行
+  surefire。注记：中途一次未带 -am 的定向跑用了本地仓库旧构件回 404/405，
+  系构件未刷新、非实现问题，带 -am 重跑即绿（与 §36 同款注记）。
+- 真服务抽验（dev-db reset → dev-up --seed → curl → 停服务，种子租户 1）：
+  直建物流费 LIVE08（id 3）→ 分区行/段表导入（段价 6.5）→ **新端点**保存分区
+  参数 {baseFee 1.25, unitPrice 2.5} 回读一致 → **新端点**挂载种子方案
+  DEV-QS-001 → 方案挂载清单回读含种子费与新费两行 → 重复挂载回
+  `{"code":"VALIDATION_FAILED","message":"方案已挂载物流费「抽验物流费」，请勿重复挂载"}`
+  → **OMS 试算（新端点）**经新挂载的物流费命中：运费行 6.5000、freightTotal
+  7.15（种子方案燃油 10%）、操作费 1.0、total 8.15，calcTrace 含「命中分区
+  Z2…落段 (0,1.000]KG 段价 6.5000」→ 他人客户试算回 `{"code":"FORBIDDEN",
+  "message":"账号与试算客户不一致，不可代他人客户试算"}` → 物流费列表回
+  3 条 → 解绑成功、重复解绑回「方案未挂载该物流费，无法解绑」。
+  `scripts/dev-smoke.sh` → `SMOKE ALL PASS`。
+
+### 40.5 QA 补转接法（逐项）
+
+- 未转 21 条（001/006/012★/014/015★/018★/020/022★/023/024★/026/029~033/
+  036/037/039/040/041）：场景自建物流费后以 `POST /api/omp/pricing-plans/{id}/freights
+  {freightId}` 挂载场景方案（解绑走 DELETE 同路径 + /{freightId}），试算走
+  OMP `POST /api/omp/freight/trial` 或实扣链；029~033 的公式型/首续重参数先经
+  `POST /api/omp/freight/{templates|freights}/{id}/zone-params` 配置（模板侧
+  配参后从模板生成物流费即随快照带参），回读走同路径 GET。
+- 部分转 12 条行为/命中腿（003 0 元分区价、007★/008 命中、013 行为、016/019
+  命中、021 挂方案、027 OMS 腿、034/035/038 行为、036/037 互斥、039 不漂移、
+  040/041 税费）：均以「自建物流费 + 新挂载端点 + 自建方案」造景后走试算/
+  实扣断言；027 OMS 腿走 `POST /api/oms/billing/trial?account=<账号>`，断言与
+  OMP 试算/实扣三方同值，他人客户 403 可作范围断言。
+- 同步状态观察项：009 场景维持现口径（结构漂移触发 OUT_OF_SYNC、改价快照
+  隔离单独断言），不需改场景；段价级提示是否启用待总控裁量（见 40.2）。

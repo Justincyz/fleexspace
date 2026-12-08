@@ -1,9 +1,110 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMP 管理后台 API
-  version: 1.0.4
+  version: 1.0.11
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.11（2026-12-08，物流费端点补齐包）新增 9 个操作，补齐 QA 自动化
+    B6（WP-08 物流费引擎卷）登记的端点缺口①②与两注记小项（服务层均有实现、此前无
+    REST 面；本轮只加 REST 适配层与只读装配，业务口径不变）：① 方案↔物流费关联——
+    POST/GET /api/omp/pricing-plans/{id}/freights + DELETE
+    /api/omp/pricing-plans/{id}/freights/{freightId}（FreightService.attachToPlan /
+    detachFromPlan；一渠道一条、同渠道他费拦截为既有口径，本轮另把同一物流费重复
+    挂载由撞库唯一约束显式化为 400 明示；解绑未挂载回 400 明示；计算面按方案已挂载
+    物流费遍历，此面是其唯一 REST 入口，TC-WP08-001/006/012/014/015/018/020/022/
+    023/024/026 等未转条与 12 条部分转行为腿自此可达）；② 分区参数——POST/GET
+    /api/omp/freight/templates/{id}/zone-params 与 /api/omp/freight/freights/{id}/
+    zone-params（FreightService.saveZoneParam；公式型 B/P/M 与首续重 F0/首重价/续重
+    单价按分区 upsert，同分区重复保存更新既有行；归属不存在 400 明示；
+    TC-WP08-029~033 配置面自此可达）；小项——GET /api/omp/freight/freights 物流费
+    列表、GET /api/omp/freight/freights/{id}/surcharges 附加费回读（本体 + 生效窗口
+    + 省州费率装配，此前保存回执为唯一确认面）。观察项（同步状态段价漂移）经核查
+    维持结构面口径现状不改：规格 §7.4 只要求「与模板差异」提示未枚举比对粒度，
+    TC-WP08-009 缺陷锚点为段数漂移（结构面，现实现已覆盖），且 FreightEngineTest
+    既有断言钉死「改模板段价 → 物流费不传播且 syncStatus = SYNCED」；逐值 diff
+    深化属口径变更，留总控裁量（证据与结论见 backend/README §40）。OMP 操作数
+    92 → 101。Backend 按 AGENTS.md §6 升版，需知会 QA（B6 未转 21 条与部分转行为
+    腿补转）与 Frontend（方案挂载物流费、分区参数维护、物流费列表/附加费回读接线
+    为后续候选）。同包 OMS 侧缺口③（OMS 试算端点）见 OMS 契约 v1.0.11。
+    变更记录：1.0.10（2026-12-08，计费侧端点补齐包）新增 9 个操作，补齐 QA 自动化
+    B5（WP-07 计费基础卷）登记的 OMP 侧可达性缺口③④⑤⑥（服务层均有实现、此前无
+    REST 面；本轮只加 REST 适配层，业务口径不变）：③ 预警余额设置面——POST
+    /api/omp/customers/{id}/warning-balance（TC-WP07-023 设值腿；读面 = 客户详情
+    warningBalance 字段；传 null 清除为未配置、负数 400；建客户 DTO 不补该字段，
+    与限制下单金额先例一致，运营阈值走建后专用维护端点）；⑤ 授信读写——GET/POST
+    /api/omp/customers/{id}/credit-limits（TC-WP07-024；客户 × 币种逐行，D0006；
+    负额度/空白币种 400 信封、客户不存在 404）+ POST /api/omp/ops/credit-expiry/run
+    授信到期清零手动触发（与每日 00:10 定时任务同一 service 方法，生产调度不变）；
+    ④ 仓租表——POST/GET /api/omp/pricing-plans/{id}/rent-tables（TC-WP07-018~021；
+    整表替换保存、缺月报警随响应明示；查询未配置 404 不返回空壳）+ POST
+    /api/omp/ops/rent-settlement/run 仓租日结手动触发（rentDate 可空，省略 = 前一日
+    与定时任务 T+1 同口径；与 11:00 定时任务同一 service 方法、重复调用不重复出单）；
+    ⑥ 全局计费设置——GET /api/omp/billing-settings + POST
+    /api/omp/billing-settings/pre-charge（TC-WP07-025；前置计费开关 + 指定客户名单，
+    空名单 = 全客户）。OMP 操作数 83 → 92。Backend 按 AGENTS.md §6 升版，需知会
+    QA（TC-WP07-018~021/023/024/025 对应腿补转）与 Frontend（客户预警余额/授信维护、
+    方案仓租表、计费设置、运维触发入口接线为后续候选）。同包 OMS 侧缺口①（入库单
+    loadingType 录入面）见 OMS 契约 v1.0.10。
+    变更记录：1.0.9（2026-12-08，目录/列表端点补齐包）新增 2 个操作，补齐多轮前端
+    接线反复登记的 OMP 侧目录/列表缺口（均为只读查询，服务层只加只读口径）：
+    ① GET /api/omp/inbound-orders 入库单列表——租户维度，status / customerId /
+    warehouseId 可选筛选、page（0 起）/ size（1~200）服务端分页（非法回 400
+    VALIDATION_FAILED 明示），按 id 降序，只回单头 {items, total, page, size}；
+    供运维处置页拉 CANCELLING 清单做行级完成取消（此前只能按 ID 直达）。
+    ② GET /api/omp/products 产品目录——租户维度只读轻量目录（id / customerId /
+    sku / barcode / name / status / kind / retired / newPending），customerId
+    可选筛选（客户不存在/跨租户回 404），供各页把数值 productId 解析为 SKU/名称
+    呈现；产品全量主数据仍走 OMS 建品 + 既有审核口径，目录不复制全量实体。
+    OMP 操作数 81 → 83。Backend 按 AGENTS.md §6 升版，需知会 Frontend（运维处置页
+    改行级清单呈现、库存等页产品改目录 select/回填）与 QA（目录/列表抽验）。
+    变更记录：1.0.7（2026-12-08，D-23-01 修复 + 库存分质量查询面包）GET
+    /api/omp/inventory/stock 的 StockSummary 响应扩展分质量字段（O-23-01
+    总控裁定：分质量呈现）：新增 positiveTotal / positiveAvailable /
+    positiveLocked 与 defectiveTotal / defectiveAvailable / defectiveLocked；
+    既有 total / available / locked / inTransit 仍为全质量汇总、口径不变，
+    分项之和恒等于全质量汇总。消费方注意：positiveAvailable 与出库链正品
+    可用口径同源，可出库量必须以 positiveAvailable 为准，不得再以全质量
+    available 推断。同轮后端行为变更（无端点签名变化）：库存入账质量↔库区
+    守卫落地——正品入次品区库位 / 次品入正品区库位统一回 400
+    VALIDATION_FAILED 明示（系统虚拟库位/库区为异常落点、豁免），影响
+    WMS 上架完成、退件处置、箱上架等入账端点的错误响应面。OMP 操作数不变
+    （79）。Backend 按 AGENTS.md §6 升版，需知会 Frontend（库存页按分质量
+    字段对齐为后续候选）与 QA（TC-WP04-010 补守卫断言、分质量字段复核）。
+    变更记录：1.0.8（2026-12-08，WP-04 缺口端点补齐包；与 1.0.7 同日并行开发，合并时顺延版本号，内容不变）新增 2 个操作，补齐 QA
+    第 23 轮 §五登记的 OMP 侧两项 REST 缺口（服务层均有实现、此前无 REST 入口）：
+    ① POST /api/omp/inbound-orders/{id}/complete-cancel 完成取消（TC-WP04-004
+    终态腿）——取消为两段式：cancel 落 CANCELLING、本端点落终态 CANCELLED；
+    非 CANCELLING 状态回 409 ILLEGAL_STATE_TRANSITION，单据不存在 404；
+    ② POST /api/omp/ops/claim-expiry/run 认领到期手动触发（TC-WP04-015 流转
+    腿）——对当前租户执行一次 ClaimService.expireClaims（仅 PENDING_CLAIM 且
+    仓库时区今日已过失效日的单据落 EXPIRED 并回落异常区虚拟库位），返回
+    {expiredCount}；口径与定时任务完全一致，生产调度配置不变，本端点只供
+    运营处置与到期口径验证。本轮只加 REST 适配层，服务层业务口径不变。OMP
+    操作数 79 → 81。Backend 按 AGENTS.md §6 升版，需知会 QA（TC-WP04-004/015
+    补转对应腿）与 Frontend（接线为后续候选）。
+    变更记录：1.0.6（2026-12-07，安全轮·鉴权缺口补齐包）新增 GET /api/omp/auth/me
+    会话装配端点——补前端令牌接线登记的缺口①（frontend/README §16.9：登录响应
+    只有令牌与账号身份，real 模式菜单/权限/仓库/客户清单只能过渡装配）。口径：
+    凭 Bearer 令牌回当前员工装配 {end, account, name, roleId, roleName,
+    permissions, warehouses[{id,code,name}], customers[{id,code,name}]}；
+    permissions 为角色在 OMP 端的权限节点集（按端取，两棵树不串，排序下发）；
+    warehouses 按规格 §8.2 的 OMP 可见仓维（空集=不限制回租户全量），
+    customers 按可见客户维（空集=不限制回未软删全量），非空时仅回集合内。
+    装配只做下发，授权边界仍在服务端各业务端点。无/失效令牌 401 SESSION_INVALID。
+    OMP 操作数 78 → 79。Backend 按 AGENTS.md §6 升版，需知会 Frontend
+    （real 模式以 /me 下发替换过渡装配）与 QA（严格模式实跑复核装配内容）。
+    变更记录：1.0.5（2026-12-07，安全轮·后端令牌鉴权包）正式令牌鉴权落地：
+    新增 POST /api/omp/auth/login（员工登录，公开端点）与 POST /api/omp/auth/logout；
+    全部业务端点默认要求 Authorization: Bearer <token>（不透明服务端会话令牌，
+    服务端只存 SHA-256 哈希、可即时吊销，不用 JWT）。身份一律以令牌解析为准：
+    X-Tenant-Id 头在令牌模式下由服务端按令牌租户覆写（客户端自报值不被信任），
+    仅登录端点作租户定位、过渡开关 legacy-header-mode 开启时作骨架期身份。
+    令牌有效期 12 小时（服务端配置 fleex.security.token-ttl-hours 可调）；
+    未带/伪造/过期令牌返回 401 SESSION_INVALID；员工被停用后令牌即时失效，
+    返回 403 ACCOUNT_DISABLED；登录按端校验角色权限（角色在该端无任何权限节点
+    返回 403 FORBIDDEN）。OMP 操作数 76 → 78。Backend 按 AGENTS.md §6 升版，
+    需知会 Frontend（三端登录与令牌存储、401 跳登录，下一包接线）与
+    QA（automation 现行 X-Tenant-Id 头口径调用需改走登录端点拿令牌）。
     变更记录：1.0.4（2026-12-07，联调轮·契约缺口补齐包）GET /api/omp/customers 增
     服务端分页变体——补前端联调登记的缺口（frontend/README §16.2：客户列表已接真实
     API 但契约无分页参数、服务端分页未接）。口径：page（0 起）与 size（1~200）成对
@@ -30,12 +131,17 @@ info:
     变更记录：1.0.0（2026-12-06）由 contracts 骨架落为正式版，覆盖一期核心链：
     主数据（WP-01/02 既有）、库存监管、入库监管、报价方案/费用项（WP-07）、
     物流费引擎（WP-08）、费用单/账单/充值审核/任务中心/余额（WP-09）。
-    通用约定：所有业务接口须带请求头 X-Tenant-Id（租户 id）；响应统一为
+    通用约定：业务接口须带 Authorization: Bearer <token>（见 1.0.5 变更记录）；
+    X-Tenant-Id 头保留在参数表中仅为兼容——令牌模式下服务端以令牌租户覆写，
+    过渡开关关闭时缺令牌直接 401。响应统一为
     {code, message, data}，code="0" 为成功，失败时 code 为错误码枚举名，
     message 为明示文案原文（前端直接展示，不得改写）。
 servers:
   - url: /
+security:
+  - BearerAuth: []
 tags:
+  - name: auth
   - name: masterdata
   - name: inventory
   - name: inbound
@@ -44,6 +150,42 @@ tags:
   - name: billing
   - name: system
 paths:
+  /api/omp/auth/login:
+    post:
+      tags: [auth]
+      summary: 员工登录（公开端点；X-Tenant-Id 仅作租户定位；成功签发 Bearer 令牌）
+      security: []
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [account, password]
+              properties:
+                account: {type: string}
+                password: {type: string}
+                deviceId: {type: string}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+  /api/omp/auth/logout:
+    post:
+      tags: [auth]
+      summary: 登出（令牌立即失效）
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '401': {$ref: '#/components/responses/Error'}
+  /api/omp/auth/me:
+    get:
+      tags: [auth]
+      summary: 当前会话装配（凭令牌回身份/角色与 OMP 权限节点集/OMP 可见仓/可见客户清单）
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
   /api/omp/warehouses:
     post:
       tags: [masterdata]
@@ -147,6 +289,50 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+  /api/omp/customers/{id}/warning-balance:
+    post:
+      tags: [masterdata]
+      summary: 预警余额设置（TC-WP07-023 设值腿；读面 = GET /api/omp/customers/{id} 的 warningBalance 字段；v1.0.10 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                warningBalance: {type: number, nullable: true, description: '预警余额阈值（可下单金额低于此值落 BALANCE 预警）；传 null = 清除为未配置（不预警，未配置为合法终态）；负数回 400 VALIDATION_FAILED'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/customers/{id}/credit-limits:
+    get:
+      tags: [billing]
+      summary: 客户授信矩阵查询（客户 × 币种逐行，D0006；客户不存在 404；v1.0.10 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+    post:
+      tags: [billing]
+      summary: 授信行设定（TC-WP07-024；新增或覆盖该币种行，其他币种不受影响，落操作日志；v1.0.10 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currency]
+              properties:
+                currency: {type: string, description: '币种代码，如 USD/EUR'}
+                limitAmount: {type: number, minimum: 0, nullable: true, description: '授信额度；省略 = 0（服务层既有口径）；负数回 400 VALIDATION_FAILED'}
+                expiryDate: {type: string, format: date, nullable: true, description: '到期日（可空 = 无到期日）；到期日 < 今日时由到期清零任务/手动触发清零'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/omp/roles:
     post:
       tags: [masterdata]
@@ -174,7 +360,7 @@ paths:
         - {name: productId, in: query, required: true, schema: {type: integer, format: int64}}
       responses:
         '200':
-          description: StockSummary{total, available, locked, inTransit}
+          description: StockSummary{total, available, locked, inTransit, positiveTotal, positiveAvailable, positiveLocked, defectiveTotal, defectiveAvailable, defectiveLocked}（total/available/locked/inTransit 为全质量汇总；positive*/defective* 为分质量呈现，见 info 1.0.7 变更记录）
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ApiResponse'}
@@ -187,6 +373,38 @@ paths:
         - {name: inventoryId, in: query, required: true, schema: {type: integer, format: int64}}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/inbound-orders:
+    get:
+      tags: [inbound]
+      summary: 入库单列表（租户维度监管；status/customerId/warehouseId 可选筛选，page 0 起、size 1~200 服务端分页，非法回 400；只回单头；v1.0.9 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: status, in: query, required: false, schema: {type: string}}
+        - {name: customerId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: warehouseId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: page, in: query, required: false, schema: {type: integer, default: 0}}
+        - {name: size, in: query, required: false, schema: {type: integer, default: 50}}
+      responses:
+        '200':
+          description: '{items: InboundOrder[], total, page, size}'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/products:
+    get:
+      tags: [masterdata]
+      summary: 产品目录（租户维度只读轻量目录：id/customerId/sku/barcode/name/status/kind/retired/newPending；customerId 可选筛选，不存在回 404；v1.0.9 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: false, schema: {type: integer, format: int64}}
+      responses:
+        '200':
+          description: ProductDirectoryEntry[]
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/omp/inbound-orders/{id}/status:
     get:
       tags: [inbound]
@@ -213,11 +431,20 @@ paths:
   /api/omp/inbound-orders/{id}/cancel:
     post:
       tags: [inbound]
-      summary: 取消入库单
+      summary: 取消入库单（两段式第一段：可取消状态落 CANCELLING）
       parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+  /api/omp/inbound-orders/{id}/complete-cancel:
+    post:
+      tags: [inbound]
+      summary: 完成取消（TC-WP04-004 终态腿；仅 CANCELLING 可完成，落终态 CANCELLED；非 CANCELLING 回 409、单据不存在 404；v1.0.7 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
   /api/omp/inbound-orders/{id}/discrepancies:
     get:
       tags: [inbound]
@@ -318,6 +545,88 @@ paths:
                 adjustmentValue: {type: number, nullable: true}
                 adjustmentInput: {type: string, enum: [LITERAL, PERCENT], nullable: true}
                 confirmed: {type: boolean, default: false}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/pricing-plans/{id}/rent-tables:
+    post:
+      tags: [pricing]
+      summary: 方案仓租表保存（TC-WP07-018；按库存类型整表替换档与费率，缺月不拦截保存但在响应 missingMonthWarnings 逐条明示，禁止静默 0；v1.0.10 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [inventoryType, tiers]
+              properties:
+                inventoryType: {type: string, enum: [PRODUCT, BOX, RETURN], description: '库存类型（产品/箱/退货，分表定价）'}
+                minBillableVolumeCbm: {type: number, minimum: 0, nullable: true, description: '最小计费体积 CBM（可空 = 不设）'}
+                tiers:
+                  type: array
+                  description: '库龄分档（至少一档，空数组回 400 VALIDATION_FAILED）'
+                  items:
+                    type: object
+                    required: [fromAgeDays]
+                    properties:
+                      fromAgeDays: {type: integer, minimum: 0, description: '库龄起始天（含）'}
+                      toAgeDays: {type: integer, nullable: true, description: '库龄截止天（含）；null = 无上限'}
+                      monthlyRates: {type: object, additionalProperties: {type: number}, description: '月费率矩阵：键为月份 "1".."12"，值为费率（/CBM/天）；可缺月，缺月在保存响应中报警'}
+      responses:
+        '200':
+          description: RentTableSaveResult{table, missingMonthWarnings[]}（仓租表 + 缺月报警清单）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [pricing]
+      summary: 方案仓租表查询（TC-WP07-018~021 回读面；未配置回 404 明示，不返回空壳；v1.0.10 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+        - {name: inventoryType, in: query, required: true, schema: {type: string, enum: [PRODUCT, BOX, RETURN]}}
+      responses:
+        '200':
+          description: RentTableView{table, tiers[{fromAgeDays, toAgeDays, monthlyRates}]}（档按起始库龄升序，monthlyRates 仅含已配置月份）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/pricing-plans/{id}/freights:
+    post:
+      tags: [pricing]
+      summary: 方案挂载物流费（一方案多条、一渠道一条；同渠道他费/同一物流费重复挂载回 400 明示；v1.0.11 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/AttachFreightRequest'}
+      responses:
+        '200':
+          description: PlanFreight{id, planId, freightId}（挂载行）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [pricing]
+      summary: 方案已挂载物流费清单（方案不存在回 400 明示，不以空列冒充；v1.0.11 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/pricing-plans/{id}/freights/{freightId}:
+    delete:
+      tags: [pricing]
+      summary: 方案解绑物流费（未挂载回 400 明示，不静默成功；回执为被解绑的挂载行；v1.0.11 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+        - {name: freightId, in: path, required: true, schema: {type: integer, format: int64}}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
@@ -444,6 +753,26 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '404': {$ref: '#/components/responses/Error'}
+  /api/omp/freight/templates/{id}/zone-params:
+    post:
+      tags: [freight]
+      summary: 模板分区参数保存（公式型 B/P/M、首续重 F0/首重价/续重单价；按分区 upsert；v1.0.11 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ZoneParamRequest'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [freight]
+      summary: 模板分区参数回读（模板不存在回 400 明示；v1.0.11 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
   /api/omp/freight/templates/{id}/bands/import:
     post:
       tags: [freight]
@@ -477,6 +806,12 @@ paths:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
   /api/omp/freight/freights:
+    get:
+      tags: [freight]
+      summary: 物流费列表（租户维度、按 id 升序；v1.0.11 新增）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
     post:
       tags: [freight]
       summary: 直建物流费
@@ -497,6 +832,38 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '404': {$ref: '#/components/responses/Error'}
+  /api/omp/freight/freights/{id}/zone-params:
+    post:
+      tags: [freight]
+      summary: 物流费分区参数保存（公式型 B/P/M、首续重 F0/首重价/续重单价；按分区 upsert；v1.0.11 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ZoneParamRequest'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [freight]
+      summary: 物流费分区参数回读（物流费不存在回 400 明示；v1.0.11 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/freight/freights/{id}/surcharges:
+    get:
+      tags: [freight]
+      summary: 物流费附加费回读（本体 + 生效窗口 + 省州费率装配；物流费不存在回 400 明示；v1.0.11 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200':
+          description: SurchargeView[]{surcharge, windows[], provinceRates[]}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
   /api/omp/freight/freights/{id}/zone-rows:
     post:
       tags: [freight]
@@ -855,14 +1222,85 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '404': {$ref: '#/components/responses/Error'}
+  /api/omp/ops/claim-expiry/run:
+    post:
+      tags: [system]
+      summary: 认领到期手动触发（TC-WP04-015 流转腿；对当前租户执行一次 expireClaims，口径与定时任务一致，生产调度不变；v1.0.7 新增）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200':
+          description: ClaimExpiryRunResult{expiredCount}（本次到期单数）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+  /api/omp/ops/rent-settlement/run:
+    post:
+      tags: [system]
+      summary: 仓租日结手动触发（TC-WP07-018~021 日结腿；对当前租户执行一次 generateDailyRent，与定时任务同一 service 方法，重复调用不重复出单，生产调度不变；v1.0.10 新增）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                rentDate: {type: string, format: date, nullable: true, description: '仓租日；省略 = 前一日（与定时任务 T+1 口径一致），显式传日期供运营补结/口径验证'}
+      responses:
+        '200':
+          description: RentSettlementRunResult{rentDate, createdCount}（实际结算日 + 本次新生成的仓租费用单数）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+  /api/omp/ops/credit-expiry/run:
+    post:
+      tags: [system]
+      summary: 授信到期清零手动触发（TC-WP07-024 到期腿；对当前租户执行一次 expireCreditLimits（今日口径），与定时任务（每日 00:10）同一 service 方法，生产调度不变；v1.0.10 新增）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200':
+          description: CreditExpiryRunResult{clearedCount}（本次清零的授信行数）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+  /api/omp/billing-settings:
+    get:
+      tags: [billing]
+      summary: 计费全局设置回读（TC-WP07-025；未保存过回默认口径：前置计费关、名单空；v1.0.10 新增）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/billing-settings/pre-charge:
+    post:
+      tags: [billing]
+      summary: 前置计费开关/名单维护（TC-WP07-025 设值腿；名单空 = 开关开启时对全客户生效；v1.0.10 新增）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [preChargeEnabled]
+              properties:
+                preChargeEnabled: {type: boolean, description: '前置计费总开关'}
+                preChargeCustomerIds: {type: array, items: {type: integer, format: int64}, nullable: true, description: '指定客户名单（可空/空集 = 全客户）'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
 components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: 登录端点签发的不透明服务端会话令牌（服务端存哈希、可即时吊销）
   parameters:
     TenantId:
       name: X-Tenant-Id
       in: header
       required: true
       schema: {type: integer, format: int64}
-      description: 租户 id；缺失返回 400 VALIDATION_FAILED
+      description: 租户 id；令牌模式下以令牌租户为准（服务端覆写），仅登录端点作租户定位、过渡开关开启时作身份；缺失返回 400 VALIDATION_FAILED
     Id:
       name: id
       in: path
@@ -1073,6 +1511,23 @@ components:
             properties:
               province: {type: string}
               ratePct: {type: number}
+    AttachFreightRequest:
+      type: object
+      required: [freightId]
+      properties:
+        freightId: {type: integer, format: int64}
+    ZoneParamRequest:
+      type: object
+      required: [zoneCode]
+      description: '分区参数（规格 §7.4 P0001）：公式型用 baseFee/unitPrice/minCharge，首续重用 firstWeight/firstPrice/continuedUnitPrice；与方式无关的字段留空'
+      properties:
+        zoneCode: {type: string}
+        baseFee: {type: number, nullable: true, description: '公式型基础费 B（/票）'}
+        unitPrice: {type: number, nullable: true, description: '公式型计费重单价 P（/单位重）'}
+        minCharge: {type: number, nullable: true, description: '公式型最低收费 M（/票，可空 = 不设下限）'}
+        firstWeight: {type: number, nullable: true, description: '首续重首重重量 F0'}
+        firstPrice: {type: number, nullable: true, description: '首续重首重价'}
+        continuedUnitPrice: {type: number, nullable: true, description: '首续重续重单价（/单位重）'}
     TrialRequest:
       type: object
       required: [customerId, warehouseId, channelCode, businessDate, actualWeightKg]

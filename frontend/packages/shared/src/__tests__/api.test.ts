@@ -1,21 +1,40 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   ApiError,
+  changeOmsPassword,
+  clearAuthToken,
+  clearDeviceId,
   configureApi,
+  consumeSessionInvalidNotice,
   createApiClient,
   customerFromDto,
+  getAuthToken,
+  getDeviceId,
+  getEmployeeMe,
+  getOmsMe,
+  getOmsOutboundOrderDetail,
+  getWmsInboundOrderDetail,
+  getWmsOutboundOrderDetail,
   handleWarning,
+  inboundDetailToOrder,
+  inboundDiscrepanciesFromDetail,
   inboundOrderFromDto,
   INBOUND_STATUS_FROM_API,
   INBOUND_STATUS_TO_API,
   isRealApiMode,
   listOmsOutboundOrders,
   listWarnings,
+  loginEmployee,
+  loginOmsAccount,
+  logoutFromServer,
+  setAuthToken,
+  setSessionInvalidHandler,
   listWmsInboundOrders,
   listWmsOutboundOrders,
   listWmsProcessingQueue,
   OMS_STATUS_FROM_API,
   OMS_STATUS_TO_API,
+  omsOutboundDetailToRecord,
   outboundOrderFromDto,
   pageOmpCustomers,
   WMS_STATUS_FROM_API,
@@ -23,13 +42,32 @@ import {
   resetApiConfig,
   resolveApiConfig,
   submitOutboundOrder,
+  verifyOmsLogin,
   warningEventToRecord,
+  wmsOutboundDetailToRow,
   wmsQueueRowFromDto,
+  approveWmsExceptionParcelDestruction,
+  confirmWmsExceptionParcelDisposition,
+  convertWmsExceptionParcelToClaim,
+  exceptionDetailToRecord,
+  exceptionQueueItemFromDto,
+  getWmsExceptionParcelDetail,
+  listWmsExceptionParcelActions,
+  listWmsExceptionParcels,
+  moveWmsExceptionParcelToAbnormalZone,
+  registerWmsExceptionParcel,
+  rejectWmsExceptionParcelDestruction,
+  requestWmsExceptionParcelDestruction,
   type CustomerDto,
+  type ExceptionParcelDetailDto,
+  type ExceptionParcelQueueItemDto,
   type FetchFn,
+  type InboundOrderDetailDto,
   type InboundOrderDto,
+  type OmsOutboundOrderDetailDto,
   type OutboundOrderDto,
   type WarningEventDto,
+  type WmsOutboundOrderDetailDto,
 } from '../api'
 
 /**
@@ -213,6 +251,38 @@ describe('端点路径与参数（契约对齐）', () => {
     expect(OMS_STATUS_TO_API.exception).toBe('ABNORMAL')
     expect(WMS_STATUS_TO_API.shipped).toBe('SHIPPED')
   })
+
+  it('行级详情端点（WMS v1.0.4 / OMS v1.0.3）：入库带 warehouseId、OMS 带 account、WMS 出库带 warehouseId', async () => {
+    const fetchFn = vi.fn<FetchFn>(async () => jsonResponse(ok(null)))
+    const client = createApiClient({ baseUrl: 'http://api.test', fetchFn })
+    await getWmsInboundOrderDetail(client, 41, 21)
+    expect(fetchFn.mock.calls[0]![0]).toBe(
+      'http://api.test/api/wms/inbound-orders/41?warehouseId=21',
+    )
+    await getOmsOutboundOrderDetail(client, 'musetest', 9)
+    expect(fetchFn.mock.calls[1]![0]).toBe(
+      'http://api.test/api/oms/outbound-orders/9?account=musetest',
+    )
+    await getWmsOutboundOrderDetail(client, 31, 21)
+    expect(fetchFn.mock.calls[2]![0]).toBe(
+      'http://api.test/api/wms/outbound-orders/31?warehouseId=21',
+    )
+  })
+
+  it('OMS 详情越权：403 FORBIDDEN 信封转 ApiError（错误码 + 后端文案原文透传）', async () => {
+    const fetchFn = vi.fn<FetchFn>(async () =>
+      jsonResponse(
+        { code: 'FORBIDDEN', message: '账号与单据客户不一致，不可查看他人单据', data: null },
+        403,
+      ),
+    )
+    const client = createApiClient({ baseUrl: 'http://api.test', fetchFn })
+    const error = await getOmsOutboundOrderDetail(client, 'other', 9).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(ApiError)
+    expect((error as ApiError).code).toBe('FORBIDDEN')
+    expect((error as ApiError).status).toBe(403)
+    expect((error as ApiError).message).toBe('账号与单据客户不一致，不可查看他人单据')
+  })
 })
 
 const WARNING_DTO: WarningEventDto = {
@@ -377,5 +447,789 @@ describe('DTO → Record 映射', () => {
       { warehouseCode: 'MUSEZIYING' },
     )
     expect(pendingReview.status).toBe('pending_review')
+  })
+
+  it('入库详情：明细行三量（预报/实收/已上架）回填；SKU 无目录时如实呈现 productId', () => {
+    const detail: InboundOrderDetailDto = {
+      order: {
+        id: 41,
+        docNo: 'IB2612070021',
+        customerId: 11,
+        warehouseId: 21,
+        arrivalType: 'EXPRESS_PARCEL',
+        loadingType: null,
+        trackingNo: 'MUSETEST-TRK-101',
+        stagingLocationId: null,
+        status: 'RECEIVING',
+        hasAbnormal: true,
+        blockedReason: null,
+        createdAt: '2026-12-07T01:00:00',
+      },
+      lines: [
+        {
+          id: 51,
+          inboundOrderId: 41,
+          productId: 61,
+          forecastQty: 10,
+          receivedQty: 7,
+          putawayQty: 7,
+        },
+        {
+          id: 52,
+          inboundOrderId: 41,
+          productId: 62,
+          forecastQty: 4,
+          receivedQty: 4,
+          putawayQty: 2,
+        },
+      ],
+      discrepancies: [],
+    }
+    const record = inboundDetailToOrder(detail, {
+      warehouseCode: 'MUSEZIYING',
+      customerCodeById: new Map([[11, '5PAE001']]),
+    })
+    expect(record.lines).toEqual([
+      { sku: '61', forecastQty: 10, receivedQty: 7, putawayQty: 7 },
+      { sku: '62', forecastQty: 4, receivedQty: 4, putawayQty: 2 },
+    ])
+    // 产品目录命中时 SKU 用目录值
+    const withDirectory = inboundDetailToOrder(detail, {
+      warehouseCode: 'MUSEZIYING',
+      skuByProductId: new Map([[61, 'MUSETESTSKU01']]),
+    })
+    expect(withDirectory.lines[0]!.sku).toBe('MUSETESTSKU01')
+    expect(withDirectory.lines[1]!.sku).toBe('62')
+  })
+
+  it('入库差异行：类型/状态口径对齐（少收未闭环同入待补收、补收完成关闭、超收待确认/已确认）', () => {
+    const detail: InboundOrderDetailDto = {
+      order: {
+        id: 41,
+        docNo: 'IB2612070021',
+        customerId: 11,
+        warehouseId: 21,
+        arrivalType: 'EXPRESS_PARCEL',
+        loadingType: null,
+        trackingNo: null,
+        stagingLocationId: null,
+        status: 'RECEIVING',
+        hasAbnormal: true,
+        blockedReason: null,
+      },
+      lines: [
+        {
+          id: 51,
+          inboundOrderId: 41,
+          productId: 61,
+          forecastQty: 10,
+          receivedQty: 7,
+          putawayQty: 7,
+        },
+      ],
+      discrepancies: [
+        {
+          id: 71,
+          inboundOrderId: 41,
+          inboundLineId: 51,
+          customerId: 11,
+          warehouseId: 21,
+          type: 'SHORTAGE',
+          forecastQty: 10,
+          receivedQty: 7,
+          diffQty: 3,
+          status: 'PENDING_CONFIRM',
+        },
+        {
+          id: 72,
+          inboundOrderId: 41,
+          inboundLineId: 51,
+          customerId: 11,
+          warehouseId: 21,
+          type: 'SHORTAGE',
+          forecastQty: 10,
+          receivedQty: 7,
+          diffQty: 3,
+          status: 'CONFIRMED',
+        },
+        {
+          id: 73,
+          inboundOrderId: 41,
+          inboundLineId: 51,
+          customerId: 11,
+          warehouseId: 21,
+          type: 'SHORTAGE',
+          forecastQty: 10,
+          receivedQty: 10,
+          diffQty: 0,
+          status: 'TOPUP_RECEIVED',
+        },
+        {
+          id: 74,
+          inboundOrderId: 41,
+          inboundLineId: 51,
+          customerId: 11,
+          warehouseId: 21,
+          type: 'OVERAGE',
+          forecastQty: 10,
+          receivedQty: 12,
+          diffQty: 2,
+          status: 'PENDING_CONFIRM',
+        },
+      ],
+    }
+    const records = inboundDiscrepanciesFromDetail(detail, { customerCode: '5PAE001' })
+    expect(records.map((r) => [r.kind, r.status])).toEqual([
+      ['shortage', 'pending_topup'],
+      ['shortage', 'pending_topup'],
+      ['shortage', 'closed_topup'],
+      ['overage', 'overage_pending'],
+    ])
+    expect(records[0]).toMatchObject({
+      id: '71',
+      inboundOrderCode: 'IB2612070021',
+      customerCode: '5PAE001',
+      sku: '61',
+      diffQty: 3,
+      closeReason: null,
+    })
+  })
+
+  it('OMS 出库详情：明细行（请求量/成单量→已锁定）与包裹行（PACKED→待出库）回填，复核量按行汇总', () => {
+    const detail: OmsOutboundOrderDetailDto = {
+      order: { ...ORDER_DTO, omsStatus: 'WAREHOUSE_PROCESSING', wmsStatus: 'PICKING' },
+      lines: [
+        {
+          id: 81,
+          outboundOrderId: 9,
+          productId: 61,
+          sku: 'MUSETESTSKU01',
+          requestedQty: 5,
+          confirmedQty: 4,
+          reviewedQty: 2,
+        },
+      ],
+      parcels: [
+        {
+          id: 91,
+          outboundOrderId: 9,
+          parcelNo: 1,
+          weightKg: 0.5,
+          lengthCm: 10,
+          widthCm: 8,
+          heightCm: 5,
+          trackingNo: 'TRK-001',
+          status: 'PACKED',
+        },
+        {
+          id: 92,
+          outboundOrderId: 9,
+          parcelNo: 2,
+          weightKg: null,
+          lengthCm: null,
+          widthCm: null,
+          heightCm: null,
+          trackingNo: null,
+          status: 'REMOVED',
+        },
+      ],
+      exceptions: [],
+    }
+    const record = omsOutboundDetailToRecord(detail, {
+      customerCode: '5PAE001',
+      warehouseCode: 'MUSEZIYING',
+    })
+    expect(record.lines).toEqual([{ sku: 'MUSETESTSKU01', qty: 5, lockedQty: 4 }])
+    expect(record.reviewedQty).toBe(2)
+    expect(record.parcels).toHaveLength(2)
+    expect(record.parcels[0]).toMatchObject({
+      parcelNo: 1,
+      weightKg: 0.5,
+      trackingNo: 'TRK-001',
+      status: 'pending',
+      zone: null,
+    })
+    expect(record.parcels[1]).toMatchObject({ parcelNo: 2, weightKg: null, status: 'removed' })
+  })
+
+  it('WMS 出库详情：停用标记透传 + 明细/包裹行与 OMS 同一映射口径', () => {
+    const detail: WmsOutboundOrderDetailDto = {
+      order: { ...ORDER_DTO, omsStatus: 'WAREHOUSE_PROCESSING', wmsStatus: 'PENDING_REVIEW' },
+      customerDisabled: true,
+      disabledNotice: '客户已停用：在途作业不冻结',
+      lines: [
+        {
+          id: 81,
+          outboundOrderId: 9,
+          productId: 61,
+          sku: 'MUSETESTSKU01',
+          requestedQty: 3,
+          confirmedQty: 3,
+          reviewedQty: 3,
+        },
+      ],
+      parcels: [
+        {
+          id: 91,
+          outboundOrderId: 9,
+          parcelNo: 1,
+          weightKg: '1.25',
+          lengthCm: 20,
+          widthCm: 10,
+          heightCm: 10,
+          trackingNo: 'TRK-009',
+          status: 'SHIPPED',
+        },
+      ],
+    }
+    const row = wmsOutboundDetailToRow(detail, {
+      warehouseCode: 'MUSEZIYING',
+      customerCodeById: new Map([[11, '5PAE001']]),
+    })
+    expect(row.customerCode).toBe('5PAE001')
+    expect(row.customerDisabled).toBe(true)
+    expect(row.customerDisabledNotice).toBe('客户已停用：在途作业不冻结')
+    expect(row.lines).toEqual([{ sku: 'MUSETESTSKU01', qty: 3, lockedQty: 3 }])
+    expect(row.parcels[0]).toMatchObject({ weightKg: 1.25, status: 'shipped' })
+  })
+})
+
+describe('安全轮 · 令牌鉴权接线（契约形状 stub）', () => {
+  // shared 单测为 Node 环境（无 DOM 存储）：以内存 Storage 桩验证模块的真实读写落点
+  function stubStorage(name: 'sessionStorage' | 'localStorage'): Map<string, string> {
+    const store = new Map<string, string>()
+    vi.stubGlobal(name, {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, String(v)),
+      removeItem: (k: string) => void store.delete(k),
+      clear: () => store.clear(),
+      key: () => null,
+      length: 0,
+    })
+    return store
+  }
+
+  beforeEach(() => {
+    stubStorage('sessionStorage')
+    stubStorage('localStorage')
+    clearAuthToken()
+    clearDeviceId()
+    setSessionInvalidHandler(null)
+    consumeSessionInvalidNotice()
+  })
+
+  afterEach(() => {
+    clearAuthToken()
+    clearDeviceId()
+    setSessionInvalidHandler(null)
+    consumeSessionInvalidNotice()
+  })
+
+  function realClient(fetchFn: FetchFn) {
+    configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '7' })
+    return createApiClient({ fetchFn })
+  }
+
+  it('real 模式业务请求：带 Authorization、不带 X-Tenant-Id', async () => {
+    setAuthToken({ token: 'tok-omp-1', expiresAt: null, account: 'admin', end: 'omp' })
+    const fetchFn = vi.fn<FetchFn>(async () => jsonResponse(ok([{ id: 1 }])))
+    const client = realClient(fetchFn)
+    await client.get('/api/omp/warnings')
+    const [, init] = fetchFn.mock.calls[0]!
+    const headers = init?.headers as Record<string, string>
+    expect(headers['Authorization']).toBe('Bearer tok-omp-1')
+    expect(headers['X-Tenant-Id']).toBeUndefined()
+  })
+
+  it('员工登录：请求仍带 X-Tenant-Id 作租户定位、不带 Authorization；成功后令牌落会话级存储', async () => {
+    const fetchFn = vi.fn<FetchFn>(async () =>
+      jsonResponse(
+        ok({
+          token: 'tok-login-1',
+          expiresAt: '2026-12-08T00:00:00Z',
+          account: 'admin',
+          end: 'OMP',
+        }),
+      ),
+    )
+    const client = realClient(fetchFn)
+    const dto = await loginEmployee(client, 'omp', 'admin', 'secret')
+    expect(dto.token).toBe('tok-login-1')
+    const [url, init] = fetchFn.mock.calls[0]!
+    expect(url).toBe('http://api.test/api/omp/auth/login')
+    const headers = init?.headers as Record<string, string>
+    expect(headers['X-Tenant-Id']).toBe('7')
+    expect(headers['Authorization']).toBeUndefined()
+    expect(JSON.parse(init?.body as string)).toEqual({ account: 'admin', password: 'secret' })
+    // 令牌落本层存储：内存回读与 sessionStorage 原始值一致（不落 localStorage）
+    expect(getAuthToken()).toMatchObject({ token: 'tok-login-1', account: 'admin', end: 'omp' })
+    expect(sessionStorage.getItem('fleex-auth-token')).toContain('tok-login-1')
+    expect(localStorage.getItem('fleex-auth-token')).toBeNull()
+  })
+
+  it('OMS 登录（收敛口径）：StageView SUCCESS 带令牌落存储、请求带 deviceId 与租户头', async () => {
+    const fetchFn = vi.fn<FetchFn>(async () =>
+      jsonResponse(
+        ok({
+          stage: 'SUCCESS',
+          account: 'devcust',
+          token: 'tok-oms-1',
+          challengeId: null,
+          channel: null,
+          targetMasked: null,
+        }),
+      ),
+    )
+    const client = realClient(fetchFn)
+    const deviceId = getDeviceId()
+    const stage = await loginOmsAccount(client, 'devcust', 'secret', deviceId)
+    expect(stage.stage).toBe('SUCCESS')
+    const [url, init] = fetchFn.mock.calls[0]!
+    expect(url).toBe('http://api.test/api/oms/auth/login')
+    const headers = init?.headers as Record<string, string>
+    expect(headers['X-Tenant-Id']).toBe('7')
+    expect(headers['Authorization']).toBeUndefined()
+    expect(JSON.parse(init?.body as string)).toEqual({
+      account: 'devcust',
+      password: 'secret',
+      deviceId,
+    })
+    expect(getAuthToken()).toMatchObject({ token: 'tok-oms-1', account: 'devcust', end: 'oms' })
+  })
+
+  it('OMS 登录阶段分流：MUST_CHANGE_PASSWORD / VERIFICATION_REQUIRED 均不落令牌', async () => {
+    const changeFetch = vi.fn<FetchFn>(async () =>
+      jsonResponse(
+        ok({
+          stage: 'MUST_CHANGE_PASSWORD',
+          account: 'devcust2',
+          token: null,
+          challengeId: null,
+          channel: null,
+          targetMasked: null,
+        }),
+      ),
+    )
+    const changeStage = await loginOmsAccount(
+      realClient(changeFetch),
+      'devcust2',
+      'secret',
+      getDeviceId(),
+    )
+    expect(changeStage.stage).toBe('MUST_CHANGE_PASSWORD')
+    expect(getAuthToken()).toBeNull()
+
+    const verifyFetch = vi.fn<FetchFn>(async () =>
+      jsonResponse(
+        ok({
+          stage: 'VERIFICATION_REQUIRED',
+          account: 'devcust',
+          token: null,
+          challengeId: 42,
+          channel: 'SMS',
+          targetMasked: '189****0001',
+        }),
+      ),
+    )
+    const verifyStage = await loginOmsAccount(
+      realClient(verifyFetch),
+      'devcust',
+      'secret',
+      getDeviceId(),
+    )
+    expect(verifyStage).toMatchObject({
+      stage: 'VERIFICATION_REQUIRED',
+      challengeId: 42,
+      channel: 'SMS',
+      targetMasked: '189****0001',
+    })
+    expect(getAuthToken()).toBeNull()
+  })
+
+  it('OMS 改密阶段：弱密 PASSWORD_POLICY_VIOLATION 原文透传；成功回 VERIFICATION_REQUIRED 不落令牌', async () => {
+    const weakFetch = vi.fn<FetchFn>(async () =>
+      jsonResponse(
+        {
+          code: 'PASSWORD_POLICY_VIOLATION',
+          message: '密码须为 12–20 位且含大小写字母、数字与特殊字符',
+          data: null,
+        },
+        400,
+      ),
+    )
+    const weakError = await changeOmsPassword(realClient(weakFetch), {
+      account: 'devcust2',
+      oldPassword: 'old-secret',
+      newPassword: 'weak',
+      deviceId: getDeviceId(),
+    }).catch((e) => e)
+    expect(weakError).toBeInstanceOf(ApiError)
+    expect((weakError as ApiError).code).toBe('PASSWORD_POLICY_VIOLATION')
+    expect((weakError as ApiError).message).toContain('12–20 位')
+    expect(getAuthToken()).toBeNull()
+
+    const okFetch = vi.fn<FetchFn>(async () =>
+      jsonResponse(
+        ok({
+          stage: 'VERIFICATION_REQUIRED',
+          account: 'devcust2',
+          token: null,
+          challengeId: 7,
+          channel: 'EMAIL',
+          targetMasked: 'd***@example.com',
+        }),
+      ),
+    )
+    const stage = await changeOmsPassword(realClient(okFetch), {
+      account: 'devcust2',
+      oldPassword: 'old-secret',
+      newPassword: 'New-Secret-99',
+      deviceId: getDeviceId(),
+    })
+    expect(stage.stage).toBe('VERIFICATION_REQUIRED')
+    const [url, init] = okFetch.mock.calls[0]!
+    expect(url).toBe('http://api.test/api/oms/auth/login/change-password')
+    // 公开端点口径：带租户头定位、不带 Authorization
+    const headers = init?.headers as Record<string, string>
+    expect(headers['X-Tenant-Id']).toBe('7')
+    expect(headers['Authorization']).toBeUndefined()
+    expect(getAuthToken()).toBeNull()
+  })
+
+  it('OMS 验证阶段：错码 VERIFICATION_FAILED 原文透传且不触发会话失效处置；对码 SUCCESS 落令牌', async () => {
+    const handler = vi.fn()
+    setSessionInvalidHandler(handler)
+    const badFetch = vi.fn<FetchFn>(async () =>
+      jsonResponse({ code: 'VERIFICATION_FAILED', message: '验证码错误', data: null }, 400),
+    )
+    const badError = await verifyOmsLogin(realClient(badFetch), 42, '000000').catch((e) => e)
+    expect(badError).toBeInstanceOf(ApiError)
+    expect((badError as ApiError).code).toBe('VERIFICATION_FAILED')
+    expect((badError as ApiError).message).toBe('验证码错误')
+    expect(getAuthToken()).toBeNull()
+    expect(handler).not.toHaveBeenCalled()
+
+    const okFetch = vi.fn<FetchFn>(async () =>
+      jsonResponse(
+        ok({
+          stage: 'SUCCESS',
+          account: 'devcust',
+          token: 'tok-oms-verified',
+          challengeId: null,
+          channel: null,
+          targetMasked: null,
+        }),
+      ),
+    )
+    const stage = await verifyOmsLogin(realClient(okFetch), 42, '123456')
+    expect(stage.stage).toBe('SUCCESS')
+    const [url, init] = okFetch.mock.calls[0]!
+    expect(url).toBe('http://api.test/api/oms/auth/login/verify')
+    expect(JSON.parse(init?.body as string)).toEqual({ challengeId: 42, code: '123456' })
+    expect(getAuthToken()).toMatchObject({ token: 'tok-oms-verified', end: 'oms' })
+  })
+
+  it('会话装配端点：员工 /me 与 OMS /me 路径与令牌携带（契约 v1.0.6）', async () => {
+    setAuthToken({ token: 'tok-me', expiresAt: null, account: 'admin', end: 'omp' })
+    const fetchFn = vi.fn<FetchFn>(async () =>
+      jsonResponse(
+        ok({
+          end: 'OMP',
+          account: 'admin',
+          name: '管理员',
+          roleId: 3,
+          roleName: '运营角色',
+          permissions: ['OMP-1.1'],
+          warehouses: [{ id: 1, code: 'WH01', name: '一仓' }],
+          customers: [{ id: 11, code: '5PAE001', name: '客户一' }],
+        }),
+      ),
+    )
+    const me = await getEmployeeMe(realClient(fetchFn), 'omp')
+    expect(me.permissions).toEqual(['OMP-1.1'])
+    const [url, init] = fetchFn.mock.calls[0]!
+    expect(url).toBe('http://api.test/api/omp/auth/me')
+    expect((init?.headers as Record<string, string>)['Authorization']).toBe('Bearer tok-me')
+
+    const omsFetch = vi.fn<FetchFn>(async () =>
+      jsonResponse(
+        ok({
+          account: 'devcust',
+          type: 'ADMIN',
+          email: 'dev@example.com',
+          phone: '13800000000',
+          roleId: null,
+          roleName: null,
+          permissions: [],
+          customer: { id: 11, code: '5PAE001', name: '客户一', status: 'ENABLED' },
+          warehouses: [{ id: 1, code: 'WH01', name: '一仓' }],
+        }),
+      ),
+    )
+    const omsMe = await getOmsMe(realClient(omsFetch))
+    expect(omsMe.customer.code).toBe('5PAE001')
+    expect(omsFetch.mock.calls[0]![0]).toBe('http://api.test/api/oms/auth/me')
+  })
+
+  it('deviceId：前端生成、会话级保持（同会话稳定、存储落点为 sessionStorage）', () => {
+    const first = getDeviceId()
+    expect(first.startsWith('web-')).toBe(true)
+    expect(getDeviceId()).toBe(first)
+    expect(sessionStorage.getItem('fleex-device-id')).toBe(first)
+    expect(localStorage.getItem('fleex-device-id')).toBeNull()
+    clearDeviceId()
+    expect(getDeviceId()).not.toBe(first)
+  })
+
+  it('登录失败：AUTH_FAILED 以 ApiError 透传且不落令牌、不触发会话失效处置', async () => {
+    const handler = vi.fn()
+    setSessionInvalidHandler(handler)
+    const fetchFn = vi.fn<FetchFn>(async () =>
+      jsonResponse({ code: 'AUTH_FAILED', message: '账号或密码错误', data: null }, 401),
+    )
+    const client = realClient(fetchFn)
+    const error = await loginEmployee(client, 'wms', 'nobody', 'bad').catch((e) => e)
+    expect(error).toBeInstanceOf(ApiError)
+    expect((error as ApiError).code).toBe('AUTH_FAILED')
+    expect((error as ApiError).message).toBe('账号或密码错误')
+    expect(getAuthToken()).toBeNull()
+    expect(handler).not.toHaveBeenCalled()
+  })
+
+  it('业务请求 401 SESSION_INVALID：清令牌、置提示标记、回调处置钩子，错误仍透传', async () => {
+    setAuthToken({ token: 'tok-dead', expiresAt: null, account: 'admin', end: 'omp' })
+    const handler = vi.fn()
+    setSessionInvalidHandler(handler)
+    const fetchFn = vi.fn<FetchFn>(async () =>
+      jsonResponse({ code: 'SESSION_INVALID', message: '会话已失效，请重新登录', data: null }, 401),
+    )
+    const client = realClient(fetchFn)
+    const error = await client.get('/api/omp/warnings').catch((e) => e)
+    expect(error).toBeInstanceOf(ApiError)
+    expect((error as ApiError).code).toBe('SESSION_INVALID')
+    expect(getAuthToken()).toBeNull()
+    expect(sessionStorage.getItem('fleex-auth-token')).toBeNull()
+    expect(handler).toHaveBeenCalledTimes(1)
+    expect(consumeSessionInvalidNotice()).toBe(true)
+    expect(consumeSessionInvalidNotice()).toBe(false)
+  })
+
+  it('OMS account 归一：页面自报账号与令牌不一致时，请求按令牌账号发出', async () => {
+    setAuthToken({ token: 'tok-oms-2', expiresAt: null, account: 'devcust', end: 'oms' })
+    const fetchFn = vi.fn<FetchFn>(async () => jsonResponse(ok([])))
+    const client = realClient(fetchFn)
+    await listOmsOutboundOrders(client, 'someone-else')
+    const [url, init] = fetchFn.mock.calls[0]!
+    expect(url).toBe('http://api.test/api/oms/outbound-orders?account=devcust')
+    expect((init?.headers as Record<string, string>)['Authorization']).toBe('Bearer tok-oms-2')
+  })
+
+  it('登出：带令牌调服务端登出端点，服务端异常也不阻塞本地清令牌', async () => {
+    setAuthToken({ token: 'tok-out', expiresAt: null, account: 'admin', end: 'omp' })
+    const fetchFn = vi.fn<FetchFn>(async () =>
+      jsonResponse({ code: 'INTERNAL', message: 'boom', data: null }, 500),
+    )
+    const client = realClient(fetchFn)
+    await expect(logoutFromServer(client, 'omp')).resolves.toBeUndefined()
+    const [url, init] = fetchFn.mock.calls[0]!
+    expect(url).toBe('http://api.test/api/omp/auth/logout')
+    expect((init?.headers as Record<string, string>)['Authorization']).toBe('Bearer tok-out')
+    expect(getAuthToken()).toBeNull()
+  })
+
+  it('mock 模式口径隔离：即使持有令牌，业务请求仍带 X-Tenant-Id、不带 Authorization', async () => {
+    setAuthToken({ token: 'tok-mock', expiresAt: null, account: 'admin', end: 'omp' })
+    const fetchFn = vi.fn<FetchFn>(async () => jsonResponse(ok([])))
+    const client = createApiClient({ baseUrl: 'http://api.test', tenantId: '7', fetchFn })
+    await client.get('/api/omp/warnings')
+    const [, init] = fetchFn.mock.calls[0]!
+    const headers = init?.headers as Record<string, string>
+    expect(headers['X-Tenant-Id']).toBe('7')
+    expect(headers['Authorization']).toBeUndefined()
+  })
+})
+
+describe('WMS 异常件处理端点组（契约 WMS v1.0.7，后端 §25.4）', () => {
+  it('队列：warehouseId 必填 + type/status 筛选参数与契约对齐（空筛选不下发）', async () => {
+    const fetchFn = vi.fn<FetchFn>(async () => jsonResponse(ok([])))
+    const client = createApiClient({ baseUrl: 'http://api.test', fetchFn })
+    await listWmsExceptionParcels(client, 21, { type: 'DAMAGED', status: 'OPEN' })
+    expect(fetchFn.mock.calls[0]![0]).toBe(
+      'http://api.test/api/wms/exception-parcels?warehouseId=21&type=DAMAGED&status=OPEN',
+    )
+    await listWmsExceptionParcels(client, 21)
+    expect(fetchFn.mock.calls[1]![0]).toBe(
+      'http://api.test/api/wms/exception-parcels?warehouseId=21',
+    )
+  })
+
+  it('登记与动作：路径与请求体形状（登记必填三项、销毁 confirmed、处置去向）', async () => {
+    const fetchFn = vi.fn<FetchFn>(async () => jsonResponse(ok({ id: 31 })))
+    const client = createApiClient({ baseUrl: 'http://api.test', fetchFn })
+    await registerWmsExceptionParcel(client, {
+      warehouseId: 21,
+      type: 'DAMAGED',
+      qty: 2,
+      locationId: 301,
+      trackingNo: 'MUSETEST-TRK-201',
+    })
+    expect(fetchFn.mock.calls[0]![0]).toBe('http://api.test/api/wms/exception-parcels')
+    expect(JSON.parse(fetchFn.mock.calls[0]![1]?.body as string)).toMatchObject({
+      warehouseId: 21,
+      type: 'DAMAGED',
+      qty: 2,
+      locationId: 301,
+    })
+    await moveWmsExceptionParcelToAbnormalZone(client, 31)
+    expect(fetchFn.mock.calls[1]![0]).toBe(
+      'http://api.test/api/wms/exception-parcels/31/move-to-abnormal-zone',
+    )
+    await convertWmsExceptionParcelToClaim(client, 31)
+    expect(fetchFn.mock.calls[2]![0]).toBe(
+      'http://api.test/api/wms/exception-parcels/31/convert-to-claim',
+    )
+    await confirmWmsExceptionParcelDisposition(client, 31, {
+      disposition: 'TO_DEFECTIVE',
+      defectiveLocationId: 302,
+    })
+    expect(fetchFn.mock.calls[3]![0]).toBe(
+      'http://api.test/api/wms/exception-parcels/31/confirm-disposition',
+    )
+    expect(JSON.parse(fetchFn.mock.calls[3]![1]?.body as string)).toEqual({
+      disposition: 'TO_DEFECTIVE',
+      defectiveLocationId: 302,
+    })
+    await requestWmsExceptionParcelDestruction(client, 31, { confirmed: true })
+    expect(fetchFn.mock.calls[4]![0]).toBe(
+      'http://api.test/api/wms/exception-parcels/31/request-destruction',
+    )
+    expect(JSON.parse(fetchFn.mock.calls[4]![1]?.body as string)).toEqual({ confirmed: true })
+    await approveWmsExceptionParcelDestruction(client, 31)
+    expect(fetchFn.mock.calls[5]![0]).toBe(
+      'http://api.test/api/wms/exception-parcels/31/approve-destruction',
+    )
+    await rejectWmsExceptionParcelDestruction(client, 31)
+    expect(fetchFn.mock.calls[6]![0]).toBe(
+      'http://api.test/api/wms/exception-parcels/31/reject-destruction',
+    )
+    await getWmsExceptionParcelDetail(client, 31)
+    expect(fetchFn.mock.calls[7]![0]).toBe('http://api.test/api/wms/exception-parcels/31')
+    await listWmsExceptionParcelActions(client, 31)
+    expect(fetchFn.mock.calls[8]![0]).toBe('http://api.test/api/wms/exception-parcels/31/actions')
+  })
+
+  it('非法状态 400：ILLEGAL_STATE_TRANSITION 错误码与后端文案原文透传', async () => {
+    const fetchFn = vi.fn<FetchFn>(async () =>
+      jsonResponse(
+        {
+          code: 'ILLEGAL_STATE_TRANSITION',
+          message: '异常件已关闭，不可再执行该操作',
+          data: null,
+        },
+        400,
+      ),
+    )
+    const client = createApiClient({ fetchFn })
+    const error = await moveWmsExceptionParcelToAbnormalZone(client, 31).catch((e) => e)
+    expect(error).toBeInstanceOf(ApiError)
+    expect((error as ApiError).code).toBe('ILLEGAL_STATE_TRANSITION')
+    expect((error as ApiError).message).toBe('异常件已关闭，不可再执行该操作')
+    expect((error as ApiError).status).toBe(400)
+  })
+
+  it('队列行映射：三来源字段直传，客户目录回填、未命中如实数值 ID，SKU 以 productId 呈现', () => {
+    const base: ExceptionParcelQueueItemDto = {
+      source: 'SITE_PARCEL',
+      sourceId: 31,
+      docNo: 'EX2612070001',
+      type: 'DAMAGED',
+      status: 'PENDING',
+      queue: 'WMS_EXCEPTION',
+      warehouseId: 21,
+      customerId: 11,
+      trackingNo: 'MUSETEST-TRK-201',
+      productId: 61,
+      qty: 2,
+      locationId: 301,
+      locationCode: 'MUSEKW01',
+      refDocNo: 'IB2612060002',
+      registeredAt: '2026-12-07T03:20:00Z',
+      disposition: null,
+    }
+    const directory = new Map([[11, '5PAE001']])
+    const row = exceptionQueueItemFromDto(base, {
+      warehouseCode: 'MUSEZIYING',
+      customerCodeById: directory,
+    })
+    expect(row.key).toBe('SITE_PARCEL:31')
+    expect(row.customerCode).toBe('5PAE001')
+    expect(row.sku).toBe('61')
+    expect(row.locationCode).toBe('MUSEKW01')
+    expect(row.refDocNo).toBe('IB2612060002')
+    const claimRow = exceptionQueueItemFromDto(
+      { ...base, source: 'CLAIM_ORDER', sourceId: 7, customerId: 99, productId: null },
+      { warehouseCode: 'MUSEZIYING', customerCodeById: directory },
+    )
+    expect(claimRow.customerCode).toBe('99')
+    expect(claimRow.sku).toBeNull()
+  })
+
+  it('详情映射：单据 + 全量留痕挂载，落点编码由队列行带入、次品库位 ID 形如实呈现', () => {
+    const detail: ExceptionParcelDetailDto = {
+      parcel: {
+        id: 31,
+        docNo: 'EX2612070001',
+        warehouseId: 21,
+        customerId: 11,
+        trackingNo: 'MUSETEST-TRK-201',
+        productId: 61,
+        qty: 2,
+        type: 'DAMAGED',
+        sourceDocNo: 'IB2612060002',
+        locationId: 301,
+        status: 'CLOSED',
+        disposition: 'TO_DEFECTIVE',
+        defectiveLocationId: 302,
+        convertedClaimDocNo: null,
+        remark: null,
+        closedAt: '2026-12-07T05:00:00Z',
+        createdAt: '2026-12-07T03:20:00Z',
+      },
+      actions: [
+        {
+          id: 1,
+          parcelId: 31,
+          action: 'REGISTER',
+          fromStatus: null,
+          toStatus: 'PENDING',
+          detail: '落点 MUSEKW01，件数 2',
+          remark: null,
+          createdBy: 'wms-operator',
+          createdAt: '2026-12-07T03:20:00Z',
+        },
+        {
+          id: 2,
+          parcelId: 31,
+          action: 'CONFIRM_DISPOSITION',
+          fromStatus: 'PENDING',
+          toStatus: 'CLOSED',
+          detail: '处置去向：TO_DEFECTIVE',
+          remark: null,
+          createdBy: 'wms-operator',
+          createdAt: '2026-12-07T05:00:00Z',
+        },
+      ],
+    }
+    const record = exceptionDetailToRecord(detail, {
+      warehouseCode: 'MUSEZIYING',
+      customerCodeById: new Map([[11, '5PAE001']]),
+      locationCode: 'MUSEKW01',
+    })
+    expect(record.docNo).toBe('EX2612070001')
+    expect(record.locationCode).toBe('MUSEKW01')
+    expect(record.defectiveLocationCode).toBe('ID:302')
+    expect(record.registeredAtIso).toBe('2026-12-07T03:20:00Z')
+    expect(record.actions.map((a) => a.action)).toEqual(['REGISTER', 'CONFIRM_DISPOSITION'])
+    expect(record.actions[1]?.createdBy).toBe('wms-operator')
   })
 })

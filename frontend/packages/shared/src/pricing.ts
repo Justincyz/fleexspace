@@ -1912,3 +1912,135 @@ export const MOCK_PRICING_PLANS: PricingPlan[] = [
     adjustments: [],
   },
 ]
+
+// ---------------------------------------------------------------------------
+// 方案仓租表（计费设置面接线包 2026-12-08，契约 OMP v1.0.10，后端
+// backend/README §39④）：按库存类型分表（PRODUCT 产品 / BOX 箱 / RETURN
+// 退货），整表替换保存；月费率矩阵键为月份 1..12（/CBM/天），可缺月——
+// 缺月不拦截保存，但保存响应 missingMonthWarnings 逐条明示（禁止静默 0，
+// TC-WP07-018）；查询未配表回 404 明示、不返回空壳。
+// 页面记录口径：planKey 为页面侧方案键（mock = 方案字符串 id、real = 数值
+// id 的字符串形），费率为字符串（内部口径，展示走 formatMoney / 原文）。
+// ---------------------------------------------------------------------------
+
+export type RentInventoryType = 'PRODUCT' | 'BOX' | 'RETURN'
+
+export const RENT_INVENTORY_TYPE_LABELS: Record<RentInventoryType, string> = {
+  PRODUCT: '产品库存',
+  BOX: '箱库存',
+  RETURN: '退货库存',
+}
+
+export interface RentTierRecord {
+  /** 库龄起始天（含） */
+  fromAgeDays: number
+  /** 库龄截止天（含）；null = 无上限 */
+  toAgeDays: number | null
+  /** 月费率：键为月份 1..12，缺月即不在 map 中 */
+  monthlyRates: Record<number, string>
+}
+
+export interface RentTableRecord {
+  planKey: string
+  inventoryType: RentInventoryType
+  /** 最小计费体积 CBM；null = 不设 */
+  minBillableVolumeCbm: string | null
+  tiers: RentTierRecord[]
+}
+
+function fullYearRates(rate: string): Record<number, string> {
+  const out: Record<number, string> = {}
+  for (let m = 1; m <= 12; m++) out[m] = rate
+  return out
+}
+
+/**
+ * 仓租表 mock 样例：QS26112100（plan-qs26112100）产品库存两档齐全；
+ * 同方案箱库存一档且缺 11/12 月费率（保存演示缺月报警的保形样例）。
+ */
+export const MOCK_RENT_TABLES: RentTableRecord[] = [
+  {
+    planKey: 'plan-qs26112100',
+    inventoryType: 'PRODUCT',
+    minBillableVolumeCbm: null,
+    tiers: [
+      { fromAgeDays: 1, toAgeDays: 45, monthlyRates: fullYearRates('1.500000') },
+      { fromAgeDays: 46, toAgeDays: null, monthlyRates: fullYearRates('2.500000') },
+    ],
+  },
+  {
+    planKey: 'plan-qs26112100',
+    inventoryType: 'BOX',
+    minBillableVolumeCbm: '0.500000',
+    tiers: [
+      {
+        fromAgeDays: 1,
+        toAgeDays: 90,
+        monthlyRates: {
+          1: '0.800000',
+          2: '0.800000',
+          3: '0.800000',
+          4: '0.800000',
+          5: '0.800000',
+          6: '0.800000',
+          7: '0.800000',
+          8: '0.800000',
+          9: '0.800000',
+          10: '0.800000',
+        },
+      },
+    ],
+  },
+]
+
+/**
+ * 缺月报警本地规则（与 RentService.saveRentTable 逐字同源，TC-WP07-018）：
+ * 每档逐月核对，缺月生成一条明示文案（档区间以「from~to」呈现、无上限
+ * 记 ∞）；费率为空串视同缺月（页面未填）。
+ */
+export function rentMissingMonthWarningsLocal(tiers: RentTierRecord[]): string[] {
+  const warnings: string[] = []
+  for (const tier of tiers) {
+    for (let month = 1; month <= 12; month++) {
+      const rate = tier.monthlyRates[month]
+      if (rate === undefined || rate === '') {
+        warnings.push(
+          `库龄档 ${tier.fromAgeDays}~${tier.toAgeDays === null ? '∞' : tier.toAgeDays} 天缺 ${month} 月费率：该月仓租将按 0 计并在费用单标注原因（禁止静默 0，请补齐费率）`,
+        )
+      }
+    }
+  }
+  return warnings
+}
+
+export interface SaveRentTableLocalResult {
+  table: RentTableRecord
+  missingMonthWarnings: string[]
+}
+
+/** 仓租表保存本地规则：同方案同库存类型整表替换，返回保存后表 + 缺月报警 */
+export function saveRentTableLocal(
+  store: RentTableRecord[],
+  table: RentTableRecord,
+): { store: RentTableRecord[]; result: SaveRentTableLocalResult } {
+  const next = store.filter(
+    (t) => !(t.planKey === table.planKey && t.inventoryType === table.inventoryType),
+  )
+  const saved: RentTableRecord = {
+    ...table,
+    tiers: table.tiers.map((t) => ({ ...t, monthlyRates: { ...t.monthlyRates } })),
+  }
+  next.push(saved)
+  return {
+    store: next,
+    result: { table: saved, missingMonthWarnings: rentMissingMonthWarningsLocal(saved.tiers) },
+  }
+}
+
+export function findRentTableLocal(
+  store: RentTableRecord[],
+  planKey: string,
+  inventoryType: RentInventoryType,
+): RentTableRecord | null {
+  return store.find((t) => t.planKey === planKey && t.inventoryType === inventoryType) ?? null
+}

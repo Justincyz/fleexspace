@@ -1,9 +1,122 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMS 客户端 API
-  version: 1.0.2
+  version: 1.0.11
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.11（2026-12-08，物流费端点补齐包）新增 1 个操作，补齐 QA 自动化
+    B6（WP-08 物流费引擎卷）登记的缺口③：POST /api/oms/billing/trial OMS 费用试算
+    （TC-WP08-027 OMS 试算腿）——与 OMP 试算/实扣同一计算路径
+    （BillingTrialService），结果三方一致；请求形态与 OMP TrialRequest 相同。
+    客户范围守卫与转运/出库同口径：账号定归属（account 参数），账号不存在回 404
+    ACCOUNT_NOT_FOUND，试算 customerId 与账号归属不一致回 403 FORBIDDEN，只能
+    试算本客户方案/渠道。OMS 操作数 42 → 43。Backend 按 AGENTS.md §6 升版，需
+    知会 QA（TC-WP08-027 OMS 腿补转）与 Frontend（OMS 试算页接线为后续候选）。
+    同包 OMP 侧缺口①②（方案↔物流费关联 / 分区参数）见 OMP 契约 v1.0.11。
+    变更记录：1.0.10（2026-12-08，计费侧端点补齐包）无端点增减，请求字段扩展：
+    POST /api/oms/inbound-orders 的 InboundCreate 新增可空字段 loadingType
+    （装柜方式 PALLETIZED 打板 / FLOOR_LOADED 地堆）——补齐 TC-WP07-011 装柜
+    方式触发腿的录入面：InboundOrder.LoadingType 域内与整柜卸货费 LOADING_TYPE
+    条件此前均已存在，但建单 DTO 无录入字段、单据无法携带该事实，条件永假。
+    省略口径与 arrivalType 有意不同：arrivalType 省略默认 CARTON（列非空、有
+    既有缺省到仓方式）；loadingType 省略 = 未录入（null 落库、无默认值）——
+    装柜方式只对整柜有意义，强行落默认值会伪造条件事实使 LOADING_TYPE 条件
+    假命中；条件求值对 null 按不命中处理。响应（建单回执与各端单据视图的
+    InboundOrder 实体）同步呈现 loadingType。OMS 操作数不变（42）。Backend
+    按 AGENTS.md §6 升版，需知会 QA（TC-WP07-011 装柜方式触发腿补转）与
+    Frontend（OMS 入库建单表单补装柜方式录入为后续候选）。
+    变更记录：1.0.9（2026-12-08，出库队列波次代码回填小包）无端点增减，响应字段
+    扩展：OmsOrderView（GET /api/oms/outbound-orders/{id} 详情）新增只读回填
+    字段 waveCode——值 = 订单所属波次的单号（WaveOrder.docNo，WAV + 8 位流水；
+    波次实体无独立 code 字段，单号即其实物代码），未入波次为 null。与 WMS
+    v1.0.13 同步（WmsOrderView / WmsOrderDetailView 同字段），前端三端出库
+    呈现统一以 waveCode 展示波次、不再以 waveId 数值冒充。回填为只读呈现，
+    不改变任何业务口径。OMS 操作数不变（42）。Backend 按 AGENTS.md §6 升版，
+    需知会 Frontend（OMS 详情 waveCode 呈现销项）与 QA（抽验）。
+    变更记录：1.0.8（2026-12-07，转运单 REST 端点补齐包）新增转运单端点组
+    （3 个操作）：POST /api/oms/transshipment-orders 建转运单（账号→客户范围
+    守卫与出库单同口径：账号不存在 404 ACCOUNT_NOT_FOUND、建单客户与账号
+    归属不一致 403 FORBIDDEN；目的地 FBA 须先有附件，无附件 400）、GET
+    /api/oms/transshipment-orders 列表（客户维度由账号归属定，可按转运单
+    状态筛选）、GET /api/oms/transshipment-orders/{id} 详情（单头 + 行[含
+    逐箱明细与计费留痕 feeTraceNote] + 全程留痕 traces，属他人客户 403）。
+    转运服务层（WP-05 TransshipmentService）此前无 REST 暴露，本轮只加适配
+    层、业务口径不变；转运全程不生成费用单，计费基数留痕经详情下发（金额
+    构成属黄金数据集批准门）。OMS 操作数 39 → 42。Backend 按 AGENTS.md
+    §6 升版，需知会 QA（TC-WP05-012/013/014 补转：REST 可达已销项，012 金额
+    另受黄金数据集批准门）与 Frontend（OMS 转运单页面接线为后续候选，字段
+    口径见 backend/README §28）。
+    变更记录：1.0.7（2026-12-07，D-20-01 修复包）表述对齐级升版，无端点增减：
+    POST /api/oms/inbound-orders 的 arrivalType（InboundCreate 标 nullable）省略
+    口径与实现对齐——服务层默认 CARTON（纸箱到仓，既有缺省到仓方式：联调种子
+    常规建单与历轮实测造数口径），不再回 500；整柜/快递小包等专用途须显式传。
+    OMS 操作数不变（39）。Backend 按 AGENTS.md §6 升版，需知会 QA（以「省略
+    可空字段建单」口径复验 D-20-01）与 Frontend（接线口径不变）。
+    变更记录：1.0.6（2026-12-07，OMS 单步登录口径收敛包，总控裁定）POST
+    /api/oms/auth/login 收敛到多阶段链口径：端点保留不删，内部委托
+    /login/begin 同一链本体（OmsSessionService），响应改回 StageView 同形
+    {stage, account, token, challengeId, channel, targetMasked}——设备已信任/
+    无需验证的账号 stage=SUCCESS 并带正式令牌（一步到位、调用方无感）；
+    stage=MUST_CHANGE_PASSWORD / VERIFICATION_REQUIRED 时不发令牌、只回
+    阶段信息，调用方转 /login/change-password、/login/verify 续走。此前单步
+    直发令牌对普通账号等于绕过新设备二次验证，与多阶段链并存自相矛盾，就此
+    消除。旧响应 LoginView{account, type, customerId, token, expiresAt} 退役：
+    account/token 由 StageView 同名字段承接；type/customerId 改由 GET
+    /api/oms/auth/me 会话装配提供；expiresAt 不再随登录响应下发。密码校验与
+    停用拦截顺序不变：错密 401 AUTH_FAILED；账号/客户停用 403
+    ACCOUNT_DISABLED（客户停用文案原文「账号已经被停用，请联系WMS管理员」
+    不变，拦截在密码之后、验证发起之前）；待激活 403
+    ACCOUNT_PENDING_ACTIVATION。OMS 操作数不变（39）。Backend 按 AGENTS.md
+    §6 升版，需知会 Frontend（登录页接线包按收敛后口径接 /login：按 stage
+    分流，SUCCESS 取 token，余下两阶段转分阶段端点）与 QA（automation
+    lib/auth.ts 现行「/login 直拿令牌」路径受影响：未信任设备/无设备上下文
+    将回 VERIFICATION_REQUIRED 无令牌，需按分阶段口径适配，另行小包处理）。
+    变更记录：1.0.5（2026-12-07，安全轮·鉴权缺口补齐包）补前端令牌接线登记的
+    两项缺口（frontend/README §16.9）：①新增 GET /api/oms/auth/me 会话装配——
+    凭令牌回 {account, type, email, phone, roleId, roleName, permissions,
+    customer{id,code,name,status}, warehouses[{id,code,name}]}；email/phone 为
+    账号本人字段（F5 口径）；子账号回其客户内角色名与菜单权限节点集（排序
+    下发），管理员账号无角色（roleName 空、permissions 空集）；warehouses 为
+    账号有效范围（scopeAll 时为客户可用仓，否则为账号限定子集）。②新增多阶段
+    登录链三端点（均为公开端点，X-Tenant-Id 仅作租户定位）：POST
+    /api/oms/auth/login/begin（密码校验后回 StageView{stage, account, token,
+    challengeId, channel, targetMasked}，stage 沿服务层 OmsSessionService
+    三值 SUCCESS / MUST_CHANGE_PASSWORD / VERIFICATION_REQUIRED；SUCCESS 时
+    token 为正式令牌；VERIFICATION_REQUIRED 时回挑战 id、通道 SMS/EMAIL 与
+    掩码投递目标，不回明文目标与验证码）；POST /api/oms/auth/login/change-password
+    （凭 account + oldPassword 完成强制改密，旧密错 401 AUTH_FAILED、弱密 400
+    PASSWORD_POLICY_VIOLATION，成功后按设备信任状态回 StageView）；POST
+    /api/oms/auth/login/verify（凭 challengeId + code 完成二次验证，错码/过期/
+    已用/挑战不存在一律 400 VERIFICATION_FAILED，对码回 SUCCESS + 正式令牌并
+    信任该设备）。链本体与拦截顺序沿服务层既有口径不重写（停用拦截在密码
+    之后、验证发起之前）；验证码只存哈希、投递走既有桩口径，本轮不真实发码。
+    POST /api/oms/auth/login 单步口径不变（须改密账号仍回 MUST_CHANGE_PASSWORD，
+    页面据此切入多阶段链）。OMS 操作数 35 → 39。Backend 按 AGENTS.md §6 升版，
+    需知会 Frontend（/me 替换过渡装配；按 StageView 接改密/验证阶段页面）与
+    QA（严格模式实跑多阶段全链复核）。
+    变更记录：1.0.4（2026-12-07，安全轮·后端令牌鉴权包）正式令牌鉴权落地：
+    POST /api/oms/auth/login 响应新增 token/expiresAt（登录校验链口径不变，
+    在链末端签发不透明服务端会话令牌，服务端只存 SHA-256 哈希、可即时吊销，
+    不用 JWT）；新增 POST /api/oms/auth/logout。全部业务端点默认要求
+    Authorization: Bearer <token>，账号身份以令牌解析为准——query 参数 account
+    改为与令牌账号核对，不一致返回 403 FORBIDDEN（不再单独凭 account 定身份）；
+    X-Tenant-Id 头在令牌模式下由服务端按令牌租户覆写，仅登录端点作租户定位、
+    过渡开关 legacy-header-mode 开启时作骨架期身份。令牌有效期 12 小时
+    （服务端配置可调）；未带/伪造/过期令牌返回 401 SESSION_INVALID；
+    账号或客户被停用后令牌即时失效，返回 403 ACCOUNT_DISABLED（客户停用文案
+    原文「账号已经被停用，请联系WMS管理员」不变）。服务层登录链
+    （OmsSessionService：密码/强制改密/二次验证/设备信任/SSO）的 SUCCESS 落点
+    同步签发同族令牌（LoginOutcome.bearerToken）。OMS 操作数 34 → 35。
+    Backend 按 AGENTS.md §6 升版，需知会 Frontend（登录与令牌存储、请求改带
+    Authorization 头、401 跳登录，下一包接线）与 QA（automation 现行
+    account 参数调用需改走登录拿令牌 + 带 Bearer 头）。
+    变更记录：1.0.3（2026-12-07，联调轮·行级数据端点包）变更 GET /api/oms/outbound-orders/{id}
+    （出库单行级详情）：响应内容不变（订单 + 明细行 + 包裹行 + 异常行），新增必填 query
+    参数 account 做范围守卫——此前详情端点无 account 入参、无客户范围校验，与列表端点
+    口径不一致（frontend/README §16.7 行级限制的后端侧收口）。口径与列表一致：客户范围
+    由账号归属决定；账号不存在返回 404 ACCOUNT_NOT_FOUND；单据不存在返回 404 NOT_FOUND；
+    单据属他人客户返回 403 FORBIDDEN（文案「账号与单据客户不一致，不可查看他人单据」）。
+    Backend 按 AGENTS.md §6 升版，需知会 Frontend（详情调用补 account 参数）与 QA（复核）。
     变更记录：1.0.2（2026-12-07，联调轮·契约缺口补齐包）新增 GET /api/oms/outbound-orders
     （出库单列表，客户维度）——补前端联调登记的契约缺口（frontend/README §16.3 缺口 2：
     此前只有建单/详情/异常/可选产品，real 模式出库列表无从取数）。口径：客户范围由
@@ -16,10 +129,12 @@ info:
     对齐（OMS 33/33）。
     变更记录：1.0.0（2026-12-06）由骨架落为正式版，覆盖一期核心链：认证与账号
     （WP-01/02 既有）、产品、报表守卫、入库预报/认领、退件、出库单、费用面（WP-09）。
-    通用约定：请求头 X-Tenant-Id 必填；写操作以 query 参数 account 标识 OMS 账号，
-    服务端按账号做归属与权限校验（不靠菜单隐藏，批次 S 口径）——账号与单据客户
+    通用约定：业务接口须带 Authorization: Bearer <token>（见 1.0.4 变更记录）；
+    query 参数 account 保留，与令牌账号核对（不一致 403），服务端仍按账号归属
+    做归属与权限校验（不靠菜单隐藏，批次 S 口径）——账号与单据客户
     不一致返回 403 FORBIDDEN；客户被停用返回 403 ACCOUNT_DISABLED 且 message 为
-    领星原文「账号已经被停用，请联系WMS管理员」。响应统一 {code, message, data}，
+    领星原文「账号已经被停用，请联系WMS管理员」。X-Tenant-Id 头在令牌模式下
+    以令牌租户为准。响应统一 {code, message, data}，
     message 为明示文案原文。
     出库提交口径（D0007）：提交时按试算校验——可下单金额（余额+授信）不足以覆盖
     本单试算金额时返回 400 ORDERABLE_INSUFFICIENT；本单试算超过限制下单金额时
@@ -27,6 +142,8 @@ info:
     outcome=TRUNCATION_CONFIRMATION_REQUIRED，须调 confirm-truncation 确认。
 servers:
   - url: /
+security:
+  - BearerAuth: []
 tags:
   - name: auth
   - name: product
@@ -48,12 +165,102 @@ paths:
   /api/oms/auth/login:
     post:
       tags: [auth]
-      summary: OMS 登录（停用客户在密码校验后、二步验证前拦截，文案原文透传）
+      summary: OMS 单步登录（公开端点；1.0.6 收敛口径：内部委托多阶段链 begin，响应 StageView 同形——SUCCESS 带正式令牌，MUST_CHANGE_PASSWORD / VERIFICATION_REQUIRED 不发令牌回阶段信息；停用客户在密码校验后、验证发起前拦截，文案原文透传）
+      security: []
       parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [account, password]
+              properties:
+                account: {type: string}
+                password: {type: string}
+                deviceId: {type: string}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '401': {$ref: '#/components/responses/Error'}
         '403': {$ref: '#/components/responses/Error'}
+  /api/oms/auth/logout:
+    post:
+      tags: [auth]
+      summary: 登出（令牌立即失效）
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '401': {$ref: '#/components/responses/Error'}
+  /api/oms/auth/me:
+    get:
+      tags: [auth]
+      summary: 当前会话装配（凭令牌回账号本人信息/所属客户/角色菜单权限/有效仓库范围）
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+  /api/oms/auth/login/begin:
+    post:
+      tags: [auth]
+      summary: 多阶段登录·第一步（公开端点；密码校验后回 StageView 的 stage：MUST_CHANGE_PASSWORD / VERIFICATION_REQUIRED / SUCCESS）
+      security: []
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [account, password]
+              properties:
+                account: {type: string}
+                password: {type: string}
+                deviceId: {type: string}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+  /api/oms/auth/login/change-password:
+    post:
+      tags: [auth]
+      summary: 多阶段登录·强制改密（公开端点；凭账号+旧密码改密，成功后按设备信任状态回 StageView）
+      security: []
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [account, oldPassword, newPassword]
+              properties:
+                account: {type: string}
+                oldPassword: {type: string}
+                newPassword: {type: string}
+                deviceId: {type: string}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+  /api/oms/auth/login/verify:
+    post:
+      tags: [auth]
+      summary: 多阶段登录·二次验证（公开端点；凭 challengeId+验证码完成验证，对码回 SUCCESS 与正式令牌）
+      security: []
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [challengeId, code]
+              properties:
+                challengeId: {type: integer, format: int64}
+                code: {type: string}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
   /api/oms/products:
     get:
       tags: [product]
@@ -268,10 +475,53 @@ paths:
   /api/oms/outbound-orders/{id}:
     get:
       tags: [outbound]
-      summary: 出库单 OMS 视图（订单+明细+包裹+异常）
-      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      summary: 出库单 OMS 视图（订单+明细+包裹+异常；v1.0.3 起 account 必填做范围守卫）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id', $ref: '#/components/parameters/Account']
+      responses:
+        '200':
+          description: OmsOrderView{order, lines[], parcels[], exceptions[], waveCode}；lines[] 含 sku/requestedQty/confirmedQty/reviewedQty，parcels[] 含 parcelNo/weightKg/lengthCm/widthCm/heightCm/trackingNo/status；waveCode 为波次代码回填（= 所属波次单号 WaveOrder.docNo，未入波次为 null，v1.0.9 新增）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/transshipment-orders:
+    get:
+      tags: [transshipment]
+      summary: 转运单列表（客户维度由账号归属定，可按转运单状态筛选；v1.0.8 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+        - {name: status, in: query, required: false, schema: {type: string, enum: [DRAFT, PENDING_RECEIPT, PARTIALLY_RECEIVED, RECEIVED, PARTIALLY_SHIPPED, SHIPPED]}}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+    post:
+      tags: [transshipment]
+      summary: 新建转运单（账号↔客户归属服务端校验；目的地 FBA 须先有附件，无附件 400）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Account']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TransshipmentCreate'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/transshipment-orders/{id}:
+    get:
+      tags: [transshipment]
+      summary: 转运单详情（单头+行[逐箱明细与计费留痕 feeTraceNote]+全程留痕 traces；属他人客户 403；v1.0.8 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id', $ref: '#/components/parameters/Account']
+      responses:
+        '200':
+          description: TransshipmentView{order, lines[{line, boxes[]}], traces[]}；line 含 sku/boxCount/receivedBoxCount/relabelQty/feeTraceNote，traces 含 SHIP_BLOCKED 拦截留痕
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '403': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
   /api/oms/outbound-orders/exceptions:
     get:
@@ -292,6 +542,27 @@ paths:
         - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
+  /api/oms/billing/trial:
+    post:
+      tags: [billing]
+      summary: 费用试算（与 OMP 试算/实扣同源；单包裹口径；只能试算本客户——customerId 与账号归属不一致回 403；v1.0.11 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TrialRequest'}
+      responses:
+        '200':
+          description: TrialResult{freightTotal, operationFeeTotal, total, lines[], warnings, trace}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/oms/billing/fee-documents:
     get:
       tags: [billing]
@@ -370,18 +641,24 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
 components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      description: 登录端点签发的不透明服务端会话令牌（服务端存哈希、可即时吊销）
   parameters:
     TenantId:
       name: X-Tenant-Id
       in: header
       required: true
       schema: {type: integer, format: int64}
+      description: 租户 id；令牌模式下以令牌租户为准（服务端覆写），仅登录端点作租户定位、过渡开关开启时作身份
     Account:
       name: account
       in: query
       required: true
       schema: {type: string}
-      description: OMS 账号名（服务端据此校验归属与权限）
+      description: OMS 账号名（与令牌账号核对，服务端据此校验归属与权限）
     Id:
       name: id
       in: path
@@ -405,13 +682,33 @@ components:
         code: {type: string, description: '"0"=成功；否则为错误码，如 ORDERABLE_INSUFFICIENT / ORDER_LIMIT_EXCEEDED / FORBIDDEN / ACCOUNT_DISABLED'}
         message: {type: string}
         data: {nullable: true}
+    TrialRequest:
+      type: object
+      required: [customerId, warehouseId, channelCode, businessDate, actualWeightKg]
+      description: 与 OMP TrialRequest 同形态（单包裹口径）；customerId 须与账号归属一致
+      properties:
+        customerId: {type: integer, format: int64}
+        warehouseId: {type: integer, format: int64}
+        channelCode: {type: string}
+        businessDate: {type: string, format: date}
+        actualWeightKg: {type: number}
+        lengthCm: {type: number, nullable: true}
+        widthCm: {type: number, nullable: true}
+        heightCm: {type: number, nullable: true}
+        recipientZip: {type: string, nullable: true}
+        recipientCountry: {type: string, nullable: true}
+        recipientState: {type: string, nullable: true}
+        addressType: {type: string, enum: [RESIDENTIAL, COMMERCIAL], nullable: true}
+        qty: {type: integer, default: 0}
+        insuredAmount: {type: number, nullable: true}
     InboundCreate:
       type: object
       required: [customerId, warehouseId]
       properties:
         customerId: {type: integer, format: int64}
         warehouseId: {type: integer, format: int64}
-        arrivalType: {type: string, nullable: true}
+        arrivalType: {type: string, nullable: true, description: '省略时服务层默认 CARTON（纸箱到仓，既有缺省到仓方式）；整柜/快递小包须显式传'}
+        loadingType: {type: string, nullable: true, enum: [PALLETIZED, FLOOR_LOADED], description: '装柜方式（打板/地堆），整柜卸货费 LOADING_TYPE 条件变量；省略 = 未录入（null，无默认值），条件求值对 null 不命中'}
         trackingNo: {type: string, nullable: true}
         stagingLocationId: {type: integer, format: int64, nullable: true}
         lines:
@@ -465,3 +762,19 @@ components:
             properties:
               productId: {type: integer, format: int64}
               qty: {type: integer}
+    TransshipmentCreate:
+      type: object
+      required: [customerId, warehouseId, destinationType, lines]
+      properties:
+        customerId: {type: integer, format: int64}
+        warehouseId: {type: integer, format: int64}
+        destinationType: {type: string, enum: [FBA, OTHER], description: '目的地类型：FBA 时 attachmentCount 须 ≥ 1（附件守卫），缺失回 400'}
+        attachmentCount: {type: integer, default: 0, description: 已上传附件数（装箱单/标签）}
+        lines:
+          type: array
+          items:
+            type: object
+            required: [productId, boxWeightsKg]
+            properties:
+              productId: {type: integer, format: int64}
+              boxWeightsKg: {type: array, items: {type: number}, description: 逐箱重量（kg），数组长度即本行箱数}

@@ -16,17 +16,23 @@ import com.fleexspace.outbound.domain.OutboundException;
 import com.fleexspace.outbound.domain.OutboundLine;
 import com.fleexspace.outbound.domain.OutboundOrder;
 import com.fleexspace.outbound.domain.OutboundParcel;
+import com.fleexspace.outbound.domain.WaveOrder;
 import com.fleexspace.outbound.repo.OutboundExceptionRepository;
 import com.fleexspace.outbound.repo.OutboundLineRepository;
 import com.fleexspace.outbound.repo.OutboundOrderRepository;
 import com.fleexspace.outbound.repo.OutboundParcelRepository;
+import com.fleexspace.outbound.repo.WaveOrderRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
  * 一件代发出库单主链（规格 §5.2）：
@@ -79,22 +85,42 @@ public class OutboundService {
     public record SelectableProduct(Long productId, String sku, int availableQty) {
     }
 
+    /**
+     * OMS 单据视图：waveCode 为波次代码回填（= 所属波次的单号 WaveOrder.docNo，WAV 前缀；
+     * 未入波次为 null）——只读呈现字段，不改变任何业务口径（契约 OMS v1.0.9）。
+     */
     public record OmsOrderView(OutboundOrder order, List<OutboundLine> lines,
-                               List<OutboundParcel> parcels, List<OutboundException> exceptions) {
+                               List<OutboundParcel> parcels, List<OutboundException> exceptions,
+                               String waveCode) {
     }
 
     /**
      * WMS 作业视图（TC-WP06-010）：在订单之外显式携带「客户已停用」标记——
      * 规格 §8.3 定论停用不冻结在途作业（照常拣货/出库），但复刻禁止领星的「无声照常」：
      * 标记在 WMS 处理队列与单据视图全程可见，停用/恢复随客户状态实时变化。
+     * waveCode 为波次代码回填（口径同 OmsOrderView，契约 WMS v1.0.13）。
      */
-    public record WmsOrderView(OutboundOrder order, boolean customerDisabled, String disabledNotice) {
+    public record WmsOrderView(OutboundOrder order, boolean customerDisabled, String disabledNotice,
+                               String waveCode) {
+    }
+
+    /**
+     * WMS 出库单行级详情（在 WmsOrderView 之外补明细行与包裹行）：列表/队列端点只回单头，
+     * 前端 real 模式行列无从取数（frontend/README §16.7 登记限制），详情端点补行级读口径。
+     * 明细行含 sku/申请量/成单量（提交锁定依据）/已复核量；包裹行含包裹号/实重/尺寸/
+     * 跟踪号/状态——计费重与渠道在单头（OutboundOrder.billingWeightKg / channelCode）。
+     * waveCode 口径同 WmsOrderView。
+     */
+    public record WmsOrderDetailView(OutboundOrder order, boolean customerDisabled, String disabledNotice,
+                                     List<OutboundLine> lines, List<OutboundParcel> parcels,
+                                     String waveCode) {
     }
 
     private final OutboundOrderRepository orderRepository;
     private final OutboundLineRepository lineRepository;
     private final OutboundParcelRepository parcelRepository;
     private final OutboundExceptionRepository exceptionRepository;
+    private final WaveOrderRepository waveRepository;
     private final ProductRepository productRepository;
     private final CustomerRepository customerRepository;
     private final InventoryRepository inventoryRepository;
@@ -112,6 +138,7 @@ public class OutboundService {
                            OutboundLineRepository lineRepository,
                            OutboundParcelRepository parcelRepository,
                            OutboundExceptionRepository exceptionRepository,
+                           WaveOrderRepository waveRepository,
                            ProductRepository productRepository,
                            CustomerRepository customerRepository,
                            InventoryRepository inventoryRepository,
@@ -127,6 +154,7 @@ public class OutboundService {
         this.lineRepository = lineRepository;
         this.parcelRepository = parcelRepository;
         this.exceptionRepository = exceptionRepository;
+        this.waveRepository = waveRepository;
         this.productRepository = productRepository;
         this.customerRepository = customerRepository;
         this.inventoryRepository = inventoryRepository;
@@ -632,13 +660,78 @@ public class OutboundService {
         return new OmsOrderView(order,
                 lineRepository.findByTenantIdAndOutboundOrderId(tenantId, orderId),
                 parcelRepository.findByTenantIdAndOutboundOrderIdOrderByParcelNo(tenantId, orderId),
-                exceptionRepository.findByTenantIdAndOutboundOrderId(tenantId, orderId));
+                exceptionRepository.findByTenantIdAndOutboundOrderId(tenantId, orderId),
+                waveCodeOf(tenantId, order.getWaveId()));
+    }
+
+    /**
+     * 波次代码回填（只读呈现）：waveId → 波次单号（WaveOrder.docNo，WAV 前缀，即页面呈现的
+     * 波次代码；波次实体无独立 code 字段，单号为其实物标识）。未入波次（waveId 为空）或
+     * 波次不存在时回 null，不臆造。波次消散后实体仍在（状态 DISSOLVED），代码仍可回填。
+     */
+    private String waveCodeOf(Long tenantId, Long waveId) {
+        if (waveId == null) {
+            return null;
+        }
+        return waveRepository.findByTenantIdAndId(tenantId, waveId)
+                .map(WaveOrder::getDocNo)
+                .orElse(null);
+    }
+
+    /** 列表批量回填：整页订单的波次代码一次查回（waveId → docNo），避免逐单查询。 */
+    private Map<Long, String> waveCodesOf(Long tenantId, List<OutboundOrder> orders) {
+        Set<Long> waveIds = new LinkedHashSet<>();
+        for (OutboundOrder order : orders) {
+            if (order.getWaveId() != null) {
+                waveIds.add(order.getWaveId());
+            }
+        }
+        Map<Long, String> codes = new HashMap<>();
+        if (!waveIds.isEmpty()) {
+            for (WaveOrder wave : waveRepository.findByTenantIdAndIdIn(tenantId, waveIds)) {
+                codes.put(wave.getId(), wave.getDocNo());
+            }
+        }
+        return codes;
     }
 
     /** WMS 单据视图：附客户停用标记（TC-WP06-010，口径见 WmsOrderView）。 */
     @Transactional(readOnly = true)
     public WmsOrderView getWmsView(Long tenantId, Long orderId) {
         return toWmsView(getOrder(tenantId, orderId));
+    }
+
+    /**
+     * OMS 行级详情（账号范围守卫版）：客户范围由账号归属决定（accessGuard.resolveAccount，
+     * 与列表端点同口径）——账号不存在抛 ACCOUNT_NOT_FOUND（404）；单据不存在抛 NOT_FOUND（404）；
+     * 单据客户与账号归属不一致抛 FORBIDDEN（403，与建单代下单校验同一文案口径）。
+     * 此前详情端点无 account 入参、无范围守卫，本方法补齐（契约 OMS v1.0.3）。
+     */
+    @Transactional(readOnly = true)
+    public OmsOrderView getOmsViewForAccount(Long tenantId, String account, Long orderId) {
+        var acc = accessGuard.resolveAccount(tenantId, account);
+        OutboundOrder order = getOrder(tenantId, orderId);
+        if (!acc.getCustomerId().equals(order.getCustomerId())) {
+            throw new BizException(ErrorCode.FORBIDDEN, "账号与单据客户不一致，不可查看他人单据");
+        }
+        return getOmsView(tenantId, orderId);
+    }
+
+    /**
+     * WMS 行级详情（仓库维度，与列表端点同口径）：单据不属于入参仓库时按不存在处理
+     * （NOT_FOUND，不泄露他仓单据存在性）；行级内容口径见 WmsOrderDetailView（契约 WMS v1.0.4）。
+     */
+    @Transactional(readOnly = true)
+    public WmsOrderDetailView getWmsDetail(Long tenantId, Long warehouseId, Long orderId) {
+        OutboundOrder order = getOrder(tenantId, orderId);
+        if (!order.getWarehouseId().equals(warehouseId)) {
+            throw new BizException(ErrorCode.NOT_FOUND, "出库单不存在: " + orderId);
+        }
+        WmsOrderView base = toWmsView(order);
+        return new WmsOrderDetailView(order, base.customerDisabled(), base.disabledNotice(),
+                lineRepository.findByTenantIdAndOutboundOrderId(tenantId, orderId),
+                parcelRepository.findByTenantIdAndOutboundOrderIdOrderByParcelNo(tenantId, orderId),
+                base.waveCode());
     }
 
     /** WMS 处理队列：本仓全部在途出库单（待处理/拣货中/待复核/待出库/异常挂起），逐单附停用标记。 */
@@ -648,19 +741,27 @@ public class OutboundService {
                 OutboundOrder.WmsStatus.PENDING, OutboundOrder.WmsStatus.PICKING,
                 OutboundOrder.WmsStatus.PENDING_REVIEW, OutboundOrder.WmsStatus.PENDING_OUTBOUND,
                 OutboundOrder.WmsStatus.ABNORMAL_HOLD);
-        return inFlight.stream()
+        List<OutboundOrder> orders = inFlight.stream()
                 .flatMap(s -> orderRepository
                         .findByTenantIdAndWarehouseIdAndWmsStatus(tenantId, warehouseId, s).stream())
-                .map(this::toWmsView)
+                .toList();
+        Map<Long, String> waveCodes = waveCodesOf(tenantId, orders);
+        return orders.stream()
+                .map(o -> toWmsView(o, o.getWaveId() == null ? null : waveCodes.get(o.getWaveId())))
                 .toList();
     }
 
     private WmsOrderView toWmsView(OutboundOrder order) {
+        return toWmsView(order, waveCodeOf(order.getTenantId(), order.getWaveId()));
+    }
+
+    private WmsOrderView toWmsView(OutboundOrder order, String waveCode) {
         boolean disabled = customerRepository.findByTenantIdAndId(order.getTenantId(), order.getCustomerId())
                 .map(c -> c.getStatus() == Customer.Status.DISABLED)
                 .orElse(false);
         return new WmsOrderView(order, disabled,
-                disabled ? "客户已停用：在途作业不冻结、照常处理，本标记全程可见（规格 §8.3）" : null);
+                disabled ? "客户已停用：在途作业不冻结、照常处理，本标记全程可见（规格 §8.3）" : null,
+                waveCode);
     }
 
     /**
@@ -690,7 +791,10 @@ public class OutboundService {
         List<OutboundOrder> orders = status == null
                 ? orderRepository.findByTenantIdAndWarehouseId(tenantId, warehouseId)
                 : orderRepository.findByTenantIdAndWarehouseIdAndWmsStatus(tenantId, warehouseId, status);
-        return orders.stream().map(this::toWmsView).toList();
+        Map<Long, String> waveCodes = waveCodesOf(tenantId, orders);
+        return orders.stream()
+                .map(o -> toWmsView(o, o.getWaveId() == null ? null : waveCodes.get(o.getWaveId())))
+                .toList();
     }
 
     /**

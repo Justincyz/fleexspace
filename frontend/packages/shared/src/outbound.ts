@@ -56,6 +56,8 @@ export interface OutboundParcelRecord {
   lengthCm: number | null
   widthCm: number | null
   heightCm: number | null
+  /** 物流跟踪号（详情端点 DTO 有此字段；本地作业流未回填时缺省） */
+  trackingNo?: string | null
   /** 分区：出库完成时定格（§9.2 分区出库即定，不学领星先「-」后补填） */
   zone: string | null
   status: 'pending' | 'shipped' | 'removed'

@@ -1,34 +1,57 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   adjustmentExplanation,
   ALL_CHANNELS,
+  ApiError,
+  billingSettingsFromDto,
   channelName,
   CONDITION_FIELD_REGISTRY,
+  customerCodeDirectory,
   customersEligibleForNewPlan,
   findPlanOverlap,
+  findRentTableLocal,
   formatMoney,
   freightSyncStatus,
+  getApiClient,
+  getOmpBillingSettings,
+  getOmpPlanRentTable,
+  isRealApiMode,
+  listOmpCustomers,
+  listOmpPricingPlans,
+  MOCK_BILLING_SETTINGS,
   MOCK_CHANNELS,
   MOCK_CUSTOMERS,
   MOCK_FEE_ITEMS,
   MOCK_FREIGHTS,
   MOCK_FREIGHT_TEMPLATES,
   MOCK_PRICING_PLANS,
+  MOCK_RENT_TABLES,
   MOCK_WAREHOUSE_RECORDS,
   planEffectiveStatus,
+  RENT_INVENTORY_TYPE_LABELS,
+  rentTableFromView,
+  rentTierToPayload,
+  saveOmpPlanRentTable,
+  saveRentTableLocal,
+  setOmpPreCharge,
   syncFreightFromTemplate,
   validateFeeItem,
+  type BillingSettingsRecord,
   type BillingWeightParams,
   type FeeItem,
   type Freight,
   type PlanAdjustment,
   type PricingPlan,
+  type PricingPlanDto,
+  type RentInventoryType,
+  type RentTableRecord,
+  type RentTierRecord,
 } from '@fleex/shared'
 import BillingWeightPipelineForm from '../components/BillingWeightPipelineForm.vue'
 
-const props = defineProps<{ tab?: 'freight' | 'fees' | 'plans' }>()
+const props = defineProps<{ tab?: 'freight' | 'fees' | 'plans' | 'rent' | 'settings' }>()
 const activeTab = ref(props.tab ?? 'plans')
 const today = '2026-12-06'
 
@@ -330,6 +353,207 @@ async function discardPlan(row: PricingPlan) {
   row.status = '已废弃'
   ElMessage.success('方案已废弃')
 }
+
+// --- 仓租表 + 计费设置（计费设置面接线包 2026-12-08，契约 OMP v1.0.10，后端 §39④⑥） ---
+const realMode = isRealApiMode()
+
+function cloneRentTable(table: RentTableRecord): RentTableRecord {
+  return {
+    ...table,
+    tiers: table.tiers.map((t) => ({ ...t, monthlyRates: { ...t.monthlyRates } })),
+  }
+}
+
+function blankRentTier(): RentTierRecord {
+  return { fromAgeDays: 1, toAgeDays: null, monthlyRates: {} }
+}
+
+const rentPlanKey = ref('')
+const realPlans = ref<PricingPlanDto[]>([])
+const rentType = ref<RentInventoryType>('PRODUCT')
+const rentStore = ref<RentTableRecord[]>(MOCK_RENT_TABLES.map(cloneRentTable))
+const rentLoaded = ref<RentTableRecord | null>(null)
+const rentNotConfigured = ref('')
+const rentError = ref('')
+const rentWarnings = ref<string[]>([])
+const rentMinVolume = ref('')
+const rentTiers = ref<RentTierRecord[]>([blankRentTier()])
+
+const rentPlanOptions = computed(() =>
+  realMode
+    ? realPlans.value.map((p) => ({ key: String(p.id), label: `${p.code} ${p.name}` }))
+    : plans.value.map((p) => ({ key: p.id, label: `${p.code} ${p.name}` })),
+)
+
+function fillRentEditor(table: RentTableRecord) {
+  rentLoaded.value = cloneRentTable(table)
+  rentMinVolume.value = table.minBillableVolumeCbm ?? ''
+  rentTiers.value = table.tiers.map((t) => ({ ...t, monthlyRates: { ...t.monthlyRates } }))
+}
+
+async function queryRentTable() {
+  rentError.value = ''
+  rentWarnings.value = []
+  rentNotConfigured.value = ''
+  rentLoaded.value = null
+  if (!rentPlanKey.value) {
+    rentError.value = '请先选择方案'
+    return
+  }
+  if (realMode) {
+    try {
+      const view = await getOmpPlanRentTable(
+        getApiClient(),
+        Number(rentPlanKey.value),
+        rentType.value,
+      )
+      fillRentEditor(rentTableFromView(view))
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'NOT_FOUND') {
+        // 未配表 404 明示（不返回空壳）：呈现后端原文，不作失败处理
+        rentNotConfigured.value = `[${error.code}] ${error.message}`
+        rentMinVolume.value = ''
+        rentTiers.value = [blankRentTier()]
+      } else {
+        const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+        rentError.value = `仓租表查询失败：${text}`
+      }
+    }
+    return
+  }
+  const found = findRentTableLocal(rentStore.value, rentPlanKey.value, rentType.value)
+  if (!found) {
+    rentNotConfigured.value = `[NOT_FOUND] 方案仓租表未配置: planId=${rentPlanKey.value}, inventoryType=${rentType.value}`
+    rentMinVolume.value = ''
+    rentTiers.value = [blankRentTier()]
+    return
+  }
+  fillRentEditor(found)
+}
+
+async function saveRentTable() {
+  rentError.value = ''
+  rentWarnings.value = []
+  if (!rentPlanKey.value) {
+    rentError.value = '请先选择方案'
+    return
+  }
+  if (rentTiers.value.length === 0) {
+    rentError.value = '仓租表至少配置一档（空档保存回 400）'
+    return
+  }
+  const minVolume = rentMinVolume.value.trim() === '' ? null : rentMinVolume.value.trim()
+  try {
+    if (realMode) {
+      const result = await saveOmpPlanRentTable(getApiClient(), Number(rentPlanKey.value), {
+        inventoryType: rentType.value,
+        minBillableVolumeCbm: minVolume === null ? null : Number(minVolume),
+        tiers: rentTiers.value.map(rentTierToPayload),
+      })
+      const warnings = result.missingMonthWarnings
+      await queryRentTable()
+      rentWarnings.value = warnings
+    } else {
+      const { store, result } = saveRentTableLocal(rentStore.value, {
+        planKey: rentPlanKey.value,
+        inventoryType: rentType.value,
+        minBillableVolumeCbm: minVolume,
+        tiers: rentTiers.value,
+      })
+      rentStore.value = store
+      rentWarnings.value = result.missingMonthWarnings
+      rentLoaded.value = cloneRentTable(result.table)
+    }
+    ElMessage.success('仓租表已保存（整表替换）')
+  } catch (error) {
+    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    rentError.value = `仓租表保存失败：${text}`
+  }
+}
+
+function addRentTier() {
+  const last = rentTiers.value[rentTiers.value.length - 1]
+  rentTiers.value.push({
+    fromAgeDays: last?.toAgeDays !== null && last?.toAgeDays !== undefined ? last.toAgeDays + 1 : 1,
+    toAgeDays: null,
+    monthlyRates: {},
+  })
+}
+
+function removeRentTier(index: number) {
+  rentTiers.value.splice(index, 1)
+}
+
+// --- 计费全局设置（前置计费开关 + 名单） ---------------------------------------
+const settingsForm = reactive<BillingSettingsRecord>({
+  preChargeEnabled: false,
+  preChargeCustomerCodes: [],
+})
+const settingsError = ref('')
+const realCustomerIdByCode = ref<Map<string, number>>(new Map())
+const settingsCustomerOptions = computed(() =>
+  realMode ? [...realCustomerIdByCode.value.keys()] : MOCK_CUSTOMERS.map((c) => c.code),
+)
+
+async function loadBillingSettings() {
+  if (!realMode) {
+    Object.assign(settingsForm, {
+      preChargeEnabled: MOCK_BILLING_SETTINGS.preChargeEnabled,
+      preChargeCustomerCodes: [...MOCK_BILLING_SETTINGS.preChargeCustomerCodes],
+    })
+    return
+  }
+  try {
+    const [dto, customers] = await Promise.all([
+      getOmpBillingSettings(getApiClient()),
+      listOmpCustomers(getApiClient()).catch(() => []),
+    ])
+    realCustomerIdByCode.value = new Map(customers.map((c) => [c.code, c.id]))
+    Object.assign(settingsForm, billingSettingsFromDto(dto, customerCodeDirectory(customers)))
+  } catch (error) {
+    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    settingsError.value = `计费设置加载失败：${text}`
+  }
+}
+
+async function saveBillingSettings() {
+  settingsError.value = ''
+  try {
+    if (realMode) {
+      const ids = settingsForm.preChargeCustomerCodes
+        .map((code) => realCustomerIdByCode.value.get(code))
+        .filter((id): id is number => id !== undefined)
+      const dto = await setOmpPreCharge(getApiClient(), {
+        preChargeEnabled: settingsForm.preChargeEnabled,
+        preChargeCustomerIds: ids,
+      })
+      const directory = new Map([...realCustomerIdByCode.value].map(([code, id]) => [id, code]))
+      Object.assign(settingsForm, billingSettingsFromDto(dto, directory))
+    }
+    ElMessage.success('计费设置已保存')
+  } catch (error) {
+    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    settingsError.value = `计费设置保存失败：${text}`
+  }
+}
+
+onMounted(() => {
+  void loadBillingSettings()
+  if (realMode) {
+    void (async () => {
+      try {
+        realPlans.value = await listOmpPricingPlans(getApiClient())
+        if (!rentPlanKey.value && realPlans.value.length) {
+          rentPlanKey.value = String(realPlans.value[0].id)
+        }
+      } catch {
+        // 方案列表加载失败不阻塞其余页签；仓租表查询时以 rentError 呈现
+      }
+    })()
+  } else if (!rentPlanKey.value && plans.value.length) {
+    rentPlanKey.value = plans.value[0].id
+  }
+})
 </script>
 
 <template>
@@ -494,6 +718,201 @@ async function discardPlan(row: PricingPlan) {
           计费重管线参数（触发模式/进位步长/最低计费重）留在物流费级，同仓不同渠道可不同（规格
           §7.4）。
         </p>
+      </el-tab-pane>
+
+      <el-tab-pane label="仓租表" name="rent" data-testid="omp-pricing-tab-rent">
+        <div class="toolbar">
+          <el-select
+            v-model="rentPlanKey"
+            placeholder="选择方案"
+            class="rent-plan-select"
+            data-testid="omp-pricing-rent-plan-select"
+          >
+            <el-option
+              v-for="option in rentPlanOptions"
+              :key="option.key"
+              :label="option.label"
+              :value="option.key"
+            />
+          </el-select>
+          <el-select
+            v-model="rentType"
+            class="rent-type-select"
+            data-testid="omp-pricing-rent-type-select"
+          >
+            <el-option
+              v-for="(label, type) in RENT_INVENTORY_TYPE_LABELS"
+              :key="type"
+              :label="label"
+              :value="type"
+            />
+          </el-select>
+          <el-button data-testid="omp-pricing-rent-query" @click="queryRentTable">查询</el-button>
+          <el-button type="primary" data-testid="omp-pricing-rent-save" @click="saveRentTable"
+            >保存仓租表（整表替换）</el-button
+          >
+        </div>
+        <el-alert
+          v-if="rentError"
+          :title="rentError"
+          type="error"
+          show-icon
+          class="load-error"
+          data-testid="omp-pricing-rent-error"
+          @close="rentError = ''"
+        />
+        <el-alert
+          v-if="rentNotConfigured"
+          :title="rentNotConfigured"
+          type="warning"
+          show-icon
+          class="load-error"
+          data-testid="omp-pricing-rent-not-configured"
+          @close="rentNotConfigured = ''"
+        />
+        <div v-if="rentWarnings.length" data-testid="omp-pricing-rent-warnings">
+          <el-alert
+            v-for="warning in rentWarnings"
+            :key="warning"
+            :title="warning"
+            type="warning"
+            show-icon
+            class="load-error"
+          />
+        </div>
+        <el-table
+          v-if="rentLoaded"
+          :data="rentLoaded.tiers"
+          border
+          data-testid="omp-pricing-rent-table"
+        >
+          <el-table-column label="库龄档（天）" width="130">
+            <template #default="{ row }"
+              >{{ row.fromAgeDays }} ~ {{ row.toAgeDays ?? '∞' }}</template
+            >
+          </el-table-column>
+          <el-table-column v-for="month in 12" :key="month" :label="`${month}月`" width="76">
+            <template #default="{ row }">
+              <span v-if="row.monthlyRates[month] !== undefined">{{
+                row.monthlyRates[month]
+              }}</span>
+              <span v-else class="missing-rate">缺</span>
+            </template>
+          </el-table-column>
+        </el-table>
+        <p v-if="rentLoaded" class="note">
+          最小计费体积：{{ rentLoaded.minBillableVolumeCbm ?? '不设' }} CBM；费率单位 /CBM/天，
+          缺月在计费时按 0 计并在费用单标注原因（禁止静默 0）。
+        </p>
+        <h4 class="section-title">编辑（保存即整表替换）</h4>
+        <el-form inline>
+          <el-form-item label="最小计费体积 CBM">
+            <el-input
+              v-model="rentMinVolume"
+              placeholder="不设留空"
+              class="rent-min-volume"
+              data-testid="omp-pricing-rent-min-volume-input"
+            />
+          </el-form-item>
+          <el-form-item>
+            <el-button data-testid="omp-pricing-rent-tier-add" @click="addRentTier"
+              >新增一档</el-button
+            >
+          </el-form-item>
+        </el-form>
+        <div v-for="(tier, index) in rentTiers" :key="index" class="rent-tier-editor">
+          <el-form inline>
+            <el-form-item label="库龄起">
+              <el-input-number
+                v-model="tier.fromAgeDays"
+                :min="0"
+                :data-testid="`omp-pricing-rent-tier-from-${index}`"
+              />
+            </el-form-item>
+            <el-form-item label="库龄止">
+              <el-input-number
+                :model-value="tier.toAgeDays ?? undefined"
+                :min="0"
+                clearable
+                placeholder="无上限"
+                :data-testid="`omp-pricing-rent-tier-to-${index}`"
+                @update:model-value="(v: number | undefined) => (tier.toAgeDays = v ?? null)"
+              />
+            </el-form-item>
+            <el-form-item>
+              <el-button
+                link
+                type="danger"
+                :data-testid="`omp-pricing-rent-tier-remove-${index}`"
+                @click="removeRentTier(index)"
+                >删除本档</el-button
+              >
+            </el-form-item>
+          </el-form>
+          <el-form inline>
+            <el-form-item v-for="month in 12" :key="month" :label="`${month}月`">
+              <el-input
+                v-model="tier.monthlyRates[month]"
+                placeholder="缺月"
+                class="rent-month-input"
+                :data-testid="`omp-pricing-rent-tier-month-${index}-${month}`"
+              />
+            </el-form-item>
+          </el-form>
+        </div>
+        <p class="note">
+          月费率留空 = 缺月：保存不拦截，但保存结果逐条报警明示；查询未配表回 404 明示、不返回空壳。
+        </p>
+      </el-tab-pane>
+
+      <el-tab-pane label="计费设置" name="settings" data-testid="omp-pricing-tab-settings">
+        <el-alert
+          v-if="settingsError"
+          :title="settingsError"
+          type="error"
+          show-icon
+          class="load-error"
+          data-testid="omp-pricing-settings-error"
+          @close="settingsError = ''"
+        />
+        <el-form label-width="130px" class="settings-form">
+          <el-form-item label="前置计费开关">
+            <el-switch
+              v-model="settingsForm.preChargeEnabled"
+              data-testid="omp-pricing-settings-precharge-switch"
+            />
+            <span class="hint"
+              >开启后命中的 FBA 退货入库/出库/换标单在提交时按报价方案预扣，完结时实扣轧差（执行属
+              WP-09，本面只维护开关与名单）</span
+            >
+          </el-form-item>
+          <el-form-item label="指定客户名单">
+            <el-select
+              v-model="settingsForm.preChargeCustomerCodes"
+              multiple
+              clearable
+              placeholder="空 = 全客户"
+              class="settings-customers"
+              data-testid="omp-pricing-settings-customers-select"
+            >
+              <el-option
+                v-for="code in settingsCustomerOptions"
+                :key="code"
+                :label="code"
+                :value="code"
+              />
+            </el-select>
+            <span class="hint">名单为空 = 开关开启时对全客户生效</span>
+          </el-form-item>
+          <el-form-item>
+            <el-button
+              type="primary"
+              data-testid="omp-pricing-settings-save"
+              @click="saveBillingSettings"
+              >保存计费设置</el-button
+            >
+          </el-form-item>
+        </el-form>
       </el-tab-pane>
     </el-tabs>
 
@@ -818,6 +1237,44 @@ async function discardPlan(row: PricingPlan) {
   align-items: center;
   gap: 6px;
   margin-bottom: 6px;
+}
+.section-title {
+  font-size: 14px;
+  margin: 16px 0 8px;
+}
+.load-error {
+  margin-bottom: 12px;
+}
+.hint {
+  color: #8492a6;
+  font-size: 12px;
+  margin-left: 8px;
+}
+.rent-plan-select {
+  width: 320px;
+}
+.rent-type-select {
+  width: 140px;
+}
+.rent-min-volume {
+  width: 140px;
+}
+.rent-month-input {
+  width: 76px;
+}
+.rent-tier-editor {
+  border: 1px solid #ebeef5;
+  padding: 10px 12px 2px;
+  margin-bottom: 10px;
+}
+.missing-rate {
+  color: #f56c6c;
+}
+.settings-form {
+  max-width: 860px;
+}
+.settings-customers {
+  width: 420px;
 }
 .adj-row {
   display: flex;
