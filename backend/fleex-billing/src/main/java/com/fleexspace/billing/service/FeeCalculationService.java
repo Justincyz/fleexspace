@@ -149,6 +149,8 @@ public class FeeCalculationService {
             case SKU_KIND_COUNT -> BigDecimal.valueOf(facts.skuKindCount());
             case RELABEL_QTY -> BigDecimal.valueOf(facts.relabelQty());
             case COUNTED_QTY -> BigDecimal.valueOf(facts.countedQty());
+            case DISPOSED_QTY -> BigDecimal.valueOf(facts.disposedQty());
+            case DISPOSITION_QTY -> BigDecimal.valueOf(facts.dispositionQuantity(item.getDispositionAction()));
             case TICKET -> BigDecimal.ONE;
             case TICKET_WEIGHT -> ticketWeight(item, facts);
             case MAX_SKU_WEIGHT -> item.getWeightUnit() == FeeItem.WeightUnit.LB

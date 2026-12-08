@@ -1,11 +1,14 @@
 package com.fleexspace.billing.service;
 
+import com.fleexspace.inbound.domain.DispositionState;
 import com.fleexspace.inbound.domain.InboundBox;
 import com.fleexspace.inbound.domain.InboundLine;
 import com.fleexspace.inbound.domain.InboundOrder;
 import com.fleexspace.inbound.domain.ReturnLine;
 import com.fleexspace.inbound.domain.ReturnOrder;
+import com.fleexspace.inbound.repo.DispositionStateRepository;
 import com.fleexspace.inbound.repo.InboundBoxRepository;
+import com.fleexspace.inbound.service.DispositionStateService;
 import com.fleexspace.inbound.service.InboundFeeCalculator;
 import com.fleexspace.masterdata.domain.Product;
 import com.fleexspace.masterdata.domain.Warehouse;
@@ -35,13 +38,16 @@ public class BillingFactsFactory {
     private final ProductRepository productRepository;
     private final WarehouseRepository warehouseRepository;
     private final InboundBoxRepository inboundBoxRepository;
+    private final DispositionStateRepository dispositionStateRepository;
 
     public BillingFactsFactory(ProductRepository productRepository,
                                WarehouseRepository warehouseRepository,
-                               InboundBoxRepository inboundBoxRepository) {
+                               InboundBoxRepository inboundBoxRepository,
+                               DispositionStateRepository dispositionStateRepository) {
         this.productRepository = productRepository;
         this.warehouseRepository = warehouseRepository;
         this.inboundBoxRepository = inboundBoxRepository;
+        this.dispositionStateRepository = dispositionStateRepository;
     }
 
     public LocalDate businessDate(Long tenantId, Long warehouseId) {
@@ -204,14 +210,28 @@ public class BillingFactsFactory {
 
     /**
      * 退件事实：计费量 = 清点件数（正品+次品）。
+     * 处置量按状态发出（D0010 定案）：逐行按其处置状态代码查配置集，取状态绑定的计费动作标识
+     * （DispositionState.billingAction）累计清点次品量到 dispositionQuantities——返修 REPAIR_QTY、
+     * 弃置 DISPOSED_QTY、运营自定义状态各自的标识互不串扰；disposedQty 为 DISPOSED_QTY 的
+     * 专用别名（DISPOSED_QTY 计费变量读此字段）。状态无计费标识（如全新入库）不发处置事实，
+     * 入库路径沿既有上架/清点事实计价。
      * 换标口径（TC-WP07-012/013）：实际换标件数与换标作业记录是条件费用的触发凭证——
      * 当前单据模型尚无换标作业记录落点，事实层如实给 0 / false（无凭证不计费），
      * 待作业记录落点（WP-10 工作站）接入后由此处回填，引擎口径不变。
      */
     public FeeFacts forReturn(Long tenantId, ReturnOrder order, List<ReturnLine> lines) {
         int counted = 0;
+        Map<String, Integer> dispositionQuantities = new HashMap<>();
         for (ReturnLine line : lines) {
             counted += line.getCountedGoodQty() + line.getCountedDefectiveQty();
+            String code = line.getDefectiveDispositionCode();
+            if (code != null && line.getCountedDefectiveQty() > 0) {
+                dispositionStateRepository.findByTenantIdAndCode(tenantId, code)
+                        .map(DispositionState::getBillingAction)
+                        .filter(action -> action != null && !action.isBlank())
+                        .ifPresent(action -> dispositionQuantities.merge(
+                                action, line.getCountedDefectiveQty(), Integer::sum));
+            }
         }
         return FeeFacts.builder()
                 .customerId(order.getCustomerId())
@@ -219,8 +239,26 @@ public class BillingFactsFactory {
                 .businessDate(businessDate(tenantId, order.getWarehouseId()))
                 .qty(counted)
                 .countedQty(counted)
+                .disposedQty(dispositionQuantities.getOrDefault(DispositionStateService.ACTION_DISPOSED_QTY, 0))
+                .dispositionQuantities(dispositionQuantities)
                 .relabelQty(0)
                 .hasRelabelWork(false)
+                .build();
+    }
+
+    /**
+     * 次品弃置事实（D0010）：已入次品区库存的弃置执行事实——计费量只认弃置件数
+     * （disposedQty = 弃置单量，同步落 DISPOSED_QTY 处置量键），清点/件数量为 0，使同一批
+     * RETURN_OPERATION 费用项中只有弃置路径费用项命中，与入库路径互不串扰。
+     */
+    public FeeFacts forDefectiveDisposal(Long tenantId,
+                                         com.fleexspace.inbound.domain.DefectiveDisposal disposal) {
+        return FeeFacts.builder()
+                .customerId(disposal.getCustomerId())
+                .warehouseId(disposal.getWarehouseId())
+                .businessDate(businessDate(tenantId, disposal.getWarehouseId()))
+                .disposedQty(disposal.getQty())
+                .dispositionQuantities(Map.of(DispositionStateService.ACTION_DISPOSED_QTY, disposal.getQty()))
                 .build();
     }
 

@@ -2,7 +2,9 @@ package com.fleexspace.api.wms;
 
 import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.inbound.domain.BoxInventory;
+import com.fleexspace.inbound.domain.DefectiveDisposal;
 import com.fleexspace.inbound.service.BoxInventoryService;
+import com.fleexspace.inbound.service.DefectiveDisposalService;
 import com.fleexspace.inventory.domain.Inventory;
 import com.fleexspace.inventory.domain.InventoryTransaction;
 import com.fleexspace.inventory.domain.StocktakeOrder;
@@ -10,6 +12,7 @@ import com.fleexspace.inventory.domain.TransferOrder;
 import com.fleexspace.inventory.service.InventoryQueryService;
 import com.fleexspace.inventory.service.InventoryService;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -33,6 +36,8 @@ import java.util.Map;
  * 此前 real 模式无端点可拉、只能提示缺口。
  * 库存调整端点（契约 WMS v1.0.13）：调整提交/调整记录列表（InventoryService.adjust 此前无控制器，
  * TC-WP03-008 REST 不可达）+ 盘点单详情（盘点行留痕此前无 REST 查询面）。
+ * 次品弃置端点（契约 WMS v1.0.15，D0010）：弃置申请/审批/驳回/详情/列表——已入次品区库存
+ * 经核查判定不可入库后的出仓路径（disposeDefective 此前无生产调用方，TC-WP03-011 末腿不可达）。
  */
 @RestController
 @RequestMapping("/api/wms/inventory")
@@ -41,12 +46,15 @@ public class WmsInventoryController {
     private final InventoryQueryService queryService;
     private final InventoryService inventoryService;
     private final BoxInventoryService boxInventoryService;
+    private final DefectiveDisposalService defectiveDisposalService;
 
     public WmsInventoryController(InventoryQueryService queryService, InventoryService inventoryService,
-                                  BoxInventoryService boxInventoryService) {
+                                  BoxInventoryService boxInventoryService,
+                                  DefectiveDisposalService defectiveDisposalService) {
         this.queryService = queryService;
         this.inventoryService = inventoryService;
         this.boxInventoryService = boxInventoryService;
+        this.defectiveDisposalService = defectiveDisposalService;
     }
 
     @GetMapping("/stock")
@@ -200,5 +208,57 @@ public class WmsInventoryController {
                                                 @PathVariable Long id,
                                                 @Valid @RequestBody ConvertBoxRequest req) {
         return ApiResponse.ok(boxInventoryService.convertToProducts(tenantId, id, req.boxes(), "wms-operator"));
+    }
+
+    // ---------------------------------------------------------- 次品弃置（契约 WMS v1.0.15 新增，D0010）
+
+    public record RequestDisposalRequest(@NotNull Long inventoryId, int qty,
+                                         @NotBlank String destination, String remark, boolean confirmed) {
+    }
+
+    /**
+     * 次品弃置申请（D0010 两场景之弃置路径，已入次品区库存侧）：人工核查判定不可入库后
+     * 申请弃置——须二次确认（confirmed=false 回 DESTRUCTION_APPROVAL_REQUIRED）、去向必填、
+     * 仅次品行可申请、数量不超可用；同行已有待审批申请回既有单。提交后进入待审批
+     * （弃置队列的可见落点），审批执行才真正出仓。
+     */
+    @PostMapping("/defective-disposals")
+    public ApiResponse<DefectiveDisposal> requestDisposal(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                          @Valid @RequestBody RequestDisposalRequest req) {
+        return ApiResponse.ok(defectiveDisposalService.requestDisposal(tenantId, req.inventoryId(), req.qty(),
+                req.destination(), req.remark(), req.confirmed(), "wms-operator"));
+    }
+
+    /**
+     * 弃置审批通过：同事务执行出仓（DEFECTIVE_DISPOSE 流水，单据号 = 弃置单号）并生成
+     * 弃置费用单（费用单号回填弃置单 feeDocNo）；执行时复核可用量，不足回 INSUFFICIENT_STOCK 原文。
+     */
+    @PostMapping("/defective-disposals/{id}/approve")
+    public ApiResponse<DefectiveDisposal> approveDisposal(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                          @PathVariable Long id) {
+        return ApiResponse.ok(defectiveDisposalService.approveDisposal(tenantId, id, "wms-operator"));
+    }
+
+    /** 弃置审批驳回：弃置单落 REJECTED 终态，库存不动。 */
+    @PostMapping("/defective-disposals/{id}/reject")
+    public ApiResponse<DefectiveDisposal> rejectDisposal(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                         @PathVariable Long id) {
+        return ApiResponse.ok(defectiveDisposalService.rejectDisposal(tenantId, id, "wms-operator"));
+    }
+
+    /** 弃置单详情；不存在/跨租户回 404。 */
+    @GetMapping("/defective-disposals/{id}")
+    public ApiResponse<DefectiveDisposal> disposalDetail(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                          @PathVariable Long id) {
+        return ApiResponse.ok(defectiveDisposalService.get(tenantId, id));
+    }
+
+    /** 弃置单列表（仓库维度，id 降序；status 可选筛选——待审批列表即弃置队列）。 */
+    @GetMapping("/defective-disposals")
+    public ApiResponse<List<DefectiveDisposal>> listDisposals(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestParam Long warehouseId,
+            @RequestParam(required = false) DefectiveDisposal.Status status) {
+        return ApiResponse.ok(defectiveDisposalService.list(tenantId, warehouseId, status));
     }
 }

@@ -3,9 +3,11 @@ package com.fleexspace.app.config;
 import com.fleexspace.billing.service.CustomerCreditService;
 import com.fleexspace.billing.service.PricingPlanService;
 import com.fleexspace.billing.service.RentService;
+import com.fleexspace.billing.service.WarningTimeoutScanService;
 import com.fleexspace.inbound.service.ClaimService;
 import com.fleexspace.platform.domain.Tenant;
 import com.fleexspace.platform.repo.TenantRepository;
+import com.fleexspace.platform.service.WarningPushService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -37,6 +39,8 @@ public class ScheduledJobs {
     private final PricingPlanService pricingPlanService;
     private final CustomerCreditService customerCreditService;
     private final RentService rentService;
+    private final WarningTimeoutScanService warningTimeoutScanService;
+    private final WarningPushService warningPushService;
 
     @Value("${fleex.scheduling.jobs.claim-expiry.enabled:true}")
     private boolean claimExpiryEnabled;
@@ -46,17 +50,23 @@ public class ScheduledJobs {
     private boolean creditExpiryEnabled;
     @Value("${fleex.scheduling.jobs.daily-rent.enabled:true}")
     private boolean dailyRentEnabled;
+    @Value("${fleex.scheduling.jobs.warning-scan.enabled:true}")
+    private boolean warningScanEnabled;
 
     public ScheduledJobs(TenantRepository tenantRepository,
                          ClaimService claimService,
                          PricingPlanService pricingPlanService,
                          CustomerCreditService customerCreditService,
-                         RentService rentService) {
+                         RentService rentService,
+                         WarningTimeoutScanService warningTimeoutScanService,
+                         WarningPushService warningPushService) {
         this.tenantRepository = tenantRepository;
         this.claimService = claimService;
         this.pricingPlanService = pricingPlanService;
         this.customerCreditService = customerCreditService;
         this.rentService = rentService;
+        this.warningTimeoutScanService = warningTimeoutScanService;
+        this.warningPushService = warningPushService;
     }
 
     /** 认领单到期（创建 +30 天，WP-04 接续点）：每日 03:10 逐租户过期处理。 */
@@ -97,6 +107,21 @@ public class ScheduledJobs {
         }
         LocalDate rentDate = LocalDate.now().minusDays(1);
         runPerTenant("daily-rent", tenantId -> rentService.generateDailyRent(tenantId, rentDate, OPERATOR));
+    }
+
+    /**
+     * 预警超时扫描 + 待推送冲刷（P0009）：默认每 5 分钟逐租户扫描超时候选并生成消息，
+     * 同轮冲刷限流窗口内滞留的待推送消息（间隔可配：fleex.scheduling.jobs.warning-scan.cron）。
+     */
+    @Scheduled(cron = "${fleex.scheduling.jobs.warning-scan.cron:0 */5 * * * *}")
+    public void scanWarnings() {
+        if (!warningScanEnabled) {
+            return;
+        }
+        java.time.Instant now = java.time.Instant.now();
+        runPerTenant("warning-scan", tenantId ->
+                warningTimeoutScanService.scanTenant(tenantId, now)
+                        + warningPushService.flushPending(tenantId));
     }
 
     /** 逐租户执行并汇总：单租户异常隔离，不影响其余租户与下轮调度。 */

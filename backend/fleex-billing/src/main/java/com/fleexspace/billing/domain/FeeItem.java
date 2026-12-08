@@ -56,6 +56,10 @@ public class FeeItem extends BaseEntity {
         RELABEL_QTY,
         /** 清点件数（退件正品+次品清点合计） */
         COUNTED_QTY,
+        /** 弃置件数（核查后不可入库、走弃置路径的件数，D0010：与入库路径分开计费；DISPOSE 态专用别名） */
+        DISPOSED_QTY,
+        /** 按处置状态计费（D0010 数据化口径）：计费量 = 事实中本费用项 dispositionAction 标识对应的处置量，自定义处置状态经此变量接入计费 */
+        DISPOSITION_QTY,
         /** 票（每单据 1） */
         TICKET
     }
@@ -86,6 +90,10 @@ public class FeeItem extends BaseEntity {
     @Enumerated(EnumType.STRING)
     @Column(name = "calc_variable", nullable = false, length = 24)
     private CalcVariable calcVariable;
+
+    /** 计费动作标识（calcVariable = DISPOSITION_QTY 时必填）：命中处置状态 billingAction 相同的事实量。 */
+    @Column(name = "disposition_action", length = 32)
+    private String dispositionAction;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "pricing_mode", nullable = false, length = 16)
@@ -134,6 +142,8 @@ public class FeeItem extends BaseEntity {
     public void setCategory(Category v) { this.category = v; }
     public CalcVariable getCalcVariable() { return calcVariable; }
     public void setCalcVariable(CalcVariable v) { this.calcVariable = v; }
+    public String getDispositionAction() { return dispositionAction; }
+    public void setDispositionAction(String v) { this.dispositionAction = v; }
     public PricingMode getPricingMode() { return pricingMode; }
     public void setPricingMode(PricingMode v) { this.pricingMode = v; }
     public WeightUnit getWeightUnit() { return weightUnit; }

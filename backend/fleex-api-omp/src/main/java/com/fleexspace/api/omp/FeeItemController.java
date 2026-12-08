@@ -51,6 +51,7 @@ public class FeeItemController {
                                      BigDecimal dimDivisor, BigDecimal boxWeightLimitLb, BigDecimal freeQty,
                                      BigDecimal minCharge, BigDecimal maxCharge,
                                      Set<String> applicableChannels, Boolean enabled,
+                                     String dispositionAction,
                                      List<RuleRequest> rules) {
     }
 
@@ -97,6 +98,7 @@ public class FeeItemController {
         }
         item.setMinCharge(req.minCharge());
         item.setMaxCharge(req.maxCharge());
+        item.setDispositionAction(req.dispositionAction());
         item.setApplicableChannels(req.applicableChannels() == null ? Set.of() : req.applicableChannels());
         if (req.enabled() != null) {
             item.setEnabled(req.enabled());

@@ -84,6 +84,7 @@ public class FeeDocumentRecalculationService {
             case INBOUND -> Set.of(FeeItem.Category.INBOUND_OPERATION);
             case OUTBOUND -> Set.of(FeeItem.Category.OUTBOUND_OPERATION);
             case RETURN -> Set.of(FeeItem.Category.RETURN_OPERATION);
+            case DEFECTIVE_DISPOSAL -> Set.of(FeeItem.Category.RETURN_OPERATION);
             case RENT -> Set.of();
         };
         List<FeeDocumentLine> newLines = new ArrayList<>();

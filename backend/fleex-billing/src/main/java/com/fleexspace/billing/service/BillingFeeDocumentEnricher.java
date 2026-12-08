@@ -55,6 +55,7 @@ public class BillingFeeDocumentEnricher implements FeeDocumentEnricher {
     private final OutboundParcelRepository outboundParcelRepository;
     private final ReturnLineRepository returnLineRepository;
     private final com.fleexspace.inbound.repo.ReturnOrderRepository returnOrderRepository;
+    private final com.fleexspace.inbound.repo.DefectiveDisposalRepository defectiveDisposalRepository;
 
     public BillingFeeDocumentEnricher(PricingPlanService planService,
                                       FeeCalculationService calculationService,
@@ -67,7 +68,8 @@ public class BillingFeeDocumentEnricher implements FeeDocumentEnricher {
                                       OutboundLineRepository outboundLineRepository,
                                       OutboundParcelRepository outboundParcelRepository,
                                       ReturnLineRepository returnLineRepository,
-                                      com.fleexspace.inbound.repo.ReturnOrderRepository returnOrderRepository) {
+                                      com.fleexspace.inbound.repo.ReturnOrderRepository returnOrderRepository,
+                                      com.fleexspace.inbound.repo.DefectiveDisposalRepository defectiveDisposalRepository) {
         this.planService = planService;
         this.calculationService = calculationService;
         this.freightCalculationService = freightCalculationService;
@@ -80,6 +82,7 @@ public class BillingFeeDocumentEnricher implements FeeDocumentEnricher {
         this.outboundParcelRepository = outboundParcelRepository;
         this.returnLineRepository = returnLineRepository;
         this.returnOrderRepository = returnOrderRepository;
+        this.defectiveDisposalRepository = defectiveDisposalRepository;
     }
 
     @Override
@@ -140,6 +143,7 @@ public class BillingFeeDocumentEnricher implements FeeDocumentEnricher {
             case INBOUND -> Set.of(FeeItem.Category.INBOUND_OPERATION);
             case OUTBOUND -> Set.of(FeeItem.Category.OUTBOUND_OPERATION);
             case RETURN -> Set.of(FeeItem.Category.RETURN_OPERATION);
+            case DEFECTIVE_DISPOSAL -> Set.of(FeeItem.Category.RETURN_OPERATION);
             case RENT -> Set.of();
         };
         BigDecimal costTotal = BigDecimal.ZERO;
@@ -228,6 +232,14 @@ public class BillingFeeDocumentEnricher implements FeeDocumentEnricher {
                 }
                 yield new RebuiltFacts(factsFactory.forReturn(tenantId, order,
                         returnLineRepository.findByTenantIdAndReturnOrderId(tenantId, order.getId())), null);
+            }
+            case DEFECTIVE_DISPOSAL -> {
+                var disposal = defectiveDisposalRepository.findByTenantIdAndId(tenantId, doc.getSourceId())
+                        .orElse(null);
+                if (disposal == null) {
+                    yield null;
+                }
+                yield new RebuiltFacts(factsFactory.forDefectiveDisposal(tenantId, disposal), null);
             }
             case RENT -> null;
         };

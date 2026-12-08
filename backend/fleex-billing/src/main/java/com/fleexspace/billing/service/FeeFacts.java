@@ -4,6 +4,7 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 计费事实（单据侧向计费引擎交接的全部计费输入，引擎只读事实、不回查单据）：
@@ -28,14 +29,17 @@ public record FeeFacts(
         BigDecimal maxSkuWeightLb,
         int relabelQty,
         int countedQty,
+        int disposedQty,
         boolean hasRelabelWork,
         String arrivalType,
-        String loadingType) {
+        String loadingType,
+        Map<String, Integer> dispositionQuantities) {
 
     public static final BigDecimal KG_PER_LB = new BigDecimal("0.45359237");
 
     public FeeFacts {
         boxWeightsLb = boxWeightsLb == null ? List.of() : List.copyOf(boxWeightsLb);
+        dispositionQuantities = dispositionQuantities == null ? Map.of() : Map.copyOf(dispositionQuantities);
         actualWeightKg = actualWeightKg == null ? BigDecimal.ZERO : actualWeightKg;
         if (actualWeightLb == null) {
             actualWeightLb = kgToLb(actualWeightKg);
@@ -46,6 +50,14 @@ public record FeeFacts(
         if (maxSkuWeightLb != null && maxSkuWeightKg == null) {
             maxSkuWeightKg = maxSkuWeightLb.multiply(KG_PER_LB);
         }
+    }
+
+    /** 按计费动作标识取处置量（D0010：计费事实按处置状态发出，键 = DispositionState.billingAction）。 */
+    public int dispositionQuantity(String billingAction) {
+        if (billingAction == null) {
+            return 0;
+        }
+        return dispositionQuantities.getOrDefault(billingAction, 0);
     }
 
     public static BigDecimal kgToLb(BigDecimal kg) {
@@ -76,9 +88,11 @@ public record FeeFacts(
         private BigDecimal maxSkuWeightLb;
         private int relabelQty;
         private int countedQty;
+        private int disposedQty;
         private boolean hasRelabelWork;
         private String arrivalType;
         private String loadingType;
+        private Map<String, Integer> dispositionQuantities = Map.of();
 
         public Builder customerId(Long v) { this.customerId = v; return this; }
         public Builder warehouseId(Long v) { this.warehouseId = v; return this; }
@@ -96,15 +110,17 @@ public record FeeFacts(
         public Builder maxSkuWeightLb(BigDecimal v) { this.maxSkuWeightLb = v; return this; }
         public Builder relabelQty(int v) { this.relabelQty = v; return this; }
         public Builder countedQty(int v) { this.countedQty = v; return this; }
+        public Builder disposedQty(int v) { this.disposedQty = v; return this; }
         public Builder hasRelabelWork(boolean v) { this.hasRelabelWork = v; return this; }
         public Builder arrivalType(String v) { this.arrivalType = v; return this; }
         public Builder loadingType(String v) { this.loadingType = v; return this; }
+        public Builder dispositionQuantities(Map<String, Integer> v) { this.dispositionQuantities = v; return this; }
 
         public FeeFacts build() {
             return new FeeFacts(customerId, warehouseId, businessDate, channelCode, channelType,
                     qty, boxQty, boxWeightsLb, skuKindCount, actualWeightKg, totalVolumeCm3,
                     actualWeightLb, maxSkuWeightKg, maxSkuWeightLb, relabelQty, countedQty,
-                    hasRelabelWork, arrivalType, loadingType);
+                    disposedQty, hasRelabelWork, arrivalType, loadingType, dispositionQuantities);
         }
     }
 }

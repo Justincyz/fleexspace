@@ -18,8 +18,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
- * TC-WP02-008（部分）：箱型主数据——客户内条码唯一；删除守卫 SPI 已就位
- * （入库单引用箱型的关联校验随 WP-04 入库单落地后接入同一 SPI，另行标注）。
+ * TC-WP02-008（部分）：箱型主数据——客户内条码唯一；删除守卫 SPI 已由
+ * InboundBoxTypeReferenceChecker 落地（被引用拦截见 BoxTypeReferenceTest），
+ * 本类只钉未被引用时的删除放行。
  */
 class BoxTypeTest extends AbstractIntegrationTest {
 
@@ -56,7 +57,7 @@ class BoxTypeTest extends AbstractIntegrationTest {
                 .extracting(e -> ((BizException) e).errorCode())
                 .isEqualTo(ErrorCode.DUPLICATE_CODE);
 
-        // 当前无引用实现（WP-04 未落地）→ 删除放行；SPI 接入后被引用箱型将在此被拦截
+        // 该箱型未被任何入库单/箱库存引用 → 删除放行（被引用拦截见 BoxTypeReferenceTest）
         boxTypeService.deleteBoxType(tid, box.getId(), "op");
         assertThat(boxTypeService.listByCustomer(tid, c.getId())).isEmpty();
     }

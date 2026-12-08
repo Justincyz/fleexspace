@@ -71,6 +71,7 @@ public class FeeItemService {
         existing.setName(item.getName());
         existing.setCategory(item.getCategory());
         existing.setCalcVariable(item.getCalcVariable());
+        existing.setDispositionAction(item.getDispositionAction());
         existing.setPricingMode(item.getPricingMode());
         existing.setWeightUnit(item.getWeightUnit());
         existing.setWeightBasis(item.getWeightBasis());
@@ -145,6 +146,12 @@ public class FeeItemService {
         if (item.getCalcVariable() == null) {
             throw new BizException(ErrorCode.VALIDATION_FAILED,
                     "费用项「" + item.getName() + "」计费变量不能为空");
+        }
+        // 校验 0b（D0010）：按处置状态计费必须绑定计费动作标识，否则永远命中 0 量、静默不计费
+        if (item.getCalcVariable() == FeeItem.CalcVariable.DISPOSITION_QTY
+                && (item.getDispositionAction() == null || item.getDispositionAction().isBlank())) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "费用项「" + item.getName() + "」按处置状态计费（DISPOSITION_QTY）必须指定计费动作标识 dispositionAction");
         }
         // 校验 1：适用渠道必填非空（F14）
         if (item.getApplicableChannels() == null || item.getApplicableChannels().isEmpty()) {

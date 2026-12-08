@@ -261,16 +261,17 @@ public class WmsInboundController {
     }
 
     public record ProcessDefectiveRequest(@NotNull Long lineId,
-                                          @NotNull com.fleexspace.inbound.domain.ReturnLine.DefectiveDisposition disposition,
-                                          @NotNull Long locationId) {
+                                          @NotBlank String dispositionCode,
+                                          Long locationId,
+                                          String destination) {
     }
 
     @PostMapping("/return-orders/{id}/process-defective")
     public ApiResponse<ReturnOrder> processDefective(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                      @PathVariable Long id,
                                                      @Valid @RequestBody ProcessDefectiveRequest req) {
-        return ApiResponse.ok(returnService.processDefectivePart(tenantId, id, req.lineId(), req.disposition(),
-                req.locationId(), "wms-operator"));
+        return ApiResponse.ok(returnService.processDefectivePart(tenantId, id, req.lineId(), req.dispositionCode(),
+                req.locationId(), req.destination(), "wms-operator"));
     }
 
     public record RequestDestructionRequest(@NotNull Long lineId, @NotNull Long locationId, boolean confirmed) {

@@ -1,6 +1,7 @@
 package com.fleexspace.api.wms;
 
 import com.fleexspace.common.api.ApiResponse;
+import com.fleexspace.masterdata.domain.Location;
 import com.fleexspace.masterdata.service.WarehouseService;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -32,5 +33,17 @@ public class WmsLocationController {
             @RequestHeader("X-Tenant-Id") Long tenantId,
             @RequestParam Long warehouseId) {
         return ApiResponse.ok(warehouseService.listLocationDirectory(tenantId, warehouseId));
+    }
+
+    /**
+     * 业务可选库位（TC-WP02-009，WMS 作业选位面，主数据 REST 面补齐包，契约 WMS v1.0.15）：
+     * 排除系统虚拟库位——虚拟位只由系统流程写入（异常落点），作业面不得误选；
+     * 与上方全量目录（含虚拟位、供 id→code 解析）分工不同。zoneId 必填。
+     */
+    @GetMapping("/business")
+    public ApiResponse<List<Location>> business(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestParam Long zoneId) {
+        return ApiResponse.ok(warehouseService.listLocationsForBusiness(tenantId, zoneId));
     }
 }
