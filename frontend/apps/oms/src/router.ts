@@ -5,6 +5,8 @@ import HomeView from './views/HomeView.vue'
 import ProfileView from './views/ProfileView.vue'
 import PlaceholderView from './views/PlaceholderView.vue'
 import ProductsView from './views/ProductsView.vue'
+import BoxTypesView from './views/BoxTypesView.vue'
+import StoresView from './views/StoresView.vue'
 import AccountsView from './views/AccountsView.vue'
 import ApiInfoView from './views/ApiInfoView.vue'
 import InboundView from './views/InboundView.vue'
@@ -36,6 +38,10 @@ export const router = createRouter({
         { path: '/profile', name: 'profile', component: ProfileView },
         // 第 1 波 · 主数据
         { path: '/products', name: 'products', component: ProductsView },
+        // 箱型管理无独立菜单节点（菜单为规格口径，不新增）：经产品管理页入口进入
+        { path: '/products/box-types', name: 'box-types', component: BoxTypesView },
+        // 店铺授权（菜单 oms.platform-orders.stores 既有节点落真页：店铺主数据 CRUD）
+        { path: '/platform/stores', name: 'platform-stores', component: StoresView },
         {
           path: '/system/accounts',
           name: 'accounts',

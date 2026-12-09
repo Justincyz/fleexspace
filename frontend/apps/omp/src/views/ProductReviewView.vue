@@ -1,15 +1,47 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
+  ApiError,
+  approveOmpProduct,
+  customerCodeDirectory,
   formatMoney,
+  getApiClient,
+  isRealApiMode,
+  listOmpCustomers,
+  listOmpProducts,
   MOCK_CUSTOMERS,
   MOCK_PRODUCTS,
+  omsProductFromDto,
   productVolumetricWeightKg,
+  rejectOmpProduct,
   type ProductRecord,
 } from '@fleex/shared'
 
-const products = ref<ProductRecord[]>(MOCK_PRODUCTS.map((p) => ({ ...p })))
+/**
+ * 产品审核（主数据簇接线包 2026-12-09，契约 OMP v1.0.13，TC-WP02-004）：
+ * 审核是运营侧动作（服务层审计主体 EMPLOYEE），归 OMP 面——通过
+ * POST /api/omp/products/{id}/approve、驳回 POST .../reject（原因必填、空回
+ * 400 原文；仅待审核可流转、其余回 409 原文）。real 模式待审队列走产品目录
+ * 面 GET /api/omp/products（轻量字段：尺寸/重量/申报价不在目录面内、如实
+ * 以「—」呈现不臆造），客户代码经客户目录回填；审核动作回读完整产品实体，
+ * 「本次已处理」以实体口径呈现。mock 模式沿既有种子与本地流转。
+ */
+const realMode = isRealApiMode()
+
+interface ReviewRow {
+  id: string
+  sku: string
+  name: string
+  customerCode: string
+  sizeText: string
+  weightText: string
+  volumeText: string
+  priceText: string
+  record: ProductRecord | null
+}
+
+const products = ref<ProductRecord[]>(realMode ? [] : MOCK_PRODUCTS.map((p) => ({ ...p })))
 const customerName = (code: string) => MOCK_CUSTOMERS.find((c) => c.code === code)?.name ?? code
 const exemptCodes = new Set(MOCK_CUSTOMERS.filter((c) => c.productReviewExempt).map((c) => c.code))
 
@@ -19,40 +51,121 @@ const pending = computed(() =>
 )
 const reviewed = ref<ProductRecord[]>([])
 
-const rejectDialog = reactive({ visible: false, reason: '', target: null as ProductRecord | null })
+const realRows = ref<ReviewRow[]>([])
+const loadError = ref('')
 
-function approve(row: ProductRecord) {
-  row.status = '已审核'
-  reviewed.value.unshift({ ...row })
+async function loadRealPending() {
+  try {
+    const [entries, customers] = await Promise.all([
+      listOmpProducts(getApiClient()),
+      listOmpCustomers(getApiClient()),
+    ])
+    const codeById = customerCodeDirectory(customers)
+    realRows.value = entries
+      .filter((e) => e.status === 'PENDING_REVIEW')
+      .map((e) => ({
+        id: String(e.id),
+        sku: e.sku,
+        name: e.name,
+        customerCode: codeById.get(e.customerId) ?? String(e.customerId),
+        sizeText: '—',
+        weightText: '—',
+        volumeText: '—',
+        priceText: '—',
+        record: null,
+      }))
+    loadError.value = ''
+  } catch (error) {
+    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    loadError.value = `待审核队列加载失败：${text}`
+  }
+}
+
+onMounted(() => {
+  if (realMode) void loadRealPending()
+})
+
+const rows = computed<ReviewRow[]>(() =>
+  realMode
+    ? realRows.value
+    : pending.value.map((p) => ({
+        id: p.id,
+        sku: p.sku,
+        name: p.name,
+        customerCode: p.customerCode,
+        sizeText: `${p.lengthCm}×${p.widthCm}×${p.heightCm}`,
+        weightText: String(p.weightKg),
+        volumeText: productVolumetricWeightKg(p).toFixed(2),
+        priceText: formatMoney(p.declaredPrice),
+        record: p,
+      })),
+)
+
+const rejectDialog = reactive({ visible: false, reason: '', target: null as ReviewRow | null })
+
+function errorText(error: unknown): string {
+  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+}
+
+async function approve(row: ReviewRow) {
+  if (realMode) {
+    try {
+      const dto = await approveOmpProduct(getApiClient(), Number(row.id))
+      reviewed.value.unshift(omsProductFromDto(dto, { customerCode: row.customerCode }))
+      realRows.value = realRows.value.filter((r) => r.id !== row.id)
+      ElMessage.success(`产品 ${row.sku} 已审核通过`)
+    } catch (error) {
+      ElMessage.error(errorText(error))
+    }
+    return
+  }
+  const record = row.record
+  if (!record) return
+  record.status = '已审核'
+  reviewed.value.unshift({ ...record })
   ElMessage.success(`产品 ${row.sku} 已审核通过`)
 }
 
-function openReject(row: ProductRecord) {
+function openReject(row: ReviewRow) {
   rejectDialog.target = row
   rejectDialog.reason = ''
   rejectDialog.visible = true
 }
 
 /** 驳回必填原因且 OMS 可见（TC-WP02-004）；驳回产品不得被入库单引用 */
-function confirmReject() {
+async function confirmReject() {
   const target = rejectDialog.target
   if (!target) return
   if (!rejectDialog.reason.trim()) return ElMessage.error('驳回必须填写原因')
   const reason = rejectDialog.reason.trim()
-  reviewed.value.unshift({ ...target, reviewRejectReason: reason })
+  if (realMode) {
+    try {
+      const dto = await rejectOmpProduct(getApiClient(), Number(target.id), reason)
+      reviewed.value.unshift(omsProductFromDto(dto, { customerCode: target.customerCode }))
+      realRows.value = realRows.value.filter((r) => r.id !== target.id)
+      ElMessage.success('已驳回，原因将同步 OMS 可见')
+      rejectDialog.visible = false
+    } catch (error) {
+      ElMessage.error(errorText(error))
+    }
+    return
+  }
+  const record = target.record
+  if (!record) return
+  reviewed.value.unshift({ ...record, reviewRejectReason: reason })
   const idx = products.value.findIndex((p) => p.id === target.id)
   if (idx >= 0) products.value.splice(idx, 1)
   ElMessage.success('已驳回，原因将同步 OMS 可见')
   rejectDialog.visible = false
 }
 
-async function confirmApprove(row: ProductRecord) {
+async function confirmApprove(row: ReviewRow) {
   try {
     await ElMessageBox.confirm(`确认审核通过产品 ${row.sku}？`, '产品审核')
   } catch {
     return // 取消：不通过、不改状态（confirm 取消路 reject 须吞掉，模式同 PricingView）
   }
-  approve(row)
+  await approve(row)
 }
 </script>
 
@@ -60,9 +173,17 @@ async function confirmApprove(row: ProductRecord) {
   <div>
     <h2 class="page-title">产品审核</h2>
     <el-card>
-      <template #header>待审核产品（{{ pending.length }}）</template>
+      <template #header>待审核产品（{{ rows.length }}）</template>
+      <el-alert
+        v-if="loadError"
+        type="error"
+        :closable="false"
+        :title="loadError"
+        data-testid="omp-product-review-load-error"
+        class="load-error"
+      />
       <el-table
-        :data="pending"
+        :data="rows"
         border
         empty-text="暂无待审核产品"
         data-testid="omp-product-review-table"
@@ -73,18 +194,16 @@ async function confirmApprove(row: ProductRecord) {
           <template #default="{ row }">{{ customerName(row.customerCode) }}</template>
         </el-table-column>
         <el-table-column label="尺寸（cm）" width="150">
-          <template #default="{ row }">
-            {{ row.lengthCm }}×{{ row.widthCm }}×{{ row.heightCm }}
-          </template>
+          <template #default="{ row }">{{ row.sizeText }}</template>
         </el-table-column>
         <el-table-column label="重量（kg）" width="100">
-          <template #default="{ row }">{{ row.weightKg }}</template>
+          <template #default="{ row }">{{ row.weightText }}</template>
         </el-table-column>
         <el-table-column label="体积重（kg）" width="110">
-          <template #default="{ row }">{{ productVolumetricWeightKg(row).toFixed(2) }}</template>
+          <template #default="{ row }">{{ row.volumeText }}</template>
         </el-table-column>
         <el-table-column label="申报价" width="110">
-          <template #default="{ row }">{{ formatMoney(row.declaredPrice) }}</template>
+          <template #default="{ row }">{{ row.priceText }}</template>
         </el-table-column>
         <el-table-column label="操作" width="150">
           <template #default="{ row }">
@@ -108,6 +227,10 @@ async function confirmApprove(row: ProductRecord) {
       <p class="note">
         免审客户（如 MUSETEST客户）的产品提交即已审核、不进入本队列；驳回必填原因且 OMS
         可见，驳回产品不得被入库单引用（TC-WP02-004）。
+      </p>
+      <p v-if="realMode" class="note">
+        real
+        模式队列走产品目录面（轻量字段）：尺寸/重量/申报价不在目录面内、以「—」呈现；审核动作回读完整实体后在下方「本次已处理」呈现。
       </p>
     </el-card>
 
@@ -170,6 +293,9 @@ async function confirmApprove(row: ProductRecord) {
   color: #8492a6;
   font-size: 13px;
   margin-top: 10px;
+}
+.load-error {
+  margin-bottom: 12px;
 }
 .reviewed-card {
   margin-top: 16px;

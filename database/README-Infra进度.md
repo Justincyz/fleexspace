@@ -566,3 +566,75 @@ Backend 在分支 `feat/backend-p0005-billing-weights` @ 63697ae 交付 P0005 �
 ### 遗留（不变，转总控）
 
 - 既有待办（条件必填 DB 兜底、bl_freight_band 段界唯一兜底、counted_qty 非负口径）不变；本支 disposition_action「DISPOSITION_QTY 时必填」属同族状态条件语义，维持应用层校验口径（FeeItemService 已校验），不抢跑落 DB 条件 CHECK。
+
+## 2026-12-08 · 预警模块迁移草案 Infra 审核与落定（Infra Owner，分支 feat/infra-migration15-review）
+
+审核对象：`V20261208214500__add_warning_module_tables.sql`（第十五支，Backend「预警模块实现包（后端）」草案，P0009 / 决策 D0011）。**结论：审核通过，落定，无修正项打回**（落定仅改文件头注，DDL 与草案一字未动，机械 diff 核对：非注释行变更 = 0）。本支未应用于任何共享/生产环境；本机 dev 库如曾以草案形态应用过，落定头注变更后校验和变化，须 reset 该库后重跑全链（QA run-all 自带 reset，不受影响）。
+
+### §8 基础审核
+
+- **版本号唯一性与顺序**：`V20261208214500` 全目录仅此一支（机械核对），时间戳格式合规，衔接第十四支 V20261208101500 之后，无冲突；全链 15 支版本单调递增。
+- **与既有迁移衔接**：新建 2 表与既有 14 支无建表重叠（既有 `platform_warning_event` 为基线支的预警事件面、与本支规则/消息两表并存不互扰，已在复验库中核见）；无存量表变更、无 ALTER，既有迁移原文一字未动。
+- **回滚影响**：文件正文头注已写明——两表均为本支新建、无存量数据依赖，回滚 = drop 两表（先 message 后 rule）；无不可逆点（本支不写数据、不改存量列）。
+
+### 逐项审核结论（全部认可，无修正项）
+
+1. **两新表与实体逐列一致——认可。** `platform_warning_rule` 12 列 = BaseEntity 公共 6 列（id identity 主键 / tenant_id not null / created_at、updated_at timestamptz not null / created_by、updated_by varchar(64)，与 BaseEntity 定义逐项相符）+ 实体 6 列（name varchar(128) not null / remind_type varchar(24) not null / remind_target varchar(512) / conditions text not null / enabled boolean not null / last_push_at timestamptz）；`platform_warning_message` 28 列 = 公共 6 列 + 实体 22 列（rule_id bigint not null / warning_type varchar(48) not null / doc_no varchar(64) not null / doc_type varchar(32) not null / warehouse_id、customer_id bigint / summary varchar(1024) not null / warned_at timestamptz not null / status varchar(12) not null / handler_id bigint / handler_name varchar(64) / handled_at timestamptz / 作业时间戳组 7 列 timestamptz / push_status varchar(12) not null / push_error varchar(512) / pushed_at timestamptz），列名、类型、长度、可空逐项核对无差。
+2. **枚举值与列宽——认可。** remind_type 2 值（SYSTEM_NOTICE 13 / WECOM_WEBHOOK 13）≤ varchar(24)；status 2 值（PENDING / HANDLED）≤ varchar(12)；push_status 4 值中最长 NOT_REQUIRED 恰 12 = varchar(12)，容纳无溢出；warning_type 取 WarningCondition 枚举名，最长 31（TRANSFER_RETURN_SIGNING_TIMEOUT / DROPSHIP_RETURN_SIGNING_TIMEOUT）≤ varchar(48)。本支不设枚举 CHECK，与实体口径一致（值集由应用层枚举封闭，与第十四支处置列去 CHECK 的数据化方向同理），认可。
+3. **租户列与唯一约束口径——认可。** 两表均带 tenant_id not null 且全部索引以 tenant_id 起首，合全仓租户隔离口径；本支不新增唯一约束：规则无自然唯一键（实体无 uniqueConstraints），消息去重键（规则 × 单据 × 条件）仅对 PENDING 状态成立、属应用层口径，以非唯一索引 `idx_platform_warning_message_dedupe` 支撑而非 DB 唯一约束，与后端实现（未处理不重复、已处理可再生成）逐项相符，不抢跑落 DB 兜底（与既有待办「条件必填 DB 兜底」同族，维持应用层口径）。
+4. **4 条索引与真实查询路径逐条对应——认可。** `idx_platform_warning_rule_tenant (tenant_id, enabled)` ↔ 规则列表按租户 + 启停筛选与评估扫描取启用规则；`idx_platform_warning_message_queue (tenant_id, status, warned_at)` ↔ 消息队列主筛选面（状态 + 预警时间）；`idx_platform_warning_message_dedupe (tenant_id, rule_id, doc_no, warning_type, status)` ↔ 生成前去重查（规则 × 单据 × 条件 × 状态）；`idx_platform_warning_message_push (tenant_id, rule_id, push_status)` ↔ 推送聚合按规则汇集待推送消息。跨表引用一律 id 列、无 DB 外键，合全仓约定；status / push_status 的 Java 初始化默认值（PENDING / NOT_REQUIRED）不落 DB DEFAULT，与既有迁移口径一致。
+
+### Infra 独立复验（不引用 Backend 自报数字）
+
+一次性 PG 16.4.0 实例（端口 15460、数据目录 /tmp/fleex-mig15-pgdata、socket /tmp/.s.PGSQL.15460、库 fleex_mig15，与共享 dev 15457 及并行批次错开；zonky 二进制不含 psql，经项目 DbTool + JDBC 操作）：
+
+- **空库全链 + validate**：本 worktree 构建的 fleex-app jar 以 dev+devseed profile、`SPRING_JPA_HIBERNATE_DDL_AUTO=validate`、应用端口 18086 独立实跑。Flyway 日志原文：`Migrating schema "public" to version "20261208214500 - add warning module tables"`、尾行 `Successfully applied 15 migrations to schema "public", now at version v20261208214500`。DbTool 巡检原文：`flyway_schema_history WHERE success` 计数 = **15**；public BASE TABLE 计数 = **107**（106 实体/集合表 + 历史表；较第十四支落定时的 105 恰 +2 本支新表）。validate 启动：`Started FleexApplication`、健康检查 UP、日志无 SchemaManagementException——全应用 validate 在含新两表的 15 支全链库上通过。种子装载日志原文：`[devseed] 装载完成：tenant=1 customer=5PAE001(1) customer2=5PAE002(2) customer3=5PAE003(3) warehouse=1 plan=DEV-QS-001 inbound=1 defect=3`。`scripts/dev-smoke.sh`（BASE 指向 18086）：尾行原文 `SMOKE ALL PASS`（含 D0007 提交拦截两例）。
+- **pg_catalog 实建核对**：`platform_warning_rule` 12 列、`platform_warning_message` 28 列，列名/类型/长度/可空与迁移文件逐字相符（information_schema 回读全列）；4 条新索引实建在册（idx_platform_warning_rule_tenant / idx_platform_warning_message_queue / idx_platform_warning_message_dedupe / idx_platform_warning_message_push），两表主键在册；无多余约束。
+- 复验后已停应用、停隔离实例、删数据目录，共享 dev 环境（15457）与种子坐标文件均已复原未动；未动 ~/.m2 的 zonky PG 16.4.0；未动其余 14 支迁移一字；构建与验证与并行批次错峰执行。
+
+### 落定处置（本批同批完成）
+
+- 迁移文件头改为落定版并注明审核结论与复验摘要（DDL 一字未动，机械 diff 核对一致）。
+- `database/migrations/README.md` 第十五支状态行改为已落定：「15 支覆盖全部 106 实体/集合表」。
+- 本包范围外提示：`backend/fleex-app/src/main/resources/application-dev.yml` 头注仍述「14 支，104 表」，属 backend/ 目录，按本包范围纪律未动，待 Backend/总控随下一后端包顺手同步为 15 支 106 表。
+
+### 遗留（不变，转总控）
+
+- 既有待办（条件必填 DB 兜底、bl_freight_band 段界唯一兜底、counted_qty 非负口径）不变；本支消息去重「仅 PENDING 去重」属同族状态条件语义，维持应用层口径（WarningEvaluationService 已实现），不抢跑落 DB 部分唯一索引。
+
+## 2026-12-09 · 异常件处置数据驱动化迁移草案 Infra 审核与落定（Infra Owner，分支 feat/infra-migration16-review）
+
+审核对象：`V20261209090000__exception_parcel_disposition_data_driven.sql`（第十六支，Backend「异常件处置数据驱动化包」草案，D0010 同一模型收口）。**结论：审核通过，落定，无修正项打回**（落定仅改文件头注，DDL 与草案一字未动，机械 diff 核对：非注释行变更 = 0）。本支未应用于任何共享/生产环境；本机 dev 库如曾以草案形态应用过，落定头注变更后校验和变化，须 reset 该库后重跑全链（QA run-all 自带 reset，不受影响）。
+
+### §8 基础审核
+
+- **版本号唯一性与顺序**：`V20261209090000` 全目录仅此一支（机械核对），时间戳格式合规，衔接第十五支 V20261208214500 之后，无冲突；全链 16 支版本单调递增。
+- **与既有迁移衔接**：无新表，3 处存量扩展全部落在第十三支（in_exception_parcel）、第十四支（in_disposition_state、in_fee_document.source_type 列宽与值集）已建结构之上，约束名逐项对得上（`ck_in_disposition_state_action`、`ck_in_exception_parcel_disposition`、`ck_in_fee_document_source_type` 均为前支原名）；既有 15 支迁移原文一字未动。本支操作顺序安全：处置列先 drop CHECK 再四值映射——映射后代码（EXC_TO_DEFECTIVE 15 字符等）均 ≤ 旧列宽 varchar(16)，在改名扩宽（→ 32）前写入不溢出。
+- **回滚影响**：文件正文头注已写明三处回滚路径与**不可逆点**——迁移后由运营自定义处置状态写入的 disposition_code 无旧枚举对应值，回滚前须逐行人工裁定；disposition_destination 留痕随回滚 drop 前须先导出。认可其口径（与第十四支退件行数据化的回滚口径同族）。
+
+### 逐项审核结论（全部认可，无修正项）
+
+1. **① in_disposition_state 扩 scope + action_type 扩 RESTORE——认可。** 实体 `DispositionState.Scope` 枚举恰两值（RETURN_LINE 11 字符 / EXCEPTION_PARCEL 16 字符）≤ 新列 varchar(16)，实体 `@Column(nullable = false, length = 16)` 与迁移「回填 → NOT NULL → CHECK 两值」逐项相符；回填以 UPDATE 实现、未用 DB DEFAULT，合全仓「新增列不落 DB DEFAULT」先例，提议方建议采纳。action_type 新 CHECK 值集 = 第十四支四值 + RESTORE，与实体 `ActionType` 枚举五值逐字一致（最长 RETURN_TO_MERCHANT 17 ≤ 列宽 24）。既有唯一约束 `uq_in_disposition_state_code (tenant_id, code)` 不受影响：两面状态代码同租户内仍全局唯一，与两面均以 code 引用状态的应用口径相符。
+2. **② in_exception_parcel 处置列数据化——认可。** 旧 CHECK 把 disposition 取值封闭为四值（TO_DEFECTIVE / DESTRUCTION / RETURNED / RESTORED）或 null，故四条 UPDATE 映射覆盖存量全集、无遗漏可能；映射目标代码与 `DispositionStateService` 懒种子常量逐字一致（EXC_TO_DEFECTIVE / EXC_DISPOSE / EXC_RETURNED / EXC_RESTORED），null 保持 null（未关闭/转认领关闭）。改名 disposition_code 并扩宽 varchar(32)、去 CHECK（取值由配置集治理，第十四支先例），与实体 `dispositionCode`（length 32、可空）逐项相符；新增 disposition_destination varchar(128) 与实体逐字相符。
+3. **③ in_fee_document.source_type 扩 EXCEPTION_PARCEL——认可。** 新 CHECK 值集 = 第十四支五值 + EXCEPTION_PARCEL，与实体 `FeeDocument.SourceType` 枚举六值逐字一致；列宽已于第十四支扩至 varchar(32)，本支仅换值集，无缩宽风险；旧值集 ⊆ 新值集，存量行天然兼容。
+4. **索引——认可不新增。** scope 的真实查询路径为「租户 + 适用面」取配置子集，in_disposition_state 为租户级小配置表（每租户数行量级），且既有唯一约束以 tenant_id 起首可支撑前缀过滤；不为小配置表加索引，与第十四支对同表其余列的处理一致。
+
+### Infra 独立复验（不引用 Backend 自报数字）
+
+一次性 PG 16.4.0 实例（端口 15462、数据目录 /tmp/fleex-mig16-pgdata、socket /tmp/.s.PGSQL.15462，与共享 dev 15457 错开；经项目 DbTool + JDBC 操作），本 worktree 构建的 fleex-app jar 实跑：
+
+- **空库全链 + validate（库 fleex_mig16）**：dev+devseed profile、`SPRING_JPA_HIBERNATE_DDL_AUTO=validate`、应用端口 18088。Flyway 日志原文：`Successfully applied 16 migrations to schema "public", now at version v20261209090000`。DbTool 巡检原文：`flyway_schema_history WHERE success` 计数 = **16**；public BASE TABLE 计数 = **107**（106 实体/集合表 + 历史表，与第十五支落定时一致——本支无新表，表数不变）。validate 启动：`Started FleexApplication`、健康检查 UP、日志无 SchemaManagementException。种子装载日志原文：`[devseed] 装载完成：tenant=1 customer=5PAE001(1) customer2=5PAE002(2) customer3=5PAE003(3) warehouse=1 plan=DEV-QS-001 inbound=1 defect=3`。`scripts/dev-smoke.sh`（BASE 指向 18088）：尾行原文 `SMOKE ALL PASS`。pg_catalog 实建核对：scope varchar(16) NOT NULL、disposition_code varchar(32) 可空、disposition_destination varchar(128) 在册、旧列名 disposition 已不存在；三条新 CHECK 定义回读与文件逐字相符（scope 两值 / action 五值含 RESTORE / source_type 六值含 EXCEPTION_PARCEL），`ck_in_exception_parcel_disposition` 已不存在。
+- **存量口径复验（库 fleex_mig16_stock）**：先以 `SPRING_FLYWAY_TARGET=20261208214500` 仅应用 15 支（ddl-auto=none），经 DbTool 以旧口径播存量行——in_disposition_state 3 行（BRAND_NEW / REPAIR_RETURN / DISPOSE，旧表无 scope 列）、in_exception_parcel 5 行（disposition 分别为 TO_DEFECTIVE / DESTRUCTION / RETURNED / RESTORED / null）、in_fee_document 1 行（source_type = INBOUND）；再全链启动（validate 口径）应用第 16 支，日志原文：`Migrating schema "public" to version "20261209090000 - exception parcel disposition data driven"`、`Successfully applied 1 migration`，validate 通过、应用启动 UP。回读逐项：3 行 scope 全 = RETURN_LINE；异常件映射 MIG16-STK-01 → EXC_TO_DEFECTIVE、02 → EXC_DISPOSE、03 → EXC_RETURNED、04 → EXC_RESTORED、05 → null 保持，disposition_destination 全 null；费用单存量行 INBOUND 完好。正向探针：以 scope = EXCEPTION_PARCEL + action_type = RESTORE 写入 EXC_RESTORED 状态行成功、以 source_type = EXCEPTION_PARCEL 写入费用单成功。负向探针：scope = 'BOGUS' 被 `ck_in_disposition_state_scope` 按名拦截、source_type = 'BOGUS_TYPE' 被 `ck_in_fee_document_source_type` 按名拦截。
+- 复验后已停应用、停隔离实例、删数据目录，共享 dev 环境（15457）未动、种子坐标文件已复原；未动 ~/.m2 的 zonky PG 16.4.0；构建与验证时段无并行 surefire 占用。
+
+### 落定处置（本批同批完成）
+
+- 迁移文件头改为落定版并注明审核结论与复验摘要（DDL 一字未动，机械 diff 核对一致）。
+- `database/migrations/README.md` 第十六支状态行改为已落定：「16 支覆盖全部 106 实体/集合表（本支无新表）」。
+- `database/schema/inbound-tables.md` 同步（AGENTS.md §8.5）：in_disposition_state 节补 scope 列与 action_type 的 RESTORE 值及异常件面四内置态说明；in_fee_document source_type 行补 EXCEPTION_PARCEL。
+- `backend/fleex-app/src/main/resources/application-dev.yml` 头注迁移口径同步为「16 支，106 表」（本包任务书顺手项；仅头注文字，未动任何配置项）。
+
+### 遗留（转总控）
+
+- **schema 文档既有缺口（第十三支遗留，非本支引入）**：`in_exception_parcel` / `in_exception_parcel_action` 两表自第十三支落定起未在 `database/schema/` 建节（inbound-tables.md 无对应章节），本包仅同步本支涉及的已建节条目；两表补节建议总控另行排期。
+- 既有待办（条件必填 DB 兜底、bl_freight_band 段界唯一兜底、counted_qty 非负口径）不变。

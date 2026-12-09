@@ -1,9 +1,36 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · WMS 仓库作业端 API
-  version: 1.0.16
+  version: 1.0.17
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.17（2026-12-09，异常件处置数据驱动化包）无操作增减（94 个不变），
+    3 处既有操作口径变更 + 2 处回读 schema 变更。背景：D0010 落地时异常件
+    （ExceptionParcel）处置仍为写死枚举，本版与退货面统一到同一处置状态配置集——
+    配置集扩 scope 适用面（RETURN_LINE 退货面 / EXCEPTION_PARCEL 异常件面）与
+    RESTORE 落点动作（异常件面专属：移除异常恢复，无库存/出仓流水）：
+    ① POST /api/wms/exception-parcels/{id}/confirm-disposition 入参变更：
+    disposition（写死枚举 TO_DEFECTIVE/RETURNED/RESTORED）废止，改
+    dispositionCode（处置状态代码，按 EXCEPTION_PARCEL 面解析；状态不存在/已停用/
+    非本面状态均 400 原文；DISPOSE 动作在此入口仍 400、指向销毁申请+审批三段链），
+    新增 destination（状态 destinationRequired 时必填，缺失 400 原文；填了即留痕）；
+    ② POST /api/wms/disposition-states 新增可选 scope（缺省 RETURN_LINE；
+    建态适配校验：RESTORE 仅 EXCEPTION_PARCEL、PUTAWAY_POSITIVE 仅 RETURN_LINE、
+    EXCEPTION_PARCEL 面 targetPart 固定 DEFECTIVE，不适配回 400）；GET
+    /api/wms/disposition-states 新增可选 scope 筛选参数；状态回读新增 scope 字段，
+    scope 与 code/actionType/targetPart 同为建后不可变；
+    ③ approve-destruction 关闭去向改为回填异常件面 DISPOSE 启用态代码
+    （内置 EXC_DISPOSE）；异常件面懒种子四内置态 EXC_TO_DEFECTIVE /
+    EXC_RETURNED / EXC_DISPOSE / EXC_RESTORED（承接旧枚举四值，落点动作一致、
+    计费标识为空——与数据化前零计费等价）；状态带计费标识且异常件有客户时，
+    关闭同事务生成处置费用单（来源类型 EXCEPTION_PARCEL，费用项 DISPOSITION_QTY
+    按标识取量，归 RETURN_OPERATION 类目；OMP 契约侧费用单来源枚举随集成批统一升版）。
+    回读 schema 变更：ExceptionParcel 的 disposition（枚举）改为 dispositionCode
+    （string，配置集代码）+ 新增 dispositionDestination（去向留痕）；
+    ExceptionParcelQueueItem 的 disposition 同步改为 dispositionCode。
+    Backend 按 AGENTS.md §6 升版，需知会 QA（异常件处置面按状态集渲染的转化、
+    自定义状态端到端计费用例）与 Frontend（WMS 异常件处理页处置面按状态集渲染、
+    处置状态配置页两面呈现为后续候选）。
     变更记录：1.0.15（2026-12-08，P0007 裁定落地包 / 决策 D0010 定案版）新增 8 个
     操作并变更 1 个既有操作入参。用户裁定（两次发言、定案为准）：次品处理与客户
     退货处理同一模型——核查处置做成动态可扩展的状态集（处置状态为可配置数据、
@@ -575,8 +602,14 @@ paths:
   /api/wms/disposition-states:
     get:
       tags: [returns]
-      summary: 核查处置状态列表（D0010 数据化配置集；首访懒种子三内置态 BRAND_NEW 全新入库 / REPAIR_RETURN 返修商家 / DISPOSE 弃置；sortOrder 升序；v1.0.15 新增）
-      parameters: [$ref: '#/components/parameters/TenantId']
+      summary: 核查处置状态列表（D0010 数据化配置集；首访按面懒种子——RETURN_LINE 面三内置态 BRAND_NEW 全新入库 / REPAIR_RETURN 返修商家 / DISPOSE 弃置、EXCEPTION_PARCEL 面四内置态 EXC_TO_DEFECTIVE 转次品 / EXC_RETURNED 退回 / EXC_DISPOSE 销毁 / EXC_RESTORED 移除异常恢复；sortOrder 升序；scope 可选筛选；v1.0.15 新增、v1.0.17 扩 scope）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - name: scope
+          in: query
+          required: false
+          schema: {type: string, enum: [RETURN_LINE, EXCEPTION_PARCEL]}
+          description: 按适用面筛选（缺省返回全部两面）
       responses:
         '200':
           description: 'DispositionState[]'
@@ -585,7 +618,7 @@ paths:
               schema: {$ref: '#/components/schemas/ApiResponse'}
     post:
       tags: [returns]
-      summary: 新增自定义处置状态（code 大写蛇形、租户内唯一，重复回 400；actionType 落点动作 PUTAWAY_POSITIVE/PUTAWAY_DEFECTIVE/RETURN_TO_MERCHANT/DISPOSE 与 targetPart 适用部分 GOOD/DEFECTIVE 建后不可变；billingAction 为计费动作标识可空；v1.0.15 新增）
+      summary: 新增自定义处置状态（code 大写蛇形、租户内唯一，重复回 400；actionType 落点动作 PUTAWAY_POSITIVE/PUTAWAY_DEFECTIVE/RETURN_TO_MERCHANT/DISPOSE/RESTORE 与 targetPart 适用部分 GOOD/DEFECTIVE、scope 适用面 RETURN_LINE/EXCEPTION_PARCEL（缺省 RETURN_LINE）建后不可变；面与动作不适配回 400（RESTORE 仅 EXCEPTION_PARCEL、PUTAWAY_POSITIVE 仅 RETURN_LINE、EXCEPTION_PARCEL 面 targetPart 固定 DEFECTIVE）；billingAction 为计费动作标识可空；v1.0.15 新增、v1.0.17 扩 scope/RESTORE）
       parameters: [$ref: '#/components/parameters/TenantId']
       requestBody:
         required: true
@@ -597,8 +630,9 @@ paths:
               properties:
                 code: {type: string}
                 name: {type: string}
-                actionType: {type: string, enum: [PUTAWAY_POSITIVE, PUTAWAY_DEFECTIVE, RETURN_TO_MERCHANT, DISPOSE]}
+                actionType: {type: string, enum: [PUTAWAY_POSITIVE, PUTAWAY_DEFECTIVE, RETURN_TO_MERCHANT, DISPOSE, RESTORE]}
                 targetPart: {type: string, enum: [GOOD, DEFECTIVE]}
+                scope: {type: string, enum: [RETURN_LINE, EXCEPTION_PARCEL], nullable: true, description: 适用面（缺省 RETURN_LINE）}
                 billingAction: {type: string, nullable: true}
                 destinationRequired: {type: boolean}
                 sortOrder: {type: integer}
@@ -1102,7 +1136,7 @@ paths:
   /api/wms/exception-parcels/{id}/confirm-disposition:
     post:
       tags: [exceptions]
-      summary: 确认异常处置并关闭（TO_DEFECTIVE 转次品入账至次品区库位/RETURNED 退回/RESTORED 移除异常恢复；disposition 必填，无去向关闭不存在；DESTRUCTION 在此入口 400，须走销毁申请+审批）
+      summary: 确认异常处置并关闭（数据驱动：dispositionCode 解析处置状态配置集 EXCEPTION_PARCEL 面状态并执行其落点动作——PUTAWAY_DEFECTIVE 转次品入账至次品区库位 / RETURN_TO_MERCHANT 退回 / RESTORE 移除异常恢复 / 自定义状态；dispositionCode 必填，无去向关闭不存在；状态不存在/已停用/非异常件面状态均 400 原文；DISPOSE 动作在此入口 400，须走销毁申请+审批；v1.0.17 入参变更，原 disposition 写死枚举废止）
       parameters:
         - $ref: '#/components/parameters/TenantId'
         - $ref: '#/components/parameters/Id'
@@ -1112,10 +1146,11 @@ paths:
           application/json:
             schema:
               type: object
-              required: [disposition]
+              required: [dispositionCode]
               properties:
-                disposition: {type: string, enum: [TO_DEFECTIVE, RETURNED, RESTORED]}
+                dispositionCode: {type: string, description: 处置状态代码（配置集 EXCEPTION_PARCEL 面；内置 EXC_TO_DEFECTIVE/EXC_RETURNED/EXC_DISPOSE/EXC_RESTORED）}
                 defectiveLocationId: {type: integer, format: int64, nullable: true, description: 转次品入账库位（须次品区库位；缺省取当前落点且必须是次品区库位）}
+                destination: {type: string, nullable: true, description: 处置去向（状态 destinationRequired 时必填，缺失回 400 原文；填了即留痕回读 dispositionDestination）}
                 remark: {type: string, nullable: true}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
@@ -1637,7 +1672,7 @@ components:
         locationCode: {type: string, nullable: true}
         refDocNo: {type: string, nullable: true, description: 关联单据号（差异行为来源入库单号；认领单为自身单号；现场件为登记时录入的来源单号）}
         registeredAt: {type: string, format: date-time, description: 登记时间（来源实体 createdAt，UTC）}
-        disposition: {type: string, nullable: true, enum: [TO_DEFECTIVE, DESTRUCTION, RETURNED, RESTORED], description: 现场件关闭去向（未关闭或转认领关闭时为 null）}
+        dispositionCode: {type: string, nullable: true, description: 现场件关闭去向 = 处置状态配置集代码（EXCEPTION_PARCEL 面；未关闭或转认领关闭时为 null；v1.0.17 由 disposition 枚举改名数据化）}
     ExceptionParcel:
       type: object
       description: 现场登记异常件（in_exception_parcel）
@@ -1653,7 +1688,8 @@ components:
         sourceDocNo: {type: string, nullable: true}
         locationId: {type: integer, format: int64, description: 当前物理落点库位}
         status: {type: string, enum: [PENDING, DESTRUCTION_PENDING, CLOSED]}
-        disposition: {type: string, nullable: true, enum: [TO_DEFECTIVE, DESTRUCTION, RETURNED, RESTORED]}
+        dispositionCode: {type: string, nullable: true, description: 关闭去向 = 处置状态配置集代码（取值由配置集治理；v1.0.17 由 disposition 枚举改名数据化）}
+        dispositionDestination: {type: string, nullable: true, description: 处置去向留痕（如退回目的地）}
         defectiveLocationId: {type: integer, format: int64, nullable: true}
         convertedClaimDocNo: {type: string, nullable: true, description: 转认领关闭的去向凭证（认领单号）}
         remark: {type: string, nullable: true}

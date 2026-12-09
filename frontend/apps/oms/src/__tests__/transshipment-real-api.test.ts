@@ -125,6 +125,12 @@ let createdPosted = false
 function stubFetch() {
   const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
     const url = input
+    if (url.includes('/api/oms/warehouses/business')) {
+      // 建单仓库选择器业务端点（主数据簇接线包）：只回启用仓
+      return jsonResponse(
+        ok([{ id: 21, code: 'MUSEZIYING', name: 'MUSETEST自营仓', enabled: true }]),
+      )
+    }
     if (url.includes('/api/oms/outbound-orders/selectable-products')) {
       return jsonResponse(
         ok([
@@ -332,6 +338,59 @@ describe('OMS 转运单页 · real 模式（契约 v1.0.8）', () => {
     expect(body.lines).toHaveLength(2)
     expect(body.lines[0]).toEqual({ productId: 61, boxWeightsKg: [1.5] })
     expect(body.lines[1]).toEqual({ productId: 62, boxWeightsKg: [2.5, 3.5] })
+  })
+
+  it('建单仓库选择器（主数据簇接线包）：选项源 = 业务端点（仅启用仓）；提交遇 WAREHOUSE_DISABLED 原文落弹窗错误区', async () => {
+    const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
+      const url = String(input)
+      if (url.includes('/api/oms/warehouses/business')) {
+        return jsonResponse(
+          ok([
+            { id: 21, code: 'MUSEZIYING', name: 'MUSETEST自营仓', enabled: true },
+            { id: 22, code: 'MUSEER', name: '第二仓', enabled: true },
+          ]),
+        )
+      }
+      if (url.includes('/api/oms/outbound-orders/selectable-products')) {
+        return jsonResponse(ok([{ productId: 61, sku: 'MUSETESTSKU01', availableQty: 5 }]))
+      }
+      if (url.includes('/api/oms/transshipment-orders')) {
+        if (init?.method === 'POST') {
+          // 状态码/文案与真后端抽验实测一致（HTTP 400、WAREHOUSE_DISABLED）
+          return jsonResponse(
+            {
+              code: 'WAREHOUSE_DISABLED',
+              message: '仓库已停用，不可新建业务单据: MUSEZIYING',
+              data: null,
+            },
+            400,
+          )
+        }
+        return jsonResponse(ok([PARTIAL, SHIPPED]))
+      }
+      throw new Error(`未预期的请求: ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    await mountPage(TransshipmentView)
+    byTestId('oms-transshipment-create').click()
+    await settle()
+    // 业务端点已被调用（选项不再来自会话仓列表）
+    const urls = fetchMock.mock.calls.map((c) => String(c[0]))
+    expect(urls.some((u) => u.includes('/api/oms/warehouses/business'))).toBe(true)
+    await pickSelectOption('oms-transshipment-create-line-product-0', 'MUSETESTSKU01')
+    setInputValue(byTestId('oms-transshipment-create-line-weights-0'), '1.5')
+    await pickSelectOption('oms-transshipment-create-destination-select', 'OTHER')
+    byTestId('oms-transshipment-create-confirm').click()
+    await settle()
+    expect(byTestId('oms-transshipment-create-error').textContent).toContain(
+      '[WAREHOUSE_DISABLED] 仓库已停用，不可新建业务单据: MUSEZIYING',
+    )
+    // 提交载荷的 warehouseId 来自业务端点所选仓（21），不是上下文写死
+    const post = fetchMock.mock.calls.find(
+      (c) => String(c[0]).includes('/api/oms/transshipment-orders') && c[1]?.method === 'POST',
+    )
+    const body = JSON.parse(post![1]?.body as string) as { warehouseId: number }
+    expect(body.warehouseId).toBe(21)
   })
 
   it('子账号无转运节点：建单入口收起；授予目录节点（含子孙）后出现', async () => {

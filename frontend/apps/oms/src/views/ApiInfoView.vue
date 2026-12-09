@@ -1,12 +1,49 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { MOCK_API_CREDENTIALS, maskSecret } from '@fleex/shared'
+import { computed, onMounted, ref } from 'vue'
+import {
+  ApiError,
+  apiKeyFromDto,
+  apiKeyViewsLocal,
+  getApiClient,
+  isRealApiMode,
+  listOmsApiKeys,
+  resolveApiConfig,
+  type ApiKeyViewRecord,
+} from '@fleex/shared'
 import { session } from '../session'
 
+/**
+ * API 信息（主数据簇接线包 2026-12-09，契约 OMS v1.0.13，TC-WP02-002）：
+ * real 模式接真 GET /api/oms/api-keys——appKey 为公开标识全文回读；appSecret
+ * 只回长度（appSecretLength）+ 固定掩码（appSecretMasked），原文永不出服务端，
+ * 本页不构造、不缓存任何明文密钥呈现路径。mock 模式由种子派生同形视图
+ * （长度 + 固定掩码，原文只在种子内、永不进视图记录）。
+ */
+const realMode = isRealApiMode()
 const customerCode = computed(() => session.result?.profile.customerCode ?? '')
-const credentials = computed(() =>
-  MOCK_API_CREDENTIALS.filter((c) => c.customerCode === customerCode.value),
-)
+const apiContext = resolveApiConfig().context
+
+const credentials = ref<ApiKeyViewRecord[]>(realMode ? [] : apiKeyViewsLocal(customerCode.value))
+const loadError = ref('')
+
+async function loadRealApiKeys() {
+  if (apiContext.customerId === undefined) {
+    loadError.value = '联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID），无法加载 API 信息'
+    return
+  }
+  try {
+    const dtos = await listOmsApiKeys(getApiClient(), apiContext.customerId)
+    credentials.value = dtos.map((dto) => apiKeyFromDto(dto, { customerCode: customerCode.value }))
+    loadError.value = ''
+  } catch (error) {
+    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    loadError.value = `API 信息加载失败：${text}`
+  }
+}
+
+onMounted(() => {
+  if (realMode) void loadRealApiKeys()
+})
 </script>
 
 <template>
@@ -14,11 +51,20 @@ const credentials = computed(() =>
     <h2 class="page-title">API 信息</h2>
     <el-card>
       <template #header>开放接口凭证</template>
+      <el-alert
+        v-if="loadError"
+        type="error"
+        :closable="false"
+        :title="loadError"
+        data-testid="oms-api-info-load-error"
+        class="load-error"
+      />
       <el-table :data="credentials" border empty-text="暂无凭证" data-testid="oms-api-info-table">
         <el-table-column prop="appKey" label="App Key" min-width="220" />
         <el-table-column label="App Secret" min-width="220">
           <template #default="{ row }">
-            <span class="secret">{{ maskSecret(row.appSecret) }}</span>
+            <span class="secret">{{ row.appSecretMasked }}</span>
+            <span class="secret-length">（长度 {{ row.appSecretLength }}）</span>
           </template>
         </el-table-column>
         <el-table-column prop="remark" label="备注" min-width="150" />
@@ -27,8 +73,8 @@ const credentials = computed(() =>
       </el-table>
       <p class="note">
         Secret 永不回显明文（规格
-        §4.5）：任何页面只显示掩码；客户密钥只存加密保险库引用，页面层不取明文。 OMS / OMP / WMS
-        三套 API 身份互不通用。
+        §4.5）：服务端只回长度与固定掩码，任何页面只显示掩码；客户密钥只存加密保险库引用，页面层不取明文。
+        OMS / OMP / WMS 三套 API 身份互不通用。
       </p>
     </el-card>
   </div>
@@ -41,6 +87,13 @@ const credentials = computed(() =>
 }
 .secret {
   font-family: monospace;
+}
+.secret-length {
+  color: #8492a6;
+  margin-left: 6px;
+}
+.load-error {
+  margin-bottom: 12px;
 }
 .note {
   color: #8492a6;

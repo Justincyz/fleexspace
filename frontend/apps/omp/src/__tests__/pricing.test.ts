@@ -42,7 +42,7 @@ describe('OMP 报价设置（第 2 波 #15）', () => {
     expect(text).toContain('全部渠道')
   })
 
-  it('F14：新建费用项清空适用渠道保存被拦截并提示「物流渠道不能为空」', async () => {
+  it('F14：新建费用项清空适用渠道保存被拦截并提示后端原文「适用渠道不能为空」', async () => {
     const wrapper = await mountPage(PricingView, { tab: 'fees' })
     bodyButton('新建费用项').click()
     await settle()
@@ -60,7 +60,8 @@ describe('OMP 报价设置（第 2 波 #15）', () => {
     bodyButton('保存').click()
     await settle()
     const message = document.body.querySelector('.el-message')?.textContent ?? ''
-    expect(message).toContain('物流渠道不能为空')
+    expect(message).toContain('适用渠道不能为空')
+    expect(message).toContain('ALL_CHANNELS')
     // 弹窗保持打开（未落库）
     expect(document.body.querySelector('.el-dialog')).not.toBeNull()
     expect(wrapper.text()).not.toContain('测试费用项')
@@ -139,6 +140,84 @@ describe('OMP 费用项 · dispositionAction（处置簇接线包 2026-12-08，D
     await settle()
     expect(wrapper.text()).toContain('退件返修处理费')
     expect(wrapper.text()).toContain('REPAIR_QTY')
+  })
+})
+
+describe('OMP 费用项 · 条件编辑面（条件编辑面对齐包 2026-12-09，后端 Field/算子/值模型）', () => {
+  async function openCreateDialog(wrapper: Awaited<ReturnType<typeof mountPage>>) {
+    bodyButton('新建费用项').click()
+    await settle()
+    const nameInput = document.body.querySelector<HTMLInputElement>(
+      '.el-dialog .el-form-item input',
+    )
+    if (!nameInput) throw new Error('未找到名称输入框')
+    return { wrapper, nameInput }
+  }
+
+  function setName(input: HTMLInputElement, value: string) {
+    input.value = value
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+
+  it('★ TC-WP07-011：条件选「柜号 CONTAINER_NO」→ 保存被死规则后端原文拦截', async () => {
+    const wrapper = await mountPage(PricingView, { tab: 'fees' })
+    const { nameInput } = await openCreateDialog(wrapper)
+    setName(nameInput, '柜号条件费')
+    await wrapper.find('[data-testid="omp-pricing-fee-rule-0-condition-add"]').trigger('click')
+    await settle()
+    await pickDialogSelectOption('omp-pricing-fee-rule-0-condition-field-0', '柜号（CONTAINER_NO）')
+    await wrapper
+      .find('[data-testid="omp-pricing-fee-rule-0-condition-value-0"]')
+      .setValue('MSKU1234567')
+    await settle()
+    bodyButton('保存').click()
+    await settle()
+    const message = document.body.querySelector('.el-message')?.textContent ?? ''
+    expect(message).toContain('CONTAINER_NO')
+    expect(message).toContain('死规则')
+    expect(document.body.querySelector('.el-dialog')).not.toBeNull()
+    expect(wrapper.text()).not.toContain('柜号条件费')
+  })
+
+  it('条件三段组装落库：渠道代码 EQ 条件保存后列表呈条件摘要与分档', async () => {
+    const wrapper = await mountPage(PricingView, { tab: 'fees' })
+    const { nameInput } = await openCreateDialog(wrapper)
+    setName(nameInput, '渠道条件费')
+    await wrapper.find('[data-testid="omp-pricing-fee-rule-0-condition-add"]').trigger('click')
+    await settle()
+    await pickDialogSelectOption(
+      'omp-pricing-fee-rule-0-condition-field-0',
+      '物流渠道代码（CHANNEL_CODE）',
+    )
+    await wrapper
+      .find('[data-testid="omp-pricing-fee-rule-0-condition-value-0"]')
+      .setValue('MUSETEST-JDT-USPS')
+    await settle()
+    bodyButton('保存').click()
+    await settle()
+    expect(wrapper.text()).toContain('渠道条件费')
+    expect(wrapper.text()).toContain('物流渠道代码 等于 MUSETEST-JDT-USPS')
+  })
+
+  it('编辑回读（mock）：整柜卸货费的回读规则逐字段呈现于编辑面（条件两段 + 分档）', async () => {
+    const wrapper = await mountPage(PricingView, { tab: 'fees' })
+    const row = wrapper.findAll('tr').find((tr) => tr.text().includes('整柜卸货费'))
+    if (!row) throw new Error('未找到整柜卸货费行')
+    await row.find('button').trigger('click')
+    await settle()
+    // 两条条件行齐备（ARRIVAL_TYPE + CONTAINER_NO），值原文呈现
+    const value0 = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="omp-pricing-fee-rule-0-condition-value-0"]',
+    )
+    const value1 = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="omp-pricing-fee-rule-0-condition-value-1"]',
+    )
+    expect(value0?.value).toBe('FCL_40HQ')
+    expect(value1?.value).toBe('MSKU1234567')
+    const price = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="omp-pricing-fee-rule-0-tier-price-0"] input',
+    )
+    expect(price?.value).toBe('150')
   })
 })
 

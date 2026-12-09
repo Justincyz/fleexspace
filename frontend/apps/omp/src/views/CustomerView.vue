@@ -17,6 +17,7 @@ import {
   MOCK_CUSTOMER_CREDIT_LIMITS,
   MOCK_WAREHOUSE_RECORDS,
   pageOmpCustomers,
+  resetOmpCustomerOmsPassword,
   setOmpCustomerCreditLimit,
   setOmpCustomerWarningBalance,
   startOmpCustomerSsoLogin,
@@ -208,7 +209,63 @@ async function deleteCustomer(row: CustomerRecord) {
   ElMessage.success(`客户 ${row.code} 已删除（软删）：业务列表不可见，代码永久保留不复用`)
 }
 
+/**
+ * 管理式重置密码（主数据簇接线包 2026-12-09，契约 OMP v1.0.12 端点）：
+ * real 模式走 POST /api/omp/customers/{id}/oms-accounts/{account}/reset-password
+ * ——新密码由运营方在弹窗内录入、仅提交一次（请求体 newPassword），后端换哈希
+ * + 置强制改密标记、响应不回密码；页面提交后即清空输入、不留存、不回显。
+ * 账号不属该客户回 404 ACCOUNT_NOT_FOUND 原文落弹窗错误区。mock 模式沿既有
+ * 确认口径（本地演示、无真实密码）。
+ */
+const resetDialog = reactive({
+  visible: false,
+  customerCode: '',
+  adminAccount: '',
+  newPassword: '',
+  error: '',
+})
+
+function openResetDialog(row: CustomerRecord) {
+  resetDialog.customerCode = row.code
+  resetDialog.adminAccount = row.adminAccount
+  resetDialog.newPassword = ''
+  resetDialog.error = ''
+  resetDialog.visible = true
+}
+
+async function submitResetPassword() {
+  if (!resetDialog.newPassword) {
+    resetDialog.error = '新密码不能为空'
+    return
+  }
+  const meta = realMetaByCode.value.get(resetDialog.customerCode)
+  if (!meta) {
+    resetDialog.error = `未找到客户 ${resetDialog.customerCode} 的服务端 ID，无法重置`
+    return
+  }
+  try {
+    await resetOmpCustomerOmsPassword(
+      getApiClient(),
+      meta.id,
+      resetDialog.adminAccount,
+      resetDialog.newPassword,
+    )
+  } catch (error) {
+    resetDialog.error =
+      error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    return
+  }
+  const code = resetDialog.customerCode
+  resetDialog.visible = false
+  resetDialog.newPassword = ''
+  ElMessage.success(`客户 ${code} 管理员密码已重置，该账号下次登录须先强制改密`)
+}
+
 async function resetPassword(row: CustomerRecord) {
+  if (realMode) {
+    openResetDialog(row)
+    return
+  }
   try {
     await ElMessageBox.confirm(
       `确认重置客户 ${row.code} 管理员（${row.adminAccount}）的密码？重置后须走强制改密流程。`,
@@ -781,6 +838,53 @@ function saveCustomer() {
         >
       </template>
     </el-dialog>
+
+    <el-dialog
+      v-model="resetDialog.visible"
+      title="重置管理员密码"
+      width="480px"
+      data-testid="omp-customer-reset-dialog"
+    >
+      <el-alert
+        v-if="resetDialog.error"
+        type="error"
+        :closable="false"
+        :title="resetDialog.error"
+        data-testid="omp-customer-reset-error"
+        class="dialog-error"
+      />
+      <el-form label-width="90px">
+        <el-form-item label="客户">
+          <span>{{ resetDialog.customerCode }}（管理员 {{ resetDialog.adminAccount }}）</span>
+        </el-form-item>
+        <el-form-item label="新密码">
+          <el-input
+            v-model="resetDialog.newPassword"
+            type="password"
+            show-password
+            autocomplete="new-password"
+            placeholder="由运营方录入，仅提交一次"
+            data-testid="omp-customer-reset-password-input"
+          />
+        </el-form-item>
+      </el-form>
+      <p class="note">
+        重置后该账号下次登录须先强制改密；新密码仅本次提交使用，页面不留存、不回显（响应不回密码）。
+      </p>
+      <template #footer>
+        <el-button
+          data-testid="omp-customer-reset-dialog-cancel"
+          @click="resetDialog.visible = false"
+          >取消</el-button
+        >
+        <el-button
+          type="primary"
+          data-testid="omp-customer-reset-dialog-confirm"
+          @click="submitResetPassword"
+          >确认重置</el-button
+        >
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -788,6 +892,9 @@ function saveCustomer() {
 .page-title {
   margin: 0 0 16px;
   font-size: 20px;
+}
+.dialog-error {
+  margin-bottom: 12px;
 }
 .toolbar {
   display: flex;

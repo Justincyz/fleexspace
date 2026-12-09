@@ -46,6 +46,16 @@ function download(task: AsyncTaskRecord) {
         >进入审计日志</el-button
       >
     </p>
+    <p class="ops-entry">
+      来源平台（平台/ERP 全局维度，店铺建店引用其代码）在独立维护页进行：
+      <el-button
+        type="primary"
+        size="small"
+        data-testid="omp-tasks-source-platforms-entry"
+        @click="router.push('/tools/source-platforms')"
+        >进入来源平台维护</el-button
+      >
+    </p>
     <el-tabs v-model="tab" data-testid="omp-tasks-tabs">
       <el-tab-pane
         :label="`成功（${success.length}）`"

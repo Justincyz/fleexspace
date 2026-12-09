@@ -1,23 +1,41 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
   ApiError,
+  cancelOmsInboundOrder,
+  confirmOmsInboundDiscrepancy,
+  listOmsBusinessWarehouses,
   confirmOverageByCustomer,
   confirmShortageByCustomer,
   createOmsInboundOrder,
   feeDocState,
   getApiClient,
+  getOmsInboundOrderDetail,
+  getOmsInboundOrderStatus,
+  inboundDiscrepanciesFromDetail,
+  inboundOrderFromDto,
+  INBOUND_STATUS_FROM_API,
+  INBOUND_STATUS_LABEL_FROM_API,
+  inboundStatusLabelFromApi,
   isRealApiMode,
+  listOmsInboundOrders,
+  listOmsProducts,
   listSelectableProducts,
   MOCK_DISCREPANCIES,
   MOCK_INBOUND_ORDERS,
+  omsInboundDetailToOrder,
   omsInboundSelectableProducts,
   orderInTransitQty,
   resolveApiConfig,
   statusLabel,
+  submitOmsInboundOrder,
   type DiscrepancyRecord,
+  type InboundOrderDto,
   type InboundOrderRecord,
+  type OmsBusinessWarehouseDto,
+  type OmsInboundOrderDetailDto,
   type SelectableProductDto,
 } from '@fleex/shared'
 import { session } from '../session'
@@ -31,9 +49,29 @@ import { session } from '../session'
  * 未录入即不选、提交形状为 null（无默认值，与 arrivalType 省略默认 CARTON
  * 有意不同；整柜卸货费 LOADING_TYPE 条件对 null 不命中）。real 模式提交走
  * POST /api/oms/inbound-orders（产品经可选品目录取 productId），失败原文
- * 落弹窗错误区；列表/详情仍为既有 mock 呈现口径（不在本包扩围，如实登记）。
+ * 落弹窗错误区。
+ *
+ * 列表/详情接真包（2026-12-09，契约 OMS v1.0.13）曾因客户维度列表/行级
+ * 详情/差异确认三端点缺失降级接线（本页建单回执集合 + 差异只读，README
+ * §29 登记）。real 升级小包（同日续，契约 OMS v1.0.14，后端 §55 三缺口
+ * 补齐）将降级呈现全量升级：
+ * - 列表切 GET /api/oms/inbound-orders 客户维度服务端分页：范围由 account
+ *   归属客户在服务端定死（不自报 customerId），筛选行四件（状态/仓库/
+ *   单号或跟踪号/创建时间窗）参数与契约逐项对齐、服务端执行；页首范围
+ *   注记退役；
+ * - 详情切 GET /api/oms/inbound-orders/{id} 行级详情：单头 + 行三量（预报/
+ *   实收/已上架）+ 箱明细 + 差异行以详情回读为准，「—」占位退役；状态随
+ *   详情回读跟随（另有状态端点刷新），不本地推演；
+ * - 差异确认接 POST /discrepancies/{id}/confirm：PENDING_CONFIRM 才可确认，
+ *   确认后以回执实体原地更新差异行、状态跟随服务端；重复确认 409 原文落
+ *   详情错误区；
+ * - 既有动作不回归：建单回执 DRAFT、提交预报（DRAFT/REJECTED →
+ *   PENDING_REVIEW）、取消预报（→ CANCELLING 两段式）、费用单跳账单面；
+ *   修改预报仍无端点、不提供。mock 模式同语义保形（本地集合执行同筛选/
+ *   分页口径、确认走本地口径函数）。
  */
 const realMode = isRealApiMode()
+const router = useRouter()
 const apiContext = resolveApiConfig().context
 const account = computed(() => session.result?.profile.account ?? '')
 const customerCode = computed(() => session.result?.profile.customerCode ?? '')
@@ -49,30 +87,401 @@ function loadingTypeLabel(value: string | null): string {
   if (value === 'FLOOR_LOADED') return '地堆'
   return '未录入'
 }
+
+function errText(error: unknown): string {
+  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+}
+
 const orders = ref<InboundOrderRecord[]>(
-  MOCK_INBOUND_ORDERS.map((o) => ({ ...o, lines: o.lines.map((l) => ({ ...l })) })),
+  realMode ? [] : MOCK_INBOUND_ORDERS.map((o) => ({ ...o, lines: o.lines.map((l) => ({ ...l })) })),
 )
 const discrepancies = ref<DiscrepancyRecord[]>(MOCK_DISCREPANCIES.map((d) => ({ ...d })))
 const myOrders = computed(() => orders.value.filter((o) => o.customerCode === customerCode.value))
 const selectableProducts = computed(() => omsInboundSelectableProducts(customerCode.value))
 
+// --- real 模式服务端回读状态 ---------------------------------------------------
+/** 单据数值 id（单号 → id），real 模式详情/动作寻址的凭据（列表/建单回执回填） */
+const realIds = ref(new Map<string, number>())
+/** 服务端状态原文（单号 → 后端 Status 枚举名），状态呈现与动作分流的唯一真源 */
+const realApiStatus = ref(new Map<string, string>())
+/** 服务端分页总数（real 模式分页组件 total 的真源） */
+const realTotal = ref(0)
+/** 当前选中单的行级详情回读原文（real 模式详情行/箱/差异的数据源） */
+const realDetailDto = ref<OmsInboundOrderDetailDto | null>(null)
+/** 产品目录（productId → SKU）：详情行/箱/差异的 SKU 回填，未命中回落数值 ID */
+const skuByProductId = ref(new Map<number, string>())
+let productDirectoryLoaded = false
+/** 本页建单的会话内呈现保留（箱唛/预计到达不在建单契约字段内，不作服务端事实） */
+const sessionMarks = ref(new Map<string, { boxMark: string; expectedArrivalDate: string }>())
+const listError = ref('')
+const detailError = ref('')
+
+/** 业务仓库目录（数值 ID ↔ 代码，OMS 仓库业务下拉面）：列表行仓库代码回填与
+ * 仓库筛选参数解析的同源目录；未加载/未命中时回落数值串、不臆造代码 */
+const businessWarehouses = ref<OmsBusinessWarehouseDto[]>([])
+const warehouseCodeById = computed(
+  () => new Map(businessWarehouses.value.map((w) => [w.id, w.code])),
+)
+
+async function loadBusinessWarehouses() {
+  try {
+    businessWarehouses.value = await listOmsBusinessWarehouses(getApiClient())
+  } catch {
+    businessWarehouses.value = []
+  }
+}
+
+/** 状态呈现：real 以服务端回读原文的后端标签为准；mock 走前端状态机标签 */
+function statusText(order: InboundOrderRecord): string {
+  if (realMode) {
+    const api = realApiStatus.value.get(order.code)
+    if (api) return inboundStatusLabelFromApi(api)
+  }
+  return statusLabel('inboundOrder', order.status)
+}
+
+/** 回执实体 → 页面记录对齐（状态原文留存，行以建单载荷回填预报量）。
+ * 既有记录原地更新不替换对象——el-table 当前行按对象身份跟踪，替换对象会丢选中态。 */
+function applyRealDto(dto: InboundOrderDto, lines?: InboundOrderRecord['lines']) {
+  const existing = orders.value.find((o) => o.code === dto.docNo)
+  const mapped = inboundOrderFromDto(dto, {
+    warehouseCode:
+      existing?.warehouseCode ??
+      warehouseCodeById.value.get(dto.warehouseId) ??
+      String(dto.warehouseId),
+    customerCodeById: new Map([[dto.customerId, customerCode.value]]),
+  })
+  const marks = sessionMarks.value.get(dto.docNo)
+  mapped.boxMark = marks?.boxMark ?? existing?.boxMark ?? mapped.boxMark
+  mapped.expectedArrivalDate =
+    marks?.expectedArrivalDate ?? existing?.expectedArrivalDate ?? mapped.expectedArrivalDate
+  mapped.lines = lines ?? existing?.lines ?? []
+  mapped.boxes = existing?.boxes
+  realIds.value.set(dto.docNo, dto.id)
+  realApiStatus.value.set(dto.docNo, dto.status)
+  if (existing) {
+    Object.assign(existing, mapped)
+    return existing
+  }
+  orders.value.unshift(mapped)
+  return mapped
+}
+
+/** 列表行回填（服务端分页回读）：单头映射 + 会话保留标记 + id/状态原文留存 */
+function applyRealListItem(dto: InboundOrderDto) {
+  const marks = sessionMarks.value.get(dto.docNo)
+  const mapped = inboundOrderFromDto(dto, {
+    warehouseCode: warehouseCodeById.value.get(dto.warehouseId) ?? String(dto.warehouseId),
+    customerCodeById: new Map([[dto.customerId, customerCode.value]]),
+  })
+  if (marks) {
+    mapped.boxMark = marks.boxMark
+    mapped.expectedArrivalDate = marks.expectedArrivalDate
+  }
+  realIds.value.set(dto.docNo, dto.id)
+  realApiStatus.value.set(dto.docNo, dto.status)
+  return mapped
+}
+
+/**
+ * 客户维度列表回读（服务端分页）：筛选行四件与契约逐项对齐——状态下发后端
+ * 枚举名、仓库下发数值 ID、关键字原文（服务端大小写不敏感子串）、创建时间窗
+ * [from 当日 00:00:00Z, to 当日 23:59:59.999Z] 双闭（与 mock 按日比较同语义）。
+ * 失败保留既有列表、原文落列表错误区，不以空列表冒充回读成功。
+ */
+async function loadRealList() {
+  const range = filterCreatedRange.value
+  try {
+    const pageDto = await listOmsInboundOrders(getApiClient(), account.value, {
+      status: filterStatus.value || undefined,
+      warehouseId: filterWarehouseId.value,
+      keyword: filterKeyword.value.trim() || undefined,
+      createdFrom: range ? `${range[0]}T00:00:00.000Z` : undefined,
+      createdTo: range ? `${range[1]}T23:59:59.999Z` : undefined,
+      page: page.value - 1,
+      size: pageSize.value,
+    })
+    if (!pageDto || !Array.isArray(pageDto.items)) {
+      throw new Error('列表回读形状异常：响应缺少 items 数组')
+    }
+    orders.value = pageDto.items.map(applyRealListItem)
+    realTotal.value = pageDto.total
+    listError.value = ''
+  } catch (error) {
+    listError.value = `列表回读失败：${errText(error)}`
+  }
+}
+
+/** 产品目录懒加载（详情 SKU 回填用）：失败不阻塞详情，SKU 回落数值 ID 呈现 */
+async function ensureProductDirectory() {
+  if (productDirectoryLoaded) return
+  productDirectoryLoaded = true
+  const { customerId } = apiContext
+  if (customerId === undefined) return
+  try {
+    const products = await listOmsProducts(getApiClient(), customerId)
+    skuByProductId.value = new Map(products.map((p) => [p.id, p.sku]))
+  } catch {
+    skuByProductId.value = new Map()
+  }
+}
+
+/**
+ * 行级详情回读：单头状态/行三量/箱明细/差异行以回读为准原地更新选中记录
+ * （不替换对象，保 el-table 选中态）；失败保留既有呈现、原文落详情错误区。
+ */
+async function loadDetail(order: InboundOrderRecord) {
+  const id = realIds.value.get(order.code)
+  if (id === undefined) return
+  try {
+    await ensureProductDirectory()
+    const detail = await getOmsInboundOrderDetail(getApiClient(), account.value, id)
+    realDetailDto.value = detail
+    const mapped = omsInboundDetailToOrder(detail, {
+      warehouseCode: order.warehouseCode,
+      customerCodeById: new Map([[detail.order.customerId, customerCode.value]]),
+      skuByProductId: skuByProductId.value,
+    })
+    const marks = sessionMarks.value.get(order.code)
+    mapped.boxMark = marks?.boxMark ?? order.boxMark
+    mapped.expectedArrivalDate = marks?.expectedArrivalDate ?? order.expectedArrivalDate
+    Object.assign(order, mapped)
+    realApiStatus.value.set(order.code, detail.order.status)
+    detailError.value = ''
+  } catch (error) {
+    detailError.value = `详情回读失败：${errText(error)}`
+  }
+}
+
+/** 状态 + 详情双回读（「刷新状态」）：状态端点与行级详情各回读一次，以服务端为准 */
+async function refreshSelected() {
+  if (!selected.value) return
+  const order = selected.value
+  const id = realIds.value.get(order.code)
+  if (id === undefined) return
+  try {
+    const apiStatus = await getOmsInboundOrderStatus(getApiClient(), id)
+    realApiStatus.value.set(order.code, apiStatus)
+    order.status = INBOUND_STATUS_FROM_API[apiStatus] ?? apiStatus.toLowerCase()
+    detailError.value = ''
+  } catch (error) {
+    detailError.value = `状态回读失败：${errText(error)}`
+    return
+  }
+  await loadDetail(order)
+}
+
+onMounted(() => {
+  if (!realMode) return
+  // 先装业务仓库目录（列表行仓库代码/筛选参数同源），再拉首页列表
+  void (async () => {
+    await loadBusinessWarehouses()
+    await loadRealList()
+  })()
+})
+
+// --- 列表筛选与分页（双模式同语义：mock 本地集合执行、real 服务端分页执行） ------
+const filterStatus = ref('')
+const filterWarehouse = ref('')
+const filterKeyword = ref('')
+const filterCreatedRange = ref<[string, string] | null>(null)
+const page = ref(1)
+const pageSize = ref(10)
+
+/** 筛选所选仓库代码 → 数值 ID（服务端 warehouseId 参数）；未解析出则不下发 */
+const filterWarehouseId = computed(() => {
+  if (!filterWarehouse.value) return undefined
+  for (const [id, code] of warehouseCodeById.value) {
+    if (code === filterWarehouse.value) return id
+  }
+  return undefined
+})
+
+const statusFilterOptions = computed(() => {
+  if (realMode) {
+    // real：选项值即后端 Status 枚举名（契约 status 参数口径），标签走后端标签表
+    return Object.keys(INBOUND_STATUS_LABEL_FROM_API).map((api) => ({
+      value: api,
+      label: inboundStatusLabelFromApi(api),
+    }))
+  }
+  return ['draft', 'submitted', 'receiving', 'received', 'putaway_in_progress', 'completed'].map(
+    (code) => ({ value: code, label: statusLabel('inboundOrder', code) }),
+  )
+})
+const warehouseFilterOptions = computed(() => {
+  // real：与服务端筛选同源的业务仓库目录优先；未加载时回落会话仓库代码
+  if (realMode && businessWarehouses.value.length > 0) {
+    return businessWarehouses.value.map((w) => w.code)
+  }
+  return (session.result?.warehouses ?? []).map((w) => w.code)
+})
+
+const visibleOrders = computed(() => {
+  const kw = filterKeyword.value.trim()
+  const range = filterCreatedRange.value
+  return myOrders.value.filter((o) => {
+    if (filterStatus.value && o.status !== filterStatus.value) return false
+    if (filterWarehouse.value && o.warehouseCode !== filterWarehouse.value) return false
+    if (kw && !o.code.includes(kw) && !o.trackingNo.includes(kw)) return false
+    if (range) {
+      const day = o.createdAtIso.slice(0, 10)
+      if (day < range[0] || day > range[1]) return false
+    }
+    return true
+  })
+})
+const pagedOrders = computed(() =>
+  visibleOrders.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value),
+)
+/** 表格数据：real 为服务端当前页（orders 即页内行），mock 为本地分页切片 */
+const displayOrders = computed(() => (realMode ? orders.value : pagedOrders.value))
+/** 分页总数：real 为服务端 total，mock 为本地过滤后条数 */
+const listTotal = computed(() => (realMode ? realTotal.value : visibleOrders.value.length))
+watch([filterStatus, filterWarehouse, filterKeyword, filterCreatedRange], () => {
+  page.value = 1
+})
+if (realMode) {
+  // 筛选/分页任一变化即服务端重查（筛选变化先经上方 watch 回到第 1 页，同批触发合并为一次）
+  watch([page, pageSize, filterStatus, filterWarehouse, filterKeyword, filterCreatedRange], () => {
+    void loadRealList()
+  })
+}
+
+function resetFilters() {
+  filterStatus.value = ''
+  filterWarehouse.value = ''
+  filterKeyword.value = ''
+  filterCreatedRange.value = null
+  page.value = 1
+}
+
 const selectedCode = ref('')
 const selected = computed(() => myOrders.value.find((o) => o.code === selectedCode.value))
-const selectedDiscrepancies = computed(() =>
-  discrepancies.value.filter((d) => d.inboundOrderCode === selectedCode.value),
+const selectedDiscrepancies = computed<DiscrepancyRecord[]>(() => {
+  if (!selected.value) return []
+  if (realMode) {
+    // 差异行以行级详情回读为准（详情 DTO 与选中单对齐时才呈现，SKU 经行→产品目录解析）
+    const detail = realDetailDto.value
+    const id = realIds.value.get(selected.value.code)
+    if (!detail || id === undefined || detail.order.id !== id) return []
+    return inboundDiscrepanciesFromDetail(detail, {
+      customerCode: customerCode.value,
+      skuByProductId: skuByProductId.value,
+    })
+  }
+  return discrepancies.value.filter((d) => d.inboundOrderCode === selectedCode.value)
+})
+/** 箱明细：仅 real 详情回读填充（mock 种子无箱明细数据，整段不呈现） */
+const selectedBoxes = computed(() => selected.value?.boxes ?? [])
+
+/**
+ * real 差异确认可达性：以详情回读原文状态为准——仅 PENDING_CONFIRM 可确认
+ * （少收 CONFIRMED 后仍在补收队列、页面状态同为待补收，但重复确认回 409，
+ * 故按钮分流必须看服务端原文状态而非页面映射状态）。
+ */
+function realDiscrepancyAction(disc: DiscrepancyRecord): 'shortage' | 'overage' | null {
+  const dto = realDetailDto.value?.discrepancies.find((d) => String(d.id) === disc.id)
+  if (!dto || dto.status !== 'PENDING_CONFIRM') return null
+  return dto.type === 'OVERAGE' ? 'overage' : 'shortage'
+}
+const selectedFee = computed(() =>
+  !realMode && selected.value ? feeDocState(selected.value) : null,
 )
-const selectedFee = computed(() => (selected.value ? feeDocState(selected.value) : null))
+
+/** 详情动作分流（real 模式，后端 InboundService 状态前置逐字对齐） */
+const selectedApiStatus = computed(() =>
+  selected.value ? (realApiStatus.value.get(selected.value.code) ?? '') : '',
+)
+const canSubmit = computed(
+  () => realMode && (selectedApiStatus.value === 'DRAFT' || selectedApiStatus.value === 'REJECTED'),
+)
+const canCancel = computed(
+  () =>
+    realMode &&
+    ['DRAFT', 'PENDING_REVIEW', 'REJECTED', 'SUBMITTED'].includes(selectedApiStatus.value),
+)
+
+async function onSelect(order: InboundOrderRecord | null) {
+  selectedCode.value = order?.code ?? ''
+  detailError.value = ''
+  if (realMode && order) await loadDetail(order)
+}
+
+async function submitSelected() {
+  if (!selected.value) return
+  const id = realIds.value.get(selected.value.code)
+  if (id === undefined) return
+  try {
+    const dto = await submitOmsInboundOrder(getApiClient(), account.value, id)
+    applyRealDto(dto)
+    detailError.value = ''
+    ElMessage.success('预报已提交，待 OMP 审核')
+  } catch (error) {
+    detailError.value = `提交失败：${errText(error)}`
+  }
+}
+
+async function cancelSelected() {
+  if (!selected.value) return
+  const id = realIds.value.get(selected.value.code)
+  if (id === undefined) return
+  try {
+    const dto = await cancelOmsInboundOrder(getApiClient(), account.value, id)
+    applyRealDto(dto)
+    detailError.value = ''
+    ElMessage.success('已申请取消：单据进入取消中，待 OMP 完成取消')
+  } catch (error) {
+    detailError.value = `取消失败：${errText(error)}`
+  }
+}
 
 function confirmShortage(disc: DiscrepancyRecord) {
+  if (realMode) {
+    void confirmRealDiscrepancy(disc)
+    return
+  }
   const idx = discrepancies.value.findIndex((d) => d.id === disc.id)
   if (idx >= 0) discrepancies.value[idx] = confirmShortageByCustomer(disc)
   ElMessage.success('已确认少收结案：差异关闭，补收队列同步更新（WMS 侧可见）')
 }
 
 function confirmOverage(disc: DiscrepancyRecord) {
+  if (realMode) {
+    void confirmRealDiscrepancy(disc)
+    return
+  }
   const idx = discrepancies.value.findIndex((d) => d.id === disc.id)
   if (idx >= 0) discrepancies.value[idx] = confirmOverageByCustomer(disc)
   ElMessage.success('已确认超收结案：OVERAGE 差异记录关闭（WMS 侧可见）')
+}
+
+/**
+ * real 差异确认：POST confirm 端点，回执实体原地替换详情 DTO 对应行——呈现
+ * 状态随服务端跟随（少收 CONFIRMED 仍待补收、超收 CONFIRMED 关闭）；
+ * 重复确认等失败原文（含 409）落详情错误区，不本地改状态。
+ */
+async function confirmRealDiscrepancy(disc: DiscrepancyRecord) {
+  const detail = realDetailDto.value
+  if (!detail) return
+  const idx = detail.discrepancies.findIndex((d) => String(d.id) === disc.id)
+  if (idx < 0) return
+  try {
+    const updated = await confirmOmsInboundDiscrepancy(
+      getApiClient(),
+      account.value,
+      detail.discrepancies[idx]!.id,
+    )
+    detail.discrepancies[idx] = updated
+    detailError.value = ''
+    ElMessage.success(
+      updated.type === 'OVERAGE'
+        ? '已确认超收结案：OVERAGE 差异记录关闭（WMS 侧可见）'
+        : '已确认少收：差异进入补收队列（WMS 侧可见），补收达预报量后自动关闭',
+    )
+  } catch (error) {
+    detailError.value = `差异确认失败：${errText(error)}`
+  }
 }
 
 // --- 新建预报 -----------------------------------------------------------------
@@ -112,8 +521,7 @@ async function openCreate() {
     try {
       realProducts.value = await listSelectableProducts(getApiClient(), customerId, warehouseId)
     } catch (error) {
-      const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
-      createError.value = `可选产品加载失败：${text}`
+      createError.value = `可选产品加载失败：${errText(error)}`
     }
   }
 }
@@ -142,24 +550,22 @@ async function submitCreate() {
         lines: [{ productId: form.productId, forecastQty: form.qty }],
       })
       const product = realProducts.value.find((p) => p.productId === form.productId)
-      orders.value.unshift({
-        code: dto.docNo,
-        customerCode: customerCode.value,
-        warehouseCode: session.result?.warehouses[0]?.code ?? '',
-        trackingNo: dto.trackingNo ?? form.trackingNo.trim(),
+      // 箱唛/预计到达不在建单契约字段内（CreateInboundRequest 无此两字段），
+      // 仅作本页会话内呈现保留（sessionMarks），不作服务端事实
+      sessionMarks.value.set(dto.docNo, {
         boxMark: form.boxMark,
         expectedArrivalDate: form.expectedArrivalDate,
-        status: 'submitted',
-        lines: [{ sku: product?.sku ?? '', forecastQty: form.qty, receivedQty: 0, putawayQty: 0 }],
-        createdAtIso: dto.createdAt ?? new Date().toISOString(),
-        preCharge: false,
-        loadingType: dto.loadingType,
       })
+      applyRealDto(dto, [
+        { sku: product?.sku ?? '', forecastQty: form.qty, receivedQty: 0, putawayQty: 0 },
+      ])
       dialogVisible.value = false
-      ElMessage.success('入库预报已提交，等待仓库收货')
+      ElMessage.success('入库预报已建（草稿），请在详情中提交预报')
+      // 回第 1 页以服务端分页真源刷新列表（新单 id 降序居首；筛选命中与否以服务端为准）
+      page.value = 1
+      await loadRealList()
     } catch (error) {
-      const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
-      createError.value = `建单失败：${text}`
+      createError.value = `建单失败：${errText(error)}`
     }
     return
   }
@@ -188,25 +594,84 @@ async function submitCreate() {
     <el-button type="primary" data-testid="oms-inbound-create" @click="openCreate"
       >新建入库预报</el-button
     >
+    <el-alert
+      v-if="listError"
+      class="scope-note"
+      type="error"
+      :closable="false"
+      :title="listError"
+      data-testid="oms-inbound-list-error"
+    />
+    <div class="filters">
+      <el-select
+        v-model="filterStatus"
+        clearable
+        placeholder="全部状态"
+        class="filter-item"
+        data-testid="oms-inbound-filter-status"
+      >
+        <el-option
+          v-for="option in statusFilterOptions"
+          :key="option.value"
+          :label="option.label"
+          :value="option.value"
+        />
+      </el-select>
+      <el-select
+        v-model="filterWarehouse"
+        clearable
+        placeholder="全部仓库"
+        class="filter-item"
+        data-testid="oms-inbound-filter-warehouse"
+      >
+        <el-option v-for="code in warehouseFilterOptions" :key="code" :label="code" :value="code" />
+      </el-select>
+      <el-input
+        v-model="filterKeyword"
+        clearable
+        placeholder="入库单号 / 跟踪号"
+        class="filter-item filter-keyword"
+        data-testid="oms-inbound-filter-keyword"
+      />
+      <el-date-picker
+        v-model="filterCreatedRange"
+        type="daterange"
+        value-format="YYYY-MM-DD"
+        range-separator="至"
+        start-placeholder="创建起"
+        end-placeholder="创建止"
+        data-testid="oms-inbound-filter-created-range"
+      />
+      <el-button data-testid="oms-inbound-filter-reset" @click="resetFilters">重置</el-button>
+    </div>
     <el-table
-      :data="myOrders"
+      :data="displayOrders"
       border
       class="tbl"
       data-testid="oms-inbound-table"
       highlight-current-row
-      @current-change="(r: InboundOrderRecord) => (selectedCode = r?.code ?? '')"
+      @current-change="onSelect"
     >
       <el-table-column prop="code" label="入库单号" width="150" />
       <el-table-column prop="trackingNo" label="跟踪号" min-width="160" />
       <el-table-column prop="boxMark" label="箱唛" width="130" />
       <el-table-column prop="expectedArrivalDate" label="预计到达" width="110" />
       <el-table-column label="状态" width="140">
-        <template #default="{ row }">{{ statusLabel('inboundOrder', row.status) }}</template>
+        <template #default="{ row }">{{ statusText(row) }}</template>
       </el-table-column>
       <el-table-column label="在途量" width="90">
-        <template #default="{ row }">{{ orderInTransitQty(row) }}</template>
+        <template #default="{ row }">{{ realMode ? '—' : orderInTransitQty(row) }}</template>
       </el-table-column>
     </el-table>
+    <el-pagination
+      v-model:current-page="page"
+      v-model:page-size="pageSize"
+      class="pager"
+      layout="total, sizes, prev, pager, next"
+      :page-sizes="[10, 20, 50]"
+      :total="listTotal"
+      data-testid="oms-inbound-pagination"
+    />
 
     <div v-if="selected" class="detail">
       <h3 class="section-title">入库单详情 · {{ selected.code }}</h3>
@@ -216,12 +681,65 @@ async function submitCreate() {
         }}</span
         >（未录入时整柜卸货费条件不命中）
       </p>
+      <div v-if="realMode" class="actions">
+        <el-button
+          size="small"
+          data-testid="oms-inbound-detail-status-refresh"
+          @click="refreshSelected"
+          >刷新状态</el-button
+        >
+        <el-button
+          v-if="canSubmit"
+          size="small"
+          type="primary"
+          data-testid="oms-inbound-detail-submit"
+          @click="submitSelected"
+          >提交预报</el-button
+        >
+        <el-button
+          v-if="canCancel"
+          size="small"
+          type="danger"
+          data-testid="oms-inbound-detail-cancel"
+          @click="cancelSelected"
+          >取消预报</el-button
+        >
+        <span class="note"
+          >状态以服务端回读为准；提交后待 OMP 审核，取消为两段式（取消中 → OMP
+          完成取消）；修改预报无服务端端点，如需变更请取消后重建</span
+        >
+      </div>
+      <el-alert
+        v-if="detailError"
+        class="scope-note"
+        type="error"
+        :closable="false"
+        :title="detailError"
+        data-testid="oms-inbound-detail-error"
+      />
       <el-table :data="selected.lines" border data-testid="oms-inbound-detail-table">
         <el-table-column prop="sku" label="SKU" min-width="200" />
         <el-table-column prop="forecastQty" label="预报" width="90" />
         <el-table-column prop="receivedQty" label="实收" width="90" />
         <el-table-column prop="putawayQty" label="已上架" width="90" />
       </el-table>
+      <div v-if="selectedBoxes.length" class="boxes">
+        <h4 class="section-title">箱明细（分箱收货：一箱一行，每箱一张独立上架单）</h4>
+        <el-table :data="selectedBoxes" border data-testid="oms-inbound-detail-boxes-table">
+          <el-table-column prop="boxMarkNo" label="箱唛号" min-width="160" />
+          <el-table-column label="箱条码" min-width="160">
+            <template #default="{ row }">{{ row.boxBarcode || '—' }}</template>
+          </el-table-column>
+          <el-table-column prop="sku" label="SKU" min-width="160" />
+          <el-table-column prop="qty" label="箱内件数" width="90" />
+          <el-table-column label="形态" width="90">
+            <template #default="{ row }">{{ row.asBox ? '整箱上架' : '散件' }}</template>
+          </el-table-column>
+          <el-table-column label="上架单" width="110">
+            <template #default="{ row }">{{ row.putawayOrderId ?? '—' }}</template>
+          </el-table-column>
+        </el-table>
+      </div>
       <el-alert
         v-if="selectedFee"
         class="fee-note"
@@ -229,13 +747,24 @@ async function submitCreate() {
         :closable="false"
         :title="selectedFee.note"
       />
+      <p v-if="realMode" class="fee-note">
+        费用单生成状态以账单面回读为准：
+        <el-button
+          size="small"
+          data-testid="oms-inbound-detail-fee-bills-link"
+          @click="router.push('/account/bills')"
+          >去账单查看费用单</el-button
+        >
+      </p>
       <div v-if="selectedDiscrepancies.length" class="disc">
         <h4 class="section-title">
           差异记录与队列（少收差异与补收队列 / 超收确认，与 WMS 同源双端可见）
         </h4>
         <el-table :data="selectedDiscrepancies" border data-testid="oms-inbound-discrepancy-table">
           <el-table-column prop="id" label="差异编号" width="180" />
-          <el-table-column prop="sku" label="SKU" min-width="180" />
+          <el-table-column label="SKU" min-width="180">
+            <template #default="{ row }">{{ row.sku || '—' }}</template>
+          </el-table-column>
           <el-table-column label="类型" width="80">
             <template #default="{ row }">{{ row.kind === 'overage' ? '超收' : '少收' }}</template>
           </el-table-column>
@@ -259,7 +788,7 @@ async function submitCreate() {
           <el-table-column label="客户确认" width="130">
             <template #default="{ row }">
               <el-button
-                v-if="row.status === 'pending_topup'"
+                v-if="!realMode && row.status === 'pending_topup'"
                 size="small"
                 type="primary"
                 :data-testid="`oms-inbound-row-confirm-shortage-${row.id}`"
@@ -268,13 +797,31 @@ async function submitCreate() {
                 确认少收结案
               </el-button>
               <el-button
-                v-if="row.status === 'overage_pending'"
+                v-if="!realMode && row.status === 'overage_pending'"
                 size="small"
                 type="primary"
                 :data-testid="`oms-inbound-row-confirm-overage-${row.id}`"
                 @click="confirmOverage(row)"
               >
                 确认超收结案
+              </el-button>
+              <el-button
+                v-if="realMode && realDiscrepancyAction(row) === 'shortage'"
+                size="small"
+                type="primary"
+                :data-testid="`oms-inbound-row-confirm-shortage-${row.id}`"
+                @click="confirmShortage(row)"
+              >
+                确认少收
+              </el-button>
+              <el-button
+                v-if="realMode && realDiscrepancyAction(row) === 'overage'"
+                size="small"
+                type="primary"
+                :data-testid="`oms-inbound-row-confirm-overage-${row.id}`"
+                @click="confirmOverage(row)"
+              >
+                确认超收
               </el-button>
             </template>
           </el-table-column>
@@ -383,6 +930,31 @@ async function submitCreate() {
 }
 .tbl {
   margin-top: 14px;
+}
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin-top: 14px;
+}
+.filter-item {
+  width: 180px;
+}
+.filter-keyword {
+  width: 220px;
+}
+.pager {
+  margin-top: 12px;
+}
+.scope-note {
+  margin-top: 12px;
+}
+.actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 10px 0;
 }
 .detail {
   margin-top: 8px;

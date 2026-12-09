@@ -33,7 +33,8 @@ describe('OMS 产品管理（第 1 波 #9）', () => {
     const sku01Row = rows.find((r) => r.text().includes('MUSETESTSKU01'))
     const deleteButton = sku01Row?.findAll('button').find((b) => b.text() === '删除')
     await deleteButton?.trigger('click')
-    expect(document.body.textContent).toContain('已被单据引用，不可删除')
+    // 拦截文案与后端 ProductService 删除拦截原文逐字一致（主数据簇接线包对齐）
+    expect(document.body.textContent).toContain('已被单据/库存引用，不可删除')
     expect(wrapper.text()).toContain('MUSETESTSKU01')
   })
 })

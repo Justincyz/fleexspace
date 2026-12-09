@@ -63,7 +63,10 @@ describe('OMP 应用壳 · 菜单权威枚举对齐（QA 第 4 轮 S3-4）', () 
     expect(orders?.text()).not.toContain('转运')
   })
 
-  it('套餐锁节点带「套餐锁定」标记，恰 4 项（序列号管理/公告/品牌/预警设置）', async () => {
+  it('套餐锁节点带「套餐锁定」标记，恰 3 项（序列号管理/公告/品牌）', async () => {
+    // 前端预警包（2026-12-08）口径变更：预警设置随预警规则模块落地
+    // （P0009 / 契约 OMP v1.0.16）解除套餐锁，锁集合由 4 项收为 3 项；
+    // 预警设置菜单项仍渲染、仅不再带锁定标记（下方断言）。
     const wrapper = await mountShell('admin')
     const tags = wrapper.findAll('.locked-tag')
     expect(tags.length).toBeGreaterThan(0)
@@ -73,12 +76,12 @@ describe('OMP 应用壳 · 菜单权威枚举对齐（QA 第 4 轮 S3-4）', () 
       .findAll('.el-menu-item')
       .filter((item) => item.find('.locked-tag').exists())
       .map((item) => item.text().replace('套餐锁定', '').trim())
-    expect([...new Set(lockedItems)].sort()).toEqual([
-      '公告设置',
-      '品牌设置',
-      '序列号管理',
-      '预警设置',
-    ])
+    expect([...new Set(lockedItems)].sort()).toEqual(['公告设置', '品牌设置', '序列号管理'])
+    const alertItem = wrapper
+      .findAll('.el-menu-item')
+      .find((item) => item.text().replace('套餐锁定', '').trim() === '预警设置')
+    expect(alertItem).toBeTruthy()
+    expect(alertItem?.find('.locked-tag').exists()).toBe(false)
   })
 
   it('子集账号（运营专员）：未授予的补齐节点与锁定标记均不渲染', async () => {

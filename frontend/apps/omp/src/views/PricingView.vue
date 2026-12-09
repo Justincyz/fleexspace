@@ -7,7 +7,14 @@ import {
   ApiError,
   billingSettingsFromDto,
   channelName,
-  CONDITION_FIELD_REGISTRY,
+  createOmpFeeItem,
+  feeItemFromDto,
+  feeItemToSavePayload,
+  listOmpFeeItems,
+  updateOmpFeeItem,
+  FEE_CONDITION_FIELD_REGISTRY,
+  FEE_CONDITION_OPERATOR_LABELS,
+  feeItemLadderFromRules,
   customerCodeDirectory,
   customersEligibleForNewPlan,
   findPlanOverlap,
@@ -41,6 +48,7 @@ import {
   type BillingSettingsRecord,
   type BillingWeightParams,
   type FeeItem,
+  type FeeItemRule,
   type Freight,
   type PlanAdjustment,
   type PricingPlan,
@@ -96,50 +104,76 @@ function saveFreightPipeline() {
 }
 
 // --- 计费项管理（操作费） -------------------------------------------------------
+// 费用项接真（主数据簇接线包 2026-12-09；条件编辑面对齐包 2026-12-09，契约
+// OMP v1.0.18）：real 模式列表/新建/编辑接真 /api/omp/fee-items（后端无删除
+// 端点，页面不提供删除）。GET 回 FeeItemView（实体 + rules），编辑面按后端
+// 条件模型（字段/算子/值三段）+ 分档（rangeFrom/rangeTo/unitPrice）逐字段
+// 呈现、顺序即回读序；保存以表单全部规则整体替换（后端整体替换口径），
+// 条件真实下发。同源 validateFeeItem 为前端预检（与后端校验原文逐项对齐），
+// 后端校验原文为最终判定。mock 模式同模型同校验（种子标签条件已保形映射）。
+const cloneFeeRules = (rules: FeeItemRule[]): FeeItemRule[] =>
+  rules.map((r) => ({
+    conditions: r.conditions.map((c) => ({ ...c })),
+    tiers: r.tiers.map((t) => ({ ...t })),
+  }))
+
 const feeItems = ref<FeeItem[]>(
-  MOCK_FEE_ITEMS.map((i) => ({
-    ...i,
-    conditionVariables: [...i.conditionVariables],
-    tiers: i.tiers.map((t) => ({ ...t })),
-    applicableChannels: Array.isArray(i.applicableChannels)
-      ? [...i.applicableChannels]
-      : i.applicableChannels,
-  })),
+  isRealApiMode()
+    ? []
+    : MOCK_FEE_ITEMS.map((i) => ({
+        ...i,
+        rules: cloneFeeRules(i.rules),
+        tiers: i.tiers.map((t) => ({ ...t })),
+        applicableChannels: Array.isArray(i.applicableChannels)
+          ? [...i.applicableChannels]
+          : i.applicableChannels,
+      })),
 )
+const feeLoadError = ref('')
+
+async function loadRealFeeItems() {
+  try {
+    const dtos = await listOmpFeeItems(getApiClient())
+    feeItems.value = dtos.map((dto) => feeItemFromDto(dto))
+    feeLoadError.value = ''
+  } catch (error) {
+    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    feeLoadError.value = `费用项列表加载失败：${text}`
+  }
+}
 const feeDialog = ref(false)
 const editingFeeId = ref<string | null>(null)
 const feeWarnings = ref<string[]>([])
-const feeForm = reactive<FeeItem>({
+const emptyFeeRule = (): FeeItemRule => ({
+  conditions: [],
+  tiers: [{ rangeFrom: null, rangeTo: null, unitPrice: 0 }],
+})
+const feeFormDefaults = (): FeeItem => ({
   id: '',
   name: '',
   category: '出库操作费',
   billingVariable: '件数',
   dispositionAction: null,
-  conditionVariables: [],
+  pricingMode: 'PER_UNIT',
+  rules: [emptyFeeRule()],
   weightUnit: 'kg',
   weightBasis: '实重',
+  dimDivisor: null,
+  boxWeightLimitLb: null,
+  freeQty: 0,
+  minCharge: null,
+  maxCharge: null,
   tiers: [{ upTo: null, price: 0 }],
   applicableChannels: ALL_CHANNELS,
   enabled: true,
 })
+const feeForm = reactive<FeeItem>(feeFormDefaults())
 const feeAllChannels = ref(true)
 const feeChannelList = ref<string[]>([])
 
 function openFeeCreate() {
   editingFeeId.value = null
-  Object.assign(feeForm, {
-    id: '',
-    name: '',
-    category: '出库操作费',
-    billingVariable: '件数',
-    dispositionAction: null,
-    conditionVariables: [],
-    weightUnit: 'kg',
-    weightBasis: '实重',
-    tiers: [{ upTo: null, price: 0 }],
-    applicableChannels: ALL_CHANNELS,
-    enabled: true,
-  })
+  Object.assign(feeForm, feeFormDefaults())
   feeAllChannels.value = true
   feeChannelList.value = []
   feeWarnings.value = []
@@ -150,8 +184,11 @@ function openFeeEdit(row: FeeItem) {
   editingFeeId.value = row.id
   Object.assign(feeForm, {
     ...row,
-    conditionVariables: [...row.conditionVariables],
+    rules: cloneFeeRules(row.rules),
     tiers: row.tiers.map((t) => ({ ...t })),
+    applicableChannels: Array.isArray(row.applicableChannels)
+      ? [...row.applicableChannels]
+      : row.applicableChannels,
   })
   feeAllChannels.value = row.applicableChannels === ALL_CHANNELS
   feeChannelList.value = Array.isArray(row.applicableChannels) ? [...row.applicableChannels] : []
@@ -164,7 +201,51 @@ function refreshFeeWarnings() {
   feeWarnings.value = validateFeeItem({ ...feeForm }).warnings
 }
 
-function saveFeeItem() {
+/** 规则集变更后同步派生阶梯（tiers ≡ rules[0] 分档链）并刷新预检提示 */
+function syncFeeDerived() {
+  feeForm.tiers = feeItemLadderFromRules(feeForm.rules)
+  refreshFeeWarnings()
+}
+
+function addFeeRule() {
+  feeForm.rules.push(emptyFeeRule())
+  syncFeeDerived()
+}
+
+function deleteFeeRule(index: number) {
+  feeForm.rules.splice(index, 1)
+  syncFeeDerived()
+}
+
+function addFeeCondition(rule: FeeItemRule) {
+  rule.conditions.push({ field: 'ARRIVAL_TYPE', operator: 'EQ', value: '' })
+  syncFeeDerived()
+}
+
+function deleteFeeCondition(rule: FeeItemRule, index: number) {
+  rule.conditions.splice(index, 1)
+  syncFeeDerived()
+}
+
+function addFeeTier(rule: FeeItemRule) {
+  rule.tiers.push({ rangeFrom: null, rangeTo: null, unitPrice: 0 })
+  syncFeeDerived()
+}
+
+function deleteFeeTier(rule: FeeItemRule, index: number) {
+  rule.tiers.splice(index, 1)
+  syncFeeDerived()
+}
+
+/** 计费变量变更：重量型变量后端强制 FLAT_PER_TICKET，选入时自动切换定价模式 */
+function onFeeBillingVariableChange() {
+  if (feeForm.billingVariable === '票总重' || feeForm.billingVariable === '单SKU重量') {
+    feeForm.pricingMode = 'FLAT_PER_TICKET'
+  }
+  refreshFeeWarnings()
+}
+
+async function saveFeeItem() {
   feeForm.applicableChannels = feeAllChannels.value ? ALL_CHANNELS : [...feeChannelList.value]
   // 计费动作标识归一：空白即空置（null），与契约 FeeItemSave 可空口径一致；
   // DISPOSITION_QTY 下空置由 validateFeeItem 按后端原文拦截（防静默 0 量）
@@ -176,11 +257,32 @@ function saveFeeItem() {
   if (errors.length) return ElMessage.error(errors[0])
   const snapshot: FeeItem = {
     ...feeForm,
-    conditionVariables: [...feeForm.conditionVariables],
-    tiers: feeForm.tiers.map((t) => ({ ...t })),
+    rules: cloneFeeRules(feeForm.rules),
+    tiers: feeItemLadderFromRules(feeForm.rules),
     applicableChannels: Array.isArray(feeForm.applicableChannels)
       ? [...feeForm.applicableChannels]
       : feeForm.applicableChannels,
+  }
+  if (realMode) {
+    try {
+      const payload = feeItemToSavePayload(snapshot)
+      if (editingFeeId.value === null) {
+        const dto = await createOmpFeeItem(getApiClient(), payload)
+        feeItems.value.unshift({ ...snapshot, id: String(dto.id) })
+        ElMessage.success('费用项已创建')
+      } else {
+        const dto = await updateOmpFeeItem(getApiClient(), Number(editingFeeId.value), payload)
+        const original = feeItems.value.find((i) => i.id === editingFeeId.value)
+        if (!original) return
+        Object.assign(original, { ...snapshot, id: String(dto.id) })
+        ElMessage.success('费用项已保存（规则已按表单整体替换）')
+      }
+      feeDialog.value = false
+    } catch (error) {
+      const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      ElMessage.error(text)
+    }
+    return
   }
   if (editingFeeId.value === null) {
     feeItems.value.push({ ...snapshot, id: `fi-${Date.now()}` })
@@ -194,13 +296,27 @@ function saveFeeItem() {
   feeDialog.value = false
 }
 
-const feeTiersText = (item: FeeItem) =>
-  item.tiers
-    .map(
-      (t) =>
-        `${t.upTo === null ? '以上' : `≤${t.upTo}${item.weightUnit}`}：${formatMoney(t.price)}`,
-    )
-    .join('；')
+/** 列表「规则/分档」呈现：全部规则逐条——条件摘要（字段 算子 值，AND 衔接）+ 分档链，顺序即回读序 */
+const feeRulesText = (item: FeeItem) =>
+  item.rules
+    .map((rule, i) => {
+      const conditions = rule.conditions.length
+        ? rule.conditions
+            .map(
+              (c) =>
+                `${FEE_CONDITION_FIELD_REGISTRY[c.field].label} ${FEE_CONDITION_OPERATOR_LABELS[c.operator]} ${c.value}`,
+            )
+            .join(' 且 ')
+        : '无条件'
+      const tiers = rule.tiers
+        .map(
+          (t) =>
+            `[${t.rangeFrom === null ? '不限' : t.rangeFrom}, ${t.rangeTo === null ? '不限' : t.rangeTo}]：${formatMoney(t.unitPrice)}`,
+        )
+        .join('；')
+      return `规则${i + 1}（${conditions}）：${tiers}`
+    })
+    .join(' ｜ ')
 
 const feeScopeText = (item: FeeItem) =>
   item.applicableChannels === ALL_CHANNELS
@@ -547,6 +663,7 @@ async function saveBillingSettings() {
 onMounted(() => {
   void loadBillingSettings()
   if (realMode) {
+    void loadRealFeeItems()
     void (async () => {
       try {
         realPlans.value = await listOmpPricingPlans(getApiClient())
@@ -646,6 +763,14 @@ onMounted(() => {
             >新建费用项</el-button
           >
         </div>
+        <el-alert
+          v-if="feeLoadError"
+          type="error"
+          :closable="false"
+          :title="feeLoadError"
+          data-testid="omp-pricing-fee-load-error"
+          class="load-error"
+        />
         <el-table :data="feeItems" border data-testid="omp-pricing-fees-table">
           <el-table-column prop="name" label="费用项名称" min-width="210" />
           <el-table-column prop="category" label="分类" width="110" />
@@ -653,8 +778,8 @@ onMounted(() => {
           <el-table-column label="计费动作标识" width="140">
             <template #default="{ row }">{{ row.dispositionAction ?? '—' }}</template>
           </el-table-column>
-          <el-table-column label="分档" min-width="200">
-            <template #default="{ row }">{{ feeTiersText(row) }}</template>
+          <el-table-column label="规则/分档" min-width="260">
+            <template #default="{ row }">{{ feeRulesText(row) }}</template>
           </el-table-column>
           <el-table-column label="适用渠道" min-width="180">
             <template #default="{ row }">{{ feeScopeText(row) }}</template>
@@ -967,6 +1092,14 @@ onMounted(() => {
       :title="editingFeeId === null ? '新建费用项' : '编辑费用项'"
       width="640px"
     >
+      <el-alert
+        v-if="realMode"
+        type="warning"
+        :closable="false"
+        title="real 模式口径（契约 OMP v1.0.18）：表单按服务端 FeeItemView 回读的规则/条件/分档逐字段呈现（顺序即回读序）；保存时以表单全部规则整体替换该费用项的规则集（后端整体替换口径）。"
+        data-testid="omp-pricing-fee-real-rules-note"
+        class="dialog-note"
+      />
       <el-form :model="feeForm" label-width="100px">
         <el-form-item label="名称">
           <el-input v-model="feeForm.name" data-testid="omp-pricing-fee-name-input" />
@@ -983,6 +1116,7 @@ onMounted(() => {
           <el-select
             v-model="feeForm.billingVariable"
             data-testid="omp-pricing-fee-billing-variable-select"
+            @change="onFeeBillingVariableChange"
           >
             <el-option label="件数" value="件数" />
             <el-option label="票数" value="票数" />
@@ -998,20 +1132,14 @@ onMounted(() => {
             placeholder="必填，如 DISPOSED_QTY / REPAIR_QTY（与处置状态 billingAction 对应）"
           />
         </el-form-item>
-        <el-form-item label="条件变量">
+        <el-form-item label="定价模式">
           <el-select
-            v-model="feeForm.conditionVariables"
-            data-testid="omp-pricing-fee-condition-variables-select"
-            multiple
-            :multiple-limit="3"
+            v-model="feeForm.pricingMode"
+            data-testid="omp-pricing-fee-pricing-mode-select"
             @change="refreshFeeWarnings"
           >
-            <el-option
-              v-for="(reg, key) in CONDITION_FIELD_REGISTRY"
-              :key="key"
-              :label="`${key}（${reg.field}）`"
-              :value="key"
-            />
+            <el-option label="按计费量计价（PER_UNIT）" value="PER_UNIT" />
+            <el-option label="每票固定额（FLAT_PER_TICKET）" value="FLAT_PER_TICKET" />
           </el-select>
         </el-form-item>
         <el-form-item label="重量口径">
@@ -1032,37 +1160,109 @@ onMounted(() => {
             <el-option label="实重与体积重取大" value="实重与体积重取大" />
           </el-select>
         </el-form-item>
-        <el-form-item label="分档价格">
-          <div v-for="(tier, i) in feeForm.tiers" :key="i" class="tier-row">
-            <span>≤</span>
-            <el-input-number
-              v-model="tier.upTo"
-              :min="0"
-              placeholder="以上"
-              :data-testid="`omp-pricing-fee-tier-upto-${i}`"
-            />
-            <span>{{ feeForm.weightUnit }}：</span>
-            <el-input-number
-              v-model="tier.price"
-              :min="0"
-              :step="0.05"
-              :data-testid="`omp-pricing-fee-tier-price-${i}`"
-            />
+        <el-form-item label="规则/分档">
+          <div v-for="(rule, r) in feeForm.rules" :key="r" class="fee-rule-block">
+            <div class="fee-rule-head">
+              <span>规则 {{ r + 1 }}（条件 AND 衔接，至多 3 个；保存时整体替换）</span>
+              <el-button
+                link
+                type="danger"
+                :data-testid="`omp-pricing-fee-rule-delete-${r}`"
+                @click="deleteFeeRule(r)"
+                >删规则</el-button
+              >
+            </div>
+            <div v-for="(condition, c) in rule.conditions" :key="c" class="tier-row">
+              <el-select
+                v-model="condition.field"
+                :data-testid="`omp-pricing-fee-rule-${r}-condition-field-${c}`"
+                style="width: 210px"
+                @change="syncFeeDerived"
+              >
+                <el-option
+                  v-for="(meta, key) in FEE_CONDITION_FIELD_REGISTRY"
+                  :key="key"
+                  :label="`${meta.label}（${key}）${meta.enterable ? '' : '·无录入字段'}`"
+                  :value="key"
+                />
+              </el-select>
+              <el-select
+                v-model="condition.operator"
+                :data-testid="`omp-pricing-fee-rule-${r}-condition-operator-${c}`"
+                style="width: 110px"
+                @change="syncFeeDerived"
+              >
+                <el-option
+                  v-for="(label, key) in FEE_CONDITION_OPERATOR_LABELS"
+                  :key="key"
+                  :label="`${label}（${key}）`"
+                  :value="key"
+                />
+              </el-select>
+              <el-input
+                v-model="condition.value"
+                placeholder="条件值（原文）"
+                :data-testid="`omp-pricing-fee-rule-${r}-condition-value-${c}`"
+                style="width: 170px"
+                @change="syncFeeDerived"
+              />
+              <el-button
+                link
+                type="danger"
+                :data-testid="`omp-pricing-fee-rule-${r}-condition-delete-${c}`"
+                @click="deleteFeeCondition(rule, c)"
+                >删</el-button
+              >
+            </div>
             <el-button
               link
-              type="danger"
-              :data-testid="`omp-pricing-fee-tier-delete-${i}`"
-              @click="feeForm.tiers.splice(i, 1)"
-              >删</el-button
+              type="primary"
+              :disabled="rule.conditions.length >= 3"
+              :data-testid="`omp-pricing-fee-rule-${r}-condition-add`"
+              @click="addFeeCondition(rule)"
             >
+              加条件
+            </el-button>
+            <div v-for="(band, t) in rule.tiers" :key="t" class="tier-row">
+              <span>[</span>
+              <el-input-number
+                v-model="band.rangeFrom"
+                placeholder="不限"
+                :data-testid="`omp-pricing-fee-rule-${r}-tier-from-${t}`"
+              />
+              <span>,</span>
+              <el-input-number
+                v-model="band.rangeTo"
+                placeholder="不限"
+                :data-testid="`omp-pricing-fee-rule-${r}-tier-to-${t}`"
+              />
+              <span>] {{ feeForm.weightUnit }}：</span>
+              <el-input-number
+                v-model="band.unitPrice"
+                :min="0"
+                :step="0.05"
+                :data-testid="`omp-pricing-fee-rule-${r}-tier-price-${t}`"
+                @change="syncFeeDerived"
+              />
+              <el-button
+                link
+                type="danger"
+                :data-testid="`omp-pricing-fee-rule-${r}-tier-delete-${t}`"
+                @click="deleteFeeTier(rule, t)"
+                >删</el-button
+              >
+            </div>
+            <el-button
+              link
+              type="primary"
+              :data-testid="`omp-pricing-fee-rule-${r}-tier-add`"
+              @click="addFeeTier(rule)"
+            >
+              加一档
+            </el-button>
           </div>
-          <el-button
-            link
-            type="primary"
-            data-testid="omp-pricing-fee-tier-add"
-            @click="feeForm.tiers.push({ upTo: null, price: 0 })"
-          >
-            加一档
+          <el-button link type="primary" data-testid="omp-pricing-fee-rule-add" @click="addFeeRule">
+            加一行规则
           </el-button>
         </el-form-item>
         <el-form-item label="适用渠道">
@@ -1257,9 +1457,26 @@ onMounted(() => {
   gap: 6px;
   margin-bottom: 6px;
 }
+.fee-rule-block {
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 4px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+}
+.fee-rule-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  color: #606266;
+  margin-bottom: 6px;
+}
 .section-title {
   font-size: 14px;
   margin: 16px 0 8px;
+}
+.dialog-note {
+  margin-bottom: 12px;
 }
 .load-error {
   margin-bottom: 12px;

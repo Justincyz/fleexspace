@@ -65,8 +65,10 @@ describe('OMS API 信息（第 1 波 #11）', () => {
     const wrapper = await mountPage(ApiInfoView)
     const text = wrapper.text()
     expect(text).toContain('AK5PAE001DEMOKEY')
-    // 掩码形态：首尾各 2 位 + 星号遮蔽，明文全串不得出现
-    expect(text).toContain('sk************************4a')
+    // 掩码形态（主数据簇接线包对齐后端 ApiKeyView 口径）：固定掩码 ******** +
+    // 长度标注，明文全串不得出现（不再用首尾 2 位形态）
+    expect(text).toContain('********')
+    expect(text).toContain(`长度 ${MOCK_API_CREDENTIALS[0]?.appSecret.length ?? 0}`)
     // 负断言针对 Mock 真实 Secret 全串（旧断言字符串与真实值不一致、恒真空转，QA 第 4 轮 S3-1）
     const realSecret = MOCK_API_CREDENTIALS[0]?.appSecret ?? ''
     expect(realSecret.length).toBeGreaterThan(8)

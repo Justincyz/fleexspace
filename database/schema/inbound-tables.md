@@ -116,7 +116,7 @@
 | 字段 | 类型 | 口径 |
 |---|---|---|
 | doc_no | varchar(32) 非空 | 费用单号（TR# 前缀），租户内唯一 |
-| source_type | varchar(32) 非空 | `INBOUND` 入库 / `RETURN` 退件 / `OUTBOUND` 出库（第五支扩）/ `RENT` 仓租（第七支扩）/ `DEFECTIVE_DISPOSAL` 次品弃置（第十四支 V20261208101500 扩，列宽 16 → 32） |
+| source_type | varchar(32) 非空 | `INBOUND` 入库 / `RETURN` 退件 / `OUTBOUND` 出库（第五支扩）/ `RENT` 仓租（第七支扩）/ `DEFECTIVE_DISPOSAL` 次品弃置（第十四支 V20261208101500 扩，列宽 16 → 32）/ `EXCEPTION_PARCEL` 异常件处置（第十六支 V20261209090000 扩） |
 | source_id / source_doc_no | bigint 非空 / varchar(32) | 来源单据 id 与单号 |
 | source_ref | varchar(32) | 同源多单区分（如补收上架单号） |
 | customer_id / warehouse_id | bigint 非空 | 计费客户与仓 |
@@ -216,16 +216,17 @@
 
 索引：`idx_in_destruction_audit_return`、`idx_in_destruction_audit_status`（审批队列）。
 
-## in_disposition_state — 核查处置状态配置集（第十四支 V20261208101500，D0010）
+## in_disposition_state — 核查处置状态配置集（第十四支 V20261208101500，D0010；第十六支 V20261209090000 扩 scope 适用面）
 
-处置为**动态可扩展的状态集**：状态行是租户级配置数据（可增改停用，不写死枚举），写死的只有落点动作类型与适用部分。唯一约束 `uq_in_disposition_state_code`（tenant_id + code）。内置三态由应用层懒种子（租户首访生成，迁移不预置数据）：`BRAND_NEW` 全新入库 / `REPAIR_RETURN` 返修商家 / `DISPOSE` 弃置。
+处置为**动态可扩展的状态集**：状态行是租户级配置数据（可增改停用，不写死枚举），写死的只有落点动作类型与适用部分。唯一约束 `uq_in_disposition_state_code`（tenant_id + code，两面共用、代码同租户内全局唯一）。内置态由应用层懒种子（租户首访生成，迁移不预置数据）：退货面三态 `BRAND_NEW` 全新入库 / `REPAIR_RETURN` 返修商家 / `DISPOSE` 弃置；异常件面四态 `EXC_TO_DEFECTIVE` 转次品 / `EXC_RETURNED` 退回 / `EXC_DISPOSE` 销毁 / `EXC_RESTORED` 移除异常恢复（第十六支起，承接原异常件写死枚举）。
 
 | 字段 | 类型 | 口径 |
 |---|---|---|
 | code | varchar(32) 非空 | 状态代码，租户内唯一；建后不可变 |
 | name | varchar(64) 非空 | 状态名称 |
-| action_type | varchar(24) 非空 | 落点动作（CHECK）：`PUTAWAY_POSITIVE` 入正品区 / `PUTAWAY_DEFECTIVE` 入次品区 / `RETURN_TO_MERCHANT` 返修出仓 / `DISPOSE` 弃置出仓；建后不可变 |
-| target_part | varchar(16) 非空 | 适用部分（CHECK）：`GOOD` 正品部分 / `DEFECTIVE` 次品部分 |
+| action_type | varchar(24) 非空 | 落点动作（CHECK）：`PUTAWAY_POSITIVE` 入正品区 / `PUTAWAY_DEFECTIVE` 入次品区 / `RETURN_TO_MERCHANT` 返修出仓 / `DISPOSE` 弃置出仓 / `RESTORE` 移除异常恢复（异常件面专属，第十六支扩）；建后不可变 |
+| target_part | varchar(16) 非空 | 适用部分（CHECK）：`GOOD` 正品部分 / `DEFECTIVE` 次品部分（异常件面固定 DEFECTIVE） |
+| scope | varchar(16) 非空 | 适用面（CHECK，第十六支新增）：`RETURN_LINE` 退货行/次品核查面 / `EXCEPTION_PARCEL` 仓库现场异常件面；存量行回填 `RETURN_LINE`，两面子集互不串扰 |
 | billing_action | varchar(32) | 计费动作标识（费用项 `DISPOSITION_QTY` / `DISPOSED_QTY` 按此命中）；空 = 该状态不单独发出计费事实 |
 | destination_required | boolean 非空 | 是否须留去向（返修/弃置为 true，异常必有落点） |
 | built_in | boolean 非空 | 是否内置态（内置态不可删除，停用走 enabled） |
