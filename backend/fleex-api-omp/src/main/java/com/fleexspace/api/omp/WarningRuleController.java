@@ -56,7 +56,8 @@ public class WarningRuleController {
         }
     }
 
-    public record SaveWarningRuleRequest(@NotBlank String name, WarningRule.RemindType remindType,
+    public record SaveWarningRuleRequest(@NotBlank(message = "规则名称不能为空") String name,
+                                         WarningRule.RemindType remindType,
                                          String remindTarget, List<WarningConditionSpec> conditions,
                                          Boolean enabled) {
     }

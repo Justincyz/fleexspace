@@ -31,11 +31,11 @@ public class OmsReturnController {
         this.returnService = returnService;
     }
 
-    public record LineRequest(@NotNull Long productId, int forecastQty) {
+    public record LineRequest(@NotNull(message = "产品不能为空") Long productId, int forecastQty) {
     }
 
-    public record CreateReturnRequest(@NotNull ReturnOrder.Type type, @NotNull Long customerId,
-                                      @NotNull Long warehouseId, String trackingNo, String removalOrderNo,
+    public record CreateReturnRequest(@NotNull(message = "退货类型不能为空") ReturnOrder.Type type, @NotNull(message = "客户不能为空") Long customerId,
+                                      @NotNull(message = "仓库不能为空") Long warehouseId, String trackingNo, String removalOrderNo,
                                       boolean fba, @Valid List<LineRequest> lines) {
     }
 

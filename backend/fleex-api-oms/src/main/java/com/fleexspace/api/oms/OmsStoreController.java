@@ -54,8 +54,8 @@ public class OmsStoreController {
         }
     }
 
-    public record CreateStoreRequest(@NotNull Long customerId, @NotBlank String sourceCode,
-                                     @NotBlank String shopCode, @NotBlank String name,
+    public record CreateStoreRequest(@NotNull(message = "客户不能为空") Long customerId, @NotBlank(message = "来源编码不能为空") String sourceCode,
+                                     @NotBlank(message = "店铺编码不能为空") String shopCode, @NotBlank(message = "店铺名称不能为空") String name,
                                      String siteRegion, String connectionId, String credentialRef,
                                      Map<String, String> extAttrs, boolean inventorySyncEnabled) {
     }

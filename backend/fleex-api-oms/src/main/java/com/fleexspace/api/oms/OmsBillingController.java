@@ -58,7 +58,7 @@ public class OmsBillingController {
         this.accessGuard = accessGuard;
     }
 
-    public record SubmitRechargeRequest(@NotNull String currency, @NotNull BigDecimal amount, String serialNo,
+    public record SubmitRechargeRequest(@NotBlank(message = "充值币种必选") String currency, @NotNull(message = "充值金额不能为空") BigDecimal amount, String serialNo,
                                         String voucherRef) {
     }
 
@@ -110,8 +110,8 @@ public class OmsBillingController {
     }
 
     /** 试算请求：与 OMP 试算同形态（单包裹口径），与实扣同源（BillingTrialService）。 */
-    public record TrialRequest(@NotNull Long customerId, @NotNull Long warehouseId, @NotBlank String channelCode,
-                               @NotNull LocalDate businessDate, @NotNull BigDecimal actualWeightKg,
+    public record TrialRequest(@NotNull(message = "客户不能为空") Long customerId, @NotNull(message = "仓库不能为空") Long warehouseId, @NotBlank(message = "渠道编码不能为空") String channelCode,
+                               @NotNull(message = "业务日期不能为空") LocalDate businessDate, @NotNull(message = "实际重量不能为空") BigDecimal actualWeightKg,
                                BigDecimal lengthCm, BigDecimal widthCm, BigDecimal heightCm,
                                String recipientZip, String recipientCountry, String recipientState,
                                FreightFacts.AddressType addressType, int qty, BigDecimal insuredAmount) {

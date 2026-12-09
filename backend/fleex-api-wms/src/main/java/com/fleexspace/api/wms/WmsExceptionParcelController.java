@@ -5,6 +5,7 @@ import com.fleexspace.inbound.domain.ExceptionParcel;
 import com.fleexspace.inbound.domain.ExceptionParcelAction;
 import com.fleexspace.inbound.service.ExceptionParcelService;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -22,6 +23,10 @@ import java.util.List;
  * 队列端点汇集三类包裹级现场异常（现场登记异常件 / 待认领与到期认领单 / 待确认收货差异），
  * 每件带落点库位、关联单据、登记时间与责任队列；处理动作只作用于现场登记异常件
  * （认领单与差异各有既有处置流程，队列里只读汇集）。关闭必须有去向，销毁走二次确认 + 审批。
+ * 契约 v1.0.17（异常件处置数据驱动化包）：确认处置入参 disposition（写死枚举）改为
+ * dispositionCode（处置状态配置集 EXCEPTION_PARCEL 面状态代码，D0010 同一模型），
+ * 新增 destination（状态要求留去向时必填）；回读 disposition 改为 dispositionCode +
+ * dispositionDestination。
  */
 @RestController
 @RequestMapping("/api/wms")
@@ -45,9 +50,9 @@ public class WmsExceptionParcelController {
         return ApiResponse.ok(exceptionParcelService.listQueue(tenantId, warehouseId, type, status));
     }
 
-    public record RegisterRequest(@NotNull Long warehouseId, @NotNull ExceptionParcel.Type type,
+    public record RegisterRequest(@NotNull(message = "仓库不能为空") Long warehouseId, @NotNull(message = "异常类型不能为空") ExceptionParcel.Type type,
                                   String trackingNo, Long customerId, Long productId, int qty,
-                                  @NotNull Long locationId, String sourceDocNo, String remark) {
+                                  @NotNull(message = "库位不能为空") Long locationId, String sourceDocNo, String remark) {
     }
 
     /** 登记现场异常件（破损/缺货）：落点库位必填，登记即入异常件队列并留痕。 */
@@ -97,17 +102,17 @@ public class WmsExceptionParcelController {
                 req == null ? null : req.remark(), "wms-operator"));
     }
 
-    public record ConfirmDispositionRequest(@NotNull ExceptionParcel.Disposition disposition,
-                                              Long defectiveLocationId, String remark) {
+    public record ConfirmDispositionRequest(@NotBlank(message = "处置状态不能为空") String dispositionCode,
+                                              Long defectiveLocationId, String destination, String remark) {
     }
 
-    /** 确认异常处置并关闭：转次品（次品入账）/ 退回 / 移除异常恢复；销毁不在此入口。 */
+    /** 确认异常处置并关闭：按 dispositionCode 解析处置状态并执行其落点动作（转次品入账 / 退回 / 移除异常恢复 / 自定义状态）；销毁不在此入口。 */
     @PostMapping("/exception-parcels/{id}/confirm-disposition")
     public ApiResponse<ExceptionParcel> confirmDisposition(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                            @PathVariable Long id,
                                                            @Valid @RequestBody ConfirmDispositionRequest req) {
-        return ApiResponse.ok(exceptionParcelService.confirmDisposition(tenantId, id, req.disposition(),
-                req.defectiveLocationId(), req.remark(), "wms-operator"));
+        return ApiResponse.ok(exceptionParcelService.confirmDisposition(tenantId, id, req.dispositionCode(),
+                req.defectiveLocationId(), req.destination(), req.remark(), "wms-operator"));
     }
 
     public record RequestDestructionRequest(boolean confirmed, String remark) {

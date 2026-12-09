@@ -39,11 +39,11 @@ public class EmployeeController {
         this.employeeService = employeeService;
     }
 
-    public record CreateRoleRequest(@NotBlank String name, Set<String> ompPermissions, Set<String> wmsPermissions) {
+    public record CreateRoleRequest(@NotBlank(message = "角色名称不能为空") String name, Set<String> ompPermissions, Set<String> wmsPermissions) {
     }
 
-    public record CreateEmployeeRequest(@NotBlank String account, @NotBlank String name,
-                                        @NotBlank String password, Long roleId) {
+    public record CreateEmployeeRequest(@NotBlank(message = "员工账号不能为空") String account, @NotBlank(message = "员工姓名不能为空") String name,
+                                        @NotBlank(message = "员工密码不能为空") String password, Long roleId) {
     }
 
     /** 员工管理视图：身份 + 状态 + 数据范围三维（规格 §8.2），不含密码哈希。 */
@@ -58,7 +58,7 @@ public class EmployeeController {
                                          Set<Long> visibleCustomerIds) {
     }
 
-    public record SetEmployeeStatusRequest(@NotNull Employee.Status status) {
+    public record SetEmployeeStatusRequest(@NotNull(message = "员工状态不能为空") Employee.Status status) {
     }
 
     @PostMapping("/roles")

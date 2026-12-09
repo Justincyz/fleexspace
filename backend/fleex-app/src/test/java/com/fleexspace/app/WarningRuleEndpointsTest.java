@@ -146,6 +146,27 @@ class WarningRuleEndpointsTest extends AbstractIntegrationTest {
                 .andExpect(jsonPath("$.message").value(containsString("webhook 地址")));
     }
 
+    @Test
+    void create_blankName_chineseValidationMessage() throws Exception {
+        long tid = newTenant();
+        // 名称为空白：回中文文案（与服务层「规则名称不能为空」同源），不得回 Bean Validation 英文原文（O-30-02）
+        mockMvc.perform(post("/api/omp/warning-rules").header("X-Tenant-Id", tid)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"  \",\"remindType\":\"SYSTEM_NOTICE\",\"conditions\":"
+                                + "[{\"code\":\"INBOUND_DAMAGE\"}]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.message").value(containsString("规则名称不能为空")))
+                .andExpect(jsonPath("$.message").value(not(containsString("must not be blank"))));
+        // 名称缺失（null）同口径
+        mockMvc.perform(post("/api/omp/warning-rules").header("X-Tenant-Id", tid)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"remindType\":\"SYSTEM_NOTICE\",\"conditions\":"
+                                + "[{\"code\":\"INBOUND_DAMAGE\"}]}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(containsString("规则名称不能为空")));
+    }
+
     // ---------------------------------------------------------- 更新/启停/删除/隔离
 
     @Test

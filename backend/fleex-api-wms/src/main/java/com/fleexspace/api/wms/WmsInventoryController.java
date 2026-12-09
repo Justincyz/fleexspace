@@ -104,7 +104,7 @@ public class WmsInventoryController {
 
     // ---------------------------------------------------------- 库存调整（契约 WMS v1.0.13 新增）
 
-    public record CreateAdjustmentRequest(@NotNull Long inventoryId, int delta, String docNo) {
+    public record CreateAdjustmentRequest(@NotNull(message = "库存不能为空") Long inventoryId, int delta, String docNo) {
     }
 
     /**
@@ -138,7 +138,7 @@ public class WmsInventoryController {
         return ApiResponse.ok(queryService.adjustments(tenantId, warehouseId, productId, docNo, page, size));
     }
 
-    public record CreateTransferRequest(@NotNull Long fromInventoryId, @NotNull Long toLocationId, int qty,
+    public record CreateTransferRequest(@NotNull(message = "源库存不能为空") Long fromInventoryId, @NotNull(message = "目标库位不能为空") Long toLocationId, int qty,
                                         String docNo) {
     }
 
@@ -155,8 +155,8 @@ public class WmsInventoryController {
         return ApiResponse.ok(inventoryService.completeTransfer(tenantId, id, "wms-operator"));
     }
 
-    public record StartStocktakeRequest(@NotNull Long customerId, @NotNull Long warehouseId,
-                                        @NotNull StocktakeOrder.ScopeType scopeType, Long productId,
+    public record StartStocktakeRequest(@NotNull(message = "客户不能为空") Long customerId, @NotNull(message = "仓库不能为空") Long warehouseId,
+                                        @NotNull(message = "盘点范围类型不能为空") StocktakeOrder.ScopeType scopeType, Long productId,
                                         Long locationId) {
     }
 
@@ -212,8 +212,8 @@ public class WmsInventoryController {
 
     // ---------------------------------------------------------- 次品弃置（契约 WMS v1.0.15 新增，D0010）
 
-    public record RequestDisposalRequest(@NotNull Long inventoryId, int qty,
-                                         @NotBlank String destination, String remark, boolean confirmed) {
+    public record RequestDisposalRequest(@NotNull(message = "库存不能为空") Long inventoryId, int qty,
+                                         @NotBlank(message = "弃置去向不能为空") String destination, String remark, boolean confirmed) {
     }
 
     /**

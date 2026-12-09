@@ -41,23 +41,23 @@ public class OmsProductController {
         this.productService = productService;
     }
 
-    public record CreateProductRequest(@NotBlank String sku, String barcode, @NotBlank String name,
+    public record CreateProductRequest(@NotBlank(message = "SKU 不能为空") String sku, String barcode, @NotBlank(message = "产品名称不能为空") String name,
                                        BigDecimal lengthCm, BigDecimal widthCm, BigDecimal heightCm,
                                        BigDecimal weightKg, BigDecimal declaredPrice,
                                        String origin, String type) {
     }
 
-    public record SetRetiredRequest(@NotNull Boolean retired) {
+    public record SetRetiredRequest(@NotNull(message = "停用状态不能为空") Boolean retired) {
     }
 
-    public record ComponentRequest(@NotNull Long componentProductId, @Positive int qtyPerCombo) {
+    public record ComponentRequest(@NotNull(message = "组件产品不能为空") Long componentProductId, @Positive(message = "每套组件数量必须大于 0") int qtyPerCombo) {
     }
 
-    public record CreateComboProductRequest(@NotBlank String sku, String barcode, @NotBlank String name,
+    public record CreateComboProductRequest(@NotBlank(message = "SKU 不能为空") String sku, String barcode, @NotBlank(message = "产品名称不能为空") String name,
                                             BigDecimal lengthCm, BigDecimal widthCm, BigDecimal heightCm,
                                             BigDecimal weightKg, BigDecimal declaredPrice,
                                             String origin, String type,
-                                            @NotEmpty @Valid List<ComponentRequest> components) {
+                                            @NotEmpty(message = "组件明细不能为空") @Valid List<ComponentRequest> components) {
     }
 
     @PostMapping

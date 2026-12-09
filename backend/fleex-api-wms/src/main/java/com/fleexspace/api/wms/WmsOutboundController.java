@@ -86,7 +86,7 @@ public class WmsOutboundController {
 
     // ---------------------------------------------------------- 波次
 
-    public record CreateWaveRuleRequest(@NotBlank String name, @NotNull Long warehouseId, int maxOrdersPerWave,
+    public record CreateWaveRuleRequest(@NotBlank(message = "波次规则名称不能为空") String name, @NotNull(message = "仓库不能为空") Long warehouseId, int maxOrdersPerWave,
                                         boolean allowPartialWave) {
     }
 
@@ -141,7 +141,7 @@ public class WmsOutboundController {
 
     // ---------------------------------------------------------- 复核 / 称重打包 / 出库
 
-    public record ScanItemRequest(@NotBlank String code, ReviewService.EntryChannel channel) {
+    public record ScanItemRequest(@NotBlank(message = "条码不能为空") String code, ReviewService.EntryChannel channel) {
     }
 
     @PostMapping("/outbound-orders/{id}/review-scan")
@@ -156,7 +156,7 @@ public class WmsOutboundController {
         return ApiResponse.ok(reviewService.inspectOrder(tenantId, id, "wms-operator"));
     }
 
-    public record WeighRequest(@NotNull BigDecimal actualWeightKg) {
+    public record WeighRequest(@NotNull(message = "实际重量不能为空") BigDecimal actualWeightKg) {
     }
 
     @PostMapping("/outbound-orders/{id}/weigh")
@@ -165,7 +165,7 @@ public class WmsOutboundController {
         return ApiResponse.ok(outboundService.weigh(tenantId, id, req.actualWeightKg(), "wms-operator"));
     }
 
-    public record ParcelRequest(@NotNull BigDecimal weightKg, BigDecimal lengthCm, BigDecimal widthCm,
+    public record ParcelRequest(@NotNull(message = "包裹重量不能为空") BigDecimal weightKg, BigDecimal lengthCm, BigDecimal widthCm,
                                 BigDecimal heightCm, String trackingNo) {
     }
 
@@ -240,7 +240,7 @@ public class WmsOutboundController {
         return ApiResponse.ok(exceptionService.confirmAbnormal(tenantId, id, reason, "wms-operator"));
     }
 
-    public record DisposeRequest(@NotNull OutboundException.Disposition disposition, String note) {
+    public record DisposeRequest(@NotNull(message = "处置方式不能为空") OutboundException.Disposition disposition, String note) {
     }
 
     @PostMapping("/outbound-exceptions/{exceptionId}/dispose")

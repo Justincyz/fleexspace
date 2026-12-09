@@ -3,7 +3,7 @@
 #   激活：--spring.profiles.active=dev（scripts/dev-up.sh 已封装）
 #   端口：固定 8080（PORT 环境变量可覆盖）
 #   数据库：scripts/dev-db.sh 起的本机 PG 16.4 实例（端口 15457，库 fleex_dev）
-#   迁移：Flyway 启动时跑 database/migrations 全链（14 支，104 表）——含基线
+#   迁移：Flyway 启动时跑 database/migrations 全链（16 支，106 表）——含基线
 #         迁移 V20261207080857（WP-01/WP-02 的 platform/masterdata/oms 33 表，
 #         2026-12-07 Infra 审核落定）、第十二支 V20261207210000（安全轮会话表
 #         platform_auth_session，2026-12-07 Infra 审核落定）与第十三支

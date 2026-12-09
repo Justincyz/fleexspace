@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -128,6 +129,46 @@ WarningEvaluationService.JobTimestamps.empty());
 BizException ex = assertThrows(BizException.class,
 () -> evaluationService.evaluate(tid, noCustomer, "test"));
 assertTrue(ex.getMessage().contains("缺落点"));
+}
+
+@Test
+void evaluate_wavePickingTimeout_nullCustomerLandsOnWaveDocAndWarehouse() {
+// 总控裁定 2026-12-08：波次跨客户、无单一客户落点——该条件类型客户可空，
+// 落点 = 波次单据 + 仓库。阈值已达（起算 25h ＞ 规则 24h）才命中。
+long tid = newTenant();
+ruleService.create(tid, new WarningRuleService.SaveCommand("波次拣货规则",
+WarningRule.RemindType.SYSTEM_NOTICE, null,
+List.of(new WarningConditionSpec(WarningCondition.WAVE_PICKING_TIMEOUT, 24)), true), "test");
+Instant started = Instant.now().minus(25, ChronoUnit.HOURS);
+WarningEvaluationService.Fact f = new WarningEvaluationService.Fact(
+WarningCondition.WAVE_PICKING_TIMEOUT, "WAV00000001", "WAVE_ORDER", 501L, null,
+new WarningEvaluationService.JobTimestamps(started, null, null, null, null, null, null),
+started);
+assertEquals(1, evaluationService.evaluate(tid, f, "test"));
+WarningMessage m = messages(tid).get(0);
+assertEquals("WAVE_PICKING_TIMEOUT", m.getWarningType());
+assertEquals("WAV00000001", m.getDocNo());
+assertEquals("WAVE_ORDER", m.getDocType());
+assertEquals(501L, m.getWarehouseId());
+assertNull(m.getCustomerId());
+assertEquals(WarningMessage.Status.PENDING, m.getStatus());
+}
+
+@Test
+void evaluate_nonWaveThresholdCondition_missingCustomerStillRejected() {
+// 分流不得整体放宽：非波次的阈值型条件缺客户仍明示拒绝、不落消息。
+long tid = newTenant();
+ruleService.create(tid, new WarningRuleService.SaveCommand("上架超时规则",
+WarningRule.RemindType.SYSTEM_NOTICE, null,
+List.of(new WarningConditionSpec(WarningCondition.INBOUND_PUTAWAY_TIMEOUT, 24)), true), "test");
+Instant started = Instant.now().minus(25, ChronoUnit.HOURS);
+WarningEvaluationService.Fact f = new WarningEvaluationService.Fact(
+WarningCondition.INBOUND_PUTAWAY_TIMEOUT, "EV-IN-5", "INBOUND_ORDER", 501L, null,
+WarningEvaluationService.JobTimestamps.received(started), started);
+BizException ex = assertThrows(BizException.class,
+() -> evaluationService.evaluate(tid, f, "test"));
+assertTrue(ex.getMessage().contains("缺落点"));
+assertEquals(0, messages(tid).size());
 }
 
 @Test

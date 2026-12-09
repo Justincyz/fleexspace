@@ -56,6 +56,8 @@ public class BillingFeeDocumentEnricher implements FeeDocumentEnricher {
     private final ReturnLineRepository returnLineRepository;
     private final com.fleexspace.inbound.repo.ReturnOrderRepository returnOrderRepository;
     private final com.fleexspace.inbound.repo.DefectiveDisposalRepository defectiveDisposalRepository;
+    private final com.fleexspace.inbound.repo.ExceptionParcelRepository exceptionParcelRepository;
+    private final com.fleexspace.inbound.repo.DispositionStateRepository dispositionStateRepository;
 
     public BillingFeeDocumentEnricher(PricingPlanService planService,
                                       FeeCalculationService calculationService,
@@ -69,7 +71,9 @@ public class BillingFeeDocumentEnricher implements FeeDocumentEnricher {
                                       OutboundParcelRepository outboundParcelRepository,
                                       ReturnLineRepository returnLineRepository,
                                       com.fleexspace.inbound.repo.ReturnOrderRepository returnOrderRepository,
-                                      com.fleexspace.inbound.repo.DefectiveDisposalRepository defectiveDisposalRepository) {
+                                      com.fleexspace.inbound.repo.DefectiveDisposalRepository defectiveDisposalRepository,
+                                      com.fleexspace.inbound.repo.ExceptionParcelRepository exceptionParcelRepository,
+                                      com.fleexspace.inbound.repo.DispositionStateRepository dispositionStateRepository) {
         this.planService = planService;
         this.calculationService = calculationService;
         this.freightCalculationService = freightCalculationService;
@@ -83,6 +87,8 @@ public class BillingFeeDocumentEnricher implements FeeDocumentEnricher {
         this.returnLineRepository = returnLineRepository;
         this.returnOrderRepository = returnOrderRepository;
         this.defectiveDisposalRepository = defectiveDisposalRepository;
+        this.exceptionParcelRepository = exceptionParcelRepository;
+        this.dispositionStateRepository = dispositionStateRepository;
     }
 
     @Override
@@ -144,6 +150,7 @@ public class BillingFeeDocumentEnricher implements FeeDocumentEnricher {
             case OUTBOUND -> Set.of(FeeItem.Category.OUTBOUND_OPERATION);
             case RETURN -> Set.of(FeeItem.Category.RETURN_OPERATION);
             case DEFECTIVE_DISPOSAL -> Set.of(FeeItem.Category.RETURN_OPERATION);
+            case EXCEPTION_PARCEL -> Set.of(FeeItem.Category.RETURN_OPERATION);
             case RENT -> Set.of();
         };
         BigDecimal costTotal = BigDecimal.ZERO;
@@ -240,6 +247,23 @@ public class BillingFeeDocumentEnricher implements FeeDocumentEnricher {
                     yield null;
                 }
                 yield new RebuiltFacts(factsFactory.forDefectiveDisposal(tenantId, disposal), null);
+            }
+            case EXCEPTION_PARCEL -> {
+                var parcel = exceptionParcelRepository.findByTenantIdAndId(tenantId, doc.getSourceId())
+                        .orElse(null);
+                if (parcel == null || parcel.getDispositionCode() == null) {
+                    yield null;
+                }
+                // 事实按生成时所选状态的计费标识重建：以异常件落库的处置状态代码回查配置集取标识；
+                // 状态已无计费标识（事后改配）时事实为空集，成本侧据此不命中（与生成侧口径分开留痕）。
+                String billingAction = dispositionStateRepository
+                        .findByTenantIdAndCode(tenantId, parcel.getDispositionCode())
+                        .map(com.fleexspace.inbound.domain.DispositionState::getBillingAction)
+                        .orElse(null);
+                if (billingAction == null) {
+                    yield null;
+                }
+                yield new RebuiltFacts(factsFactory.forExceptionParcel(tenantId, parcel, billingAction), null);
             }
             case RENT -> null;
         };

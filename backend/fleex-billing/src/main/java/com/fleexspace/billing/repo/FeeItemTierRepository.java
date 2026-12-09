@@ -12,4 +12,5 @@ public interface FeeItemTierRepository extends JpaRepository<FeeItemTier, Long> 
 
     List<FeeItemTier> findByTenantId(Long tenantId);
     List<FeeItemTier> findByTenantIdAndRuleId(Long tenantId, Long ruleId);
+    List<FeeItemTier> findByTenantIdAndRuleIdOrderByIdAsc(Long tenantId, Long ruleId);
 }

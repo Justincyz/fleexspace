@@ -100,14 +100,14 @@ public class WmsInboundController {
     @PostMapping("/arrival-scans")
     public ApiResponse<ArrivalScanService.ScanResult> scan(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                            @RequestParam Long warehouseId,
-                                                           @RequestParam @NotBlank String barcode) {
+                                                           @RequestParam @NotBlank(message = "条码不能为空") String barcode) {
         return ApiResponse.ok(arrivalScanService.scan(tenantId, warehouseId, barcode, "wms-operator"));
     }
 
-    public record ReceiveLineRequest(@NotNull Long lineId, int qty) {
+    public record ReceiveLineRequest(@NotNull(message = "入库单行不能为空") Long lineId, int qty) {
     }
 
-    public record ReceiveRequest(@NotNull Long orderId, @Valid List<ReceiveLineRequest> lines,
+    public record ReceiveRequest(@NotNull(message = "入库单不能为空") Long orderId, @Valid List<ReceiveLineRequest> lines,
                                  boolean confirmOverReceipt) {
     }
 
@@ -121,7 +121,7 @@ public class WmsInboundController {
         return ApiResponse.ok(inboundService.receive(tenantId, cmd, "wms-operator"));
     }
 
-    public record ReceiveBoxRequest(@NotNull Long orderId, @NotBlank String boxMarkNo, @NotNull Long productId,
+    public record ReceiveBoxRequest(@NotNull(message = "入库单不能为空") Long orderId, @NotBlank(message = "箱唛号不能为空") String boxMarkNo, @NotNull(message = "产品不能为空") Long productId,
                                     int qty, boolean confirmOverReceipt, String boxBarcode, boolean asBox) {
     }
 
@@ -160,7 +160,7 @@ public class WmsInboundController {
         return ApiResponse.ok(putawayService.listLines(tenantId, id));
     }
 
-    public record CompletePutawayLineRequest(@NotNull Long lineId, @NotNull Long locationId, int qty) {
+    public record CompletePutawayLineRequest(@NotNull(message = "上架单行不能为空") Long lineId, @NotNull(message = "库位不能为空") Long locationId, int qty) {
     }
 
     @PostMapping("/putaway-orders/{id}/complete-line")
@@ -179,8 +179,8 @@ public class WmsInboundController {
         return ApiResponse.ok(newProductService.listPendingQueue(tenantId, warehouseId));
     }
 
-    public record MaintainProductRequest(@NotNull BigDecimal lengthCm, @NotNull BigDecimal widthCm,
-                                         @NotNull BigDecimal heightCm, @NotNull BigDecimal weightKg) {
+    public record MaintainProductRequest(@NotNull(message = "长度不能为空") BigDecimal lengthCm, @NotNull(message = "宽度不能为空") BigDecimal widthCm,
+                                         @NotNull(message = "高度不能为空") BigDecimal heightCm, @NotNull(message = "重量不能为空") BigDecimal weightKg) {
     }
 
     @PostMapping("/new-products/{productId}/maintain")
@@ -193,7 +193,7 @@ public class WmsInboundController {
 
     // ---------------------------------------------------------- 认领
 
-    public record CreateClaimRequest(@NotNull Long warehouseId, @NotBlank String trackingNo,
+    public record CreateClaimRequest(@NotNull(message = "仓库不能为空") Long warehouseId, @NotBlank(message = "跟踪号不能为空") String trackingNo,
                                      ClaimOrder.OperationType operationType, Long customerId,
                                      Long stagingLocationId, String remark, List<String> imageUrls,
                                      LocalDate expiryDate) {
@@ -233,7 +233,7 @@ public class WmsInboundController {
         return ApiResponse.ok(returnService.registerArrival(tenantId, id, "wms-operator"));
     }
 
-    public record CountRequest(@NotNull Long lineId, int goodQty, int defectiveQty) {
+    public record CountRequest(@NotNull(message = "退货单行不能为空") Long lineId, int goodQty, int defectiveQty) {
     }
 
     @PostMapping("/return-orders/{id}/count")
@@ -250,7 +250,7 @@ public class WmsInboundController {
         return ApiResponse.ok(returnService.closeCounting(tenantId, id, confirm, "wms-operator"));
     }
 
-    public record ProcessPartRequest(@NotNull Long lineId, @NotNull Long locationId) {
+    public record ProcessPartRequest(@NotNull(message = "退货单行不能为空") Long lineId, @NotNull(message = "库位不能为空") Long locationId) {
     }
 
     @PostMapping("/return-orders/{id}/process-good")
@@ -260,8 +260,8 @@ public class WmsInboundController {
                 "wms-operator"));
     }
 
-    public record ProcessDefectiveRequest(@NotNull Long lineId,
-                                          @NotBlank String dispositionCode,
+    public record ProcessDefectiveRequest(@NotNull(message = "退货单行不能为空") Long lineId,
+                                          @NotBlank(message = "处置状态编码不能为空") String dispositionCode,
                                           Long locationId,
                                           String destination) {
     }
@@ -274,7 +274,7 @@ public class WmsInboundController {
                 req.locationId(), req.destination(), "wms-operator"));
     }
 
-    public record RequestDestructionRequest(@NotNull Long lineId, @NotNull Long locationId, boolean confirmed) {
+    public record RequestDestructionRequest(@NotNull(message = "退货单行不能为空") Long lineId, @NotNull(message = "库位不能为空") Long locationId, boolean confirmed) {
     }
 
     @PostMapping("/return-orders/{id}/request-destruction")
@@ -310,7 +310,7 @@ public class WmsInboundController {
                 inboundSettingsService.isOverReceiptAllowed(tenantId, warehouseId)));
     }
 
-    public record SetOverReceiptRequest(@NotNull Long warehouseId, boolean allowOverReceipt) {
+    public record SetOverReceiptRequest(@NotNull(message = "仓库不能为空") Long warehouseId, boolean allowOverReceipt) {
     }
 
     /** 超收开关设置（TC-WP04-002 开启腿）：开启后收货超收仍须收货员二次确认（服务层双闸口径不变）。 */

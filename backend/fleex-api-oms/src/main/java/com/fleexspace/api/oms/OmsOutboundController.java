@@ -35,11 +35,11 @@ public class OmsOutboundController {
         this.outboundService = outboundService;
     }
 
-    public record LineRequest(@NotNull Long productId, int qty) {
+    public record LineRequest(@NotNull(message = "产品不能为空") Long productId, int qty) {
     }
 
-    public record CreateOutboundRequest(@NotNull Long customerId, @NotNull Long warehouseId,
-                                        @NotBlank String channelCode, OutboundOrder.ChannelType channelType,
+    public record CreateOutboundRequest(@NotNull(message = "客户不能为空") Long customerId, @NotNull(message = "仓库不能为空") Long warehouseId,
+                                        @NotBlank(message = "渠道编码不能为空") String channelCode, OutboundOrder.ChannelType channelType,
                                         String recipientName, String recipientCountry, String recipientState,
                                         String recipientCity, String recipientAddress, String recipientZip,
                                         String currency, String labelFileRef,

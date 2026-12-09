@@ -60,8 +60,8 @@ public class CustomerController {
         this.authTokenService = authTokenService;
     }
 
-    public record CreateCustomerRequest(@NotBlank String name, String company, String country,
-                                        @NotBlank String adminAccount, @NotBlank String adminPassword,
+    public record CreateCustomerRequest(@NotBlank(message = "客户名称不能为空") String name, String company, String country,
+                                        @NotBlank(message = "管理员账号不能为空") String adminAccount, @NotBlank(message = "管理员密码不能为空") String adminPassword,
                                         String adminEmail, String adminPhone,
                                         boolean productReviewExempt, Set<Long> usableWarehouseIds,
                                         String contactEmail, String contactPhone) {
@@ -75,7 +75,7 @@ public class CustomerController {
     }
 
     /** 授信行设定入参（客户 × 币种一行，D0006）：limitAmount 省略 = 0（服务层既有口径），expiryDate 可空 = 无到期日。 */
-    public record SetCreditLimitRequest(@NotBlank String currency, @PositiveOrZero BigDecimal limitAmount,
+    public record SetCreditLimitRequest(@NotBlank(message = "币种不能为空") String currency, @PositiveOrZero(message = "信用额度不得为负") BigDecimal limitAmount,
                                         LocalDate expiryDate) {
     }
 
@@ -146,7 +146,7 @@ public class CustomerController {
     }
 
     /** OMP 代管重置 OMS 账号密码入参（与 OMS 账号管理重置同服务入口）。 */
-    public record ResetOmsPasswordRequest(@NotBlank String newPassword) {
+    public record ResetOmsPasswordRequest(@NotBlank(message = "新密码不能为空") String newPassword) {
     }
 
     /** SSO 跳转发起结果：目标客户管理员账号 + OMS 会话令牌 + REST 令牌（前端据此完成跳转）。 */

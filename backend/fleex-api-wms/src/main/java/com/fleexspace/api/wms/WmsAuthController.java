@@ -37,7 +37,7 @@ public class WmsAuthController {
         this.sessionAssemblyService = sessionAssemblyService;
     }
 
-    public record LoginRequest(@NotBlank String account, @NotBlank String password, String deviceId) {
+    public record LoginRequest(@NotBlank(message = "账号不能为空") String account, @NotBlank(message = "密码不能为空") String password, String deviceId) {
     }
 
     public record TokenView(String token, Instant expiresAt, String account, String end) {

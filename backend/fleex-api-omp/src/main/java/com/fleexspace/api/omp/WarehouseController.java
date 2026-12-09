@@ -30,8 +30,8 @@ public class WarehouseController {
         this.warehouseService = warehouseService;
     }
 
-    public record CreateWarehouseRequest(@NotBlank String code, @NotBlank String name,
-                                         @NotBlank String currency, @NotBlank String timezone,
+    public record CreateWarehouseRequest(@NotBlank(message = "仓库编码不能为空") String code, @NotBlank(message = "仓库名称不能为空") String name,
+                                         @NotBlank(message = "结算币种不能为空") String currency, @NotBlank(message = "仓库时区不能为空") String timezone,
                                          String address) {
     }
 
@@ -39,10 +39,10 @@ public class WarehouseController {
                                          String timezone, String address, Boolean enabled) {
     }
 
-    public record CreateZoneRequest(@NotBlank String code, Zone.ZoneType type) {
+    public record CreateZoneRequest(@NotBlank(message = "库区编码不能为空") String code, Zone.ZoneType type) {
     }
 
-    public record CreateLocationRequest(@NotBlank String code, boolean systemVirtual) {
+    public record CreateLocationRequest(@NotBlank(message = "库位编码不能为空") String code, boolean systemVirtual) {
     }
 
     @PostMapping("/warehouses")

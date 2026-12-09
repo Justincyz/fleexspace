@@ -199,12 +199,15 @@ class DefectiveDisposalEndpointsTest extends AbstractIntegrationTest {
                 .andExpect(jsonPath("$.data.defectiveAvailable").value(3));
     }
 
-    /** 处置状态配置面（D0010 数据化）：首访列表含三内置态；自定义状态可经 REST 新增并回列。 */
+    /** 处置状态配置面（D0010 数据化）：首访列表含三内置态；自定义状态可经 REST 新增并回列。
+     * 异常件处置数据驱动化包起配置集分两面（scope）：本例按 RETURN_LINE 面断言，
+     * 异常件面四内置态另行断言（无 scope 参数时列表含两面全部状态）。 */
     @Test
     void dispositionStates_seededAndCustomCreatable() throws Exception {
         Fx fx = scenario();
 
-        mockMvc.perform(get("/api/wms/disposition-states").header("X-Tenant-Id", fx.tenantId()))
+        mockMvc.perform(get("/api/wms/disposition-states").header("X-Tenant-Id", fx.tenantId())
+                        .param("scope", "RETURN_LINE"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data", hasSize(3)))
                 .andExpect(jsonPath("$.data[0].code").value("BRAND_NEW"))
@@ -213,6 +216,18 @@ class DefectiveDisposalEndpointsTest extends AbstractIntegrationTest {
                 .andExpect(jsonPath("$.data[2].code").value("DISPOSE"))
                 .andExpect(jsonPath("$.data[2].billingAction").value("DISPOSED_QTY"));
 
+        // 异常件面（EXCEPTION_PARCEL）四内置态：承接旧异常件处置枚举四值，计费标识为空
+        mockMvc.perform(get("/api/wms/disposition-states").header("X-Tenant-Id", fx.tenantId())
+                        .param("scope", "EXCEPTION_PARCEL"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data", hasSize(4)))
+                .andExpect(jsonPath("$.data[0].code").value("EXC_TO_DEFECTIVE"))
+                .andExpect(jsonPath("$.data[0].scope").value("EXCEPTION_PARCEL"))
+                .andExpect(jsonPath("$.data[1].code").value("EXC_RETURNED"))
+                .andExpect(jsonPath("$.data[2].code").value("EXC_DISPOSE"))
+                .andExpect(jsonPath("$.data[3].code").value("EXC_RESTORED"))
+                .andExpect(jsonPath("$.data[3].actionType").value("RESTORE"));
+
         mockMvc.perform(post("/api/wms/disposition-states").header("X-Tenant-Id", fx.tenantId())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"code\":\"GRADE_B_STOCK\",\"name\":\"B 级品入库\",\"actionType\":\"PUTAWAY_DEFECTIVE\",\"targetPart\":\"DEFECTIVE\",\"billingAction\":\"GRADE_B_QTY\",\"destinationRequired\":false,\"sortOrder\":10}"))
@@ -220,7 +235,8 @@ class DefectiveDisposalEndpointsTest extends AbstractIntegrationTest {
                 .andExpect(jsonPath("$.data.code").value("GRADE_B_STOCK"))
                 .andExpect(jsonPath("$.data.builtIn").value(false));
 
-        mockMvc.perform(get("/api/wms/disposition-states").header("X-Tenant-Id", fx.tenantId()))
+        mockMvc.perform(get("/api/wms/disposition-states").header("X-Tenant-Id", fx.tenantId())
+                        .param("scope", "RETURN_LINE"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data", hasSize(4)));
 

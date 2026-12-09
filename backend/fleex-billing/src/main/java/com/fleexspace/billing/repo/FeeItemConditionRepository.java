@@ -12,4 +12,5 @@ public interface FeeItemConditionRepository extends JpaRepository<FeeItemConditi
 
     List<FeeItemCondition> findByTenantId(Long tenantId);
     List<FeeItemCondition> findByTenantIdAndRuleId(Long tenantId, Long ruleId);
+    List<FeeItemCondition> findByTenantIdAndRuleIdOrderByIdAsc(Long tenantId, Long ruleId);
 }

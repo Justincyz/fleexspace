@@ -52,14 +52,14 @@ public class OmsAuthController {
         this.stagedLoginService = stagedLoginService;
     }
 
-    public record LoginRequest(@NotBlank String account, @NotBlank String password, String deviceId) {
+    public record LoginRequest(@NotBlank(message = "账号不能为空") String account, @NotBlank(message = "密码不能为空") String password, String deviceId) {
     }
 
-    public record ChangePasswordRequest(@NotBlank String account, @NotBlank String oldPassword,
-                                        @NotBlank String newPassword, String deviceId) {
+    public record ChangePasswordRequest(@NotBlank(message = "账号不能为空") String account, @NotBlank(message = "原密码不能为空") String oldPassword,
+                                        @NotBlank(message = "新密码不能为空") String newPassword, String deviceId) {
     }
 
-    public record VerifyRequest(@NotNull Long challengeId, @NotBlank String code) {
+    public record VerifyRequest(@NotNull(message = "验证挑战不能为空") Long challengeId, @NotBlank(message = "验证码不能为空") String code) {
     }
 
     /**

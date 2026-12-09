@@ -48,39 +48,39 @@ public class PricingPlanController {
         this.freightService = freightService;
     }
 
-    public record CreatePlanRequest(@NotBlank String code, @NotBlank String name, PricingPlan.Type type,
-                                    @NotNull Long customerId, @NotNull Long warehouseId, String currency,
-                                    @NotNull LocalDate validFrom, @NotNull LocalDate validTo,
+    public record CreatePlanRequest(@NotBlank(message = "方案编码不能为空") String code, @NotBlank(message = "方案名称不能为空") String name, PricingPlan.Type type,
+                                    @NotNull(message = "客户不能为空") Long customerId, @NotNull(message = "仓库不能为空") Long warehouseId, String currency,
+                                    @NotNull(message = "生效起始日期不能为空") LocalDate validFrom, @NotNull(message = "生效结束日期不能为空") LocalDate validTo,
                                     BigDecimal fuelPct) {
     }
 
-    public record AttachFeeItemRequest(@NotNull Long feeItemId, PlanFeeItem.AdjustmentType adjustmentType,
+    public record AttachFeeItemRequest(@NotNull(message = "费用项不能为空") Long feeItemId, PlanFeeItem.AdjustmentType adjustmentType,
                                        BigDecimal adjustmentValue, PlanFeeItem.AdjustmentInput adjustmentInput,
                                        boolean confirmed) {
     }
 
-    public record AttachFreightRequest(@NotNull Long freightId) {
+    public record AttachFreightRequest(@NotNull(message = "物流费不能为空") Long freightId) {
     }
 
-    public record UpdateValidityRequest(@NotNull LocalDate validFrom, @NotNull LocalDate validTo,
+    public record UpdateValidityRequest(@NotNull(message = "生效起始日期不能为空") LocalDate validFrom, @NotNull(message = "生效结束日期不能为空") LocalDate validTo,
                                         boolean confirmed) {
     }
 
-    public record PreviewAdjustmentRequest(@NotNull BigDecimal unitPrice,
+    public record PreviewAdjustmentRequest(@NotNull(message = "单价不能为空") BigDecimal unitPrice,
                                            PlanFeeItem.AdjustmentType adjustmentType,
                                            BigDecimal adjustmentValue,
                                            PlanFeeItem.AdjustmentInput adjustmentInput, int sampleQty) {
     }
 
     /** 仓租表一档入参：库龄区间 + 12 个月费率（month → rate/CBM/天，可缺月——缺月在保存结果中报警）。 */
-    public record RentTierRequest(@PositiveOrZero int fromAgeDays, Integer toAgeDays,
-                                  Map<Integer, @PositiveOrZero BigDecimal> monthlyRates) {
+    public record RentTierRequest(@PositiveOrZero(message = "库龄起始天数不得为负") int fromAgeDays, Integer toAgeDays,
+                                  Map<Integer, @PositiveOrZero(message = "仓租月费率不得为负") BigDecimal> monthlyRates) {
     }
 
     /** 仓租表保存入参（TC-WP07-018~021）：按库存类型整表替换（服务层全量替换口径）。 */
-    public record SaveRentTableRequest(@NotNull PlanRentTable.InventoryType inventoryType,
-                                       @PositiveOrZero BigDecimal minBillableVolumeCbm,
-                                       @NotNull @Valid List<RentTierRequest> tiers) {
+    public record SaveRentTableRequest(@NotNull(message = "库存类型不能为空") PlanRentTable.InventoryType inventoryType,
+                                       @PositiveOrZero(message = "最小计费体积不得为负") BigDecimal minBillableVolumeCbm,
+                                       @NotNull(message = "仓租分档不能为空") @Valid List<RentTierRequest> tiers) {
     }
 
     @PostMapping

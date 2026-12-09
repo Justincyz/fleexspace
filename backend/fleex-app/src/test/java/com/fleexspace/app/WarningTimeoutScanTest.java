@@ -4,9 +4,12 @@ import com.fleexspace.billing.service.WarningTimeoutScanService;
 import com.fleexspace.inbound.domain.InboundOrder;
 import com.fleexspace.inbound.repo.InboundOrderRepository;
 import com.fleexspace.outbound.domain.OutboundOrder;
+import com.fleexspace.outbound.domain.WaveOrder;
 import com.fleexspace.outbound.repo.OutboundOrderRepository;
+import com.fleexspace.outbound.repo.WaveOrderRepository;
 import com.fleexspace.platform.domain.WarningCondition;
 import com.fleexspace.platform.domain.WarningConditionSpec;
+import com.fleexspace.platform.domain.WarningMessage;
 import com.fleexspace.platform.domain.WarningRule;
 import com.fleexspace.platform.service.TenantService;
 import com.fleexspace.platform.service.WarningMessageService;
@@ -24,6 +27,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
  * 预警超时扫描（总控暂行口径验证）：起算点 = 单据最近状态时间戳（updatedAt）、
@@ -46,6 +50,8 @@ class WarningTimeoutScanTest extends AbstractIntegrationTest {
     InboundOrderRepository inboundRepository;
     @Autowired
     OutboundOrderRepository outboundRepository;
+    @Autowired
+    WaveOrderRepository waveRepository;
     @PersistenceContext
     EntityManager em;
     @Autowired
@@ -72,6 +78,16 @@ class WarningTimeoutScanTest extends AbstractIntegrationTest {
         o.setArrivalType(InboundOrder.ArrivalType.CARTON);
         o.setStatus(status);
         return inboundRepository.save(o);
+    }
+
+    private WaveOrder wave(long tid, String docNo, WaveOrder.Status status) {
+        WaveOrder w = new WaveOrder();
+        w.setTenantId(tid);
+        w.setDocNo(docNo);
+        w.setWarehouseId(501L);
+        w.setType(WaveOrder.Type.MANUAL);
+        w.setStatus(status);
+        return waveRepository.save(w);
     }
 
     private OutboundOrder outbound(long tid, String docNo, OutboundOrder.WmsStatus wmsStatus) {
@@ -120,6 +136,64 @@ class WarningTimeoutScanTest extends AbstractIntegrationTest {
         // 重复扫描：未处理消息在队，去重不重复生成
         assertEquals(0, scanService.scanTenant(tid, Instant.now()));
         assertEquals(2, messageCount(tid));
+    }
+
+    @Test
+    void scan_stalePendingReview_generatesPickingTimeout_freshReviewSkip_pickingNoRegression_repeatDedupes() {
+        // 拣货超时状态集扩围（总控再裁定 2026-12-09，O-30-01 建议①）：PENDING_REVIEW（拣后复核）
+        // 并入 DROPSHIP_PICKING_TIMEOUT——复核滞留独立滞满阈值才触发，起算点 = 进入复核时的 updatedAt。
+        long tid = newTenant();
+        timeoutRule(tid);
+        Instant stale = Instant.now().minus(30, ChronoUnit.HOURS);
+        OutboundOrder review = outbound(tid, "WS-OUT-REVIEW", OutboundOrder.WmsStatus.PENDING_REVIEW);
+        outbound(tid, "WS-OUT-REVIEW-FRESH", OutboundOrder.WmsStatus.PENDING_REVIEW);
+        OutboundOrder picking = outbound(tid, "WS-OUT-PICK2", OutboundOrder.WmsStatus.PICKING);
+        backdate("OutboundOrder", review.getId(), stale);
+        backdate("OutboundOrder", picking.getId(), stale);
+
+        // 陈旧复核单 + 陈旧拣货单各生成一条拣货超时；新鲜复核单不生成
+        assertEquals(2, scanService.scanTenant(tid, Instant.now()));
+        assertEquals(2, messageCount(tid));
+        var list = messageService.list(tid, new WarningMessageService.MessageFilter(
+                null, null, null, null, null, null, null, null, null));
+        var reviewMsg = list.stream().filter(m -> "WS-OUT-REVIEW".equals(m.getDocNo())).findFirst()
+                .orElseThrow(() -> new AssertionError("复核滞留单未生成预警消息"));
+        assertEquals("DROPSHIP_PICKING_TIMEOUT", reviewMsg.getWarningType());
+        assertEquals("OUTBOUND_ORDER", reviewMsg.getDocType());
+        assertEquals(501L, reviewMsg.getWarehouseId());
+        assertEquals(601L, reviewMsg.getCustomerId());
+        // 重复扫描：未处理消息在队，去重不重复生成
+        assertEquals(0, scanService.scanTenant(tid, Instant.now()));
+        assertEquals(2, messageCount(tid));
+    }
+
+    @Test
+    void scan_staleOpenWave_generatesNullCustomerMessage_freshAndDoneSkip_repeatDedupes() {
+        // 波次单拣货超时落点（总控裁定 2026-12-08）：绑波次单据 + 仓库、客户为空。
+        long tid = newTenant();
+        ruleService.create(tid, new WarningRuleService.SaveCommand("波次拣货超时规则",
+                WarningRule.RemindType.SYSTEM_NOTICE, null,
+                List.of(new WarningConditionSpec(WarningCondition.WAVE_PICKING_TIMEOUT, 24)), true), "test");
+        Instant stale = Instant.now().minus(30, ChronoUnit.HOURS);
+        WaveOrder old = wave(tid, "WAV00000011", WaveOrder.Status.OPEN);
+        wave(tid, "WAV00000012", WaveOrder.Status.OPEN);
+        WaveOrder done = wave(tid, "WAV00000013", WaveOrder.Status.PICKING_DONE);
+        backdate("WaveOrder", old.getId(), stale);
+        backdate("WaveOrder", done.getId(), stale);
+
+        assertEquals(1, scanService.scanTenant(tid, Instant.now()));
+        var list = messageService.list(tid, new WarningMessageService.MessageFilter(
+                null, null, null, null, null, null, null, null, null));
+        assertEquals(1, list.size());
+        WarningMessage m = list.get(0);
+        assertEquals("WAVE_PICKING_TIMEOUT", m.getWarningType());
+        assertEquals("WAV00000011", m.getDocNo());
+        assertEquals("WAVE_ORDER", m.getDocType());
+        assertEquals(501L, m.getWarehouseId());
+        assertNull(m.getCustomerId());
+        // 重复扫描：未处理消息在队，去重不重复生成
+        assertEquals(0, scanService.scanTenant(tid, Instant.now()));
+        assertEquals(1, messageCount(tid));
     }
 
     @Test

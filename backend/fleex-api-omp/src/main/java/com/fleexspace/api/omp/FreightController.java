@@ -72,7 +72,7 @@ public class FreightController {
                                  List<String> listValues) {
     }
 
-    public record SaveZoneSchemeRequest(Long schemeId, @NotBlank String name, String country,
+    public record SaveZoneSchemeRequest(Long schemeId, @NotBlank(message = "分区方案名称不能为空") String name, String country,
                                         List<ZoneRowRequest> rows) {
     }
 
@@ -100,7 +100,7 @@ public class FreightController {
 
     // ---------------------------------------------------------- 运费模板
 
-    public record SaveTemplateRequest(Long templateId, @NotBlank String name, FreightMethod method,
+    public record SaveTemplateRequest(Long templateId, @NotBlank(message = "模板名称不能为空") String name, FreightMethod method,
                                       WeightUnit unitSystem, int divisor, boolean weightCarry,
                                       Long zoneSchemeId, BigDecimal overageUnitPrice,
                                       BigDecimal overageMaxWeight,
@@ -129,11 +129,11 @@ public class FreightController {
 
     // ---------------------------------------------------------- 物流费
 
-    public record CreateFromTemplateRequest(@NotNull Long templateId, @NotBlank String name,
-                                            @NotBlank String channelCode) {
+    public record CreateFromTemplateRequest(@NotNull(message = "模板不能为空") Long templateId, @NotBlank(message = "物流费名称不能为空") String name,
+                                            @NotBlank(message = "渠道编码不能为空") String channelCode) {
     }
 
-    public record CreateFreightRequest(@NotBlank String name, @NotBlank String channelCode,
+    public record CreateFreightRequest(@NotBlank(message = "物流费名称不能为空") String name, @NotBlank(message = "渠道编码不能为空") String channelCode,
                                        FreightMethod method, WeightUnit unitSystem,
                                        Integer divisor, Boolean weightCarry, BigDecimal overageUnitPrice,
                                        BigDecimal overageMaxWeight,
@@ -230,7 +230,7 @@ public class FreightController {
      * 分区参数请求（规格 §7.4 P0001）：公式型用 baseFee（B）/ unitPrice（P）/ minCharge（M）；
      * 首续重用 firstWeight（F0）/ firstPrice / continuedUnitPrice。按分区 upsert，同分区重复保存更新既有行。
      */
-    public record ZoneParamRequest(@NotBlank String zoneCode, BigDecimal baseFee, BigDecimal unitPrice,
+    public record ZoneParamRequest(@NotBlank(message = "分区编码不能为空") String zoneCode, BigDecimal baseFee, BigDecimal unitPrice,
                                    BigDecimal minCharge, BigDecimal firstWeight, BigDecimal firstPrice,
                                    BigDecimal continuedUnitPrice) {
     }
@@ -277,11 +277,11 @@ public class FreightController {
 
     // ---------------------------------------------------------- 段表导入
 
-    public record BandRowRequest(int rowNo, @NotNull BigDecimal endWeight, BandImportService.RowUnit unit,
+    public record BandRowRequest(int rowNo, @NotNull(message = "截止重量不能为空") BigDecimal endWeight, BandImportService.RowUnit unit,
                                  Map<String, BigDecimal> priceByZone) {
     }
 
-    public record ImportBandsRequest(@NotNull WeightUnit targetUnit, boolean overwriteConfirmed,
+    public record ImportBandsRequest(@NotNull(message = "目标重量单位不能为空") WeightUnit targetUnit, boolean overwriteConfirmed,
                                      @NotNull(message = "段行不能为空") @Valid List<BandRowRequest> rows) {
     }
 
@@ -309,7 +309,7 @@ public class FreightController {
     public record ProvinceRateRequest(String province, BigDecimal ratePct) {
     }
 
-    public record SaveSurchargeRequest(@NotNull Long freightId, @NotBlank String name,
+    public record SaveSurchargeRequest(@NotNull(message = "物流费不能为空") Long freightId, @NotBlank(message = "附加费名称不能为空") String name,
                                        FreightSurcharge.Category category, FreightSurcharge.CalcType calcType,
                                        BigDecimal amount, BigDecimal ratePct, FreightSurcharge.PercentBase pctBase,
                                        FreightSurcharge.ConditionType conditionType, BigDecimal residentialAmount,
@@ -373,11 +373,11 @@ public class FreightController {
 
     // ---------------------------------------------------------- 外挂燃油费率表
 
-    public record CreateFuelTableRequest(@NotBlank String sourceCode, @NotBlank String name) {
+    public record CreateFuelTableRequest(@NotBlank(message = "来源编码不能为空") String sourceCode, @NotBlank(message = "燃油表名称不能为空") String name) {
     }
 
-    public record AppendFuelRowRequest(@NotNull LocalDate periodFrom, LocalDate periodTo,
-                                       @NotNull BigDecimal ratePct) {
+    public record AppendFuelRowRequest(@NotNull(message = "生效起始日期不能为空") LocalDate periodFrom, LocalDate periodTo,
+                                       @NotNull(message = "燃油费率不能为空") BigDecimal ratePct) {
     }
 
     @PostMapping("/fuel-rate-tables")
@@ -403,8 +403,8 @@ public class FreightController {
     // ---------------------------------------------------------- 费用试算
 
     /** 试算请求：与实扣同源（BillingTrialService），入参为计费事实的 REST 形态（单包裹口径）。 */
-    public record TrialRequest(@NotNull Long customerId, @NotNull Long warehouseId, @NotBlank String channelCode,
-                               @NotNull LocalDate businessDate, @NotNull BigDecimal actualWeightKg,
+    public record TrialRequest(@NotNull(message = "客户不能为空") Long customerId, @NotNull(message = "仓库不能为空") Long warehouseId, @NotBlank(message = "渠道编码不能为空") String channelCode,
+                               @NotNull(message = "业务日期不能为空") LocalDate businessDate, @NotNull(message = "实际重量不能为空") BigDecimal actualWeightKg,
                                BigDecimal lengthCm, BigDecimal widthCm, BigDecimal heightCm,
                                String recipientZip, String recipientCountry, String recipientState,
                                FreightFacts.AddressType addressType, int qty, BigDecimal insuredAmount) {

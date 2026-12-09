@@ -262,6 +262,26 @@ public class BillingFactsFactory {
                 .build();
     }
 
+    /**
+     * 异常件处置事实（异常件处置数据驱动化包）：事实只认处置量——按所选处置状态的计费
+     * 动作标识（billingAction）把异常件件数落 dispositionQuantities（标识为 DISPOSED_QTY
+     * 时同步落 disposedQty 别名，与退件/弃置事实口径一致）；件数量同步落 qty。
+     * 状态无计费标识时调用方不生成费用单，本方法不被调用。
+     */
+    public FeeFacts forExceptionParcel(Long tenantId,
+                                       com.fleexspace.inbound.domain.ExceptionParcel parcel,
+                                       String billingAction) {
+        return FeeFacts.builder()
+                .customerId(parcel.getCustomerId())
+                .warehouseId(parcel.getWarehouseId())
+                .businessDate(businessDate(tenantId, parcel.getWarehouseId()))
+                .qty(parcel.getQty())
+                .disposedQty(DispositionStateService.ACTION_DISPOSED_QTY.equals(billingAction)
+                        ? parcel.getQty() : 0)
+                .dispositionQuantities(Map.of(billingAction, parcel.getQty()))
+                .build();
+    }
+
     private Map<Long, Product> loadProducts(Long tenantId, List<Long> productIds) {
         Map<Long, Product> map = new HashMap<>();
         for (Long id : productIds) {

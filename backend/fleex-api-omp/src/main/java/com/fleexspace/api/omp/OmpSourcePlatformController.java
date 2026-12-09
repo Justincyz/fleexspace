@@ -32,8 +32,8 @@ public class OmpSourcePlatformController {
         this.storeService = storeService;
     }
 
-    public record CreateSourceRequest(@NotBlank String code, @NotBlank String name,
-                                      @NotNull SourcePlatform.SourceType sourceType,
+    public record CreateSourceRequest(@NotBlank(message = "来源编码不能为空") String code, @NotBlank(message = "来源名称不能为空") String name,
+                                      @NotNull(message = "来源类型不能为空") SourcePlatform.SourceType sourceType,
                                       String adapterId, boolean authorizable) {
     }
 

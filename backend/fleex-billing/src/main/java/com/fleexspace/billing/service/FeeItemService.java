@@ -16,7 +16,9 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 费用项主数据维护（规格 §7.2）：保存时执行配置期校验——
@@ -103,6 +105,60 @@ public class FeeItemService {
     @Transactional(readOnly = true)
     public List<FeeItem> listFeeItems(Long tenantId) {
         return feeItemRepository.findByTenantId(tenantId);
+    }
+
+    /**
+     * 回读装配（契约 OMP v1.0.18）：某费用项的规则结构，形状与写入面 RuleDraft 逐字段同源对称
+     * （写什么、读得回什么）。规则按 sortOrder、条件/分档按落库序（id 升序 = 提交序）回读，
+     * 顺序稳定；无规则回空集（非 null）。条件算子回读为落库生效值（保存时省略算子已按 EQ 落库）。
+     */
+    @Transactional(readOnly = true)
+    public List<RuleDraft> loadRules(Long tenantId, Long feeItemId) {
+        List<RuleDraft> result = new ArrayList<>();
+        for (FeeItemRule rule : ruleRepository.findByTenantIdAndFeeItemIdOrderBySortOrderAsc(tenantId, feeItemId)) {
+            result.add(new RuleDraft(
+                    conditionRepository.findByTenantIdAndRuleIdOrderByIdAsc(tenantId, rule.getId()).stream()
+                            .map(c -> new ConditionDraft(c.getField(), c.getOperator(), c.getValue()))
+                            .toList(),
+                    tierRepository.findByTenantIdAndRuleIdOrderByIdAsc(tenantId, rule.getId()).stream()
+                            .map(t -> new TierDraft(t.getRangeFrom(), t.getRangeTo(), t.getUnitPrice()))
+                            .toList()));
+        }
+        return result;
+    }
+
+    /**
+     * 列表回读批量装配：整租户规则/条件/分档各一次查询后内存分组，避免逐费用项查询（N+1）。
+     * 返回 feeItemId → 规则结构；无规则的费用项不在映射中，调用方以空集兜底。
+     */
+    @Transactional(readOnly = true)
+    public Map<Long, List<RuleDraft>> loadRulesByFeeItem(Long tenantId) {
+        Map<Long, List<FeeItemCondition>> conditionsByRule = new HashMap<>();
+        for (FeeItemCondition c : conditionRepository.findByTenantId(tenantId)) {
+            conditionsByRule.computeIfAbsent(c.getRuleId(), k -> new ArrayList<>()).add(c);
+        }
+        Map<Long, List<FeeItemTier>> tiersByRule = new HashMap<>();
+        for (FeeItemTier t : tierRepository.findByTenantId(tenantId)) {
+            tiersByRule.computeIfAbsent(t.getRuleId(), k -> new ArrayList<>()).add(t);
+        }
+        List<FeeItemRule> rules = new ArrayList<>(ruleRepository.findByTenantId(tenantId));
+        rules.sort(Comparator.comparingLong(FeeItemRule::getFeeItemId)
+                .thenComparingInt(FeeItemRule::getSortOrder));
+        Map<Long, List<RuleDraft>> result = new HashMap<>();
+        for (FeeItemRule rule : rules) {
+            List<FeeItemCondition> conditions = conditionsByRule.getOrDefault(rule.getId(), List.of()).stream()
+                    .sorted(Comparator.comparingLong(FeeItemCondition::getId)).toList();
+            List<FeeItemTier> tiers = tiersByRule.getOrDefault(rule.getId(), List.of()).stream()
+                    .sorted(Comparator.comparingLong(FeeItemTier::getId)).toList();
+            result.computeIfAbsent(rule.getFeeItemId(), k -> new ArrayList<>()).add(new RuleDraft(
+                    conditions.stream()
+                            .map(c -> new ConditionDraft(c.getField(), c.getOperator(), c.getValue()))
+                            .toList(),
+                    tiers.stream()
+                            .map(t -> new TierDraft(t.getRangeFrom(), t.getRangeTo(), t.getUnitPrice()))
+                            .toList()));
+        }
+        return result;
     }
 
     private void persistRules(Long tenantId, Long feeItemId, List<RuleDraft> rules, String operator) {

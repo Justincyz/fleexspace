@@ -46,7 +46,7 @@ public class FeeDocumentController {
         this.taskExecutor = taskExecutor;
     }
 
-    public record AddAdjustmentRequest(Long feeItemId, @NotBlank String name, @NotNull BigDecimal amount) {
+    public record AddAdjustmentRequest(Long feeItemId, @NotBlank(message = "费用名称不能为空") String name, @NotNull(message = "金额不能为空") BigDecimal amount) {
     }
 
     @GetMapping("/{id}")

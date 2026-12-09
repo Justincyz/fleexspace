@@ -34,7 +34,7 @@ public class OmpProductController {
         this.productService = productService;
     }
 
-    public record RejectProductRequest(@NotBlank String reason) {
+    public record RejectProductRequest(@NotBlank(message = "驳回原因不能为空") String reason) {
     }
 
     /** 产品目录：customerId 可选筛选（给出时客户不存在/跨租户回 404）。 */

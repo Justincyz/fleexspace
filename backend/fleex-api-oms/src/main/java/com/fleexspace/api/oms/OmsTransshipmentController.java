@@ -35,10 +35,10 @@ public class OmsTransshipmentController {
         this.transshipmentService = transshipmentService;
     }
 
-    public record LineRequest(@NotNull Long productId, List<BigDecimal> boxWeightsKg) {
+    public record LineRequest(@NotNull(message = "产品不能为空") Long productId, List<BigDecimal> boxWeightsKg) {
     }
 
-    public record CreateTransshipmentRequest(@NotNull Long customerId, @NotNull Long warehouseId,
+    public record CreateTransshipmentRequest(@NotNull(message = "客户不能为空") Long customerId, @NotNull(message = "仓库不能为空") Long warehouseId,
                                              TransshipmentGuardService.DestinationType destinationType,
                                              int attachmentCount,
                                              @NotNull(message = "明细行不能为空") @Valid List<LineRequest> lines) {

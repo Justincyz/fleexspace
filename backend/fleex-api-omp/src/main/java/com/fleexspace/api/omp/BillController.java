@@ -37,10 +37,10 @@ public class BillController {
         this.taskExecutor = taskExecutor;
     }
 
-    public record GenerateBillRequest(@NotNull Long customerId, @NotNull List<Long> feeDocIds) {
+    public record GenerateBillRequest(@NotNull(message = "客户不能为空") Long customerId, @NotNull(message = "费用单不能为空") List<Long> feeDocIds) {
     }
 
-    public record WriteOffRequest(@NotNull BigDecimal amount) {
+    public record WriteOffRequest(@NotNull(message = "核销金额不能为空") BigDecimal amount) {
     }
 
     @GetMapping("/billable-documents")

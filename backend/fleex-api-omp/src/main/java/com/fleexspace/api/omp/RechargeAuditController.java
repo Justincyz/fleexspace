@@ -30,7 +30,7 @@ public class RechargeAuditController {
         this.rechargeService = rechargeService;
     }
 
-    public record CorrectRequest(@NotNull BigDecimal amount, String serialNo) {
+    public record CorrectRequest(@NotNull(message = "修正金额不能为空") BigDecimal amount, String serialNo) {
     }
 
     public record RejectRequest(String note) {

@@ -38,7 +38,7 @@ public class OmsBoxTypeController {
         this.boxTypeService = boxTypeService;
     }
 
-    public record CreateBoxTypeRequest(@NotBlank String barcode, @NotBlank String name,
+    public record CreateBoxTypeRequest(@NotBlank(message = "箱型条码不能为空") String barcode, @NotBlank(message = "箱型名称不能为空") String name,
                                        BigDecimal lengthCm, BigDecimal widthCm, BigDecimal heightCm,
                                        BigDecimal weightKg) {
     }

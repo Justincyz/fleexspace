@@ -56,7 +56,7 @@ public class OmsAccountAdminController {
                                  boolean warehouseScopeAll, Set<Long> warehouseIds) {
     }
 
-    public record CreateRoleRequest(@NotBlank String name, Set<String> menuPermissions) {
+    public record CreateRoleRequest(@NotBlank(message = "角色名称不能为空") String name, Set<String> menuPermissions) {
     }
 
     /** 改角色入参：name / menuPermissions 为 null 表示不改该项（服务层口径）。 */
@@ -68,18 +68,18 @@ public class OmsAccountAdminController {
      * ROLE_REQUIRED 与原文（TC-WP01-003），由服务层守卫承接，DTO 先行拦截会把
      * VALIDATION_FAILED 盖到定案口径上（同 F14 空绑定守卫先例）。
      */
-    public record CreateSubAccountRequest(@NotBlank String account, @NotBlank String password,
+    public record CreateSubAccountRequest(@NotBlank(message = "账号不能为空") String account, @NotBlank(message = "密码不能为空") String password,
                                           Long omsRoleId, String email, String phone,
                                           Boolean warehouseScopeAll, Set<Long> warehouseIds) {
     }
 
-    public record ResetPasswordRequest(@NotBlank String newPassword) {
+    public record ResetPasswordRequest(@NotBlank(message = "新密码不能为空") String newPassword) {
     }
 
-    public record WarehouseScopeRequest(@NotNull Boolean scopeAll, Set<Long> warehouseIds) {
+    public record WarehouseScopeRequest(@NotNull(message = "仓库范围不能为空") Boolean scopeAll, Set<Long> warehouseIds) {
     }
 
-    public record AccountStatusRequest(@NotNull Boolean enabled) {
+    public record AccountStatusRequest(@NotNull(message = "启用状态不能为空") Boolean enabled) {
     }
 
     // ---------------------------------------------------------------- 角色管理
