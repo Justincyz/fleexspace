@@ -79,6 +79,23 @@ export class FleexWorld extends World {
   /** TC-WP04-017：最近一次选箱引导查询结果 { kind, boxInventoryIds, productLocationIds }。 */
   boxFrame?: { kind: string; boxInventoryIds: number[]; productLocationIds: number[] };
 
+  // ---- 第 34 轮 OMS 入库 real 全链场景状态（oms-inbound.steps.ts） ----
+  /** 最近一次 OMS 行级详情回读 data（{ order, lines, boxes, discrepancies }）。 */
+  r34Detail?: any;
+  /** 本单差异 id（经 OMS 详情回读定位，确认/越权确认尝试共用）。 */
+  r34DiscrepancyId?: number;
+  /** 最近一次差异确认（含越权/重复尝试）结果。 */
+  r34ConfirmResult?: ApiResult;
+  /** 筛选隔离双单坐标（甲单提交待审核 / 乙单草稿，关键字同前缀隔离）。 */
+  r34Orders?: {
+    idA: number;
+    docNoA: string;
+    trackingA: string;
+    idB: number;
+    docNoB: string;
+    trackingB: string;
+  };
+
   // ---- 转运单场景状态（wp05-transshipment.steps.ts，TC-WP05-012/013/014） ----
   /** 本场景转运单 id 与行 id 列表（按建单行序）。 */
   transOrderId?: number;
@@ -136,6 +153,26 @@ export class FleexWorld extends World {
   dspPlanId?: number;
   dspFeeItemId?: number;
 
+  // ---- 第 35 轮异常件处置数据驱动场景状态（exception-disposition.steps.ts，D0010 / WMS v1.0.17） ----
+  /** 本场景登记的异常件 id / 单号批（按登记序；单件场景取第 1 件）。 */
+  excParcelIds: number[] = [];
+  excParcelDocNos: string[] = [];
+  /** 本场景最近一次异常件处置面「尝试类」动作结果（拦截断言用）。 */
+  excAttempt?: ApiResult;
+  /** 本场景新建的异常件面自定义处置状态（代码 / id / 计费动作标识，RUN 后缀隔离）。 */
+  excStateCode?: string;
+  excStateId?: number;
+  excBillingAction?: string;
+  /** 异常件面状态列表回读（配置面断言用）。 */
+  excStates?: any[];
+  /** 场景产品次品总量基线（转次品落点相对断言用）。 */
+  excDefectiveBase?: number;
+  /** 计费场景：隔离仓/正品库位、方案与费用项 id（场景自建、独立于种子仓）。 */
+  excWarehouseId?: number;
+  excPositiveLocationId?: number;
+  excPlanId?: number;
+  excFeeItemId?: number;
+
   // ---- WP-07 场景状态（wp07.steps.ts，TC-WP07-001~025） ----
   /** 本场景隔离计费仓库 id / 正品库位 id（场景自建、独立于种子仓）。 */
   wp07WarehouseId?: number;
@@ -162,6 +199,8 @@ export class FleexWorld extends World {
   wp07Result?: ApiResult;
   /** 本场景最近一次费用单详情（lines 断言用）。 */
   wp07FeeDoc?: any;
+  /** 第 32 轮（feeitem-hit.steps.ts）：场景 Before 的演示客户 USD 余额快照（After 逐分还原，余额中性化夹具）。 */
+  r32BalanceSnapshot?: string;
   /** 本场景试算结果（022 无包材行断言用）。 */
   wp07Trial?: any;
   /** TC-WP07-023：场景内处理掉的种子预警 id（还原不在此列：预警为业务记录，只断增量）。 */
@@ -205,6 +244,21 @@ export class FleexWorld extends World {
   wp08OmsTrialAttempt?: ApiResult;
   /** TC-WP08-030/032 相对断言：先前一次试算的物流费行金额（只比大小、不钉值）。 */
   wp08PrevFreightAmount?: number;
+
+  // ---- 预警模块场景状态（warning.steps.ts，第 30 轮转化） ----
+  /** 本场景创建的预警规则 id 清单（After 钩子据此逐条删除，消息为历史记录保留）。 */
+  warnRuleIds: number[] = [];
+  /** 按别名存的规则 id（多规则对照场景用，如 '规则一'）。 */
+  warnRules: Record<string, number> = {};
+  /** 最近一次规则/消息动作的原始结果（校验原文断言面）。 */
+  warnAttempt?: ApiResult;
+  warnLastRule?: any;
+  warnLastMessage?: any;
+  /** 本场景关键单据号（消息按 docNo 回查的锚）。 */
+  warnDocNo?: string;
+  warnDocNos: string[] = [];
+  /** 本场景直落的波次夹具 docNo 清单（After 钩子据此清理）。 */
+  warnWaveFixtures: string[] = [];
 
   // ---- WP-09 场景状态（wp09.steps.ts，TC-WP09-001~015） ----
   /** 本场景隔离收口仓库 / 正品库位 id（场景自建、独立于种子仓）。 */

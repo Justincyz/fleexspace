@@ -226,6 +226,132 @@ export async function deleteInventoryFixtureRow(id: number): Promise<void> {
   await runSql(`DELETE FROM inv_inventory WHERE id = ${id} RETURNING id`);
 }
 
+/**
+ * ---- 第 32 轮费用项计费命中卷：演示客户余额快照/还原夹具 ----
+ *
+ * 为什么需要这一层：本卷 4 场景在隔离仓内对演示客户真实计费（合计
+ * 约 51 USD），边际压低演示客户可下单金额（余额 + 授信）；全量套件
+ * 中后续卷（wp05-001 截断重提的 D0007 试算覆盖校验）对可下单有
+ * 前提要求，本卷的扣费成为压垮项（实证见第 32 轮报告：带本卷全量
+ * 两跑 wp05-001 均红于同一断言点、对照跑（无本卷）与隔离跑（仅
+ * 本卷 + wp05-001）均通过）。处置 = 余额中性化：本卷每场景 Before
+ * 以 DbTool 读 md_customer_balances 的 USD amount 快照、After 逐分
+ * 还原，使本卷对下游余额状态零净影响。
+ * 边界：只动余额数值一行，不走充值面、不落账户流水（流水链核验
+ * TC-WP09-013 只核其自身三笔的链内勾稽，锚点为其充值流水的
+ * balanceAfter，不受本夹具影响）；快照/还原仅限带 @r32balance
+ * 标签的本卷场景（feeitem-hit.steps.ts 钩子），其他卷场景不触发。
+ * 这不是计费覆盖的替代——本卷全部计费与断言 100% 走 REST。
+ */
+
+/** 读客户某币种当前余额（十进制原文字符串，无行返回 null）。 */
+export async function customerBalanceAmount(
+  customerId: number,
+  currency: string,
+): Promise<string | null> {
+  const lines = await runSql(
+    `SELECT amount FROM md_customer_balances WHERE customer_id = ${customerId} AND currency = '${currency}'`,
+  );
+  return lines.length ? lines[0] : null;
+}
+
+/** 把客户某币种余额还原为指定值（UPDATE 优先、无行则 INSERT；金额为十进制原文字符串）。 */
+export async function setCustomerBalanceAmount(
+  customerId: number,
+  currency: string,
+  amount: string,
+): Promise<void> {
+  const updated = await runSql(
+    `UPDATE md_customer_balances SET amount = ${amount} WHERE customer_id = ${customerId} AND currency = '${currency}' RETURNING customer_id`,
+  );
+  if (!updated.length) {
+    await runSql(
+      `INSERT INTO md_customer_balances (customer_id, currency, amount) VALUES (${customerId}, '${currency}', ${amount}) RETURNING customer_id`,
+    );
+  }
+}
+
+/**
+ * ---- 第 30 轮预警模块：超时回拨与波次夹具（DbTool 夹具，feature 头部登记） ----
+ *
+ * 为什么需要这一层：预警超时扫描的起算点 = 单据最近状态时间 updated_at
+ * （总控暂行口径，backend/README §47/§49），而「单据停留在某状态超过
+ * N 小时」在实时回归里无法等待真实时间流逝——本层只把自建单据的
+ * updated_at 回拨到过去（模拟时间流逝），单据本身的创建与状态推进
+ * 100% 走 REST；扫描、评估、去重、推送的全部断言走 REST 回读。
+ * 这不是接口覆盖的替代：预警扫描无手动触发 REST 端点（与认领到期/
+ * 仓租日结的 ops 端点不同），触发靠调度（run-all.sh 以 warning-scan
+ * 子任务开启调度启动后端），本层不碰扫描逻辑本身。
+ */
+
+/** 把指定单据的 updated_at 回拨 hoursAgo 小时（表名白名单，防注入）。 */
+export async function backdateDocUpdatedAt(
+  table: 'in_inbound_order' | 'out_outbound_order' | 'out_transshipment_order' | 'out_wave_order',
+  id: number,
+  hoursAgo: number,
+): Promise<void> {
+  await runSql(
+    `UPDATE ${table} SET updated_at = now() - interval '${hoursAgo} hours' WHERE id = ${id} RETURNING id`,
+  );
+}
+
+/** 把预警规则的 last_push_at 回拨 secondsAgo 秒（60 秒推送间隔门的窗口过期模拟）。 */
+export async function backdateWarningRuleLastPush(ruleId: number, secondsAgo: number): Promise<void> {
+  await runSql(
+    `UPDATE platform_warning_rule SET last_push_at = now() - interval '${secondsAgo} seconds' WHERE id = ${ruleId} RETURNING id`,
+  );
+}
+
+/**
+ * 直落波次夹具行（仅供聚合截断场景）：4096 字节聚合截断需要十余条同规则
+ * 待推送消息，逐单走真实建波次链成本过高且与截断断言无关——本层直落
+ * OPEN 状态、updated_at 已回拨的波次行（扫描候选的全部输入条件即此），
+ * 扫描/评估/推送/截断断言全走真实链路；场景结束即按 doc_no 前缀 DELETE
+ * 清理。这不是波次功能的接口覆盖（波次链覆盖在 WP-05 卷与本卷波次场景）。
+ */
+export async function insertWaveFixture(args: {
+  tenantId: number;
+  warehouseId: number;
+  docNo: string;
+  hoursAgo: number;
+}): Promise<number> {
+  const lines = await runSql(
+    `INSERT INTO out_wave_order (tenant_id, created_at, updated_at, created_by, doc_no, warehouse_id, type, status) ` +
+      `VALUES (${args.tenantId}, now() - interval '${args.hoursAgo} hours', now() - interval '${args.hoursAgo} hours', 'qa-automation-fixture', '${args.docNo}', ${args.warehouseId}, 'MANUAL', 'OPEN') RETURNING id`,
+  );
+  const id = Number(lines[0]);
+  if (!id) throw new Error(`波次夹具行直落失败：${lines.join('; ')}`);
+  return id;
+}
+
+/** 删除 insertWaveFixture 落下的夹具行（按 doc_no 清理，幂等）。 */
+export async function deleteWaveFixture(docNo: string): Promise<void> {
+  await runSql(`DELETE FROM out_wave_order WHERE doc_no = '${docNo}' RETURNING id`);
+}
+
+/** 批量直落波次夹具行（单条多值 INSERT，避免逐行 DbTool 进程开销）；语义同 insertWaveFixture。 */
+export async function insertWaveFixtures(
+  rows: { tenantId: number; warehouseId: number; docNo: string; hoursAgo: number }[],
+): Promise<void> {
+  if (!rows.length) return;
+  const values = rows
+    .map(
+      (r) =>
+        `(${r.tenantId}, now() - interval '${r.hoursAgo} hours', now() - interval '${r.hoursAgo} hours', 'qa-automation-fixture', '${r.docNo}', ${r.warehouseId}, 'MANUAL', 'OPEN')`,
+    )
+    .join(', ');
+  await runSql(
+    `INSERT INTO out_wave_order (tenant_id, created_at, updated_at, created_by, doc_no, warehouse_id, type, status) VALUES ${values} RETURNING id`,
+  );
+}
+
+/** 批量删除波次夹具行（按 doc_no 清单，幂等）。 */
+export async function deleteWaveFixtures(docNos: string[]): Promise<void> {
+  if (!docNos.length) return;
+  const list = docNos.map((d) => `'${d}'`).join(', ');
+  await runSql(`DELETE FROM out_wave_order WHERE doc_no IN (${list}) RETURNING id`);
+}
+
 /** 执行一条 SQL（DbTool sql 子命令），返回逐行输出（列以 " | " 分隔）。 */
 export async function runSql(sql: string): Promise<string[]> {
   const javaHome = process.env.JAVA_HOME ?? path.join(os.homedir(), 'workspace', 'tools', 'jdk21');

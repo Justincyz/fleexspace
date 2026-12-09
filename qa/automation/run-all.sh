@@ -7,6 +7,20 @@
 #   1) 重置 dev 数据库并启动后端 + 演示种子（复用仓库 scripts/ 既有脚本，
 #      不改它们）：scripts/dev-db.sh reset → scripts/dev-up.sh --seed。
 #      此阶段服务处于 dev profile 的 legacy 过渡开态，仅为下一步自举让路。
+#      第 30 轮起后端启动另带两组环境（QA_SERVER_ENV，仅作用于两次
+#      dev-up 启动，不改 scripts/ 本身）：
+#      ① 调度仅开 warning-scan（cron 每 10 秒，其余四个子任务关闭）——
+#         预警超时扫描无手动触发 REST 端点，预警模块卷的超时类场景靠
+#         调度真实扫描产生消息；其余子任务保持关闭以维持既有各卷的
+#         「无调度」基线语义不变。
+#      ② JAVA_TOOL_OPTIONS 指向 webhook-stub-setup.sh 生成的
+#         truststore（JDK cacerts 副本 + 本地 CA，信任集只增不减）——
+#         预警 webhook 假端点（lib/webhook-stub.ts，本地 HTTPS）的证书
+#         须被后端 JVM 信任，errcode 判定场景才能黑盒实证；同串另带
+#         -Djava.net.preferIPv4Stack=true——本沙箱 Java 直连口径的
+#         既有必备项（与 MAVEN_OPTS 同理）：缺失时 JVM 解析 localhost
+#         走 IPv6 回环被沙箱拦截，webhook 推送报「plaintext
+#         connection」传输失败（第 30 轮实证定位，非产品缺陷）。
 #   2) 自举 QA 员工账号：node bootstrap-employee.mjs（种子不建员工；
 #      经 OMP 建角色/员工 + 两端登录验证，凭据写 /tmp/fleex-qa-employee.env）。
 #   3) 严格模式重启：FLEEX_SECURITY_LEGACY_HEADER_MODE=false 透传
@@ -42,18 +56,33 @@ if [ ! -d node_modules ]; then
   npm install --no-audit --no-fund || exit 2
 fi
 
+# 后端启动环境（第 30 轮，见文件头注记）：调度仅开 warning-scan +
+# webhook 假端点 truststore。数组逐项为 VAR=value，值含空格的 cron
+# 表达式以单个元素承载，经 env 注入两次 dev-up 启动。
+QA_SERVER_ENV=(
+  "JAVA_TOOL_OPTIONS=-Djavax.net.ssl.trustStore=${FLEEX_QA_WEBHOOK_STUB_DIR:-/tmp/fleex-qa-webhook-stub}/truststore.p12 -Djavax.net.ssl.trustStorePassword=changeit -Djava.net.preferIPv4Stack=true"
+  "FLEEX_SCHEDULING_ENABLED=true"
+  "FLEEX_SCHEDULING_JOBS_CLAIMEXPIRY_ENABLED=false"
+  "FLEEX_SCHEDULING_JOBS_PLANEXPIRY_ENABLED=false"
+  "FLEEX_SCHEDULING_JOBS_CREDITEXPIRY_ENABLED=false"
+  "FLEEX_SCHEDULING_JOBS_DAILYRENT_ENABLED=false"
+  "FLEEX_SCHEDULING_JOBS_WARNINGSCAN_CRON=*/10 * * * * *"
+)
+
 if [ "${SKIP_SERVER:-0}" != "1" ]; then
   echo "== 停可能在跑的 dev 服务（重置前置） =="
   "$REPO_ROOT/scripts/dev-up.sh" --stop >/dev/null 2>&1 || true
+  echo "== 准备 webhook 假端点证书设施（预警模块卷） =="
+  "$AUTO_DIR/webhook-stub-setup.sh" || exit 2
   echo "== 重置 dev 数据库 =="
   "$REPO_ROOT/scripts/dev-db.sh" reset || exit 2
   echo "== 启动后端 + 演示种子（legacy 过渡开态，仅供员工自举） =="
-  "$REPO_ROOT/scripts/dev-up.sh" --seed || exit 2
+  env "${QA_SERVER_ENV[@]}" "$REPO_ROOT/scripts/dev-up.sh" --seed || exit 2
   trap '"$REPO_ROOT/scripts/dev-up.sh" --stop >/dev/null 2>&1 || true' EXIT
   echo "== 自举 QA 员工账号 =="
   node "$AUTO_DIR/bootstrap-employee.mjs" || exit 2
   echo "== 严格模式重启（legacy-header-mode=false） =="
-  FLEEX_SECURITY_LEGACY_HEADER_MODE=false "$REPO_ROOT/scripts/dev-up.sh" --restart --seed || exit 2
+  env "${QA_SERVER_ENV[@]}" FLEEX_SECURITY_LEGACY_HEADER_MODE=false "$REPO_ROOT/scripts/dev-up.sh" --restart --seed || exit 2
   echo "== 严格模式探针（无令牌打业务端点应回 401） =="
   probe="$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:${PORT:-8080}/api/omp/customers" || true)"
   if [ "$probe" != "401" ]; then

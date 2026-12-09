@@ -31,6 +31,12 @@
 | `features/wp01-platform.feature` | TC-WP01-001（权限树枚举：OMP/WMS 级联展开 + OMS 树端点直断 348=17/50/281，补转后全转）、002（员工三维独立 + OMS 角色/账号双腿，补转）、003（ROLE_REQUIRED 原文 + 密码独立，补转）、004（★子账号仓库范围收窄：设置腿 REST + 效果 /me 断言，部分转：聚合腿未暴露）、005（★菜单隐藏≠权限服务端拦截）、006（子账号下单守卫，部分转：UI 三腿留 B10）、007（★子账号个人中心本人回显）、008（双路径重置 + 改密规则 + 设备信任直进，补转）、009（SSO 发起 + /me 装配 + 停用 403，补转）、010（★客户停用拦截+会话失效）、011（子账号/员工停用腿补转；接管/改派腿结构性缺口登记）、012（客户代码系统生成唯一 + 软删腿，补转后全转）、013（多币种 EUR 原生三腿）、015（操作日志审计查询端点组合筛选/分页/时间窗，补转后全转；预警腿已由 TC-WP07-023 覆盖） | ✅ B8 批次落地（2026-12-08，14 场景）+ **B8/B9 补转 +14 场景（共 28 场景）；WP-01 卷 16 条 = 全转 11 + 部分转 3（004/006/011）+ 未转 2（014/016）**（逐条勾稽见 B8 批次落地注记与 B8/B9 补转落地注记）；`./run-all.sh` 从零严格模式全套绿（API 21 例 + Cucumber 200 场景 / 2112 步，补转收尾门） |
 | `features/wp02-masterdata.feature` | TC-WP02-001（仓库编码唯一+停用，补转后全转：业务可选双面 + 停用仓四面服务端守卫 WAREHOUSE_DISABLED）、002（API Key 查询面 REST 直断 + ceshi 不生成，补转后全转）、003（改码撞码/删除被引用拦截/废弃三腿，补转后全转）、004（审核动作面 approve/reject + 入库可选面，补转后全转）、005（组合建/展开，补转全转）、006（尺寸重量必填逐项点名，导入腿口径转化）、007（★入库单号三端同源）、008（箱型全动作 + 被引用删除拦截，补转后全转：SPI 落地后末腿补转）、009（虚拟位删除保护 + 业务可选双面，补转后部分转：虚拟区删除保护腿卡点）、010（店铺全动作 + 来源平台，补转全转） | ✅ B9 批次落地 + WP-02 收官补转 + 008 末腿补转（2026-12-08，16 场景）；**WP-02 卷 10 条 = 全转 8（001/002/003/004/005/007/008/010）+ 口径转化 1（006）+ 部分转 1（009 虚拟区腿，卡点证据见收官补转注记）**（B9 勾稽见 B9 批次落地注记，补转勾稽见 WP-02 收官补转注记与 008 末腿补转注记）；`./run-all.sh` 从零严格模式整轮全绿：API 21 例全过 + Cucumber 214 场景 / 2336 步全过（008 末腿补转轮实测） |
 
+| `features/warning-module.feature` | 预警模块自建核验卷（P0009 新模块，用例库无专属 TC；依据 = 规格 §10.3 + D0011 + 契约 OMP v1.0.17 + backend README §47/§49/§50/§51）：规则校验九例原文 / webhook 掩码与省略保留三态 / 启停与删除留消息 / 系统提示测试推送入队 + 消息处理闭环（筛选、幂等、回退清痕）/ webhook errcode 判定三例（0 成功、93000 与 45009 原文落响应）/ 异常事件钩子四例（入库差异、破损有客户、破损无客户不生成、订单异常确认 ORDER_EXCEPTION_DROPSHIP）/ 入库上架超时扫描 + 去重 + 处理后再生成 / 波次拣货超时（v1.0.17 生成链）/ 出库三态超时 / 待复核超时（O-30-01：PENDING_REVIEW 并入拣货超时状态集）/ 规则名中文文案（O-30-02 复核）/ 拦截超时 / 中转出库超时 / webhook 聚合一条 / 60 秒间隔门 / 失败终态不重试 / 聚合内容 4096 字节截断 | ✅ 第 30 轮落地（2026-12-09，16 场景）+ **第 31 轮补转 +3 场景（共 19 场景）**；`./run-all.sh` 从零严格模式全套绿（API 21 例 + Cucumber 257 场景 / 2752 步）；轮次核验与观察登记见 `qa/reports/QA核验报告-第30轮-预警模块转化.md`、`qa/reports/QA核验报告-第31轮-预警补转.md` 与第 30/31 轮落地注记 |
+
+| `features/feeitem-billing-hit.feature` | 费用项计费命中自建核验卷（前端主数据簇包/费用项对齐包两度登记的重点项，用例库无专属 TC；依据 = 契约 OMP v1.0.18 + frontend README §27/§28 + backend README §53 + FeeCalculationService 求值语义实读）：R32-01 渠道代码条件 CHANNEL_CODE EQ/NE（USPS 双命中、GOFO 双不命中、无条件项两单照计 + 金额）/ R32-02 到仓方式 ARRIVAL_TYPE 条件 × QTY 分档组合（整柜两档金额 7.5/24、散货不命中、无条件项照计）/ R32-03 条件整体替换 PUT + v1.0.18 回读逐字段断言（旧条件不再命中、新条件命中）/ R32-04 数值条件 MAX_SKU_WEIGHT_KG 四算子边界（恰 2kg 时 GTE/LTE 命中、GT/LT 不命中，1kg/3kg 两侧对照） | ✅ 第 32 轮落地（2026-12-09，4 场景）；`./run-all.sh` 从零严格模式全套绿（API 21 例 + Cucumber 261 场景 / 2845 步）；核验结论与跨卷干扰处置（余额中性化夹具）见 `qa/reports/QA核验报告-第32轮-费用项计费命中.md` 与第 32 轮落地注记 |
+| `features/oms-inbound-real.feature` | OMS 入库 real 全链自建核验卷（后端 §55 接续登记的转化候选，用例库无专属 TC；依据 = 契约 OMS v1.0.14 + backend README §55 + frontend README §30）：全链逐节点 OMS 回读（建单→提交→审核→少收收货→差异回读→客户确认→上架→COMPLETED，行三量 10/0/0→10/7/0→10/7/7 跟随 + 状态端点与 WMS 同源）/ 列表筛选服务端行为（关键字单号·跟踪号·大小写不敏感、状态、仓库、创建时间窗、size=1 服务端分页）/ 越权面（他客户列表不可见、自报 customerId 不扩围、详情与确认 404 NOT_FOUND、不泄露存在性）/ 重复确认 409 ILLEGAL_STATE_TRANSITION + 服务层原文 | ✅ 第 34 轮落地（2026-12-09，4 场景）；`./run-all.sh` 从零严格模式全套绿（API 21 例 + Cucumber 265 场景 / 2885 步）；核验结论与基础设施修正（@r32balance 钩子超时口径）见 `qa/reports/QA核验报告-第34轮-OMS入库全链转化.md` 与第 34 轮落地注记 |
+| `features/exception-disposition.feature` | 异常件处置数据驱动化自建核验卷（后端 §56/§57 接续登记的转化候选，用例库无专属 TC；依据 = D0010 + backend README §56/§57 + 契约 WMS v1.0.17）：异常件面内置四态绑定（动作/适用部分/计费标识为空逐项断言 + EXC_RETURNED 去向非必填等价口径）/ 等价落点（RESTORED 关闭、RETURNED 带去向留痕、转次品入账场景产品次品总量 +2、销毁直执 400 → 三段链回填 EXC_DISPOSE）与内置态零计费反向钉（逐件按 EXCEPTION_PARCEL 来源查无费用单）/ 自定义状态端到端（去向必填拦截原文 → 带去向关闭 → 费用单 EXCEPTION_PARCEL 来源 2 件 × 1.5 = 3.0000）/ 守卫面（停用不可选、未知状态、两面交叉拒绝双向原文）/ 队列 wire（待处理行 dispositionCode=null、已关闭行 = 关闭代码、旧字段名 disposition 不出现） | ✅ 第 35 轮落地（2026-12-09，5 场景）；`./run-all.sh` 从零严格模式全套绿（API 21 例 + Cucumber 270 场景 / 2939 步）；核验结论与跨卷干扰处置（转次品改绑场景产品）见 `qa/reports/QA核验报告-第35轮-异常件处置数据驱动转化.md` 与第 35 轮落地注记 |
+
 另：Playwright API 套件（`api/`）已覆盖第 18 轮联合实跑场景（健康/OMP 客户+分页/预警 handle/OMS 提交门/WMS 列表分工），其中 D0007 三场景与上表 feature 同口径双轨。
 
 ### B1 批次落地注记（2026-12-07）
@@ -1068,6 +1074,208 @@ v1.0.10）落地后，B5 登记的缺口①③④⑤⑥全部 REST 可达，本�
   应用 18080 / 独立 env 文件）按 run-all 全量模式同构步骤执行，
   代码基线与步骤口径一致；详见 `qa/reports/开发验证-QA-第29轮-
   黄金数据集金额钉入.md`。
+
+### 第 30 轮落地注记（2026-12-09，预警模块卷）
+
+- **来源与范围**：预警模块为 P0009 新模块、用例库无专属 TC 编号，
+  本卷 16 场景为 QA 自建核验用例，依据逐项登记于 feature 文件头
+  （规格 §10.3 + D0011 + 契约 OMP v1.0.17 + backend README §47/§49）。
+  核验轮先行独立探针（隔离实例，38/38 通过）再行转化，探针与场景
+  断言同口径。
+- **run-all.sh 启动环境变更（本轮唯一套件级改动）**：后端两次启动
+  统一注入 QA_SERVER_ENV——① 调度仅开 warning-scan（cron 每 10 秒，
+  其余四子任务关闭）：超时扫描无手动触发 REST 端点，超时类场景靠
+  调度真实扫描产生消息；既有各卷「无调度」基线语义不变（实测全卷
+  无回归）。② JAVA_TOOL_OPTIONS = webhook 假端点 truststore
+  （`webhook-stub-setup.sh` 生成：JDK cacerts 副本 + 本地 CA）+
+  `-Djava.net.preferIPv4Stack=true`（本沙箱 Java 直连既有必备项，
+  与 MAVEN_OPTS 同理；缺失时 localhost 走 IPv6 回环被沙箱拦截、
+  webhook 推送报 plaintext 传输失败——第 30 轮对照实验定位，
+  环境口径、非产品缺陷）。假端点为 `lib/webhook-stub.ts`（本地
+  HTTPS，按路径回放 errcode 0/93000/45009 并记录请求体），
+  场景结束 AfterAll 关闭以释放进程事件循环。
+- **夹具登记（DbTool，非 REST 覆盖、已在 feature 头注记）**：
+  `backdateDocUpdatedAt`（四类单据表 updated_at 回拨，超时口径 =
+  单据最近状态时间点的夹具实现）、`backdateWarningRuleLastPush`、
+  `insertWaveFixtures`/`deleteWaveFixtures`（波次行直落/回收）。
+  造景一律走真实业务链（OMS 建单→审核→收货、手动波次、复核打包
+  等），仅时间与波次行用夹具；波次行场景后 After 钩子批量删除。
+- **覆盖边界（诚实登记）**：24 类条件中已接数据来源 10 类（代码
+  实读：扫描 7 类 + 事件钩子 3 类），本卷行为转化 9 类；余 1 类
+  ORDER_EXCEPTION_DROPSHIP 已接源（OutboundExceptionService /
+  OutboundService 双钩子）但本轮未转化（触发需出库异常流造景，
+  登记待补转，见第 30 轮报告）；14 类无数据来源（承运商揽收/
+  签收/滞留/退件签收等无承运商跟踪面、中转拦截未建模、波次生成/
+  打包超时状态机未建模、次品库存阈值无聚合面），按 §47「无来源
+  不造候选」不设场景；企微 20 次/分钟上限为平台侧限额，本地无从
+  行为触发，仅代码级核对（发送端无客户端限速器、限额靠同规则
+  聚合 + 60 秒最小间隔收敛，errcode 45009 判定已行为实证）。
+- **观察登记（非缺陷，待总控裁定，见第 30 轮报告）**：O-30-01
+  出库状态机 PENDING_REVIEW（待复核）无超时条件覆盖；O-30-02
+  规则 name 空时回 Bean Validation 英文原文（与服务层中文校验
+  文案风格不一致，行为正确）。
+- **收尾门实测**（2026-12-09）：Playwright `21 passed`；Cucumber
+  `254 scenarios (254 passed)` / `2731 steps (2731 passed)`，
+  `AUTOMATION ALL PASS`（基线 238 场景只增不减，+16 预警场景；
+  第 29 轮共享坐标复跑欠账至此销项）。
+
+### 第 31 轮落地注记（2026-12-09，预警补转）
+
+- **来源与范围**：第 30 轮欠项与后续裁定落地项三件，全部并入
+  既有 `warning-module.feature`（16 → 19 场景），依据 backend
+  README §50（O-30-02 落地）/ §51（O-30-01 再裁定落地）与第 30
+  轮报告欠项登记；只写 `qa/`，未改 backend/frontend/contracts。
+- **O-30-01 转化**：场景「出库单待复核超时扫描」——造景走真实
+  业务链（OMS 建单→提交→手工成波次→完成拣货），以 WMS 视图
+  回读钉住订单停留在 PENDING_REVIEW 中间态；新鲜待复核经一个
+  扫描周期不生成 → 回拨 out_outbound_order.updated_at 2 小时
+  （夹具沿用第 30 轮登记）后生成 DROPSHIP_PICKING_TIMEOUT 消息
+  （单据/仓库/客户落点齐备断言）→ 再过一个扫描周期仍恰 1 条
+  （未处理去重）→ 收尾完成出库。拣货中（PICKING）滞留生成由
+  既有出库三态场景乙单继续钉住，本轮实测不回归。
+- **ORDER_EXCEPTION_DROPSHIP 补转**：场景「订单异常事件钩子
+  生成预警」——成波次 → 波次内标记异常（回读钉 ABNORMAL_HOLD）
+  → 以原因确认异常（回读钉异常单 ABNORMAL_CONFIRMED / OPEN）
+  → confirmAbnormal 即时钩子生成 ORDER_EXCEPTION_DROPSHIP
+  消息（落点齐备：OUTBOUND_ORDER + 种子仓/客户 + NOT_REQUIRED）
+  → RELEASE_AND_CANCEL 处置收尾。至此 24 类条件中已接源 10 类
+  行为转化 **10/10 全覆盖**（第 30 轮为 9/10）。
+- **O-30-02 行为复核**：新增场景「规则名称校验中文文案」两腿
+  （name 空白 / name 字段整体缺失），均断 400 + VALIDATION_FAILED
+  + message 含「规则名称不能为空」且**不含** "must not be blank"；
+  同步修订第 30 轮首场景「名称为空」腿的期望原文（英文原文 →
+  中文文案，与 §50 后端落地口径一致，该场景其余八腿原文不变）。
+- **收尾门实测**（2026-12-09）：Playwright `21 passed`；Cucumber
+  `257 scenarios (257 passed)` / `2752 steps (2752 passed)`，
+  `AUTOMATION ALL PASS`（基线 254 场景只增不减，+3）。
+
+### 第 32 轮落地注记（2026-12-09，费用项计费命中卷）
+
+- **来源与范围**：前端主数据簇包与费用项条件编辑面对齐包两度登记
+  的重点核验项（费用项 real 保存后计费命中），新建独立卷
+  `feeitem-billing-hit.feature`（4 场景）+ `feeitem-hit.steps.ts`；
+  只写 `qa/`，未改 backend/frontend/contracts，未动黄金数据集。
+- **核验结论：零缺陷**。条件求值链四面全实证——CHANNEL_CODE
+  EQ/NE、ARRIVAL_TYPE × 分档组合、条件整体替换后新旧条件命中
+  切换、MAX_SKU_WEIGHT_KG 四算子边界语义（compareTo 口径）；
+  金额断言全部由场景自设单价 × 计费量推导（非黄金锚点），逐项
+  与引擎输出比对一致（0.3~24 USD 共 14 处金额断言）。
+- **渠道覆盖前置发现**：CHANNEL_CODE 条件的非种子渠道腿（GOFO）
+  首跑落 `VALIDATION_FAILED_ABNORMAL`「分区称重校验：收件邮编
+  超出物流渠道的分区范围」——出库提交校验要求订单渠道有覆盖
+  收件邮编的分区段（覆盖段 = 过渡表 ∪ 该渠道全部物流费分区行
+  派生，`FreightCoverageSource`/`OutboundValidationService` 实读），
+  与计费同源、属设计口径而非缺陷。处置：GOFO 腿先经 REST 直建
+  GOFO 物流费（无段表 → 不出物流费行）+ 设置 90000-99999 分区
+  行派生覆盖段（复用 wp08 既有 step），登记于 feature 文件头。
+- **跨卷干扰与余额中性化夹具**：本卷真实计费约 51 USD 边际压低
+  演示客户可下单，全量两跑均使 wp05-001（TC-WP05-001 截断重提）
+  红于同一断言点（重提 HTTP 400）；对照实验三组——无本卷全量
+  （wp05-001 通过）、仅本卷 + wp05-001 隔离跑（通过）、带本卷
+  全量（两跑均红）——定性为本卷扣费与他卷累计消耗叠加越过
+  D0007 试算覆盖前提。处置：`lib/db.ts` 新增第 32 轮夹具组
+  （customerBalanceAmount / setCustomerBalanceAmount），本卷每
+  场景 Before 快照演示客户 USD 余额、After 逐分还原
+  （@r32balance 标签钩子，其他卷场景不触发）；隔离实测本卷
+  4 场景跑后余额恰回种子基线 100.000000。红线承接第 30 轮登记：
+  不走充值面、不落账户流水（TC-WP09-013 只核自身三笔链内勾稽，
+  不受影响）；最终全量门 261/261 通过且 wp05-001 恢复绿。
+- **环境事件**：本轮迭代期运行环境多次重启（/tmp 两度清空、首轮
+  全量中途状态漂移），首轮全量结果未采信；结论以从零重跑的
+  对照/隔离实验与最终 `./run-all.sh` 收尾门为准。对照跑另有一例
+  d0007 场景 step 5 秒超时（环境慢速抖动，该场景在带本卷两跑与
+  最终收尾门中均通过），登记为环境抖动、非产品缺陷。
+- **收尾门实测**（2026-12-09）：Playwright `21 passed`；Cucumber
+  `261 scenarios (261 passed)` / `2845 steps (2845 passed)`，
+  `AUTOMATION ALL PASS`（基线 257 场景只增不减，+4；步数
+  2752 → 2845，+93 与本卷 step 数勾稽一致）。
+
+### 第 34 轮落地注记（2026-12-09，OMS 入库 real 全链转化）
+
+- **来源与范围**：后端 §55 接续登记的转化候选（OMS 入库三端点：
+  客户维度列表 / 行级详情 / 差异客户确认，契约 OMS v1.0.14）+
+  frontend/README §30 real 升级的 QA 侧核验。新建独立卷
+  `oms-inbound-real.feature`（4 场景）+ `oms-inbound.steps.ts`；
+  `lib/api-client.ts` 新增三端点方法（omsInboundList /
+  omsInboundDetail / omsConfirmDiscrepancy）；造链 step（建单/提交/
+  审核/收货/上架/状态同源）复用 wp04 既有原文，不另写一套。只写
+  `qa/`，未改 backend/frontend/contracts，未动黄金数据集。
+- **核验结论：零缺陷（S1/S2/S3 均无）**。四面全实证——① 全链逐
+  节点 OMS 回读：SUBMITTED（行 10/0/0）→ 少收收货后 RECEIVED
+  （10/7/0）+ 差异 SHORTAGE 差 3 PENDING_CONFIRM → 客户确认
+  CONFIRMED → 上架后 COMPLETED（10/7/7）且 OMS 状态端点与 WMS
+  同源；② 列表筛选服务端行为：关键字（单号/跟踪号/大小写不敏
+  感）/ 状态 / 仓库（种子仓命中、不存在仓 0）/ 创建时间窗（当前
+  窗命中、历史窗 0）/ 服务端分页（size=1 两页各 1 条且单据不同、
+  合集恰为双单）；③ 越权面：他客户列表不可见、自报 customerId
+  不扩围、详情 404 NOT_FOUND「入库单不存在」、确认 404
+  NOT_FOUND「差异记录不存在」、不存在单据详情 404；④ 重复确认
+  409 ILLEGAL_STATE_TRANSITION + 服务层原文「差异记录已处理，
+  不可重复确认」。
+- **基础设施修正（本轮唯一非新增改动）**：`feeitem-hit.steps.ts`
+  的 @r32balance 前后钩子补显式 `timeout: 30_000`。两钩子经
+  DbTool 子进程（JVM 冷启动 + 单文件源码编译）访问数据库，
+  runSql 本身允许 60 秒，钩子停留在 Cucumber 默认 5 秒时高负载
+  下必超时——本轮前两次 run-all 收尾门均红于 Before 钩子同一
+  位置（场景本体未跑）。与 warning.steps.ts 对 DbTool 类 step
+  给 30~60 秒显式超时的既有惯例对齐；快照/还原语义与全部断言
+  一字未动，不构成降标。修正后定点复跑 @r32balance 卷 4/4 全过。
+- **环境事件**：本轮运行环境一度重启（/tmp 清空）；重启后冷启
+  动下 run-all 两度止于员工自举（DevSeedRunner 装载完成晚于
+  dev-up 健康检查、种子坐标文件未及落盘，竞态在既有脚本层、
+  非产品缺陷），预热后恢复。另收尾门前三跑各有一例 5 秒 step
+  超时随机落于不同卷（d0007 建单步 / 预警聚合等待 / TC-WP01-004
+  会话装配读取步），与并行包构建（vite build / surefire）的机器
+  负载峰值同期，定性环境抖动、非产品缺陷；最终收尾门在相对
+  安静窗口全绿。
+- **收尾门实测**（2026-12-09）：Playwright `21 passed`；Cucumber
+  `265 scenarios (265 passed)` / `2885 steps (2885 passed)`，
+  `AUTOMATION ALL PASS`（基线 261 场景只增不减，+4；步数
+  2845 → 2885，+40 与本卷 step 数勾稽一致）。
+
+### 第 35 轮落地注记（2026-12-09，异常件处置数据驱动转化）
+
+- **来源与范围**：异常件处置数据驱动化包（backend/README §56，
+  契约 WMS v1.0.17）与队列行字段名对齐包（§57）的接续转化候选。
+  新建独立卷 `exception-disposition.feature`（5 场景）+
+  `exception-disposition.steps.ts`；`lib/api-client.ts` 新增异常件
+  队列/详情/确认处置/销毁申请/销毁审批五方法，`listDispositionStates`
+  扩可选 scope 参数；`support/world.ts` 新增本卷场景状态。退件链
+  造数（建品/建退件单/到仓/清点/结束清点）与费用单回读
+  （feeDocOf）复用 wp03/wp04/wp07 既有 step，不另写一套。只写
+  `qa/`，未改 backend/frontend/contracts，未动黄金数据集。
+- **核验结论：零缺陷（S1/S2/S3 均无）**。四面全实证——① 内置
+  四态等价：scope=EXCEPTION_PARCEL 列表逐项断言四内置态的
+  scope/actionType/targetPart=DEFECTIVE/billingAction=null/
+  builtIn/enabled（EXC_RETURNED destinationRequired=false 等价
+  口径在内）；落点逐态实证（RESTORED 关闭、RETURNED 带去向
+  关闭且留痕回读、EXC_TO_DEFECTIVE 转次品入账、EXC_DISPOSE
+  直执 400「不可直接确认处置」→ 未确认申请 400
+  DESTRUCTION_APPROVAL_REQUIRED → 申请/审批后回填 EXC_DISPOSE
+  关闭）；三件内置态关闭后逐件按来源查无费用单（零计费反向
+  钉）。② 自定义状态端到端：隔离仓 + 隔离方案（费用项
+  DISPOSITION_QTY 按自定义 billingAction、单价 1.5）下，去向
+  必填拦截原文「必须指定去向」→ 带去向关闭（代码/去向详情
+  回读）→ 费用单来源 EXCEPTION_PARCEL 恰 1 行 2 × 1.5 =
+  3.0000、总额一致。③ 守卫面：停用状态确认回 400「已停用」、
+  未知状态回 400「处置状态不存在」、REPAIR_RETURN 用于异常件
+  回 400「不适用于异常件」、EXC_TO_DEFECTIVE 用于退货行回
+  400「不适用于次品部分」（双向交叉拒绝）。④ 队列 wire：待
+  处理行 dispositionCode=null、已关闭行 = EXC_RESTORED，且
+  两行均断言旧字段名 disposition 不出现（§57 对齐钉）。
+- **跨卷干扰处置（本轮唯一回改）**：首跑全量中 TC-WP05-001
+  （截断确认）红——本卷转次品腿原以种子产品登记异常件，
+  EXC_TO_DEFECTIVE 入账使种子产品可用量 50 → 52，污染 WP-05
+  卷对种子产品可用量的绝对断言（差值恰 2 = 本场景件数）。
+  定性为 QA 侧造数隔离问题、非产品缺陷：转次品腿改绑场景
+  新建产品（AUTO-WP35-EXC2），落点断言改场景产品次品总量
+  相对基线；改后同库定点复跑本卷 5/5 + TC-WP05-001 1/1
+  全过，收尾门全量复跑全绿。教训与既有纪律一致：凡入账类
+  落点不得直接作用于种子产品。
+- **收尾门实测**（2026-12-09）：Playwright `21 passed`；Cucumber
+  `270 scenarios (270 passed)` / `2939 steps (2939 passed)`，
+  `AUTOMATION ALL PASS`（基线 265 场景只增不减，+5；步数
+  2885 → 2939，+54 与本卷 step 数勾稽一致）。
 
 ## 待转化规划（按建议批次顺序）
 

@@ -592,6 +592,55 @@ export class FleexClient {
     return this.get(`/api/oms/inbound-orders/discrepancies?customerId=${customerId}`, token);
   }
 
+  /**
+   * OMS 入库单列表（客户维度，契约 OMS v1.0.14）：范围由账号归属客户在
+   * 服务端定死，不接受自报 customerId；extra 仅供越权场景验证「自报参数
+   * 被服务端忽略」（如自报他人 customerId 不得扩围）。
+   */
+  async omsInboundList(
+    account: string,
+    params: {
+      status?: string;
+      warehouseId?: number;
+      keyword?: string;
+      createdFrom?: string;
+      createdTo?: string;
+      page?: number;
+      size?: number;
+      extra?: Record<string, string | number>;
+    } = {},
+  ) {
+    const token = await omsToken(account);
+    const q = new URLSearchParams({ account });
+    for (const [k, v] of Object.entries(params)) {
+      if (k === 'extra' || v === undefined) continue;
+      q.set(k, String(v));
+    }
+    if (params.extra) {
+      for (const [k, v] of Object.entries(params.extra)) q.set(k, String(v));
+    }
+    return this.get(`/api/oms/inbound-orders?${q.toString()}`, token);
+  }
+
+  /** OMS 入库单行级详情（契约 OMS v1.0.14）：单头 + 行三量 + 箱明细 + 差异行；他人单据 404。 */
+  async omsInboundDetail(account: string, orderId: number) {
+    const token = await omsToken(account);
+    return this.get(
+      `/api/oms/inbound-orders/${orderId}?account=${encodeURIComponent(account)}`,
+      token,
+    );
+  }
+
+  /** OMS 差异客户确认（契约 OMS v1.0.14）：PENDING_CONFIRM → CONFIRMED；他人差异 404、重复确认 409。 */
+  async omsConfirmDiscrepancy(account: string, discrepancyId: number) {
+    const token = await omsToken(account);
+    return this.post(
+      `/api/oms/inbound-orders/discrepancies/${discrepancyId}/confirm?account=${encodeURIComponent(account)}`,
+      undefined,
+      token,
+    );
+  }
+
   /** OMS 客户认领单清单（待认领池中指定本客户 + 本客户已认领/已到期单）。 */
   async omsClaims(account: string, customerId: number) {
     const token = await omsToken(account);
@@ -873,9 +922,9 @@ export class FleexClient {
 
   // ----- 核查处置状态配置面（D0010，契约 WMS v1.0.15） -----
 
-  /** 处置状态列表（首访懒种子三内置态；sortOrder 升序）。 */
-  async listDispositionStates() {
-    return this.empGet('/api/wms/disposition-states');
+  /** 处置状态列表（首访懒种子三内置态；sortOrder 升序）。scope 可选筛选（v1.0.17 两面）。 */
+  async listDispositionStates(scope?: string) {
+    return this.empGet(`/api/wms/disposition-states${scope ? `?scope=${scope}` : ''}`);
   }
 
   /** 新增自定义处置状态（code 大写蛇形、租户内唯一；动作/适用部分建后不可变）。 */
@@ -1965,5 +2014,107 @@ export class FleexClient {
     const loc = (locations.body.data as any[]).find((l) => !l.systemVirtual && l.enabled);
     if (!loc) throw new Error('种子正品库区未找到可用库位');
     return loc.id as number;
+  }
+
+  // ---------- 预警模块（P0009 / D0011，契约 OMP v1.0.16 起；第 30 轮转化） ----------
+
+  /** 预警规则列表（视图只出掩码 + 长度，永不回明文）。 */
+  async listWarningRules() {
+    return this.empGet('/api/omp/warning-rules');
+  }
+
+  /** 新建预警规则：body = WarningRuleSave（remindTarget 省略 = 未提供）。 */
+  async createWarningRule(body: Record<string, unknown>) {
+    return this.empPost('/api/omp/warning-rules', body);
+  }
+
+  /** 预警规则详情。 */
+  async getWarningRule(id: number) {
+    return this.empGet(`/api/omp/warning-rules/${id}`);
+  }
+
+  /** 更新预警规则：remindTarget null/缺省 = 保留、"" = 清空、非空 = 换新。 */
+  async updateWarningRule(id: number, body: Record<string, unknown>) {
+    const token = await employeeToken();
+    return this.request('PUT', `/api/omp/warning-rules/${id}`, body, token);
+  }
+
+  /** 删除预警规则（已产生消息保留、不随删）。 */
+  async deleteWarningRule(id: number) {
+    return this.empDelete(`/api/omp/warning-rules/${id}`);
+  }
+
+  /** 启停预警规则。 */
+  async setWarningRuleEnabled(id: number, enabled: boolean) {
+    return this.empPost(`/api/omp/warning-rules/${id}/enabled`, { enabled });
+  }
+
+  /** 测试推送（WEBHOOK 按 errcode 判定原文返回；SYSTEM_NOTICE 入队回 warningMessageId）。 */
+  async testPushWarningRule(id: number) {
+    return this.empPost(`/api/omp/warning-rules/${id}/test-push`);
+  }
+
+  /** 预警消息队列：按契约筛选面组合查询（空参不出参数）。 */
+  async listWarningMessages(params: Record<string, string | number> = {}) {
+    const qs = new URLSearchParams(
+      Object.entries(params).map(([k, v]) => [k, String(v)]),
+    ).toString();
+    return this.empGet(`/api/omp/warning-messages${qs ? `?${qs}` : ''}`);
+  }
+
+  /** 预警消息详情。 */
+  async getWarningMessage(id: number) {
+    return this.empGet(`/api/omp/warning-messages/${id}`);
+  }
+
+  /** 标记已处理（处理人 = 当前员工令牌身份；重复标记幂等）。 */
+  async handleWarningMessage(id: number) {
+    return this.empPost(`/api/omp/warning-messages/${id}/handle`);
+  }
+
+  /** 回退待处理（清空处理人/处理时间）。 */
+  async unhandleWarningMessage(id: number) {
+    return this.empPost(`/api/omp/warning-messages/${id}/unhandle`);
+  }
+
+  /** WMS 异常件登记（破损带客户 → INBOUND_DAMAGE 预警钩子）。 */
+  async registerExceptionParcel(body: Record<string, unknown>) {
+    return this.empPost('/api/wms/exception-parcels', body);
+  }
+
+  /** WMS 异常件队列（仓库维度；status 缺省 OPEN，CLOSED/ALL 查关闭行；契约 WMS v1.0.17）。 */
+  async exceptionParcelQueue(warehouseId: number, status?: string) {
+    return this.empGet(
+      `/api/wms/exception-parcels?warehouseId=${warehouseId}${status ? `&status=${status}` : ''}`,
+    );
+  }
+
+  /** WMS 异常件详情（单据实体 + 处理留痕 actions；实体带 dispositionCode/dispositionDestination）。 */
+  async exceptionParcelDetail(id: number) {
+    return this.empGet(`/api/wms/exception-parcels/${id}`);
+  }
+
+  /** 确认异常处置并关闭（数据驱动：dispositionCode 按 EXCEPTION_PARCEL 面解析；原文返回拦截）。 */
+  async confirmExceptionDisposition(id: number, body: Record<string, unknown>) {
+    return this.empPost(`/api/wms/exception-parcels/${id}/confirm-disposition`, body);
+  }
+
+  /** 异常件销毁申请（confirmed=false 回 DESTRUCTION_APPROVAL_REQUIRED）。 */
+  async requestExceptionDestruction(id: number, confirmed: boolean) {
+    return this.empPost(`/api/wms/exception-parcels/${id}/request-destruction`, { confirmed });
+  }
+
+  /** 异常件销毁审批通过（以异常件面 DISPOSE 启用态回填关闭）。 */
+  async approveExceptionDestruction(id: number) {
+    return this.empPost(`/api/wms/exception-parcels/${id}/approve-destruction`, {});
+  }
+
+  /** 种子仓可用库位（异常件登记的物理落点解析：异常区优先、否则任一非虚拟启用库位）。 */
+  async seedWarehouseLocationId(): Promise<number> {
+    const seed = loadSeedEnv();
+    const res = await this.empGet(`/api/wms/locations?warehouseId=${seed.WAREHOUSE_ID}`);
+    const locs = (res.body.data as any[]).filter((l) => !l.systemVirtual && l.enabled !== false);
+    if (!locs.length) throw new Error('种子仓未找到可用库位');
+    return locs[0].id as number;
   }
 }
