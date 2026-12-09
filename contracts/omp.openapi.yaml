@@ -1,9 +1,31 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMP 管理后台 API
-  version: 1.0.16
+  version: 1.0.18
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.18（2026-12-09，费用项回读面补规则/分档包·后端）无操作增减，
+    补齐前端主数据簇包实证的回读缺口：费用项 GET 此前只回实体、无 rules 字段，
+    前端 real 模式编辑回读时分档只能置空、保存走整体替换。① GET
+    /api/omp/fee-items/{id} 与 GET /api/omp/fee-items 列表统一改回 FeeItemView
+    （实体全部字段 + rules：规则/条件/分档，形状与 FeeItemSave.rules 逐字段
+    同源对称——写什么、读得回什么；规则按 sortOrder、条件/分档按落库序回读，
+    顺序稳定；条件算子回读为落库生效值）。列表与单查同视图（费用项为主数据
+    量级，规则整租户批量装载、无逐项查询）；无规则费用项 rules 回空数组
+    （非 null）。② 写入面语义不变：POST/PUT 仍回保存后实体、规则整体替换
+    口径保留。OMP 操作数不变（128）。Backend 按 AGENTS.md §6 升版，需知会
+    Frontend（费用项条件编辑面按后端 Field/算子/值模型对齐 + 消费本回读面，
+    另包）与 QA（回读逐字段一致/多档顺序/空规则集转化候选；实现与测试见
+    backend/README §52）。
+    变更记录：1.0.17（2026-12-08，波次单拣货超时预警落点接入包·后端）无操作增减，
+    落地总控裁定（2026-12-08）：波次单拣货超时（WAVE_PICKING_TIMEOUT）超时扫描
+    接入候选生成——波次跨多客户、无单一客户落点，消息绑波次单据（docType 新增
+    WAVE_ORDER、docNo = 波次号）+ 波次所属仓、customerId 允许为空（仅限该条件
+    类型，其余条件类型客户必填口径不变），落点队列为 WMS 波次作业面。相应修订
+    WarningMessage 的 docType / customerId 字段说明。OMP 操作数不变（128）。
+    Backend 按 AGENTS.md §6 升版，需知会 Frontend（预警消息页呈现 WAVE_ORDER
+    消息、客户列为空属正常形态）与 QA（扫描生成/客户为空/去重转化候选；实现与
+    测试见 backend/README §49）。
     变更记录：1.0.16（2026-12-08，预警模块实现包·后端）新增 11 个操作，落地
     P0009 预警模块功能补丁（用户 2026-12-08 批准）与 D0011 渠道/协议口径：
     ① 预警规则面（预警设置）——POST/GET /api/omp/warning-rules、
@@ -23,7 +45,8 @@ info:
     组合筛选）、GET /api/omp/warning-messages/{id}、POST /api/omp/warning-
     messages/{id}/handle（标记已处理，处理人 = 当前登录员工）、POST /api/omp/
     warning-messages/{id}/unhandle（回退待处理、清空处理痕）。消息必绑单据 +
-    仓库 + 客户 + 来源规则（异常必有落点），含作业时间戳组与群推送留痕
+    仓库 + 客户 + 来源规则（异常必有落点；波次单拣货超时例外见 1.0.17 变更
+    记录），含作业时间戳组与群推送留痕
     （pushStatus/pushError/pushedAt）。与既有 /api/omp/warnings（WarningEvent
     平台记录底座）分工并存、不互替。OMP 操作数 117 → 128。Backend 按
     AGENTS.md §6 升版，需知会 Frontend（预警设置/预警消息两页接线另包）与 QA
@@ -981,14 +1004,14 @@ paths:
         '400': {$ref: '#/components/responses/Error'}
     get:
       tags: [pricing]
-      summary: 费用项列表
+      summary: 费用项列表（回 FeeItemView 数组：实体字段 + rules 规则/分档回读，v1.0.18）
       parameters: [$ref: '#/components/parameters/TenantId']
       responses:
         '200': {$ref: '#/components/responses/Ok'}
   /api/omp/fee-items/{id}:
     get:
       tags: [pricing]
-      summary: 费用项详情
+      summary: 费用项详情（回 FeeItemView：实体字段 + rules 规则/分档回读，v1.0.18）
       parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
       responses:
         '200': {$ref: '#/components/responses/Ok'}
@@ -1780,9 +1803,9 @@ components:
         ruleId: {type: integer, format: int64}
         warningType: {type: string, description: '触发条件代码（WarningConditionSpec.code）或 TEST（测试消息）'}
         docNo: {type: string}
-        docType: {type: string, description: 'INBOUND_ORDER / OUTBOUND_ORDER / EXCEPTION_PARCEL / TRANSSHIPMENT_ORDER / TEST'}
+        docType: {type: string, description: 'INBOUND_ORDER / OUTBOUND_ORDER / EXCEPTION_PARCEL / TRANSSHIPMENT_ORDER / WAVE_ORDER / TEST'}
         warehouseId: {type: integer, format: int64, nullable: true, description: '真实单据消息必填；仅 TEST 消息可空'}
-        customerId: {type: integer, format: int64, nullable: true}
+        customerId: {type: integer, format: int64, nullable: true, description: '客户落点：真实单据消息必填；仅波次单拣货超时消息（docType=WAVE_ORDER）为空——波次跨客户、无单一客户落点（总控裁定 2026-12-08）'}
         summary: {type: string}
         warnedAt: {type: string, format: date-time}
         status: {type: string, enum: [PENDING, HANDLED]}
@@ -1859,6 +1882,52 @@ components:
         enabled: {type: boolean, default: true}
         rules:
           type: array
+          items:
+            type: object
+            properties:
+              conditions:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    field: {type: string}
+                    operator: {type: string}
+                    value: {type: string, nullable: true}
+              tiers:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    rangeFrom: {type: number, nullable: true}
+                    rangeTo: {type: number, nullable: true}
+                    unitPrice: {type: number, nullable: true}
+    FeeItemView:
+      description: '费用项回读视图（v1.0.18 新增）：实体全部字段 + rules；rules 形状与 FeeItemSave.rules 逐字段同源对称，无规则时为空数组'
+      type: object
+      properties:
+        id: {type: integer, format: int64}
+        tenantId: {type: integer, format: int64}
+        name: {type: string}
+        category: {type: string, enum: [INBOUND_OPERATION, OUTBOUND_OPERATION, RETURN_OPERATION, VALUE_ADDED]}
+        calcVariable: {type: string, enum: [QTY, BOX_QTY, ELIGIBLE_BOX_QTY, SKU_KIND_COUNT, TICKET_WEIGHT, MAX_SKU_WEIGHT, RELABEL_QTY, COUNTED_QTY, DISPOSED_QTY, DISPOSITION_QTY, TICKET]}
+        dispositionAction: {type: string, nullable: true}
+        pricingMode: {type: string, enum: [PER_UNIT, FLAT_PER_TICKET]}
+        weightUnit: {type: string, enum: [KG, LB]}
+        weightBasis: {type: string, enum: [ACTUAL, MAX_ACTUAL_VOLUMETRIC]}
+        dimDivisor: {type: number, nullable: true}
+        boxWeightLimitLb: {type: number, nullable: true}
+        freeQty: {type: number}
+        minCharge: {type: number, nullable: true}
+        maxCharge: {type: number, nullable: true}
+        applicableChannels: {type: array, items: {type: string}}
+        enabled: {type: boolean}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        createdBy: {type: string, nullable: true}
+        updatedBy: {type: string, nullable: true}
+        rules:
+          type: array
+          description: 规则按 sortOrder、条件/分档按落库序回读；条件算子为落库生效值（保存省略时已按 EQ 落库）
           items:
             type: object
             properties:

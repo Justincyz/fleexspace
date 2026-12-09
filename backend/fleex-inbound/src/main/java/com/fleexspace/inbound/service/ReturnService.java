@@ -261,6 +261,10 @@ public class ReturnService {
         }
         com.fleexspace.inbound.domain.DispositionState state =
                 dispositionStateService.resolve(tenantId, dispositionCode.trim());
+        if (state.getScope() != com.fleexspace.inbound.domain.DispositionState.Scope.RETURN_LINE) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "处置状态不适用于次品部分（非退货面状态）: " + state.getCode());
+        }
         if (state.getTargetPart() != com.fleexspace.inbound.domain.DispositionState.TargetPart.DEFECTIVE) {
             throw new BizException(ErrorCode.VALIDATION_FAILED,
                     "处置状态不适用于次品部分: " + state.getCode());

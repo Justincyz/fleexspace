@@ -1,9 +1,27 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMS 客户端 API
-  version: 1.0.13
+  version: 1.0.14
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.14（2026-12-09，OMS 入库三缺口补面包）新增 3 个操作，补齐前端
+    OMS 入库列表/详情接真包（frontend/README §29）登记的后端三缺口（服务层均有
+    实装或同源口径，此前无客户维度 REST 面）：① GET /api/oms/inbound-orders
+    客户维度列表——范围由 account 归属客户决定（与 OMS 出库列表同口径，不接受
+    自报 customerId 扩权；账号不存在回 404 ACCOUNT_NOT_FOUND），status /
+    warehouseId / keyword（单号 docNo 或跟踪号 trackingNo、大小写不敏感子串）/
+    createdFrom / createdTo（创建时间窗 [from, to] 双闭，from 晚于 to 回 400
+    明示）筛选 + 服务端分页（page 0 起、size 1~200、非法回 400，与 OMP 入库列表
+    同口径），只回单头（InboundOrderPage 与 OMP 面同形）；② GET
+    /api/oms/inbound-orders/{id} 行级详情——单头 + 行三量（预报/实收/已上架，
+    收货/上架进度即行上三量）+ 箱明细 + 差异行，单据不存在或属他人客户一律
+    回 404 NOT_FOUND 不泄露存在性（InboundQueryService 仓库维度详情先例的
+    客户维度同口径）；③ POST /api/oms/inbound-orders/discrepancies/{id}/confirm
+    差异客户确认——服务层 confirmDiscrepancy 接出 REST 面（PENDING_CONFIRM →
+    CONFIRMED 口径不变），加客户范围守卫：差异不存在或属他人客户回 404
+    NOT_FOUND，重复确认回 409 ILLEGAL_STATE_TRANSITION 服务层原文。OMS 操作数
+    70 → 73。Backend 按 AGENTS.md §6 升版，需知会 Frontend（OMS 入库页 real
+    列表/详情/差异确认动作升级接线）与 QA（三端点转化候选）。
     变更记录：1.0.13（2026-12-08，主数据 REST 面补齐包）新增 16 个操作，补齐 QA
     自动化 B9（WP-02 主数据卷）登记的缺口①~⑤在 OMS 侧的全部对应腿（服务层均有
     实现、此前无 REST 面；本轮只加 REST 适配层，业务口径不变；箱型「改」腿为
@@ -513,6 +531,23 @@ paths:
         '200': {$ref: '#/components/responses/Ok'}
         '403': {$ref: '#/components/responses/Error'}
   /api/oms/inbound-orders:
+    get:
+      tags: [inbound]
+      summary: 入库单列表（客户维度：账号定归属客户，status/仓库/关键字/创建时间窗筛选 + 分页，只回单头）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+        - {name: status, in: query, required: false, schema: {type: string, enum: [DRAFT, PENDING_REVIEW, REJECTED, SUBMITTED, RECEIVING, RECEIVED, PUTAWAY_IN_PROGRESS, COMPLETED, CANCELLING, CANCELLED]}}
+        - {name: warehouseId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: keyword, in: query, required: false, schema: {type: string}, description: 单号（docNo）或跟踪号（trackingNo）子串，大小写不敏感}
+        - {name: createdFrom, in: query, required: false, schema: {type: string, format: date-time}, description: 创建时间窗下界（含）}
+        - {name: createdTo, in: query, required: false, schema: {type: string, format: date-time}, description: 创建时间窗上界（含）；早于 createdFrom 回 400}
+        - {name: page, in: query, required: false, schema: {type: integer, default: 0}}
+        - {name: size, in: query, required: false, schema: {type: integer, default: 20}, description: 1~200，越界回 400}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
     post:
       tags: [inbound]
       summary: 新建入库预报
@@ -527,6 +562,14 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+  /api/oms/inbound-orders/{id}:
+    get:
+      tags: [inbound]
+      summary: 入库单行级详情（客户维度：单头 + 行三量 + 箱明细 + 差异行；他人单据回 404 不泄露存在性）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id', $ref: '#/components/parameters/Account']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/oms/inbound-orders/{id}/submit:
     post:
       tags: [inbound]
@@ -559,6 +602,15 @@ paths:
         - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
+  /api/oms/inbound-orders/discrepancies/{id}/confirm:
+    post:
+      tags: [inbound]
+      summary: 差异客户确认（PENDING_CONFIRM → CONFIRMED；他人差异回 404，重复确认回 409 服务层原文）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id', $ref: '#/components/parameters/Account']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
   /api/oms/inbound-orders/claims:
     get:
       tags: [inbound]

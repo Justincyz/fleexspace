@@ -25,7 +25,7 @@ import java.util.List;
 @Table(name = "in_fee_document")
 public class FeeDocument extends BaseEntity {
 
-    public enum SourceType { INBOUND, RETURN, OUTBOUND, RENT, DEFECTIVE_DISPOSAL }
+    public enum SourceType { INBOUND, RETURN, OUTBOUND, RENT, DEFECTIVE_DISPOSAL, EXCEPTION_PARCEL }
 
     /**
      * 费用单状态（规格 §5.7）：未计费（无方案/未计价）→ 已计费（已按方案计价并过账余额）

@@ -28,7 +28,11 @@ import java.util.Set;
 * <li>超时起算点 = 对应作业节点的最近状态时间（扫描侧以单据 updatedAt 给出
 * Fact.nodeStartedAt）；评估逐规则按各自阈值校验，未达阈值的规则不命中。</li>
 * <li>落点强制：事实必须带单据号 + 仓库 + 客户，缺一不落消息并明示抛错
-* （由接入方保证；无客户落点的现场异常不走预警，见 ExceptionParcel 接入注记）。</li>
+* （由接入方保证；无客户落点的现场异常不走预警，见 ExceptionParcel 接入注记）。
+* <b>唯一例外（总控裁定 2026-12-08）</b>：波次单拣货超时（WAVE_PICKING_TIMEOUT）
+* 的波次跨多客户、无单一客户落点——该条件类型允许 customerId 为空，落点以
+* 波次单据 + 仓库 + WMS 波次作业面满足；其余条件类型的客户必填口径不变，
+* 校验按条件类型分流、不得整体放宽。</li>
 * </ul>
 */
 @Service
@@ -80,11 +84,15 @@ this(condition, docNo, docType, warehouseId, customerId, timestamps, null);
 */
 @Transactional
 public int evaluate(Long tenantId, Fact fact, String operator) {
+// 落点校验按条件类型分流：客户必填是通则，波次单拣货超时是唯一例外（类注释裁定）。
+boolean customerRequired = fact == null
+|| fact.condition() != WarningCondition.WAVE_PICKING_TIMEOUT;
 if (fact == null || fact.condition() == null
 || fact.docNo() == null || fact.docNo().isBlank()
-|| fact.warehouseId() == null || fact.customerId() == null) {
+|| fact.warehouseId() == null
+|| (customerRequired && fact.customerId() == null)) {
 throw new BizException(ErrorCode.VALIDATION_FAILED,
-"预警事实缺落点（条件/单据号/仓库/客户必填），不落消息");
+"预警事实缺落点（条件/单据号/仓库必填，客户除波次单拣货超时外必填），不落消息");
 }
 List<WarningRule> rules = ruleRepository.findByTenantIdAndEnabledTrueOrderByIdAsc(tenantId);
 if (rules.isEmpty()) {

@@ -20,6 +20,12 @@ public enum WarningCondition {
 
     // ---- 出库超时类·一件代发（阈值型） ----
     DROPSHIP_WAVE_TIMEOUT("一件代发-生成波次超时", true),
+    /**
+     * 一件代发-拣货超时（阈值型）。扫描状态集（总控再裁定 2026-12-09，采 O-30-01 建议①）：
+     * WMS PICKING + PENDING_REVIEW——拣后复核属拣选作业段的收尾环节，本条件的节点语义
+     * 由「拣货中」扩为「拣货 + 拣后复核」；起算点在进入复核时刷新、复核段独立滞满阈值
+     * 才触发（与各节点现行口径一致）。扫描接入见 WarningTimeoutScanService。
+     */
     DROPSHIP_PICKING_TIMEOUT("一件代发-拣货超时", true),
     DROPSHIP_OUTBOUND_TIMEOUT("一件代发-出库超时", true),
     DROPSHIP_INTERCEPT_TIMEOUT("一件代发-截单处理超时", true),
@@ -27,7 +33,11 @@ public enum WarningCondition {
     DROPSHIP_SIGNING_TIMEOUT("一件代发-签收超时", true),
     DROPSHIP_RETENTION_TIMEOUT("一件代发-滞留超时", true),
     DROPSHIP_RETURN_SIGNING_TIMEOUT("一件代发-退件签收超时", true),
-    /** 波次单拣货超时（阈值型；波次跨客户、无单一客户落点，扫描暂行口径见扫描服务）。 */
+    /**
+     * 波次单拣货超时（阈值型）。落点口径（总控裁定 2026-12-08）：波次跨多客户、无单一
+     * 客户落点——消息绑波次单据 + 仓库、customerId 允许为空（仅限本条件类型），
+     * 落点队列为 WMS 波次作业面；扫描接入见 WarningTimeoutScanService。
+     */
     WAVE_PICKING_TIMEOUT("波次单拣货超时", true),
 
     // ---- 出库超时类·备货中转（阈值型） ----

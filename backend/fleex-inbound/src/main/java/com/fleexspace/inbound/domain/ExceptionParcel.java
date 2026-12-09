@@ -19,7 +19,8 @@ import java.time.Instant;
  * 三者在异常件队列端点汇集展示，各自的处置动作仍走各自既有流程。</p>
  *
  * <p>核心原则「异常必有落点」在本实体的落地：登记时 locationId 必填（包裹物理落点永不为空）；
- * 关闭必须有去向——disposition 四选一（转次品/销毁/退回/移除异常恢复）或转认领单
+ * 关闭必须有去向——dispositionCode 指向处置状态配置集（D0010 同一模型，EXCEPTION_PARCEL 面，
+ * 异常件处置数据驱动化包由原写死枚举 Disposition 改为数据驱动）或转认领单
  * （convertedClaimDocNo），无去向的关闭在服务层不存在入口。销毁走二次确认 + 审批
  * （规格 §10.2 #10 修正口径，同 DestructionAudit 口径），不设一键销毁。</p>
  */
@@ -31,9 +32,6 @@ public class ExceptionParcel extends BaseEntity {
     public enum Type { DAMAGED, SHORTAGE }
 
     public enum Status { PENDING, DESTRUCTION_PENDING, CLOSED }
-
-    /** 出清去向（规格 §10.1 出清路径四项；转认领单走 convertedClaimDocNo，不在此枚举）。 */
-    public enum Disposition { TO_DEFECTIVE, DESTRUCTION, RETURNED, RESTORED }
 
     @Column(nullable = false, length = 32)
     private String docNo;
@@ -70,9 +68,17 @@ public class ExceptionParcel extends BaseEntity {
     @Column(nullable = false, length = 20)
     private Status status = Status.PENDING;
 
-    @Enumerated(EnumType.STRING)
-    @Column(length = 16)
-    private Disposition disposition;
+    /**
+     * 关闭去向 = 处置状态配置集中的状态代码（DispositionState.code，EXCEPTION_PARCEL 面；
+     * 取值由配置集治理、不写死枚举——异常件处置数据驱动化包，口径同 in_return_line 处置列数据化）。
+     * 转认领关闭时为空（去向为 convertedClaimDocNo）。
+     */
+    @Column(length = 32)
+    private String dispositionCode;
+
+    /** 处置去向留痕（状态要求留去向或操作员填写时记录，如退回目的地；异常必有落点）。 */
+    @Column(length = 128)
+    private String dispositionDestination;
 
     /** 转次品时的入账库位（次品区库位）。 */
     @Column
@@ -108,8 +114,10 @@ public class ExceptionParcel extends BaseEntity {
     public void setLocationId(Long v) { this.locationId = v; }
     public Status getStatus() { return status; }
     public void setStatus(Status v) { this.status = v; }
-    public Disposition getDisposition() { return disposition; }
-    public void setDisposition(Disposition v) { this.disposition = v; }
+    public String getDispositionCode() { return dispositionCode; }
+    public void setDispositionCode(String v) { this.dispositionCode = v; }
+    public String getDispositionDestination() { return dispositionDestination; }
+    public void setDispositionDestination(String v) { this.dispositionDestination = v; }
     public Long getDefectiveLocationId() { return defectiveLocationId; }
     public void setDefectiveLocationId(Long v) { this.defectiveLocationId = v; }
     public String getConvertedClaimDocNo() { return convertedClaimDocNo; }

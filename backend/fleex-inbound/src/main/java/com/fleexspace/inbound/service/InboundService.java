@@ -83,6 +83,7 @@ public class InboundService {
     private final org.springframework.beans.factory.ObjectProvider<InboundPreChargePolicy> preChargePolicy;
     private final FeeDocumentService feeDocumentService;
     private final com.fleexspace.platform.service.WarningEvaluationService warningEvaluationService;
+    private final com.fleexspace.platform.service.OmsAccountService omsAccountService;
 
     public InboundService(InboundOrderRepository orderRepository, InboundLineRepository lineRepository,
                           InboundBoxRepository boxRepository, InboundDiscrepancyRepository discrepancyRepository,
@@ -92,7 +93,8 @@ public class InboundService {
                           InboundDocNoGenerator docNoGenerator, BlockedReasonRecorder blockedReasonRecorder,
                           org.springframework.beans.factory.ObjectProvider<InboundPreChargePolicy> preChargePolicy,
                           FeeDocumentService feeDocumentService,
-                          com.fleexspace.platform.service.WarningEvaluationService warningEvaluationService) {
+                          com.fleexspace.platform.service.WarningEvaluationService warningEvaluationService,
+                          com.fleexspace.platform.service.OmsAccountService omsAccountService) {
         this.orderRepository = orderRepository;
         this.lineRepository = lineRepository;
         this.boxRepository = boxRepository;
@@ -107,6 +109,7 @@ public class InboundService {
         this.preChargePolicy = preChargePolicy;
         this.feeDocumentService = feeDocumentService;
         this.warningEvaluationService = warningEvaluationService;
+        this.omsAccountService = omsAccountService;
     }
 
     // ---------------------------------------------------------------- 生命周期
@@ -399,6 +402,24 @@ public class InboundService {
         d.setStatus(InboundDiscrepancy.Status.CONFIRMED);
         d.setUpdatedBy(operator);
         return discrepancyRepository.save(d);
+    }
+
+    /**
+     * 差异客户确认（OMS 面，契约 OMS v1.0.14 新增）：确认语义与状态流转沿
+     * {@link #confirmDiscrepancy} 既有口径（PENDING_CONFIRM → CONFIRMED、重复确认
+     * 回 ILLEGAL_STATE_TRANSITION 原文），本方法只加客户范围守卫——账号定归属客户
+     * （OmsAccountService.getAccount，账号不存在抛 ACCOUNT_NOT_FOUND）；差异不存在、
+     * 或差异属他人客户，一律按不存在处理（NOT_FOUND，不泄露存在性，与 OMS 入库
+     * 详情的客户维度口径一致）。
+     */
+    @Transactional
+    public InboundDiscrepancy confirmDiscrepancyForCustomer(Long tenantId, String account,
+                                                             Long discrepancyId, String operator) {
+        var acc = omsAccountService.getAccount(tenantId, account);
+        discrepancyRepository.findByTenantIdAndId(tenantId, discrepancyId)
+                .filter(d -> d.getCustomerId().equals(acc.getCustomerId()))
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "差异记录不存在: " + discrepancyId));
+        return confirmDiscrepancy(tenantId, discrepancyId, operator);
     }
 
     /**

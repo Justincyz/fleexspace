@@ -17,6 +17,13 @@ import jakarta.persistence.Table;
  * DISPOSE 弃置。code / actionType / targetPart 建后不可变（变更执行语义会污染历史留痕），
  * name / billingAction / destinationRequired / sortOrder / enabled 可改；内置态不可删除
  * （本包不提供删除入口，停用走 enabled=false）。
+ *
+ * <p><b>适用面（Scope，异常件处置数据驱动化包新增）</b>：同一配置集服务两个处置面——
+ * RETURN_LINE 退货行/次品核查面（上文三态属此面）与 EXCEPTION_PARCEL 仓库现场异常件面
+ * （内置四态 EXC_TO_DEFECTIVE / EXC_RETURNED / EXC_DISPOSE / EXC_RESTORED，承接原
+ * ExceptionParcel.Disposition 写死枚举）。两面按 scope 分子集选用、互不串扰：执行入口
+ * 解析状态后先核 scope，不符即原文拦截。异常件无正/次品清点分流，其面状态 targetPart
+ * 固定 DEFECTIVE（建态校验）。</p>
  */
 @Entity
 @Table(name = "in_disposition_state")
@@ -31,11 +38,20 @@ public class DispositionState extends BaseEntity {
         /** 返修出仓：退回商家返修，出仓留痕去向（规格 §5.4「退回出库」的执行落点）。 */
         RETURN_TO_MERCHANT,
         /** 弃置出仓：未入账走销毁三段、已入账走弃置单，落 DEFECTIVE_DISPOSE 流水。 */
-        DISPOSE
+        DISPOSE,
+        /**
+         * 移除异常恢复（异常件面专属）：现场件经复核无碍、移除异常标记回原流程——
+         * 包裹从未入账，不产生库存流水与出仓单据，关闭本身即落点（留痕在异常件动作流水）。
+         * 仅 EXCEPTION_PARCEL 面可选用（建态校验拦截退货面选用）。
+         */
+        RESTORE
     }
 
-    /** 适用部分：清点分流的正品部分 / 次品部分。 */
+    /** 适用部分：清点分流的正品部分 / 次品部分（异常件面无分流，固定 DEFECTIVE）。 */
     public enum TargetPart { GOOD, DEFECTIVE }
+
+    /** 适用面：退货行/次品核查面 / 仓库现场异常件面（两面子集互不串扰，见类注）。 */
+    public enum Scope { RETURN_LINE, EXCEPTION_PARCEL }
 
     @Column(nullable = false, length = 32)
     private String code;
@@ -50,6 +66,10 @@ public class DispositionState extends BaseEntity {
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 16)
     private TargetPart targetPart;
+
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false, length = 16)
+    private Scope scope = Scope.RETURN_LINE;
 
     /** 计费动作标识（费用项 DISPOSITION_QTY / DISPOSED_QTY 按此命中）；为空 = 该状态不单独发出计费事实。 */
     @Column(length = 32)
@@ -75,6 +95,8 @@ public class DispositionState extends BaseEntity {
     public void setActionType(ActionType v) { this.actionType = v; }
     public TargetPart getTargetPart() { return targetPart; }
     public void setTargetPart(TargetPart v) { this.targetPart = v; }
+    public Scope getScope() { return scope; }
+    public void setScope(Scope v) { this.scope = v; }
     public String getBillingAction() { return billingAction; }
     public void setBillingAction(String v) { this.billingAction = v; }
     public boolean isDestinationRequired() { return destinationRequired; }

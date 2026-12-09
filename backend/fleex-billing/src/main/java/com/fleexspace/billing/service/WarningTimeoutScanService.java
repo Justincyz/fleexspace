@@ -4,8 +4,10 @@ import com.fleexspace.inbound.domain.InboundOrder;
 import com.fleexspace.inbound.repo.InboundOrderRepository;
 import com.fleexspace.outbound.domain.OutboundOrder;
 import com.fleexspace.outbound.domain.TransshipmentOrder;
+import com.fleexspace.outbound.domain.WaveOrder;
 import com.fleexspace.outbound.repo.OutboundOrderRepository;
 import com.fleexspace.outbound.repo.TransshipmentOrderRepository;
+import com.fleexspace.outbound.repo.WaveOrderRepository;
 import com.fleexspace.platform.domain.WarningCondition;
 import com.fleexspace.platform.domain.WarningConditionSpec;
 import com.fleexspace.platform.domain.WarningRule;
@@ -35,13 +37,24 @@ import java.util.Map;
  *   <li>候选状态映射（本系统状态机可判定的节点）：
  *       入库上架超时 = 入库单 RECEIVED / PUTAWAY_IN_PROGRESS；
  *       生成波次超时 = 出库单 WMS PENDING（已同步未成波次）；
- *       拣货超时 = WMS PICKING；出库超时 = WMS PENDING_OUTBOUND；
+ *       拣货超时 = WMS PICKING / PENDING_REVIEW（拣货 + 拣后复核，见下条）；
+ *       出库超时 = WMS PENDING_OUTBOUND；
  *       截单处理超时 = 截单状态 REQUESTED / PROCESSING；
- *       备货中转出库超时 = 转运单 RECEIVED / PARTIALLY_SHIPPED。</li>
+ *       备货中转出库超时 = 转运单 RECEIVED / PARTIALLY_SHIPPED；
+ *       波次单拣货超时 = 波次 OPEN（已生成、拣货未完成）。</li>
+ *   <li>拣货超时的状态集扩围（总控再裁定 2026-12-09，O-30-01）：出库超时类条件全为
+ *       单作业节点口径、无订单级整体条件，PENDING_REVIEW（拣后复核）原落在拣货与
+ *       待出库两节点之间无超时落点；裁定不自创条件（条件全集源于领星实测枚举），
+ *       将 PENDING_REVIEW 并入拣货超时状态集——复核为拣选作业段的收尾环节、语义
+ *       最近，该条件节点语义由「拣货中」扩为「拣货 + 拣后复核」；起算点在进入复核
+ *       时刷新，复核段须独立滞满阈值才触发，与各节点现行口径一致。</li>
+ *   <li>波次单拣货超时的落点（总控裁定 2026-12-08）：波次跨多客户、无单一客户
+ *       落点——消息绑波次单据（docNo = 波次号、docType = WAVE_ORDER）+ 波次所属仓，
+ *       customerId 为空（仅限该条件类型），落点队列为 WMS 波次作业面；起算点沿
+ *       通则取波次最近状态时间 updatedAt，去重键沿通则 = 规则 × 波次单据 × 条件。</li>
  *   <li>暂无数据源、不产生候选的条件（规则可配、评估不命中，待数据源接入后补）：
  *       揽收/签收/滞留/退件签收（双类型共 8 项，承运商轨迹未接入）；
- *       备货中转截单处理（转运单无截单状态建模）；
- *       波次单拣货超时（波次跨多客户、无单一客户落点，与 P0009 落点口径冲突，待裁定）。</li>
+ *       备货中转截单处理（转运单无截单状态建模）。</li>
  * </ul>
  */
 @Service
@@ -55,17 +68,20 @@ public class WarningTimeoutScanService {
     private final InboundOrderRepository inboundOrderRepository;
     private final OutboundOrderRepository outboundOrderRepository;
     private final TransshipmentOrderRepository transshipmentOrderRepository;
+    private final WaveOrderRepository waveOrderRepository;
 
     public WarningTimeoutScanService(WarningRuleRepository ruleRepository,
                                      WarningEvaluationService evaluationService,
                                      InboundOrderRepository inboundOrderRepository,
                                      OutboundOrderRepository outboundOrderRepository,
-                                     TransshipmentOrderRepository transshipmentOrderRepository) {
+                                     TransshipmentOrderRepository transshipmentOrderRepository,
+                                     WaveOrderRepository waveOrderRepository) {
         this.ruleRepository = ruleRepository;
         this.evaluationService = evaluationService;
         this.inboundOrderRepository = inboundOrderRepository;
         this.outboundOrderRepository = outboundOrderRepository;
         this.transshipmentOrderRepository = transshipmentOrderRepository;
+        this.waveOrderRepository = waveOrderRepository;
     }
 
     /**
@@ -114,8 +130,9 @@ public class WarningTimeoutScanService {
             }
             case DROPSHIP_WAVE_TIMEOUT -> scanOutboundByWmsStatus(tenantId, condition,
                     OutboundOrder.WmsStatus.PENDING, cutoff);
-            case DROPSHIP_PICKING_TIMEOUT -> scanOutboundByWmsStatus(tenantId, condition,
-                    OutboundOrder.WmsStatus.PICKING, cutoff);
+            case DROPSHIP_PICKING_TIMEOUT -> scanOutboundByWmsStatuses(tenantId, condition,
+                    List.of(OutboundOrder.WmsStatus.PICKING, OutboundOrder.WmsStatus.PENDING_REVIEW),
+                    cutoff);
             case DROPSHIP_OUTBOUND_TIMEOUT -> scanOutboundByWmsStatus(tenantId, condition,
                     OutboundOrder.WmsStatus.PENDING_OUTBOUND, cutoff);
             case DROPSHIP_INTERCEPT_TIMEOUT -> {
@@ -125,6 +142,20 @@ public class WarningTimeoutScanService {
                                 List.of(OutboundOrder.InterceptionStatus.REQUESTED,
                                         OutboundOrder.InterceptionStatus.PROCESSING), cutoff)) {
                     n += evaluateOutbound(tenantId, condition, o);
+                }
+                yield n;
+            }
+            case WAVE_PICKING_TIMEOUT -> {
+                int n = 0;
+                for (WaveOrder w : waveOrderRepository.findByTenantIdAndStatusInAndUpdatedAtBefore(
+                        tenantId, List.of(WaveOrder.Status.OPEN), cutoff)) {
+                    // 落点（总控裁定 2026-12-08）：波次单据 + 仓库，客户为空（仅此条件类型）。
+                    n += evaluationService.evaluate(tenantId, new WarningEvaluationService.Fact(
+                            condition, w.getDocNo(), "WAVE_ORDER", w.getWarehouseId(), null,
+                            new WarningEvaluationService.JobTimestamps(
+                                    w.getCreatedAt(), null, null, null, null, null, null),
+                            w.getUpdatedAt()),
+                            OPERATOR);
                 }
                 yield n;
             }
@@ -148,9 +179,14 @@ public class WarningTimeoutScanService {
 
     private int scanOutboundByWmsStatus(Long tenantId, WarningCondition condition,
                                         OutboundOrder.WmsStatus status, Instant cutoff) {
+        return scanOutboundByWmsStatuses(tenantId, condition, List.of(status), cutoff);
+    }
+
+    private int scanOutboundByWmsStatuses(Long tenantId, WarningCondition condition,
+                                          List<OutboundOrder.WmsStatus> statuses, Instant cutoff) {
         int n = 0;
         for (OutboundOrder o : outboundOrderRepository
-                .findByTenantIdAndWmsStatusAndUpdatedAtBefore(tenantId, status, cutoff)) {
+                .findByTenantIdAndWmsStatusInAndUpdatedAtBefore(tenantId, statuses, cutoff)) {
             n += evaluateOutbound(tenantId, condition, o);
         }
         return n;

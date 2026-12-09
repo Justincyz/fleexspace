@@ -195,8 +195,8 @@ class PutawayZoneGuardInboundTest extends AbstractInboundTest {
                 customer.getId(), product.getId(), 2, fx.positiveLocation().getId(), null, "外箱破损"), OPERATOR);
 
         ExceptionParcel closed = exceptionService.confirmDisposition(TENANT, parcel.getId(),
-                ExceptionParcel.Disposition.TO_DEFECTIVE, fx.defectiveLocation().getId(), "转次品", OPERATOR);
-        assertEquals(ExceptionParcel.Disposition.TO_DEFECTIVE, closed.getDisposition());
+                "EXC_TO_DEFECTIVE", fx.defectiveLocation().getId(), null, "转次品", OPERATOR);
+        assertEquals("EXC_TO_DEFECTIVE", closed.getDispositionCode());
         assertEquals(2, inventoryTotal(customer, fx, product, Inventory.Quality.DEFECTIVE),
                 "异常件转次品入账不受内核守卫误伤（服务层既有次品区校验先行）");
     }

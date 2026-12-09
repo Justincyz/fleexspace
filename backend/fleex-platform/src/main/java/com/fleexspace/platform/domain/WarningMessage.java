@@ -14,7 +14,9 @@ import java.time.Instant;
  * 本队列只做呈现与处理闭环（待处理 / 已处理，可回退）。
  *
  * <p>与「异常必有落点」的衔接：每条消息必须绑定单据（docNo + docType）+ 仓库 + 客户
- * 与来源规则（ruleId），处理闭环即出清路径。作业时间戳组（生成波次/拣货/出库/上网/
+ * 与来源规则（ruleId），处理闭环即出清路径。唯一例外（总控裁定 2026-12-08）：波次单
+ * 拣货超时（WAVE_PICKING_TIMEOUT）的消息绑波次单据 + 仓库、customerId 为空，落点
+ * 队列为 WMS 波次作业面。作业时间戳组（生成波次/拣货/出库/上网/
  * 妥投/收货/清点）按批次X §六列表列登记，呈现随单据类型取舍、无来源者为 null。
  *
  * <p>推送留痕（D0011）：群聊推送的成败只落本消息的 pushStatus / pushError / pushedAt，
@@ -39,7 +41,7 @@ public class WarningMessage extends BaseEntity {
     @Column(name = "doc_no", nullable = false, length = 64)
     private String docNo;
 
-    /** 单据类型：INBOUND_ORDER / OUTBOUND_ORDER / EXCEPTION_PARCEL / TEST（测试推送）等。 */
+    /** 单据类型：INBOUND_ORDER / OUTBOUND_ORDER / EXCEPTION_PARCEL / WAVE_ORDER / TEST（测试推送）等。 */
     @Column(name = "doc_type", nullable = false, length = 32)
     private String docType;
 
@@ -47,6 +49,7 @@ public class WarningMessage extends BaseEntity {
     @Column(name = "warehouse_id")
     private Long warehouseId;
 
+    /** 客户落点：除波次单拣货超时（docType=WAVE_ORDER，总控裁定 2026-12-08）外必填，评估入口按条件类型分流强制。 */
     @Column(name = "customer_id")
     private Long customerId;
 

@@ -29,6 +29,11 @@ public interface OutboundOrderRepository extends JpaRepository<OutboundOrder, Lo
     List<OutboundOrder> findByTenantIdAndWmsStatusAndUpdatedAtBefore(
             Long tenantId, OutboundOrder.WmsStatus wmsStatus, java.time.Instant cutoff);
 
+    /** 预警超时扫描：多个 WMS 状态（拣货超时含 PICKING + PENDING_REVIEW，总控再裁定 2026-12-09）。 */
+    List<OutboundOrder> findByTenantIdAndWmsStatusInAndUpdatedAtBefore(
+            Long tenantId, java.util.Collection<OutboundOrder.WmsStatus> wmsStatuses,
+            java.time.Instant cutoff);
+
     /** 预警超时扫描（P0009）：截单处理中、最近状态时间早于 cutoff 的单据。 */
     List<OutboundOrder> findByTenantIdAndInterceptionStatusInAndUpdatedAtBefore(
             Long tenantId, java.util.Collection<OutboundOrder.InterceptionStatus> statuses,

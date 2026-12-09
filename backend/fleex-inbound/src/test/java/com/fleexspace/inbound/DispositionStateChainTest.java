@@ -39,9 +39,11 @@ class DispositionStateChainTest extends AbstractInboundTest {
 
     @Test
     void seeds_threeBuiltIns_withActionsAndBillingBindings() {
-        // 模块测试共用租户、其他用例可能已建自定义状态——只断言三内置态本身（按 code 取）
+        // 模块测试共用租户、其他用例可能已建自定义状态——只断言退货面三内置态本身（按 code 取）；
+        // 异常件面另有内置四态（scope 分子集，见 ExceptionParcelDispositionDataTest），此处按面过滤
         List<DispositionState> builtIns = stateService.list(TENANT).stream()
-                .filter(DispositionState::isBuiltIn).toList();
+                .filter(DispositionState::isBuiltIn)
+                .filter(s -> s.getScope() == DispositionState.Scope.RETURN_LINE).toList();
         assertEquals(3, builtIns.size());
         DispositionState brandNew = builtIns.stream().filter(s -> s.getCode().equals("BRAND_NEW"))
                 .findFirst().orElseThrow();

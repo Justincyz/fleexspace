@@ -3,6 +3,7 @@ package com.fleexspace.inbound.service;
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
 import com.fleexspace.inbound.domain.ClaimOrder;
+import com.fleexspace.inbound.domain.DispositionState;
 import com.fleexspace.inbound.domain.ExceptionParcel;
 import com.fleexspace.inbound.domain.ExceptionParcelAction;
 import com.fleexspace.inbound.domain.InboundDiscrepancy;
@@ -44,10 +45,16 @@ import java.util.List;
  * 出库异常单（OutboundException）是 OMS 单据级异常（校验失败/截单的单据落点），不在本队列。</p>
  *
  * <p><b>处理闭环（仅对现场异常件）</b>：移入异常区库位（落点转系统虚拟库位）、转认领单
- * （生成 ClaimOrder 承接）、确认异常处置关闭（转次品 = 次品库存入账至次品区库位 /
- * 退回 / 移除异常恢复）、销毁（二次确认 → 待审批 → 审批执行关闭 / 驳回回待处理）。
- * 关闭必须有去向：disposition 或 convertedClaimDocNo 必居其一，服务层不提供无去向关闭入口。
- * 每个动作落 ExceptionParcelAction 留痕（谁/何时/动作/状态迁移/备注/细节）。</p>
+ * （生成 ClaimOrder 承接）、确认异常处置关闭、销毁（二次确认 → 待审批 → 审批执行关闭 /
+ * 驳回回待处理）。确认处置的去向自异常件处置数据驱动化包起<b>数据驱动</b>：处置状态按 code
+ * 从处置状态配置集（D0010 同一模型）EXCEPTION_PARCEL 面解析，按状态绑定的落点动作执行
+ * （PUTAWAY_DEFECTIVE 次品入账 / RETURN_TO_MERCHANT 退回 / RESTORE 移除异常恢复；
+ * DISPOSE 不可直执、仍走销毁三段链，审批执行时回填该面 DISPOSE 启用态代码）。
+ * 状态带计费标识且异常件有客户时，关闭同事务按标识发出计费事实生成处置费用单
+ * （FeeDocumentService.generateForExceptionParcel）；内置四态计费标识为空，与数据化前
+ * 零计费逐项等价。关闭必须有去向：dispositionCode 或 convertedClaimDocNo 必居其一，
+ * 服务层不提供无去向关闭入口。每个动作落 ExceptionParcelAction 留痕
+ * （谁/何时/动作/状态迁移/备注/细节）。</p>
  */
 @Service
 public class ExceptionParcelService {
@@ -68,7 +75,7 @@ public class ExceptionParcelService {
     public record QueueItem(Source source, Long sourceId, String docNo, QueueType type, String status,
                             String queue, Long warehouseId, Long customerId, String trackingNo,
                             Long productId, int qty, Long locationId, String locationCode,
-                            String refDocNo, Instant registeredAt, String disposition) {
+                            String refDocNo, Instant registeredAt, String dispositionCode) {
     }
 
     public record RegisterCommand(Long warehouseId, ExceptionParcel.Type type, String trackingNo,
@@ -95,6 +102,8 @@ public class ExceptionParcelService {
     private final LocationRepository locationRepository;
     private final InboundDocNoGenerator docNoGenerator;
     private final com.fleexspace.platform.service.WarningEvaluationService warningEvaluationService;
+    private final DispositionStateService dispositionStateService;
+    private final FeeDocumentService feeDocumentService;
 
     public ExceptionParcelService(ExceptionParcelRepository parcelRepository,
                                   ExceptionParcelActionRepository actionRepository,
@@ -107,7 +116,9 @@ public class ExceptionParcelService {
                                   ZoneRepository zoneRepository,
                                   LocationRepository locationRepository,
                                   InboundDocNoGenerator docNoGenerator,
-                                  com.fleexspace.platform.service.WarningEvaluationService warningEvaluationService) {
+                                  com.fleexspace.platform.service.WarningEvaluationService warningEvaluationService,
+                                  DispositionStateService dispositionStateService,
+                                  FeeDocumentService feeDocumentService) {
         this.parcelRepository = parcelRepository;
         this.actionRepository = actionRepository;
         this.claimRepository = claimRepository;
@@ -120,6 +131,8 @@ public class ExceptionParcelService {
         this.locationRepository = locationRepository;
         this.docNoGenerator = docNoGenerator;
         this.warningEvaluationService = warningEvaluationService;
+        this.dispositionStateService = dispositionStateService;
+        this.feeDocumentService = feeDocumentService;
     }
 
     // ---------------------------------------------------------------- 登记
@@ -190,7 +203,7 @@ public class ExceptionParcelService {
                     p.getStatus().name(), QUEUE_EXCEPTION, p.getWarehouseId(), p.getCustomerId(),
                     p.getTrackingNo(), p.getProductId(), p.getQty(), p.getLocationId(),
                     locationCode(tenantId, p.getLocationId()), p.getSourceDocNo(), p.getCreatedAt(),
-                    p.getDisposition() == null ? null : p.getDisposition().name()));
+                    p.getDispositionCode()));
         }
 
         List<ClaimOrder.Status> claimStatuses = switch (effective) {
@@ -314,44 +327,73 @@ public class ExceptionParcelService {
     }
 
     /**
-     * 确认异常处置并关闭（规格 §10.1 出清路径）：转次品 / 退回 / 移除异常恢复。
-     * 销毁不在此入口——必须走二次确认 + 审批（requestDestruction → approveDestruction），
-     * 与退件销毁口径一致（规格 §10.2 #10）。
-     * 转次品：须有客户与产品，次品库存入账到次品区库位（缺省取当前落点且必须是次品区库位）。
+     * 确认异常处置并关闭（规格 §10.1 出清路径；异常件处置数据驱动化包起数据驱动）：
+     * 处置状态按 code 从配置集 EXCEPTION_PARCEL 面解析（不存在/已停用/非本面状态均原文拦截），
+     * 按状态绑定的落点动作执行——PUTAWAY_DEFECTIVE 转次品入账（须有客户与产品，入账到
+     * 次品区库位，缺省取当前落点且必须是次品区库位）/ RETURN_TO_MERCHANT 退回（去向留痕）/
+     * RESTORE 移除异常恢复（无库存流水，关闭即落点）。DISPOSE 动作不在此入口——必须走
+     * 二次确认 + 审批（requestDestruction → approveDestruction），与退件销毁口径一致
+     * （规格 §10.2 #10）。状态要求留去向而未提供 → 原文拦截（异常必有落点）；
+     * 状态带计费标识且异常件有客户时，关闭同事务生成处置费用单（按标识发计费事实）。
      */
     @Transactional
     public ExceptionParcel confirmDisposition(Long tenantId, Long parcelId,
-                                              ExceptionParcel.Disposition disposition,
-                                              Long defectiveLocationId, String remark, String operator) {
-        if (disposition == null) {
+                                              String dispositionCode,
+                                              Long defectiveLocationId, String destination,
+                                              String remark, String operator) {
+        if (dispositionCode == null || dispositionCode.isBlank()) {
             throw new BizException(ErrorCode.VALIDATION_FAILED,
-                    "关闭异常件必须指定处置去向（转次品/退回/移除异常恢复），不允许无落点关闭");
+                    "关闭异常件必须指定处置去向（处置状态），不允许无落点关闭");
         }
-        if (disposition == ExceptionParcel.Disposition.DESTRUCTION) {
+        DispositionState state = dispositionStateService.resolve(tenantId, dispositionCode.trim());
+        if (state.getScope() != DispositionState.Scope.EXCEPTION_PARCEL) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "处置状态不适用于异常件（非异常件面状态）: " + state.getCode());
+        }
+        if (state.getActionType() == DispositionState.ActionType.DISPOSE) {
             throw new BizException(ErrorCode.VALIDATION_FAILED,
                     "销毁须走二次确认 + 审批流程（requestDestruction），不可直接确认处置");
         }
+        if (state.isDestinationRequired() && (destination == null || destination.isBlank())) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "处置状态「" + state.getName() + "」必须指定去向（处置必有落点）");
+        }
         ExceptionParcel parcel = get(tenantId, parcelId);
         requirePending(parcel, "确认处置");
-        String detail = "disposition=" + disposition.name();
-        if (disposition == ExceptionParcel.Disposition.TO_DEFECTIVE) {
-            if (parcel.getCustomerId() == null || parcel.getProductId() == null) {
-                throw new BizException(ErrorCode.VALIDATION_FAILED, "转次品须先明确异常件的客户与产品");
-            }
-            Long targetLocation = defectiveLocationId != null ? defectiveLocationId : parcel.getLocationId();
-            requireDefectiveLocation(tenantId, parcel.getWarehouseId(), targetLocation);
-            inventoryService.putaway(tenantId, new InventoryService.PutawayCommand(
-                    parcel.getCustomerId(), parcel.getWarehouseId(), parcel.getProductId(), targetLocation,
-                    warehouseToday(tenantId, parcel.getWarehouseId()), null, Inventory.Quality.DEFECTIVE,
-                    parcel.getQty(), "EXCEPTION_PARCEL", parcel.getDocNo()), operator);
-            parcel.setDefectiveLocationId(targetLocation);
-            detail += "; defectiveLocationId=" + targetLocation + "; qty=" + parcel.getQty();
+        String detail = "dispositionCode=" + state.getCode();
+        if (destination != null && !destination.isBlank()) {
+            parcel.setDispositionDestination(destination.trim());
+            detail += "; destination=" + destination.trim();
         }
-        close(parcel, disposition, operator);
+        switch (state.getActionType()) {
+            case PUTAWAY_DEFECTIVE -> {
+                if (parcel.getCustomerId() == null || parcel.getProductId() == null) {
+                    throw new BizException(ErrorCode.VALIDATION_FAILED, "转次品须先明确异常件的客户与产品");
+                }
+                Long targetLocation = defectiveLocationId != null ? defectiveLocationId : parcel.getLocationId();
+                requireDefectiveLocation(tenantId, parcel.getWarehouseId(), targetLocation);
+                inventoryService.putaway(tenantId, new InventoryService.PutawayCommand(
+                        parcel.getCustomerId(), parcel.getWarehouseId(), parcel.getProductId(), targetLocation,
+                        warehouseToday(tenantId, parcel.getWarehouseId()), null, Inventory.Quality.DEFECTIVE,
+                        parcel.getQty(), "EXCEPTION_PARCEL", parcel.getDocNo()), operator);
+                parcel.setDefectiveLocationId(targetLocation);
+                detail += "; defectiveLocationId=" + targetLocation + "; qty=" + parcel.getQty();
+            }
+            case RETURN_TO_MERCHANT -> {
+                // 退回出仓：去向已在上方统一留痕（状态要求时必填、否则填了即录），无库存流水。
+            }
+            case RESTORE -> {
+                // 移除异常恢复：包裹从未入账、无库存与出仓流水，关闭留痕即落点。
+            }
+            default -> throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "处置状态不适用于异常件: " + state.getCode());
+        }
+        close(parcel, state.getCode(), operator);
         parcelRepository.save(parcel);
         log(tenantId, parcel, ExceptionParcelAction.Action.CONFIRM_DISPOSITION,
                 ExceptionParcel.Status.PENDING.name(), ExceptionParcel.Status.CLOSED.name(),
                 detail, remark, operator);
+        emitDispositionFee(tenantId, parcel, state, operator);
         return parcel;
     }
 
@@ -374,18 +416,24 @@ public class ExceptionParcelService {
         return parcel;
     }
 
-    /** 销毁审批通过：以「销毁」为去向关闭，执行时刻与审批人落留痕。 */
+    /**
+     * 销毁审批通过：以异常件面 DISPOSE 启用态（内置优先）为去向关闭，执行时刻与审批人落留痕；
+     * 该状态带计费标识且异常件有客户时同事务生成处置费用单（口径同 confirmDisposition）。
+     */
     @Transactional
     public ExceptionParcel approveDestruction(Long tenantId, Long parcelId, String remark, String operator) {
         ExceptionParcel parcel = get(tenantId, parcelId);
         if (parcel.getStatus() != ExceptionParcel.Status.DESTRUCTION_PENDING) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "异常件不在销毁待审批状态，不可审批");
         }
-        close(parcel, ExceptionParcel.Disposition.DESTRUCTION, operator);
+        DispositionState state = dispositionStateService.findEnabledByAction(tenantId,
+                DispositionState.ActionType.DISPOSE, DispositionState.Scope.EXCEPTION_PARCEL);
+        close(parcel, state.getCode(), operator);
         parcelRepository.save(parcel);
         log(tenantId, parcel, ExceptionParcelAction.Action.APPROVE_DESTRUCTION,
                 ExceptionParcel.Status.DESTRUCTION_PENDING.name(), ExceptionParcel.Status.CLOSED.name(),
-                "approver=" + operator, remark, operator);
+                "approver=" + operator + "; dispositionCode=" + state.getCode(), remark, operator);
+        emitDispositionFee(tenantId, parcel, state, operator);
         return parcel;
     }
 
@@ -407,11 +455,24 @@ public class ExceptionParcelService {
 
     // ---------------------------------------------------------------- 内部
 
-    private void close(ExceptionParcel parcel, ExceptionParcel.Disposition disposition, String operator) {
+    private void close(ExceptionParcel parcel, String dispositionCode, String operator) {
         parcel.setStatus(ExceptionParcel.Status.CLOSED);
-        parcel.setDisposition(disposition);
+        parcel.setDispositionCode(dispositionCode);
         parcel.setClosedAt(Instant.now());
         parcel.setUpdatedBy(operator);
+    }
+
+    /**
+     * 处置计费事实发射（数据驱动）：状态带计费标识且异常件有客户才生成处置费用单；
+     * 无客户的现场件无计费对象（落点即异常件队列本身，不生成），状态无计费标识不发事实
+     * （内置四态皆属此类，与数据化前零计费等价）。
+     */
+    private void emitDispositionFee(Long tenantId, ExceptionParcel parcel, DispositionState state,
+                                    String operator) {
+        if (state.getBillingAction() == null || parcel.getCustomerId() == null) {
+            return;
+        }
+        feeDocumentService.generateForExceptionParcel(tenantId, parcel, state.getBillingAction(), operator);
     }
 
     private void requirePending(ExceptionParcel parcel, String actionName) {

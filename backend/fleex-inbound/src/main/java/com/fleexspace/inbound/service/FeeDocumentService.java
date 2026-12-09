@@ -30,6 +30,7 @@ public class FeeDocumentService {
     private final org.springframework.beans.factory.ObjectProvider<FeeDocumentEnricher> enrichers;
     private final org.springframework.beans.factory.ObjectProvider<ReturnFeeCalculator> returnFeeCalculator;
     private final org.springframework.beans.factory.ObjectProvider<DisposalFeeCalculator> disposalFeeCalculator;
+    private final org.springframework.beans.factory.ObjectProvider<ExceptionParcelFeeCalculator> exceptionParcelFeeCalculator;
 
     public FeeDocumentService(FeeDocumentRepository feeDocumentRepository,
                               InboundFeeCalculator inboundFeeCalculator,
@@ -37,7 +38,8 @@ public class FeeDocumentService {
                               InboundDocNoGenerator docNoGenerator,
                               org.springframework.beans.factory.ObjectProvider<FeeDocumentEnricher> enrichers,
                               org.springframework.beans.factory.ObjectProvider<ReturnFeeCalculator> returnFeeCalculator,
-                              org.springframework.beans.factory.ObjectProvider<DisposalFeeCalculator> disposalFeeCalculator) {
+                              org.springframework.beans.factory.ObjectProvider<DisposalFeeCalculator> disposalFeeCalculator,
+                              org.springframework.beans.factory.ObjectProvider<ExceptionParcelFeeCalculator> exceptionParcelFeeCalculator) {
         this.feeDocumentRepository = feeDocumentRepository;
         this.inboundFeeCalculator = inboundFeeCalculator;
         this.returnFeeItemRegistry = returnFeeItemRegistry;
@@ -45,6 +47,7 @@ public class FeeDocumentService {
         this.enrichers = enrichers;
         this.returnFeeCalculator = returnFeeCalculator;
         this.disposalFeeCalculator = disposalFeeCalculator;
+        this.exceptionParcelFeeCalculator = exceptionParcelFeeCalculator;
     }
 
     /** 入库主费用单：基数 = 各行实收件数（按实收计费，少收不按预报收费——批次 A 修正口径）。 */
@@ -142,6 +145,30 @@ public class FeeDocumentService {
                     return persist(tenantId, FeeDocument.SourceType.DEFECTIVE_DISPOSAL, disposal.getId(),
                             disposal.getDocNo(), disposal.getDocNo(), disposal.getCustomerId(),
                             disposal.getWarehouseId(), false, docLines, operator);
+                });
+    }
+
+    /**
+     * 异常件处置费用单（异常件处置数据驱动化包）：异常件以带计费标识的处置状态关闭时生成
+     * 且只生成一次（幂等键 = 异常件单）；金额由 ExceptionParcelFeeCalculator 接缝
+     * （方案驱动，事实处置量按状态 billingAction 发出）给出，未装配或方案未配对应
+     * 费用项 → 无行 0 元单，绝不补记。状态无计费标识或异常件无客户时不生成
+     * （调用方守卫，本方法不再判）。
+     */
+    @Transactional
+    public FeeDocument generateForExceptionParcel(Long tenantId,
+                                                  com.fleexspace.inbound.domain.ExceptionParcel parcel,
+                                                  String billingAction, String operator) {
+        return feeDocumentRepository
+                .findByTenantIdAndSourceTypeAndSourceIdAndSourceRef(tenantId,
+                        FeeDocument.SourceType.EXCEPTION_PARCEL, parcel.getId(), parcel.getDocNo())
+                .orElseGet(() -> {
+                    ExceptionParcelFeeCalculator calculator = exceptionParcelFeeCalculator.getIfAvailable();
+                    List<FeeDocumentLine> docLines = calculator == null ? List.of()
+                            : calculator.calculate(parcel, billingAction).stream().map(this::toLine).toList();
+                    return persist(tenantId, FeeDocument.SourceType.EXCEPTION_PARCEL, parcel.getId(),
+                            parcel.getDocNo(), parcel.getDocNo(), parcel.getCustomerId(),
+                            parcel.getWarehouseId(), false, docLines, operator);
                 });
     }
 

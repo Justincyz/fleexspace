@@ -15,4 +15,9 @@ public interface DispositionStateRepository extends JpaRepository<DispositionSta
     Optional<DispositionState> findByTenantIdAndId(Long tenantId, Long id);
 
     List<DispositionState> findByTenantIdAndActionType(Long tenantId, DispositionState.ActionType actionType);
+
+    List<DispositionState> findByTenantIdAndScopeOrderBySortOrderAscIdAsc(Long tenantId, DispositionState.Scope scope);
+
+    List<DispositionState> findByTenantIdAndActionTypeAndScope(Long tenantId, DispositionState.ActionType actionType,
+                                                               DispositionState.Scope scope);
 }

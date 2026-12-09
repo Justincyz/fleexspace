@@ -45,6 +45,30 @@ public interface InboundOrderRepository extends JpaRepository<InboundOrder, Long
                                      @Param("warehouseId") Long warehouseId,
                                      Pageable pageable);
 
+    /**
+     * OMS 入库单列表（客户维度，契约 OMS v1.0.14）：customerId 为账号归属定死的范围
+     * （非筛选条件，不接受自报扩权）；status / warehouseId 可选（null = 不过滤）；
+     * keywordPattern 为服务层组装的大小写不敏感 like 模式（命中 docNo 或 trackingNo，
+     * null = 不过滤）；创建时间窗 [createdFrom, createdTo] 双闭、由服务层以哨兵收口。
+     * 按 id 降序服务端分页。
+     */
+    @Query("select o from InboundOrder o where o.tenantId = :tenantId"
+            + " and o.customerId = :customerId"
+            + " and (:status is null or o.status = :status)"
+            + " and (:warehouseId is null or o.warehouseId = :warehouseId)"
+            + " and (:keywordPattern is null or lower(o.docNo) like :keywordPattern"
+            + " or lower(coalesce(o.trackingNo, '')) like :keywordPattern)"
+            + " and o.createdAt >= :createdFrom and o.createdAt <= :createdTo"
+            + " order by o.id desc")
+    Page<InboundOrder> pageForCustomer(@Param("tenantId") Long tenantId,
+                                       @Param("customerId") Long customerId,
+                                       @Param("status") InboundOrder.Status status,
+                                       @Param("warehouseId") Long warehouseId,
+                                       @Param("keywordPattern") String keywordPattern,
+                                       @Param("createdFrom") java.time.Instant createdFrom,
+                                       @Param("createdTo") java.time.Instant createdTo,
+                                       Pageable pageable);
+
     /** 预警超时扫描（P0009）：指定状态集内、最近状态时间（updatedAt）早于 cutoff 的单据。 */
     List<InboundOrder> findByTenantIdAndStatusInAndUpdatedAtBefore(
             Long tenantId, java.util.Collection<InboundOrder.Status> statuses, java.time.Instant cutoff);

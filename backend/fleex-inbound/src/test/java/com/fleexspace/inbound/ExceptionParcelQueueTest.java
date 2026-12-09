@@ -218,7 +218,6 @@ class ExceptionParcelQueueTest extends AbstractInboundTest {
         ExceptionParcel closed = exceptionService.convertToClaim(TENANT, parcel.getId(), "无主件转认领", OPERATOR);
         assertEquals(ExceptionParcel.Status.CLOSED, closed.getStatus());
         assertNotNull(closed.getConvertedClaimDocNo(), "关闭去向 = 生成的认领单号");
-        assertNull(closed.getDisposition(), "转认领关闭不走处置枚举");
         assertNotNull(closed.getClosedAt());
 
         ClaimOrder claim = claimRepository.findByTenantIdAndStatus(TENANT, ClaimOrder.Status.PENDING_CLAIM)
@@ -256,9 +255,9 @@ class ExceptionParcelQueueTest extends AbstractInboundTest {
         ExceptionParcel parcel = registerDamaged(fx, customer, product, 3, "T-DMG-07");
 
         ExceptionParcel closed = exceptionService.confirmDisposition(TENANT, parcel.getId(),
-                ExceptionParcel.Disposition.TO_DEFECTIVE, fx.defectiveLocation().getId(), "外箱破损转次品", OPERATOR);
+                "EXC_TO_DEFECTIVE", fx.defectiveLocation().getId(), null, "外箱破损转次品", OPERATOR);
         assertEquals(ExceptionParcel.Status.CLOSED, closed.getStatus());
-        assertEquals(ExceptionParcel.Disposition.TO_DEFECTIVE, closed.getDisposition());
+        assertEquals("EXC_TO_DEFECTIVE", closed.getDispositionCode());
         assertEquals(fx.defectiveLocation().getId(), closed.getDefectiveLocationId());
         assertEquals(3, defectiveTotal(customer, fx, product), "次品库存按件数入账次品区库位");
 
@@ -266,7 +265,7 @@ class ExceptionParcelQueueTest extends AbstractInboundTest {
         ExceptionParcel parcel2 = registerDamaged(fx, customer, product, 1, "T-DMG-07B");
         BizException wrongZone = assertThrows(BizException.class, () ->
                 exceptionService.confirmDisposition(TENANT, parcel2.getId(),
-                        ExceptionParcel.Disposition.TO_DEFECTIVE, fx.positiveLocation().getId(), null, OPERATOR));
+                        "EXC_TO_DEFECTIVE", fx.positiveLocation().getId(), null, null, OPERATOR));
         assertEquals(ErrorCode.VALIDATION_FAILED, wrongZone.errorCode());
         assertEquals(3, defectiveTotal(customer, fx, product), "被拦后不重复入账");
     }
@@ -276,14 +275,15 @@ class ExceptionParcelQueueTest extends AbstractInboundTest {
         WarehouseFixture fx = newWarehouseFixture("WE08");
         ExceptionParcel returned = registerDamaged(fx, null, null, 1, "T-RET-08");
         ExceptionParcel closedReturned = exceptionService.confirmDisposition(TENANT, returned.getId(),
-                ExceptionParcel.Disposition.RETURNED, null, "退回寄件人", OPERATOR);
-        assertEquals(ExceptionParcel.Disposition.RETURNED, closedReturned.getDisposition());
+                "EXC_RETURNED", null, "寄件人地址（上海）", "退回寄件人", OPERATOR);
+        assertEquals("EXC_RETURNED", closedReturned.getDispositionCode());
+        assertEquals("寄件人地址（上海）", closedReturned.getDispositionDestination(), "退回去向留痕");
         assertNotNull(closedReturned.getClosedAt());
 
         ExceptionParcel restored = registerDamaged(fx, null, null, 1, "T-RST-08");
         ExceptionParcel closedRestored = exceptionService.confirmDisposition(TENANT, restored.getId(),
-                ExceptionParcel.Disposition.RESTORED, null, "复核无碍，移除异常恢复", OPERATOR);
-        assertEquals(ExceptionParcel.Disposition.RESTORED, closedRestored.getDisposition());
+                "EXC_RESTORED", null, null, "复核无碍，移除异常恢复", OPERATOR);
+        assertEquals("EXC_RESTORED", closedRestored.getDispositionCode());
 
         List<ExceptionParcelAction> actions = exceptionService.listActions(TENANT, returned.getId());
         assertEquals(ExceptionParcelAction.Action.CONFIRM_DISPOSITION,
@@ -296,15 +296,15 @@ class ExceptionParcelQueueTest extends AbstractInboundTest {
         WarehouseFixture fx = newWarehouseFixture("WE09");
         ExceptionParcel parcel = registerDamaged(fx, null, null, 1, "T-GUARD-09");
 
-        // 无去向关闭（disposition = null）被拦——服务层无无落点关闭入口
+        // 无去向关闭（dispositionCode = null）被拦——服务层无无落点关闭入口
         BizException noDestination = assertThrows(BizException.class, () ->
-                exceptionService.confirmDisposition(TENANT, parcel.getId(), null, null, null, OPERATOR));
+                exceptionService.confirmDisposition(TENANT, parcel.getId(), null, null, null, null, OPERATOR));
         assertEquals(ErrorCode.VALIDATION_FAILED, noDestination.errorCode());
 
         // 销毁走确认处置直关被拦（须二次确认 + 审批）
         BizException shortcut = assertThrows(BizException.class, () ->
                 exceptionService.confirmDisposition(TENANT, parcel.getId(),
-                        ExceptionParcel.Disposition.DESTRUCTION, null, null, OPERATOR));
+                        "EXC_DISPOSE", null, null, null, OPERATOR));
         assertEquals(ErrorCode.VALIDATION_FAILED, shortcut.errorCode());
 
         assertEquals(ExceptionParcel.Status.PENDING,
@@ -345,7 +345,7 @@ class ExceptionParcelQueueTest extends AbstractInboundTest {
         exceptionService.requestDestruction(TENANT, parcel.getId(), true, "再次申请", OPERATOR);
         ExceptionParcel destroyed = exceptionService.approveDestruction(TENANT, parcel.getId(), "同意销毁", OPERATOR);
         assertEquals(ExceptionParcel.Status.CLOSED, destroyed.getStatus());
-        assertEquals(ExceptionParcel.Disposition.DESTRUCTION, destroyed.getDisposition());
+        assertEquals("EXC_DISPOSE", destroyed.getDispositionCode(), "销毁关闭去向 = 异常件面 DISPOSE 启用态代码");
         assertNotNull(destroyed.getClosedAt());
 
         List<ExceptionParcelAction> actions = exceptionService.listActions(TENANT, parcel.getId());
@@ -365,7 +365,7 @@ class ExceptionParcelQueueTest extends AbstractInboundTest {
         WarehouseFixture fx = newWarehouseFixture("WE11");
         ExceptionParcel parcel = registerDamaged(fx, null, null, 1, "T-CLOSED-11");
         exceptionService.confirmDisposition(TENANT, parcel.getId(),
-                ExceptionParcel.Disposition.RESTORED, null, "恢复", OPERATOR);
+                "EXC_RESTORED", null, null, "恢复", OPERATOR);
 
         assertEquals(ErrorCode.ILLEGAL_STATE_TRANSITION, assertThrows(BizException.class, () ->
                 exceptionService.moveToAbnormalZone(TENANT, parcel.getId(), null, OPERATOR)).errorCode());
@@ -373,7 +373,7 @@ class ExceptionParcelQueueTest extends AbstractInboundTest {
                 exceptionService.convertToClaim(TENANT, parcel.getId(), null, OPERATOR)).errorCode());
         assertEquals(ErrorCode.ILLEGAL_STATE_TRANSITION, assertThrows(BizException.class, () ->
                 exceptionService.confirmDisposition(TENANT, parcel.getId(),
-                        ExceptionParcel.Disposition.RETURNED, null, null, OPERATOR)).errorCode());
+                        "EXC_RETURNED", null, null, null, OPERATOR)).errorCode());
         assertEquals(ErrorCode.ILLEGAL_STATE_TRANSITION, assertThrows(BizException.class, () ->
                 exceptionService.requestDestruction(TENANT, parcel.getId(), true, null, OPERATOR)).errorCode());
         assertEquals(ErrorCode.ILLEGAL_STATE_TRANSITION, assertThrows(BizException.class, () ->

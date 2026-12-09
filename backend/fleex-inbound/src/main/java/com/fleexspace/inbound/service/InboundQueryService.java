@@ -2,17 +2,22 @@ package com.fleexspace.inbound.service;
 
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.inbound.domain.InboundBox;
 import com.fleexspace.inbound.domain.InboundDiscrepancy;
 import com.fleexspace.inbound.domain.InboundLine;
 import com.fleexspace.inbound.domain.InboundOrder;
+import com.fleexspace.inbound.repo.InboundBoxRepository;
 import com.fleexspace.inbound.repo.InboundDiscrepancyRepository;
 import com.fleexspace.inbound.repo.InboundLineRepository;
 import com.fleexspace.inbound.repo.InboundOrderRepository;
+import com.fleexspace.platform.domain.OmsAccount;
+import com.fleexspace.platform.service.OmsAccountService;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.List;
 
 /**
@@ -29,12 +34,17 @@ public class InboundQueryService {
     private final InboundOrderRepository orderRepository;
     private final InboundLineRepository lineRepository;
     private final InboundDiscrepancyRepository discrepancyRepository;
+    private final InboundBoxRepository boxRepository;
+    private final OmsAccountService omsAccountService;
 
     public InboundQueryService(InboundOrderRepository orderRepository, InboundLineRepository lineRepository,
-                               InboundDiscrepancyRepository discrepancyRepository) {
+                               InboundDiscrepancyRepository discrepancyRepository,
+                               InboundBoxRepository boxRepository, OmsAccountService omsAccountService) {
         this.orderRepository = orderRepository;
         this.lineRepository = lineRepository;
         this.discrepancyRepository = discrepancyRepository;
+        this.boxRepository = boxRepository;
+        this.omsAccountService = omsAccountService;
     }
 
     /**
@@ -95,6 +105,64 @@ public class InboundQueryService {
         Page<InboundOrder> result = orderRepository.pageForTenant(
                 tenantId, status, customerId, warehouseId, PageRequest.of(page, size));
         return new InboundOrderPage(result.getContent(), result.getTotalElements(), page, size);
+    }
+
+    /**
+     * OMS 入库单列表（客户维度，契约 OMS v1.0.14 新增）：客户范围由登录账号归属决定
+     * （OmsAccountService.getAccount，与 OMS 出库列表同口径）——不接受客户端自报
+     * customerId 扩权，客户只能见自己的单；账号不存在抛 ACCOUNT_NOT_FOUND。
+     * 筛选面与前端入库页筛选行逐项对齐（frontend/README §29）：status / warehouseId
+     * 可选，keyword 命中单号（docNo）或跟踪号（trackingNo、大小写不敏感子串），
+     * 创建时间窗 [createdFrom, createdTo] 双闭（仓内流水列表先例，未给的一端以哨兵
+     * 收口）；from 晚于 to 直接拒绝不静默。分页口径与 pageForTenant 一致
+     * （page 0 起、size 1~200，非法直接拒绝）。只回单头，行级走详情端点。
+     */
+    @Transactional(readOnly = true)
+    public InboundOrderPage pageForCustomer(Long tenantId, String account, InboundOrder.Status status,
+                                            Long warehouseId, String keyword,
+                                            Instant createdFrom, Instant createdTo, int page, int size) {
+        OmsAccount acc = omsAccountService.getAccount(tenantId, account);
+        if (page < 0 || size < 1 || size > 200) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "分页参数非法：page 须 ≥ 0、size 须在 1~200 之间（收到 page=" + page + ", size=" + size + "）");
+        }
+        if (createdFrom != null && createdTo != null && createdFrom.isAfter(createdTo)) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "创建时间窗非法：createdFrom 须不晚于 createdTo（收到 from=" + createdFrom
+                            + ", to=" + createdTo + "）");
+        }
+        String keywordPattern = keyword == null || keyword.isBlank()
+                ? null : "%" + keyword.trim().toLowerCase() + "%";
+        Instant fromBound = createdFrom == null ? Instant.EPOCH : createdFrom;
+        Instant toBound = createdTo == null ? Instant.parse("9999-12-31T23:59:59Z") : createdTo;
+        Page<InboundOrder> result = orderRepository.pageForCustomer(
+                tenantId, acc.getCustomerId(), status, warehouseId, keywordPattern,
+                fromBound, toBound, PageRequest.of(page, size));
+        return new InboundOrderPage(result.getContent(), result.getTotalElements(), page, size);
+    }
+
+    /** OMS 客户详情（单头 + 行三量 + 箱明细 + 差异行）：收货/上架进度即行上的实收/已上架量。 */
+    public record InboundOrderCustomerDetail(InboundOrder order, List<InboundLine> lines,
+                                             List<InboundBox> boxes,
+                                             List<InboundDiscrepancy> discrepancies) {
+    }
+
+    /**
+     * OMS 入库单行级详情（客户维度，契约 OMS v1.0.14 新增）：范围守卫与列表同口径
+     * （账号定归属客户）；单据不存在、或单据属他人客户，一律按不存在处理
+     * （NOT_FOUND，不泄露他客户单据存在性——与 getDetailForWarehouse 的仓库维度
+     * 先例同口径）。
+     */
+    @Transactional(readOnly = true)
+    public InboundOrderCustomerDetail getDetailForCustomer(Long tenantId, String account, Long orderId) {
+        OmsAccount acc = omsAccountService.getAccount(tenantId, account);
+        InboundOrder order = orderRepository.findByTenantIdAndId(tenantId, orderId)
+                .filter(o -> o.getCustomerId().equals(acc.getCustomerId()))
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "入库单不存在: " + orderId));
+        return new InboundOrderCustomerDetail(order,
+                lineRepository.findByTenantIdAndInboundOrderId(tenantId, orderId),
+                boxRepository.findByTenantIdAndInboundOrderId(tenantId, orderId),
+                discrepancyRepository.findByTenantIdAndInboundOrderId(tenantId, orderId));
     }
 
     @Transactional(readOnly = true)
