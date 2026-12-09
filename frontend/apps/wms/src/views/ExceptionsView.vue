@@ -19,6 +19,7 @@ import {
   getApiClient,
   getWmsExceptionParcelDetail,
   isRealApiMode,
+  listDispositionStates,
   listLocations,
   listWmsCustomers,
   listWmsExceptionParcels,
@@ -28,6 +29,7 @@ import {
   MOCK_CLAIMS,
   MOCK_CUSTOMERS,
   MOCK_DISCREPANCIES,
+  MOCK_DISPOSITION_STATES,
   MOCK_EXCEPTION_PARCELS,
   MOCK_PRODUCTS,
   moveExceptionParcelToAbnormalZone,
@@ -44,6 +46,7 @@ import {
   type ClaimRecord,
   type CustomerDto,
   type DiscrepancyRecord,
+  type DispositionStateDto,
   type ExceptionParcelRecord,
   type ExceptionQueueRow,
   type ExceptionQueueStatusFilter,
@@ -55,10 +58,15 @@ import { session } from '../session'
 
 /**
  * WMS 异常件处理（规格 §10.1 / §3.3 出库组；后端 WMS 异常件包 backend/README §25，
- * 契约 WMS v1.0.7）：队列三来源汇集——现场登记异常件（可处置）/ 待认领与到期
- * 认领单 / 待确认收货差异（后两类只读汇集，处置走各自既有页面：认领 → 到仓
- * 扫描、差异 → 收货）。现场件处理闭环：登记（落点必填）→ 移入异常区 / 转认领 /
- * 确认处置（转次品/退回/恢复）→ 销毁（前端二次确认弹层 → 待审批 → 审批/驳回）。
+ * 契约 WMS v1.0.7；处置数据驱动化 v1.0.17 / backend §56）：队列三来源汇集——
+ * 现场登记异常件（可处置）/ 待认领与到期认领单 / 待确认收货差异（后两类只读
+ * 汇集，处置走各自既有页面：认领 → 到仓扫描、差异 → 收货）。现场件处理闭环：
+ * 登记（落点必填）→ 移入异常区 / 转认领 / 确认处置（选项按处置状态配置集
+ * EXCEPTION_PARCEL 面启用态动态渲染，不再写死枚举；去向 destinationRequired
+ * 的状态必填、非必填可选填且填了留痕；DISPOSE 动作状态选中即明示将走销毁
+ * 三段链、提交后 400 原文落弹窗错误区）→ 销毁（前端二次确认弹层 → 待审批 →
+ * 审批/驳回）。关闭去向回读按配置集 code → name 解析呈现，去向留痕
+ * dispositionDestination 在详情抽屉单列呈现。
  * 非法状态动作的后端 400 文案（ILLEGAL_STATE_TRANSITION 等）原文落页内错误区。
  * real 模式数据源为异常件端点组；mock 模式为 shared 本地口径（规则同源）。
  * 目录端点接线包（2026-12-08，契约 WMS v1.0.12，后端 §35）：队列行 SKU 与
@@ -83,6 +91,23 @@ const mockClaims = ref<ClaimRecord[]>(MOCK_CLAIMS.map((c) => ({ ...c })))
 const mockDiscrepancies = ref<DiscrepancyRecord[]>(MOCK_DISCREPANCIES.map((d) => ({ ...d })))
 
 const realRows = ref<ExceptionQueueRow[]>([])
+/**
+ * 处置状态配置集（处置数据驱动化 v1.0.17）：确认处置选项与关闭去向解析的
+ * 数据源——real 随队列一并拉全集；mock 用本地种子（含异常件面四内置态）。
+ */
+const dispStates = ref<DispositionStateDto[]>(
+  realMode ? [] : MOCK_DISPOSITION_STATES.map((s) => ({ ...s })),
+)
+/** 确认处置可选项 = EXCEPTION_PARCEL 面启用态（配置页停用即在此消失） */
+const exceptionDispositionOptions = computed(() =>
+  dispStates.value.filter((s) => s.scope === 'EXCEPTION_PARCEL' && s.enabled),
+)
+/** 关闭去向呈现：配置集 code → 状态名；未命中（状态已删/外来代码）回落代码原文 */
+function dispositionLabel(code: string | null): string {
+  if (!code) return '—'
+  const state = dispStates.value.find((s) => s.code === code)
+  return state ? `${state.name}（${state.code}）` : code
+}
 const customerDirectory = ref<Map<number, string>>(new Map())
 /** real 模式目录（队列 / 详情回填与登记、处置弹窗下拉共用） */
 const customerOptions = ref<CustomerDto[]>([])
@@ -141,7 +166,7 @@ async function loadQueue() {
   }
   const client = getApiClient()
   try {
-    const [dtos, customers, products, locations] = await Promise.all([
+    const [dtos, customers, products, locations, states] = await Promise.all([
       listWmsExceptionParcels(client, warehouseId, {
         type: typeFilter.value || undefined,
         status: statusFilter.value,
@@ -149,7 +174,9 @@ async function loadQueue() {
       listWmsCustomers(client).catch(() => []),
       listWmsProducts(client, warehouseId).catch(() => []),
       listWmsLocations(client, warehouseId).catch(() => []),
+      listDispositionStates(client).catch(() => [] as DispositionStateDto[]),
     ])
+    dispStates.value = states
     const directory = customerCodeDirectory(customers)
     customerDirectory.value = directory
     customerOptions.value = customers
@@ -211,12 +238,7 @@ const STATUS_LABELS: Record<string, string> = {
   CONFIRMED: '已确认',
   TOPUP_RECEIVED: '补收完成',
 }
-const DISPOSITION_LABELS: Record<string, string> = {
-  TO_DEFECTIVE: '转次品',
-  DESTRUCTION: '销毁',
-  RETURNED: '退回',
-  RESTORED: '移除异常恢复',
-}
+
 const ACTION_LABELS: Record<string, string> = {
   REGISTER: '登记',
   MOVE_TO_ABNORMAL_ZONE: '移入异常区',
@@ -491,23 +513,38 @@ async function doRejectDestruction(row: ExceptionQueueRow) {
 }
 
 // ---------------------------------------------------------------------------
-// 确认处置弹窗（去向三选一；转次品须次品区库位）
+// 确认处置弹窗（数据驱动：选项按配置集 EXCEPTION_PARCEL 面启用态渲染；
+// 去向按选中状态 destinationRequired 呈现必填/选填；DISPOSE 动作状态选中
+// 即明示销毁三段链，提交仍透传、后端 400 原文落弹窗错误区不吞）
 // ---------------------------------------------------------------------------
 
 const dispositionDialog = reactive({
   visible: false,
   rowKey: '',
-  disposition: 'TO_DEFECTIVE',
+  dispositionCode: '',
+  destination: '',
   defectiveLocationCode: '',
   defectiveLocationId: undefined as number | undefined,
   error: '',
 })
 let dispositionRow: ExceptionQueueRow | null = null
 
+/** 当前选中的处置状态（选项集内解析；未选/已停用回落 undefined） */
+const selectedDispositionState = computed(() =>
+  exceptionDispositionOptions.value.find((s) => s.code === dispositionDialog.dispositionCode),
+)
+/** 选中状态为 DISPOSE 落点动作：confirm 入口不可直接关闭，须走销毁三段链 */
+const selectedIsDispose = computed(() => selectedDispositionState.value?.actionType === 'DISPOSE')
+/** 选中状态为转次品落点动作：须指定次品区入账库位 */
+const selectedIsPutawayDefective = computed(
+  () => selectedDispositionState.value?.actionType === 'PUTAWAY_DEFECTIVE',
+)
+
 function openDisposition(row: ExceptionQueueRow) {
   dispositionRow = row
   dispositionDialog.rowKey = row.key
-  dispositionDialog.disposition = 'TO_DEFECTIVE'
+  dispositionDialog.dispositionCode = exceptionDispositionOptions.value[0]?.code ?? ''
+  dispositionDialog.destination = ''
   dispositionDialog.defectiveLocationCode = defectiveLocations.value[0]?.code ?? ''
   dispositionDialog.defectiveLocationId = undefined
   dispositionDialog.error = ''
@@ -518,20 +555,20 @@ async function submitDisposition() {
   const row = dispositionRow
   if (!row) return
   dispositionDialog.error = ''
+  const code = dispositionDialog.dispositionCode
+  const destination = dispositionDialog.destination.trim() || null
   if (realMode) {
     try {
       await confirmWmsExceptionParcelDisposition(getApiClient(), Number(row.sourceId), {
-        disposition: dispositionDialog.disposition,
-        defectiveLocationId:
-          dispositionDialog.disposition === 'TO_DEFECTIVE'
-            ? (dispositionDialog.defectiveLocationId ?? null)
-            : null,
+        dispositionCode: code,
+        defectiveLocationId: selectedIsPutawayDefective.value
+          ? (dispositionDialog.defectiveLocationId ?? null)
+          : null,
+        destination,
       })
       dispositionDialog.visible = false
       pageError.value = ''
-      ElMessage.success(
-        `已确认处置并关闭（去向 ${DISPOSITION_LABELS[dispositionDialog.disposition] ?? dispositionDialog.disposition}）`,
-      )
+      ElMessage.success(`已确认处置并关闭（${dispositionLabel(code)}）`)
       await loadQueue()
       await refreshDetailIfOpen(row)
     } catch (error) {
@@ -542,15 +579,22 @@ async function submitDisposition() {
   }
   const parcel = mockParcelOf(row)
   if (!parcel) return
-  const res = confirmExceptionParcelDisposition(parcel, dispositionDialog.disposition, {
-    defectiveLocationCode:
-      dispositionDialog.disposition === 'TO_DEFECTIVE'
+  const res = confirmExceptionParcelDisposition(
+    parcel,
+    dispStates.value,
+    {
+      dispositionCode: code,
+      destination,
+      defectiveLocationCode: selectedIsPutawayDefective.value
         ? dispositionDialog.defectiveLocationCode
         : null,
-    defectiveLocationCodes: defectiveLocations.value.map((l) => l.code),
-    operator,
-    atIso: new Date().toISOString(),
-  })
+    },
+    {
+      defectiveLocationCodes: defectiveLocations.value.map((l) => l.code),
+      operator,
+      atIso: new Date().toISOString(),
+    },
+  )
   if (!res.ok) {
     dispositionDialog.error = res.message
     return
@@ -736,12 +780,8 @@ function gotoDiscrepancy() {
       <el-table-column label="登记时间" width="170">
         <template #default="{ row }">{{ fmtTime(row.registeredAtIso) }}</template>
       </el-table-column>
-      <el-table-column label="关闭去向" width="110">
-        <template #default="{ row }">
-          {{
-            row.disposition ? (DISPOSITION_LABELS[row.disposition] ?? row.disposition) : '—'
-          }}</template
-        >
+      <el-table-column label="关闭去向" width="150">
+        <template #default="{ row }">{{ dispositionLabel(row.dispositionCode) }}</template>
       </el-table-column>
       <el-table-column label="处置" width="330" fixed="right">
         <template #default="{ row }">
@@ -1002,12 +1042,15 @@ function gotoDiscrepancy() {
           </el-descriptions-item>
           <el-descriptions-item label="关闭去向">
             {{
-              detailParcel.disposition
-                ? (DISPOSITION_LABELS[detailParcel.disposition] ?? detailParcel.disposition)
+              detailParcel.dispositionCode
+                ? dispositionLabel(detailParcel.dispositionCode)
                 : detailParcel.convertedClaimDocNo
                   ? `转认领 ${detailParcel.convertedClaimDocNo}`
                   : '—'
             }}
+          </el-descriptions-item>
+          <el-descriptions-item label="处置去向留痕">
+            {{ detailParcel.dispositionDestination ?? '—' }}
           </el-descriptions-item>
           <el-descriptions-item label="登记时间">
             {{ fmtTime(detailParcel.registeredAtIso) }}
@@ -1061,16 +1104,53 @@ function gotoDiscrepancy() {
       <el-form label-width="100px">
         <el-form-item label="处置去向" required>
           <el-radio-group
-            v-model="dispositionDialog.disposition"
+            v-model="dispositionDialog.dispositionCode"
             data-testid="wms-exceptions-disposition-select"
           >
-            <el-radio value="TO_DEFECTIVE">转次品</el-radio>
-            <el-radio value="RETURNED">退回</el-radio>
-            <el-radio value="RESTORED">移除异常恢复</el-radio>
+            <el-radio
+              v-for="s in exceptionDispositionOptions"
+              :key="s.code"
+              :value="s.code"
+              :data-testid="`wms-exceptions-disposition-option-${s.code}`"
+            >
+              {{ s.name }}（{{ s.code }}）
+            </el-radio>
           </el-radio-group>
-          <p class="note">销毁不在此入口：须走「申请销毁（二次确认）→ 审批」闭环。</p>
+          <p v-if="exceptionDispositionOptions.length === 0" class="note">
+            处置状态配置集暂无启用的异常件面状态：请先在「次品处理」页处置状态配置中启用。
+          </p>
+          <el-alert
+            v-if="selectedIsDispose"
+            type="warning"
+            :closable="false"
+            title="该状态为销毁落点：确认处置入口不可直接关闭，提交将返回后端原文错误；销毁须走「申请销毁（二次确认）→ 审批 → 以销毁关闭」三段链。"
+            data-testid="wms-exceptions-disposition-dispose-note"
+            style="margin-top: 8px"
+          />
         </el-form-item>
-        <el-form-item v-if="dispositionDialog.disposition === 'TO_DEFECTIVE'" label="次品入账库位">
+        <el-form-item
+          v-if="selectedDispositionState"
+          :label="selectedDispositionState.destinationRequired ? '去向（必填）' : '去向'"
+          :required="selectedDispositionState.destinationRequired"
+        >
+          <el-input
+            v-model="dispositionDialog.destination"
+            :placeholder="
+              selectedDispositionState.destinationRequired
+                ? '该状态要求指定去向（处置必有落点）'
+                : '选填：填写后将留痕于处置记录'
+            "
+            data-testid="wms-exceptions-disposition-destination-input"
+          />
+          <p class="note" style="margin: 4px 0 0">
+            {{
+              selectedDispositionState.destinationRequired
+                ? '该处置状态要求填写去向，未填提交将被拦截（原文错误直显）。'
+                : '该处置状态去向非必填；一旦填写即留痕，关闭后在详情「处置去向留痕」回读。'
+            }}
+          </p>
+        </el-form-item>
+        <el-form-item v-if="selectedIsPutawayDefective" label="次品入账库位">
           <el-select
             v-if="!realMode"
             v-model="dispositionDialog.defectiveLocationCode"

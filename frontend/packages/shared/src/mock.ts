@@ -218,10 +218,11 @@ export const OMP_MENUS: MenuNode[] = [
       { code: 'omp.system.agents', title: '代理设置', path: '/system/agents' },
       { code: 'omp.system.erp-auth', title: 'ERP授权', path: '/system/erp-auth' },
       {
+        // 预警规则模块已落地（P0009 入规格 §10.3、契约 OMP v1.0.16）：
+        // 套餐锁定形态解除，节点按权限授予正常可见（前端预警包 2026-12-08）
         code: 'omp.system.alert-settings',
         title: '预警设置',
         path: '/system/alert-settings',
-        locked: true,
       },
       { code: 'omp.system.alert-messages', title: '预警消息', path: '/system/alert-messages' },
       { code: 'omp.system.payment-accounts', title: '收款账号', path: '/system/payment-accounts' },

@@ -57,8 +57,8 @@ const ROWS: DisposalStockRow[] = [
 ]
 
 describe('处置状态新增（DispositionStateService.create 同源）', () => {
-  it('内置三态与后端懒种子逐字一致（代码/动作/部分/计费标识/去向/排序）', () => {
-    const seed = states()
+  it('退货面内置三态与后端懒种子逐字一致（代码/动作/部分/计费标识/去向/排序）', () => {
+    const seed = states().filter((s) => s.scope === 'RETURN_LINE')
     expect(
       seed.map((s) => [
         s.code,
@@ -74,6 +74,103 @@ describe('处置状态新增（DispositionStateService.create 同源）', () => 
       ['DISPOSE', 'DISPOSE', 'DEFECTIVE', 'DISPOSED_QTY', true, 3],
     ])
     expect(seed.every((s) => s.builtIn && s.enabled)).toBe(true)
+  })
+
+  it('异常件面内置四态与后端懒种子逐字一致（零计费口径：计费标识全空、去向全非必填）', () => {
+    const seed = states().filter((s) => s.scope === 'EXCEPTION_PARCEL')
+    expect(
+      seed.map((s) => [
+        s.code,
+        s.actionType,
+        s.targetPart,
+        s.billingAction,
+        s.destinationRequired,
+        s.sortOrder,
+      ]),
+    ).toEqual([
+      ['EXC_TO_DEFECTIVE', 'PUTAWAY_DEFECTIVE', 'DEFECTIVE', null, false, 11],
+      ['EXC_RETURNED', 'RETURN_TO_MERCHANT', 'DEFECTIVE', null, false, 12],
+      ['EXC_DISPOSE', 'DISPOSE', 'DEFECTIVE', null, false, 13],
+      ['EXC_RESTORED', 'RESTORE', 'DEFECTIVE', null, false, 14],
+    ])
+    expect(seed.every((s) => s.builtIn && s.enabled)).toBe(true)
+  })
+
+  it('面/动作适配矩阵：RESTORE 落退货面 / PUTAWAY_POSITIVE 落异常件面 / 异常件面 GOOD 部分 → 逐项原文拦截', () => {
+    const base = {
+      code: 'CUSTOM_X',
+      name: '自定义态',
+      destinationRequired: false,
+      sortOrder: 20,
+    }
+    expect(
+      createDispositionStateLocal(
+        states(),
+        {
+          ...base,
+          actionType: 'RESTORE',
+          targetPart: 'DEFECTIVE',
+          scope: 'RETURN_LINE',
+        },
+        { nextId: 9 },
+      ).message,
+    ).toBe('移除异常恢复（RESTORE）仅适用于异常件处置面，退货面不可选用')
+    expect(
+      createDispositionStateLocal(
+        states(),
+        {
+          ...base,
+          actionType: 'PUTAWAY_POSITIVE',
+          targetPart: 'DEFECTIVE',
+          scope: 'EXCEPTION_PARCEL',
+        },
+        { nextId: 9 },
+      ).message,
+    ).toBe('正品上架（PUTAWAY_POSITIVE）仅适用于退货处置面，异常件面不可选用')
+    expect(
+      createDispositionStateLocal(
+        states(),
+        {
+          ...base,
+          actionType: 'PUTAWAY_DEFECTIVE',
+          targetPart: 'GOOD',
+          scope: 'EXCEPTION_PARCEL',
+        },
+        { nextId: 9 },
+      ).message,
+    ).toBe('异常件面无正/次品清点分流，适用部分固定为次品部分（DEFECTIVE）')
+  })
+
+  it('异常件面合法新增：scope 落库、RESTORE 动作可用；缺省 scope 归退货面', () => {
+    const exc = createDispositionStateLocal(
+      states(),
+      {
+        code: 'EXC_HOLD',
+        name: '暂存待客户确认',
+        actionType: 'RESTORE',
+        targetPart: 'DEFECTIVE',
+        scope: 'EXCEPTION_PARCEL',
+        destinationRequired: true,
+        sortOrder: 20,
+      },
+      { nextId: 9 },
+    )
+    expect(exc.ok).toBe(true)
+    expect(exc.value?.scope).toBe('EXCEPTION_PARCEL')
+    const dflt = createDispositionStateLocal(
+      states(),
+      {
+        code: 'GRADE_C',
+        name: 'C 级分级',
+        actionType: 'PUTAWAY_DEFECTIVE',
+        targetPart: 'DEFECTIVE',
+        destinationRequired: false,
+        sortOrder: 21,
+      },
+      { nextId: 10 },
+    )
+    expect(dflt.ok).toBe(true)
+    expect(dflt.value?.scope).toBe('RETURN_LINE')
   })
 
   it('code 非大写蛇形 → 原文拦截（先于其余校验）', () => {
@@ -174,6 +271,20 @@ describe('退件次品处置（ReturnService.processDefectivePart 同源）', ()
     ).toBe('处置状态不适用于次品部分: BRAND_NEW')
   })
 
+  it('异常件面状态不串扰退货面：scope 守卫原文拦截（先于适用部分校验）', () => {
+    expect(
+      processDefectiveLocal(states(), { dispositionCode: 'EXC_RETURNED' }, { repairDocNo: 'RPR1' })
+        .message,
+    ).toBe('处置状态不适用于次品部分（非退货面状态）: EXC_RETURNED')
+    expect(
+      processDefectiveLocal(
+        states(),
+        { dispositionCode: 'EXC_TO_DEFECTIVE' },
+        { repairDocNo: 'RPR1' },
+      ).message,
+    ).toBe('处置状态不适用于次品部分（非退货面状态）: EXC_TO_DEFECTIVE')
+  })
+
   it('返修：去向缺失原文拦截；齐全后回 RPR 单号与去向留痕', () => {
     const missing = processDefectiveLocal(
       states(),
@@ -202,6 +313,7 @@ describe('退件次品处置（ReturnService.processDefectivePart 同源）', ()
         name: '次品上架',
         actionType: 'PUTAWAY_DEFECTIVE' as const,
         targetPart: 'DEFECTIVE' as const,
+        scope: 'RETURN_LINE' as const,
         billingAction: null,
         destinationRequired: false,
         builtIn: false,

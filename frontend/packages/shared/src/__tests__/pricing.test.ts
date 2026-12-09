@@ -180,16 +180,129 @@ describe('报价方案约束（§7.1）', () => {
 })
 
 describe('计费项校验（§7.2）', () => {
-  it('F14：适用渠道清空 → 「物流渠道不能为空」拦截；显式全部渠道合法', () => {
-    expect(validateFeeItemChannels({ applicableChannels: [] })).toBe('物流渠道不能为空')
+  it('F14：适用渠道清空 → 后端原文拦截；显式全部渠道合法', () => {
+    expect(validateFeeItemChannels({ applicableChannels: [] })).toBe(
+      '适用渠道不能为空：渠道为必填项，全部渠道须显式选择 ALL_CHANNELS（F14 口径）',
+    )
     expect(validateFeeItemChannels({ applicableChannels: ALL_CHANNELS })).toBeNull()
     expect(validateFeeItemChannels({ applicableChannels: ['ch-jdt-usps'] })).toBeNull()
+    expect(
+      validateFeeItem({ ...feeItem('fi-in-handling'), applicableChannels: [] }).errors,
+    ).toContain(
+      '费用项「入库操作费」适用渠道不能为空：渠道为必填项，全部渠道须显式选择 ALL_CHANNELS（F14 口径）',
+    )
   })
 
-  it('★ TC-WP07-011：条件变量「装柜方式」无录入字段 → 死规则报警', () => {
-    const { errors, warnings } = validateFeeItem(feeItem('fi-fcl-unload'))
-    expect(errors).toEqual([])
-    expect(warnings.some((w) => w.includes('装柜方式') && w.includes('死规则'))).toBe(true)
+  it('★ TC-WP07-011：条件字段「柜号 CONTAINER_NO」无单据录入字段 → 死规则按后端原文硬拦截', () => {
+    const { errors } = validateFeeItem(feeItem('fi-fcl-unload'))
+    expect(errors).toContain(
+      '费用项「整柜卸货费（示例·含死规则条件）」条件变量「CONTAINER_NO」在单据上无录入字段（单据无柜号录入字段，引用此字段的条件永假），该规则将永假成为死规则，禁止保存（TC-WP07-011）',
+    )
+  })
+
+  it('条件模型对齐：装柜方式在本系统已补录入字段（LOADING_TYPE 可达）→ 不报死规则', () => {
+    const item = {
+      ...feeItem('fi-in-handling'),
+      rules: [
+        {
+          conditions: [
+            { field: 'LOADING_TYPE' as const, operator: 'EQ' as const, value: 'PALLETIZED' },
+          ],
+          tiers: [{ rangeFrom: null, rangeTo: null, unitPrice: 0.5 }],
+        },
+      ],
+    }
+    expect(validateFeeItem(item).errors).toEqual([])
+  })
+
+  it('条件/规则/分档校验与后端 FeeItemService.validate 原文逐项对齐', () => {
+    const base = feeItem('fi-in-handling')
+    const name = base.name
+    // 无规则行
+    expect(validateFeeItem({ ...base, rules: [] }).errors).toContain(
+      `费用项「${name}」至少需要一行规则`,
+    )
+    // 条件值为空
+    expect(
+      validateFeeItem({
+        ...base,
+        rules: [
+          {
+            conditions: [{ field: 'CHANNEL_CODE', operator: 'EQ', value: ' ' }],
+            tiers: [{ rangeFrom: null, rangeTo: null, unitPrice: 1 }],
+          },
+        ],
+      }).errors,
+    ).toContain(`费用项「${name}」条件变量「CHANNEL_CODE」的条件值不能为空`)
+    // 单行规则条件超 3 个
+    const four = Array.from({ length: 4 }, () => ({
+      field: 'CHANNEL_CODE' as const,
+      operator: 'EQ' as const,
+      value: 'X',
+    }))
+    expect(
+      validateFeeItem({
+        ...base,
+        rules: [{ conditions: four, tiers: [{ rangeFrom: null, rangeTo: null, unitPrice: 1 }] }],
+      }).errors,
+    ).toContain(`费用项「${name}」单行规则条件变量不得超过 3 个（规格 §7.2）`)
+    // 规则无分档
+    expect(validateFeeItem({ ...base, rules: [{ conditions: [], tiers: [] }] }).errors).toContain(
+      `费用项「${name}」每行规则至少需要一档价格`,
+    )
+    // 分档单价为空
+    expect(
+      validateFeeItem({
+        ...base,
+        rules: [
+          { conditions: [], tiers: [{ rangeFrom: null, rangeTo: null, unitPrice: Number.NaN }] },
+        ],
+      }).errors,
+    ).toContain(`费用项「${name}」分档单价不能为空`)
+    // 分档区间重叠（与后端同算法：排序后上一档不限或本档起点小于上一档终点）
+    expect(
+      validateFeeItem({
+        ...base,
+        rules: [
+          {
+            conditions: [],
+            tiers: [
+              { rangeFrom: null, rangeTo: 10, unitPrice: 1 },
+              { rangeFrom: 5, rangeTo: null, unitPrice: 2 },
+            ],
+          },
+        ],
+      }).errors,
+    ).toContain(`费用项「${name}」分档区间重叠`)
+    // 衔接不重叠的分档链合法
+    expect(
+      validateFeeItem({
+        ...base,
+        rules: [
+          {
+            conditions: [],
+            tiers: [
+              { rangeFrom: null, rangeTo: 10, unitPrice: 1 },
+              { rangeFrom: 10, rangeTo: null, unitPrice: 2 },
+            ],
+          },
+        ],
+      }).errors,
+    ).toEqual([])
+  })
+
+  it('定价模式口径：重量型变量 PER_UNIT 按后端原文拦截；合格箱数缺单箱上限拦截', () => {
+    const weight = feeItem('fi-out-processing')
+    expect(weight.pricingMode).toBe('FLAT_PER_TICKET')
+    expect(validateFeeItem(weight).errors).toEqual([])
+    expect(validateFeeItem({ ...weight, pricingMode: 'PER_UNIT' }).errors).toContain(
+      '费用项「出库处理费（鲸达通口径）」重量型计费变量须使用每票固定额（FLAT_PER_TICKET）分档定价',
+    )
+    const eligible = { ...feeItem('fi-in-handling'), billingVariable: 'ELIGIBLE_BOX_QTY' as const }
+    expect(validateFeeItem(eligible).errors).toContain(
+      '费用项「入库操作费」按合格箱数计费须设置单箱重量上限（lb）',
+    )
+    expect(validateFeeItem({ ...eligible, boxWeightLimitLb: 50 }).errors).toEqual([])
   })
 
   it('D0010：DISPOSITION_QTY 缺计费动作标识 → 后端原文拦截；配齐合法、其余变量空置不拦', () => {

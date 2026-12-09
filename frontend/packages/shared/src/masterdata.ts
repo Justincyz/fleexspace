@@ -545,7 +545,12 @@ export const MOCK_EMPLOYEES: EmployeeRecord[] = [
 // 产品（规格 §4.2）
 // ---------------------------------------------------------------------------
 
-export type ProductStatus = '待审核' | '已审核'
+/**
+ * 产品审核状态：与后端 Product.Status 三值对齐（PENDING_REVIEW 待审核 /
+ * APPROVED 已审核 / REJECTED 已驳回）——主数据簇接线包（2026-12-09）补
+ * 「已驳回」：驳回后 OMS 列表可见状态 + reviewReason 原文（TC-WP02-004）。
+ */
+export type ProductStatus = '待审核' | '已审核' | '已驳回'
 
 export interface ProductRecord {
   id: string
@@ -570,6 +575,10 @@ export interface ProductRecord {
   referenced?: boolean
   /** 审核驳回原因（驳回必填，OMS 可见，TC-WP02-004） */
   reviewRejectReason?: string
+  /** 废弃（停用）标记：废弃后新单据不可引用、历史单据仍可查（TC-WP02-003） */
+  retired?: boolean
+  /** 组合产品（kind = COMBO）：子件展开走 expand 面，本体不产生独立库存行（TC-WP02-005） */
+  combo?: boolean
 }
 
 export const MOCK_PRODUCTS: ProductRecord[] = [
@@ -1065,4 +1074,383 @@ export function filterEmployeesLocal(
         (filter.status === 'ENABLED' ? row.status === '启用' : row.status === '停用'),
     )
   return { items: matched.slice(page * size, page * size + size), total: matched.length }
+}
+
+// ---------------------------------------------------------------------------
+// 箱型 / 店铺 / 来源平台 / API Key 查询面（主数据簇接线包 2026-12-09）
+//
+// 后端主数据 REST（backend/README §42，契约 OMS v1.0.13 / OMP v1.0.13）落地后
+// 本节补齐四面的页面记录形状与 mock 本地同源规则：校验原文与服务层逐字
+// 一致（箱型撞码/引用拦截、店铺代码不可改、来源不存在/撞码），real 模式
+// 页面改走 api.ts 端点函数、后端原文为最终判定，本地规则只作 mock 同语义
+// 保形与前端预检。凭证口径：店铺 credentialRef 与客户 appSecret 在任何
+// 回读面只出掩码/长度，本地记录亦不持有明文（见 StoreRecord / ApiKeyViewRecord）。
+// ---------------------------------------------------------------------------
+
+/** 本地规则结果（与 warnings.ts WarningLocalResult 同形：ok + 错误码 + 原文） */
+export interface MasterDataLocalResult<T> {
+  ok: boolean
+  code: string | null
+  message: string
+  value?: T
+}
+
+function localOk<T>(message: string, value: T): MasterDataLocalResult<T> {
+  return { ok: true, code: null, message, value }
+}
+
+function localFail<T>(code: string, message: string): MasterDataLocalResult<T> {
+  return { ok: false, code, message }
+}
+
+// --- 箱型（TC-WP02-008） ------------------------------------------------------
+
+export interface BoxTypeRecord {
+  id: string
+  customerCode: string
+  /** 箱条码，客户内唯一 */
+  barcode: string
+  name: string
+  lengthCm: number
+  widthCm: number
+  heightCm: number
+  weightKg: number
+  /** 已被入库单引用（条码字符串引用）：删除拦截、原文与后端 SPI 口径一致 */
+  referenced?: boolean
+}
+
+export const MOCK_BOX_TYPES: BoxTypeRecord[] = [
+  {
+    id: 'bt1',
+    customerCode: '5PAE001',
+    barcode: 'MUSEBOX-001',
+    name: 'MUSETEST标准箱',
+    lengthCm: 40,
+    widthCm: 30,
+    heightCm: 20,
+    weightKg: 0.5,
+    referenced: true,
+  },
+  {
+    id: 'bt2',
+    customerCode: '5PAE001',
+    barcode: 'MUSEBOX-002',
+    name: 'MUSETEST大箱',
+    lengthCm: 60,
+    widthCm: 40,
+    heightCm: 40,
+    weightKg: 0.9,
+  },
+  {
+    id: 'bt3',
+    customerCode: '5PAE002',
+    barcode: 'MUSEBOX-EU-001',
+    name: 'MUSETEST欧洲箱',
+    lengthCm: 35,
+    widthCm: 25,
+    heightCm: 15,
+    weightKg: 0.4,
+  },
+]
+
+export interface BoxTypeInput {
+  barcode: string
+  name: string
+  lengthCm: number
+  widthCm: number
+  heightCm: number
+  weightKg: number
+}
+
+/** 建箱型本地规则（与 BoxTypeService 同口径）：条码客户内唯一，撞码回 DUPLICATE_CODE 原文 */
+export function createBoxTypeLocal(
+  rows: BoxTypeRecord[],
+  customerCode: string,
+  input: BoxTypeInput,
+  nextId: string,
+): MasterDataLocalResult<BoxTypeRecord> {
+  if (rows.some((r) => r.customerCode === customerCode && r.barcode === input.barcode)) {
+    return localFail('DUPLICATE_CODE', `箱条码在该客户内已存在: ${input.barcode}`)
+  }
+  const record: BoxTypeRecord = { id: nextId, customerCode, ...input }
+  return localOk('箱型已创建', record)
+}
+
+/** 改箱型本地规则：不属该客户回 NOT_FOUND；改条码撞同客户已有同口径 409 */
+export function updateBoxTypeLocal(
+  rows: BoxTypeRecord[],
+  id: string,
+  customerCode: string,
+  patch: BoxTypeInput,
+): MasterDataLocalResult<BoxTypeRecord> {
+  const existing = rows.find((r) => r.id === id)
+  if (!existing || existing.customerCode !== customerCode) {
+    return localFail('NOT_FOUND', `箱型不存在: ${id}`)
+  }
+  if (
+    patch.barcode !== existing.barcode &&
+    rows.some((r) => r.customerCode === customerCode && r.barcode === patch.barcode)
+  ) {
+    return localFail('DUPLICATE_CODE', `箱条码在该客户内已存在: ${patch.barcode}`)
+  }
+  return localOk('箱型已保存', { ...existing, ...patch })
+}
+
+/** 删箱型本地规则：被入库单引用（条码留痕）回引用拦截原文（backend §46 SPI 口径） */
+export function deleteBoxTypeLocal(
+  rows: BoxTypeRecord[],
+  id: string,
+  customerCode: string,
+): MasterDataLocalResult<true> {
+  const existing = rows.find((r) => r.id === id)
+  if (!existing || existing.customerCode !== customerCode) {
+    return localFail('NOT_FOUND', `箱型不存在: ${id}`)
+  }
+  if (existing.referenced) {
+    return localFail('VALIDATION_FAILED', `箱型已被入库单引用，不可删除: ${existing.barcode}`)
+  }
+  return localOk('箱型已删除', true)
+}
+
+// --- 来源平台 / ERP（TC-WP01-016 / TC-WP02-010 来源段） -----------------------
+
+export type SourceTypeCode = 'PLATFORM' | 'ERP'
+
+export interface SourcePlatformRecord {
+  id: string
+  /** 来源代码，租户内唯一 */
+  code: string
+  name: string
+  sourceType: SourceTypeCode
+  adapterId: string | null
+  /** 是否支持授权接入 */
+  authorizable: boolean
+}
+
+export const MOCK_SOURCE_PLATFORMS: SourcePlatformRecord[] = [
+  {
+    id: 'sp1',
+    code: 'AMAZON',
+    name: '亚马逊',
+    sourceType: 'PLATFORM',
+    adapterId: 'amazon-sp',
+    authorizable: true,
+  },
+  {
+    id: 'sp2',
+    code: 'SHOPIFY',
+    name: 'Shopify',
+    sourceType: 'PLATFORM',
+    adapterId: 'shopify',
+    authorizable: true,
+  },
+  {
+    id: 'sp3',
+    code: 'TIKTOK',
+    name: 'TikTok Shop',
+    sourceType: 'PLATFORM',
+    adapterId: 'tiktok-shop',
+    authorizable: true,
+  },
+  {
+    id: 'sp4',
+    code: 'GENERIC_ERP',
+    name: '通用 ERP',
+    sourceType: 'ERP',
+    adapterId: null,
+    authorizable: false,
+  },
+]
+
+/** 建来源本地规则（与 StoreService.createSource 同口径）：代码租户内唯一 */
+export function createSourcePlatformLocal(
+  rows: SourcePlatformRecord[],
+  input: Omit<SourcePlatformRecord, 'id'>,
+  nextId: string,
+): MasterDataLocalResult<SourcePlatformRecord> {
+  if (rows.some((r) => r.code === input.code)) {
+    return localFail('DUPLICATE_CODE', `来源代码已存在: ${input.code}`)
+  }
+  return localOk('来源已创建', { id: nextId, ...input })
+}
+
+// --- 店铺（TC-WP02-010） -------------------------------------------------------
+
+export type StoreAuthStatus = 'UNAUTHORIZED' | 'AUTHORIZED' | 'EXPIRED'
+export type StoreSyncStatus = 'ENABLED' | 'PAUSED'
+
+export const STORE_AUTH_STATUS_LABELS: Record<StoreAuthStatus, string> = {
+  UNAUTHORIZED: '未授权',
+  AUTHORIZED: '已授权',
+  EXPIRED: '授权过期',
+}
+
+export const STORE_SYNC_STATUS_LABELS: Record<StoreSyncStatus, string> = {
+  ENABLED: '同步开启',
+  PAUSED: '同步暂停',
+}
+
+export interface StoreRecord {
+  id: string
+  customerCode: string
+  /** 来源代码（平台/ERP 维度，须为已建来源） */
+  sourceCode: string
+  /** ★ 店铺代码，创建后不可改 */
+  shopCode: string
+  name: string
+  siteRegion: string | null
+  authStatus: StoreAuthStatus
+  syncStatus: StoreSyncStatus
+  connectionId: string | null
+  /** 凭证引用掩码（**** + 末 4 位）；回读面只出掩码，明文引用不出本地记录 */
+  credentialRefMasked: string | null
+  credentialRefPresent: boolean
+  extAttrs: Record<string, string>
+  inventorySyncEnabled: boolean
+}
+
+export const MOCK_STORES: StoreRecord[] = [
+  {
+    id: 'st1',
+    customerCode: '5PAE001',
+    sourceCode: 'AMAZON',
+    shopCode: 'MUSE-SHOP-US',
+    name: 'MUSETEST美国站店铺',
+    siteRegion: 'US',
+    authStatus: 'AUTHORIZED',
+    syncStatus: 'ENABLED',
+    connectionId: 'conn-demo-001',
+    credentialRefMasked: '****1234',
+    credentialRefPresent: true,
+    extAttrs: {},
+    inventorySyncEnabled: false,
+  },
+  {
+    id: 'st2',
+    customerCode: '5PAE001',
+    sourceCode: 'SHOPIFY',
+    shopCode: 'MUSE-SHOP-SHOPIFY',
+    name: 'MUSETEST独立站店铺',
+    siteRegion: null,
+    authStatus: 'UNAUTHORIZED',
+    syncStatus: 'PAUSED',
+    connectionId: null,
+    credentialRefMasked: null,
+    credentialRefPresent: false,
+    extAttrs: {},
+    inventorySyncEnabled: false,
+  },
+]
+
+export interface StoreCreateInput {
+  sourceCode: string
+  shopCode: string
+  name: string
+  siteRegion: string | null
+  connectionId: string | null
+  /** 保险库引用（只提交、不回显；本地仅落掩码与在册标记） */
+  credentialRef: string | null
+  inventorySyncEnabled: boolean
+}
+
+export interface StoreUpdateInput {
+  shopCode: string
+  name: string
+  siteRegion: string | null
+  authStatus: StoreAuthStatus
+  syncStatus: StoreSyncStatus
+  /** null = 不换引用；非空 = 换新引用（本地只落掩码） */
+  credentialRef: string | null
+}
+
+/** 凭证引用掩码（与后端 StoreView 同口径：末 4 位，短引用全遮） */
+export function maskCredentialRef(ref: string): string {
+  return ref.length <= 4 ? '****' : `****${ref.slice(-4)}`
+}
+
+/** 建店铺本地规则（与 StoreService 同口径）：来源须已建，否则 NOT_FOUND 原文 */
+export function createStoreLocal(
+  sources: SourcePlatformRecord[],
+  customerCode: string,
+  input: StoreCreateInput,
+  nextId: string,
+): MasterDataLocalResult<StoreRecord> {
+  if (!sources.some((s) => s.code === input.sourceCode)) {
+    return localFail('NOT_FOUND', `来源不存在: ${input.sourceCode}`)
+  }
+  const record: StoreRecord = {
+    id: nextId,
+    customerCode,
+    sourceCode: input.sourceCode,
+    shopCode: input.shopCode,
+    name: input.name,
+    siteRegion: input.siteRegion,
+    authStatus: 'UNAUTHORIZED',
+    syncStatus: 'ENABLED',
+    connectionId: input.connectionId,
+    credentialRefMasked: input.credentialRef ? maskCredentialRef(input.credentialRef) : null,
+    credentialRefPresent: input.credentialRef !== null && input.credentialRef !== '',
+    extAttrs: {},
+    inventorySyncEnabled: input.inventorySyncEnabled,
+  }
+  return localOk('店铺已创建', record)
+}
+
+/** 改店铺本地规则：shopCode 携带异值回 IMMUTABLE_FIELD 原文（服务层硬校验同口径） */
+export function updateStoreLocal(
+  stores: StoreRecord[],
+  id: string,
+  customerCode: string,
+  patch: StoreUpdateInput,
+): MasterDataLocalResult<StoreRecord> {
+  const existing = stores.find((s) => s.id === id)
+  if (!existing || existing.customerCode !== customerCode) {
+    return localFail('NOT_FOUND', `店铺不存在: ${id}`)
+  }
+  if (patch.shopCode !== existing.shopCode) {
+    return localFail('IMMUTABLE_FIELD', `店铺代码创建后不可改: ${existing.shopCode}`)
+  }
+  const next: StoreRecord = {
+    ...existing,
+    name: patch.name,
+    siteRegion: patch.siteRegion,
+    authStatus: patch.authStatus,
+    syncStatus: patch.syncStatus,
+    credentialRefMasked: patch.credentialRef
+      ? maskCredentialRef(patch.credentialRef)
+      : existing.credentialRefMasked,
+    credentialRefPresent: patch.credentialRef ? true : existing.credentialRefPresent,
+  }
+  return localOk('店铺已保存', next)
+}
+
+// --- 客户 API Key 查询面（TC-WP02-002） ----------------------------------------
+
+/**
+ * API Key 回读视图（与后端 ApiKeyView 同形）：appKey 为公开标识可全文；
+ * appSecret 只回长度 + 固定掩码，本地视图亦不含原文任何片段。
+ */
+export interface ApiKeyViewRecord {
+  id: string
+  customerCode: string
+  appKey: string
+  appSecretLength: number
+  appSecretMasked: string
+  remark: string
+  createdAt: string
+  createdBy: string
+}
+
+/** 本地视图组装：由 mock 凭证种子派生长度与固定掩码（原文只在种子内、永不进视图） */
+export function apiKeyViewsLocal(customerCode: string): ApiKeyViewRecord[] {
+  return MOCK_API_CREDENTIALS.filter((c) => c.customerCode === customerCode).map((c, idx) => ({
+    id: `ak-${idx + 1}`,
+    customerCode: c.customerCode,
+    appKey: c.appKey,
+    appSecretLength: c.appSecret.length,
+    appSecretMasked: '********',
+    remark: c.remark,
+    createdAt: c.createdAt,
+    createdBy: c.createdBy,
+  }))
 }

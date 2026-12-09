@@ -1,0 +1,435 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import {
+  ApiError,
+  createOmsStore,
+  createStoreLocal,
+  getApiClient,
+  isRealApiMode,
+  listOmsStores,
+  MOCK_SOURCE_PLATFORMS,
+  MOCK_STORES,
+  resolveApiConfig,
+  STORE_AUTH_STATUS_LABELS,
+  STORE_SYNC_STATUS_LABELS,
+  storeFromDto,
+  updateOmsStore,
+  updateStoreLocal,
+  type StoreAuthStatus,
+  type StoreCreateInput,
+  type StoreRecord,
+  type StoreSyncStatus,
+  type StoreUpdateInput,
+} from '@fleex/shared'
+import { session } from '../session'
+
+/**
+ * 店铺管理（主数据簇接线包 2026-12-09，契约 OMS v1.0.13，TC-WP02-010）：
+ * 店铺本体归 OMS 客户面（审计主体 OMS_ACCOUNT），挂既有菜单节点「店铺授权」。
+ * real 模式接真：列表/建/改走 /api/oms/stores——shopCode 创建后不可改在界面
+ * 明示（编辑面代码只读，携带异值后端回 400 IMMUTABLE_FIELD 原文）；凭证只存
+ * 保险库引用 credentialRef，回读一律掩码（**** + 末 4 位）+ 在册标记，明文
+ * 不出任何回读面。来源（平台/ERP）维度在 OMP 来源平台维护面，OMS 建店时
+ * 引用其代码（来源不存在后端回 404 原文）。店铺无删除动作：后端服务层无
+ * deleteStore，本页如实不提供删除入口、不臆造。mock 模式本地同源规则保形。
+ */
+const realMode = isRealApiMode()
+const customerCode = computed(() => session.result?.profile.customerCode ?? '')
+const account = computed(() => session.result?.profile.account ?? '')
+const apiContext = resolveApiConfig().context
+
+const stores = ref<StoreRecord[]>(realMode ? [] : MOCK_STORES.map((s) => ({ ...s })))
+const loadError = ref('')
+
+async function loadRealStores() {
+  if (apiContext.customerId === undefined) {
+    loadError.value = '联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID），无法加载店铺列表'
+    return
+  }
+  try {
+    const dtos = await listOmsStores(getApiClient(), apiContext.customerId)
+    stores.value = dtos.map((dto) => storeFromDto(dto, { customerCode: customerCode.value }))
+    loadError.value = ''
+  } catch (error) {
+    loadError.value = `店铺列表加载失败：${errorText(error)}`
+  }
+}
+
+onMounted(() => {
+  if (realMode) void loadRealStores()
+})
+
+const mine = computed(() => stores.value.filter((s) => s.customerCode === customerCode.value))
+
+function errorText(error: unknown): string {
+  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+}
+
+// --- 新建 ----------------------------------------------------------------------
+const createDialog = ref(false)
+const createForm = reactive({
+  sourceCode: '',
+  shopCode: '',
+  name: '',
+  siteRegion: '',
+  connectionId: '',
+  credentialRef: '',
+  inventorySyncEnabled: false,
+})
+
+function openCreate() {
+  Object.assign(createForm, {
+    sourceCode: '',
+    shopCode: '',
+    name: '',
+    siteRegion: '',
+    connectionId: '',
+    credentialRef: '',
+    inventorySyncEnabled: false,
+  })
+  createDialog.value = true
+}
+
+async function saveCreate() {
+  if (!createForm.sourceCode.trim()) return ElMessage.error('来源代码不能为空')
+  if (!createForm.shopCode.trim()) return ElMessage.error('店铺代码不能为空')
+  if (!createForm.name.trim()) return ElMessage.error('店铺名称不能为空')
+  const input: StoreCreateInput = {
+    sourceCode: createForm.sourceCode.trim(),
+    shopCode: createForm.shopCode.trim(),
+    name: createForm.name.trim(),
+    siteRegion: createForm.siteRegion.trim() || null,
+    connectionId: createForm.connectionId.trim() || null,
+    credentialRef: createForm.credentialRef.trim() || null,
+    inventorySyncEnabled: createForm.inventorySyncEnabled,
+  }
+  if (realMode) {
+    if (apiContext.customerId === undefined) {
+      return ElMessage.error('联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID），无法保存')
+    }
+    try {
+      const dto = await createOmsStore(getApiClient(), account.value, {
+        customerId: apiContext.customerId,
+        sourceCode: input.sourceCode,
+        shopCode: input.shopCode,
+        name: input.name,
+        siteRegion: input.siteRegion ?? undefined,
+        connectionId: input.connectionId ?? undefined,
+        credentialRef: input.credentialRef ?? undefined,
+        inventorySyncEnabled: input.inventorySyncEnabled,
+      })
+      stores.value.unshift(storeFromDto(dto, { customerCode: customerCode.value }))
+      ElMessage.success('店铺已创建')
+      createDialog.value = false
+    } catch (error) {
+      ElMessage.error(errorText(error))
+    }
+    return
+  }
+  const result = createStoreLocal(
+    MOCK_SOURCE_PLATFORMS,
+    customerCode.value,
+    input,
+    `st-${Date.now()}`,
+  )
+  if (!result.ok || !result.value) return ElMessage.error(result.message)
+  stores.value.push(result.value)
+  ElMessage.success('店铺已创建')
+  createDialog.value = false
+}
+
+// --- 编辑 ----------------------------------------------------------------------
+const editDialog = ref(false)
+const editingId = ref<string | null>(null)
+const editForm = reactive({
+  shopCode: '',
+  name: '',
+  siteRegion: '',
+  authStatus: 'UNAUTHORIZED' as StoreAuthStatus,
+  syncStatus: 'ENABLED' as StoreSyncStatus,
+  credentialRef: '',
+  credentialRefMasked: null as string | null,
+  credentialRefPresent: false,
+})
+
+function openEdit(row: StoreRecord) {
+  editingId.value = row.id
+  Object.assign(editForm, {
+    shopCode: row.shopCode,
+    name: row.name,
+    siteRegion: row.siteRegion ?? '',
+    authStatus: row.authStatus,
+    syncStatus: row.syncStatus,
+    credentialRef: '',
+    credentialRefMasked: row.credentialRefMasked,
+    credentialRefPresent: row.credentialRefPresent,
+  })
+  editDialog.value = true
+}
+
+async function saveEdit() {
+  if (editingId.value === null) return
+  if (!editForm.name.trim()) return ElMessage.error('店铺名称不能为空')
+  const patch: StoreUpdateInput = {
+    shopCode: editForm.shopCode,
+    name: editForm.name.trim(),
+    siteRegion: editForm.siteRegion.trim() || null,
+    authStatus: editForm.authStatus,
+    syncStatus: editForm.syncStatus,
+    credentialRef: editForm.credentialRef.trim() || null,
+  }
+  if (realMode) {
+    if (apiContext.customerId === undefined) {
+      return ElMessage.error('联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID），无法保存')
+    }
+    try {
+      const dto = await updateOmsStore(
+        getApiClient(),
+        Number(editingId.value),
+        apiContext.customerId,
+        account.value,
+        {
+          shopCode: patch.shopCode,
+          name: patch.name,
+          siteRegion: patch.siteRegion ?? undefined,
+          authStatus: patch.authStatus,
+          syncStatus: patch.syncStatus,
+          credentialRef: patch.credentialRef ?? undefined,
+        },
+      )
+      const idx = stores.value.findIndex((s) => s.id === editingId.value)
+      if (idx >= 0) stores.value[idx] = storeFromDto(dto, { customerCode: customerCode.value })
+      ElMessage.success('店铺已保存')
+      editDialog.value = false
+    } catch (error) {
+      ElMessage.error(errorText(error))
+    }
+    return
+  }
+  const result = updateStoreLocal(stores.value, editingId.value, customerCode.value, patch)
+  if (!result.ok || !result.value) return ElMessage.error(result.message)
+  const idx = stores.value.findIndex((s) => s.id === editingId.value)
+  if (idx >= 0) stores.value[idx] = result.value
+  ElMessage.success('店铺已保存')
+  editDialog.value = false
+}
+</script>
+
+<template>
+  <div>
+    <h2 class="page-title">店铺授权</h2>
+    <div class="toolbar">
+      <el-button type="primary" data-testid="oms-stores-create" @click="openCreate"
+        >新建店铺</el-button
+      >
+    </div>
+
+    <el-alert
+      v-if="loadError"
+      type="error"
+      :closable="false"
+      :title="loadError"
+      data-testid="oms-stores-load-error"
+      class="load-error"
+    />
+
+    <el-table :data="mine" border data-testid="oms-stores-table">
+      <el-table-column prop="shopCode" label="店铺代码" min-width="170" />
+      <el-table-column prop="name" label="店铺名称" min-width="170" />
+      <el-table-column prop="sourceCode" label="来源" width="120" />
+      <el-table-column prop="siteRegion" label="站点" width="90">
+        <template #default="{ row }">{{ row.siteRegion ?? '-' }}</template>
+      </el-table-column>
+      <el-table-column label="授权状态" width="110">
+        <template #default="{ row }">
+          <el-tag :type="row.authStatus === 'AUTHORIZED' ? 'success' : 'info'">
+            {{ STORE_AUTH_STATUS_LABELS[row.authStatus as StoreAuthStatus] }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="同步状态" width="110">
+        <template #default="{ row }">{{
+          STORE_SYNC_STATUS_LABELS[row.syncStatus as StoreSyncStatus]
+        }}</template>
+      </el-table-column>
+      <el-table-column label="凭证引用" min-width="140">
+        <template #default="{ row }">
+          <span v-if="row.credentialRefPresent" class="secret">{{ row.credentialRefMasked }}</span>
+          <span v-else>-</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="操作" width="90">
+        <template #default="{ row }">
+          <el-button
+            link
+            type="primary"
+            :data-testid="`oms-stores-row-edit-${row.shopCode}`"
+            @click="openEdit(row)"
+            >编辑</el-button
+          >
+        </template>
+      </el-table-column>
+    </el-table>
+    <p class="note">
+      店铺代码创建后不可修改；凭证只存保险库引用、回读只显掩码（规格
+      §4.5）。店铺无删除动作（后端服务层未提供删除口径，本页不提供删除入口）。
+    </p>
+
+    <el-dialog
+      v-model="createDialog"
+      title="新建店铺"
+      width="540px"
+      data-testid="oms-stores-create-dialog"
+    >
+      <el-form label-width="100px">
+        <el-form-item label="来源代码">
+          <el-select
+            v-if="!realMode"
+            v-model="createForm.sourceCode"
+            placeholder="选择来源平台/ERP"
+            data-testid="oms-stores-source-select"
+            style="width: 100%"
+          >
+            <el-option
+              v-for="s in MOCK_SOURCE_PLATFORMS"
+              :key="s.code"
+              :label="`${s.code} ${s.name}（${s.sourceType === 'PLATFORM' ? '平台' : 'ERP'}）`"
+              :value="s.code"
+            />
+          </el-select>
+          <el-input
+            v-else
+            v-model="createForm.sourceCode"
+            placeholder="来源代码（由运营在 OMP 来源平台维护面建好）"
+            data-testid="oms-stores-source-input"
+          />
+        </el-form-item>
+        <el-form-item label="店铺代码">
+          <el-input
+            v-model="createForm.shopCode"
+            placeholder="创建后不可修改"
+            data-testid="oms-stores-shop-code-input"
+          />
+        </el-form-item>
+        <el-form-item label="店铺名称">
+          <el-input v-model="createForm.name" data-testid="oms-stores-name-input" />
+        </el-form-item>
+        <el-form-item label="站点">
+          <el-input
+            v-model="createForm.siteRegion"
+            placeholder="如 US / DE（可空）"
+            data-testid="oms-stores-site-input"
+          />
+        </el-form-item>
+        <el-form-item label="连接标识">
+          <el-input v-model="createForm.connectionId" data-testid="oms-stores-connection-input" />
+        </el-form-item>
+        <el-form-item label="凭证引用">
+          <el-input
+            v-model="createForm.credentialRef"
+            placeholder="保险库引用（只提交不回显，可空）"
+            data-testid="oms-stores-credential-input"
+          />
+        </el-form-item>
+        <el-form-item label="库存同步">
+          <el-switch
+            v-model="createForm.inventorySyncEnabled"
+            data-testid="oms-stores-inventory-sync-switch"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button data-testid="oms-stores-create-dialog-cancel" @click="createDialog = false"
+          >取消</el-button
+        >
+        <el-button type="primary" data-testid="oms-stores-create-dialog-confirm" @click="saveCreate"
+          >创建</el-button
+        >
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="editDialog"
+      title="编辑店铺"
+      width="540px"
+      data-testid="oms-stores-edit-dialog"
+    >
+      <el-form label-width="100px">
+        <el-form-item label="店铺代码">
+          <el-input
+            v-model="editForm.shopCode"
+            disabled
+            data-testid="oms-stores-edit-shop-code-input"
+          />
+          <div class="field-note">店铺代码创建后不可修改（携带异值保存后端回 400 原文拦截）</div>
+        </el-form-item>
+        <el-form-item label="店铺名称">
+          <el-input v-model="editForm.name" data-testid="oms-stores-edit-name-input" />
+        </el-form-item>
+        <el-form-item label="站点">
+          <el-input v-model="editForm.siteRegion" data-testid="oms-stores-edit-site-input" />
+        </el-form-item>
+        <el-form-item label="授权状态">
+          <el-select v-model="editForm.authStatus" data-testid="oms-stores-edit-auth-status-select">
+            <el-option label="未授权" value="UNAUTHORIZED" />
+            <el-option label="已授权" value="AUTHORIZED" />
+            <el-option label="授权过期" value="EXPIRED" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="同步状态">
+          <el-select v-model="editForm.syncStatus" data-testid="oms-stores-edit-sync-status-select">
+            <el-option label="同步开启" value="ENABLED" />
+            <el-option label="同步暂停" value="PAUSED" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="凭证引用">
+          <el-input
+            v-model="editForm.credentialRef"
+            :placeholder="
+              editForm.credentialRefPresent
+                ? `当前 ${editForm.credentialRefMasked}，留空 = 不换引用`
+                : '未配置，填写保险库引用'
+            "
+            data-testid="oms-stores-edit-credential-input"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button data-testid="oms-stores-edit-dialog-cancel" @click="editDialog = false"
+          >取消</el-button
+        >
+        <el-button type="primary" data-testid="oms-stores-edit-dialog-confirm" @click="saveEdit"
+          >保存</el-button
+        >
+      </template>
+    </el-dialog>
+  </div>
+</template>
+
+<style scoped>
+.page-title {
+  margin: 0 0 16px;
+  font-size: 20px;
+}
+.toolbar {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.load-error {
+  margin-bottom: 12px;
+}
+.secret {
+  font-family: monospace;
+}
+.field-note {
+  color: #8492a6;
+  font-size: 12px;
+}
+.note {
+  color: #8492a6;
+  font-size: 13px;
+  margin-top: 10px;
+}
+</style>

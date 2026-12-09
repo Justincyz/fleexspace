@@ -74,7 +74,12 @@ export const MENU_CATALOG_CODES: Record<string, string | null> = {
   'omp.system.branding': 'OMP-7.3',
   'omp.system.agents': 'OMP-7.5',
   'omp.system.erp-auth': 'OMP-7.6',
-  'omp.system.alert-settings': 'OMP-7',
+  // 预警设置 = 权限目录 OMP-7.4「消息推送」（前端预警包 2026-12-08 推导修正）：
+  // 目录 OMP-7 二级序为 7.1 应用下载 / 7.2 公告设置 / 7.3 品牌设置 / 7.4 消息
+  // 推送 / 7.5 代理设置 / 7.6 ERP授权 / 7.7 全局设置 / 7.8 预警消息 / 7.9 拣货
+  // 单模板管理 / 7.10 收款账号管理 / 7.11 汇率管理；7.4 的按钮集（添加推送 /
+  // 删除 / 编辑 / 搜索）恰为预警规则 CRUD——先前误挂父级 OMP-7，现按位修正。
+  'omp.system.alert-settings': 'OMP-7.4',
   'omp.system.alert-messages': 'OMP-7.8',
   'omp.system.payment-accounts': 'OMP-7.10',
   'omp.system.exchange-rates': 'OMP-7.11',
@@ -88,6 +93,18 @@ export const MENU_CATALOG_CODES: Record<string, string | null> = {
   // 中心节点 OMP-11.1。本条目使对应表键集 = 菜单节点集 + 本条 1 个页面入口键，
   // menu-catalog.test.ts 完备性断言已按此口径同步。
   'omp.tools.audit-logs': 'OMP-11.1',
+  // 页内入口型页面（非菜单节点，前端预警包 2026-12-08 注记）：预警消息队列页
+  // （规则命中队列 + 处理闭环，契约 OMP v1.0.16）沿审计日志先例不新增菜单
+  // 节点、经预警设置页内入口进入，可见性对应取预警消息节点 OMP-7.8（与既有
+  // 预警事件页 alert-messages 同节点）。本条目使对应表键集 = 菜单节点集 +
+  // 页面入口键 2 个，menu-catalog.test.ts 完备性断言已按此口径同步。
+  'omp.system.warning-messages': 'OMP-7.8',
+  // 页内入口型页面（非菜单节点，主数据簇接线包 2026-12-09 注记）：来源平台
+  // 维护页（平台/ERP 全局维度，契约 OMP v1.0.13）沿审计日志先例不新增菜单
+  // 节点、经任务中心页内入口进入，可见性对应取来源/ERP 维度最近的目录节点
+  // OMP-7.6（ERP授权）。本条目使对应表键集 = 菜单节点集 + 页面入口键 3 个，
+  // menu-catalog.test.ts 完备性断言已按此口径同步。
+  'omp.tools.source-platforms': 'OMP-7.6',
   'wms.home': 'WMS-13',
   'wms.master-data': 'WMS-2',
   'wms.master-data.zones': 'WMS-2.3',

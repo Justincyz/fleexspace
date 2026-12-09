@@ -45,6 +45,7 @@ const STATE_ROWS = [
     name: '全新入库',
     actionType: 'PUTAWAY_POSITIVE',
     targetPart: 'GOOD',
+    scope: 'RETURN_LINE',
     billingAction: null,
     destinationRequired: false,
     builtIn: true,
@@ -57,6 +58,7 @@ const STATE_ROWS = [
     name: '返修商家',
     actionType: 'RETURN_TO_MERCHANT',
     targetPart: 'DEFECTIVE',
+    scope: 'RETURN_LINE',
     billingAction: 'REPAIR_QTY',
     destinationRequired: true,
     builtIn: true,
@@ -69,6 +71,7 @@ const STATE_ROWS = [
     name: '弃置',
     actionType: 'DISPOSE',
     targetPart: 'DEFECTIVE',
+    scope: 'RETURN_LINE',
     billingAction: 'DISPOSED_QTY',
     destinationRequired: true,
     builtIn: true,
@@ -81,6 +84,7 @@ const STATE_ROWS = [
     name: '次品上架',
     actionType: 'PUTAWAY_DEFECTIVE',
     targetPart: 'DEFECTIVE',
+    scope: 'RETURN_LINE',
     billingAction: null,
     destinationRequired: false,
     builtIn: false,
@@ -144,7 +148,9 @@ async function pickSelectOption(selectTestId: string, text: string) {
   select.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
   select.dispatchEvent(new MouseEvent('click', { bubbles: true }))
   await settle(120)
-  const dropdownId = select.getAttribute('aria-controls')
+  const dropdownId =
+    select.querySelector('input')?.getAttribute('aria-controls') ??
+    select.getAttribute('aria-controls')
   const scope: ParentNode = dropdownId
     ? (document.getElementById(dropdownId) ?? document.body)
     : document.body
@@ -324,6 +330,7 @@ describe('WMS 次品处理 real 模式（契约形状 stub）', () => {
       name: 'B 级处理',
       actionType: 'PUTAWAY_DEFECTIVE',
       targetPart: 'DEFECTIVE',
+      scope: 'RETURN_LINE',
     })
 
     byTestId('wms-disposition-states-row-enabled-DISPOSE').click()
@@ -333,6 +340,87 @@ describe('WMS 次品处理 real 模式（契约形状 stub）', () => {
     )
     expect(putCall).toBeTruthy()
     expect(JSON.parse(String(putCall![1]?.body))).toEqual({ enabled: false })
+  })
+
+  it('处置状态配置（两面）：scope 筛选走服务端 ?scope=；异常件面建态 POST 透传 scope + RESTORE', async () => {
+    seedSession()
+    const excRows = [
+      {
+        id: 11,
+        code: 'EXC_TO_DEFECTIVE',
+        name: '转次品',
+        actionType: 'PUTAWAY_DEFECTIVE',
+        targetPart: 'DEFECTIVE',
+        scope: 'EXCEPTION_PARCEL',
+        billingAction: null,
+        destinationRequired: false,
+        builtIn: true,
+        enabled: true,
+        sortOrder: 11,
+      },
+      {
+        id: 14,
+        code: 'EXC_RESTORED',
+        name: '移除异常恢复',
+        actionType: 'RESTORE',
+        targetPart: 'DEFECTIVE',
+        scope: 'EXCEPTION_PARCEL',
+        billingAction: null,
+        destinationRequired: false,
+        builtIn: true,
+        enabled: true,
+        sortOrder: 14,
+      },
+    ]
+    const fetchFn = directoriesFetch((url, init) => {
+      if (url.includes('/api/wms/disposition-states')) {
+        if (init?.method === 'POST') {
+          const body = JSON.parse(String(init.body)) as Record<string, unknown>
+          return jsonResponse(ok({ id: 21, builtIn: false, enabled: true, ...body }))
+        }
+        if (url.includes('scope=EXCEPTION_PARCEL')) return jsonResponse(ok(excRows))
+        if (url.includes('scope=RETURN_LINE')) return jsonResponse(ok(STATE_ROWS))
+        return jsonResponse(ok([...STATE_ROWS, ...excRows]))
+      }
+      return null
+    })
+    vi.stubGlobal('fetch', fetchFn)
+    wrappers.push(await mountPage(DefectiveDisposalView as never, { tab: 'states' }))
+    // 未筛选：两面同表呈现（适用面列区分）
+    let text = document.body.textContent ?? ''
+    expect(text).toContain('BRAND_NEW')
+    expect(text).toContain('EXC_TO_DEFECTIVE')
+    expect(text).toContain('退货处置面')
+    expect(text).toContain('异常件处置面')
+    // 筛选异常件面：经后端 ?scope= 重拉，退货面状态离表
+    await pickSelectOption('wms-disposition-states-scope-filter', '异常件处置面')
+    const scopedCall = fetchFn.mock.calls.find((c) =>
+      String(c[0]).includes('disposition-states?scope=EXCEPTION_PARCEL'),
+    )
+    expect(scopedCall).toBeTruthy()
+    text = document.body.textContent ?? ''
+    expect(text).toContain('EXC_RESTORED')
+    expect(text).not.toContain('BRAND_NEW')
+    // 在异常件面筛选下新增：默认建在该面；选 RESTORE 动作，POST 体逐字带 scope
+    byTestId('wms-disposition-states-create').click()
+    await settle()
+    await setInputValue('wms-disposition-state-create-code-input', 'EXC_HOLD')
+    await setInputValue('wms-disposition-state-create-name-input', '暂存待客户确认')
+    await pickSelectOption('wms-disposition-state-create-action-select', '移除异常恢复')
+    byTestId('wms-disposition-state-create-confirm').click()
+    await settle()
+    const postCall = fetchFn.mock.calls.find(
+      (c) => String(c[0]).endsWith('/api/wms/disposition-states') && c[1]?.method === 'POST',
+    )
+    expect(postCall).toBeTruthy()
+    expect(JSON.parse(String(postCall![1]?.body))).toMatchObject({
+      code: 'EXC_HOLD',
+      name: '暂存待客户确认',
+      actionType: 'RESTORE',
+      targetPart: 'DEFECTIVE',
+      scope: 'EXCEPTION_PARCEL',
+    })
+    expect(document.body.textContent).toContain('EXC_HOLD')
   })
 })
 
@@ -373,6 +461,11 @@ describe('WMS 退件次品处置 real 模式（契约形状 stub）', () => {
       destination: '商家售后仓',
     })
     expect(byTestId('wms-returns-defective-result').textContent).toContain('RT2612080001')
+    // 退货面只按 RETURN_LINE 拉取处置状态（异常件面状态不串扰，§56）
+    const statesCall = fetchFn.mock.calls.find((c) => String(c[0]).includes('/disposition-states'))
+    expect(String(statesCall?.[0])).toBe(
+      'http://api.test/api/wms/disposition-states?scope=RETURN_LINE',
+    )
   })
 
   it('自定义态（次品上架）呈现库位选择并回传 locationId', async () => {

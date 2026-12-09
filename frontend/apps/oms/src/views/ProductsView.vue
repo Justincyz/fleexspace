@@ -1,25 +1,74 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
+  ApiError,
+  createOmsComboProduct,
+  createOmsProduct,
+  deleteOmsProduct,
+  expandOmsProduct,
   filterProducts,
   findSkuConflict,
   formatMoney,
+  getApiClient,
+  isRealApiMode,
+  listOmsProducts,
   MOCK_CUSTOMERS,
   MOCK_PRODUCTS,
+  omsProductFromDto,
   productVolumetricWeightKg,
+  resolveApiConfig,
+  setOmsProductRetired,
+  updateOmsProduct,
   validateProduct,
+  type OmsProductSavePayload,
   type ProductRecord,
   type ProductStatus,
 } from '@fleex/shared'
 import { session } from '../session'
 
+/**
+ * 产品管理（主数据簇接线包 2026-12-09，契约 OMS v1.0.13 / OMP v1.0.13）：
+ * 产品动作按审计主体拆分——客户侧动作（建/改/删/废弃恢复/组合建与展开）在
+ * OMS 面、审核动作（通过/驳回）在 OMP 面（产品审核页）。real 模式全量接真：
+ * 列表 GET /api/oms/products、改 PUT（改码撞同客户已有回 409 原文）、删 DELETE
+ * （被单据/库存引用回 400「仅可废弃」原文）、废弃/恢复 POST /retire、组合
+ * POST /combo 与展开 GET /expand。状态三值与后端 Product.Status 对齐：
+ * 待审核 / 已审核 / 已驳回（驳回原因 OMS 可见）。mock 模式沿既有种子 + 本地
+ * 同源规则（删除拦截原文与后端逐字一致）。
+ */
+const router = useRouter()
+const realMode = isRealApiMode()
 const customerCode = computed(() => session.result?.profile.customerCode ?? '')
+const account = computed(() => session.result?.profile.account ?? '')
+const apiContext = resolveApiConfig().context
 const reviewExempt = computed(
   () => MOCK_CUSTOMERS.find((c) => c.code === customerCode.value)?.productReviewExempt ?? false,
 )
 
-const products = ref<ProductRecord[]>(MOCK_PRODUCTS.map((p) => ({ ...p })))
+const products = ref<ProductRecord[]>(realMode ? [] : MOCK_PRODUCTS.map((p) => ({ ...p })))
+const loadError = ref('')
+
+async function loadRealProducts() {
+  if (apiContext.customerId === undefined) {
+    loadError.value = '联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID），无法加载产品列表'
+    return
+  }
+  try {
+    const dtos = await listOmsProducts(getApiClient(), apiContext.customerId)
+    products.value = dtos.map((dto) => omsProductFromDto(dto, { customerCode: customerCode.value }))
+    loadError.value = ''
+  } catch (error) {
+    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    loadError.value = `产品列表加载失败：${text}`
+  }
+}
+
+onMounted(() => {
+  if (realMode) void loadRealProducts()
+})
+
 const filters = reactive<{ keyword: string; status: ProductStatus | '' }>({
   keyword: '',
   status: '',
@@ -32,6 +81,10 @@ const filtered = computed(() =>
   }),
 )
 const hasSystemProduct = computed(() => filtered.value.some((p) => p.systemGenerated))
+
+function errorText(error: unknown): string {
+  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+}
 
 // --- 新建 / 编辑 ---------------------------------------------------------------
 const dialogVisible = ref(false)
@@ -83,9 +136,58 @@ function openEdit(row: ProductRecord) {
   dialogVisible.value = true
 }
 
-function saveProduct() {
+function formPayload(): OmsProductSavePayload {
+  return {
+    sku: form.sku.trim(),
+    barcode: form.barcode.trim() || undefined,
+    name: form.name.trim(),
+    lengthCm: form.lengthCm,
+    widthCm: form.widthCm,
+    heightCm: form.heightCm,
+    weightKg: form.weightKg,
+    declaredPrice: Number(form.declaredPrice) || 0,
+    origin: form.origin.trim() || undefined,
+    type: form.type || undefined,
+  }
+}
+
+async function saveProduct() {
   const errors = validateProduct(form)
   if (errors.length) return ElMessage.error(errors[0])
+  if (realMode) {
+    if (apiContext.customerId === undefined) {
+      return ElMessage.error('联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID），无法保存')
+    }
+    try {
+      if (editingId.value === null) {
+        const dto = await createOmsProduct(
+          getApiClient(),
+          apiContext.customerId,
+          account.value,
+          formPayload(),
+        )
+        products.value.unshift(omsProductFromDto(dto, { customerCode: customerCode.value }))
+        ElMessage.success('产品已创建（状态以服务端回读为准）')
+      } else {
+        const dto = await updateOmsProduct(
+          getApiClient(),
+          Number(editingId.value),
+          apiContext.customerId,
+          account.value,
+          formPayload(),
+        )
+        const idx = products.value.findIndex((p) => p.id === editingId.value)
+        if (idx >= 0) {
+          products.value[idx] = omsProductFromDto(dto, { customerCode: customerCode.value })
+        }
+        ElMessage.success('产品已保存')
+      }
+      dialogVisible.value = false
+    } catch (error) {
+      ElMessage.error(errorText(error))
+    }
+    return
+  }
   const conflict = findSkuConflict(
     products.value,
     customerCode.value,
@@ -116,14 +218,191 @@ function saveProduct() {
   dialogVisible.value = false
 }
 
-/** 被单据引用的 SKU 删除拦截、仅可停用（TC-WP02-003） */
+/** 删除：被单据/库存引用拦截、仅可废弃（TC-WP02-003，后端原文为最终判定） */
 async function removeProduct(row: ProductRecord) {
-  if (row.referenced) {
-    return ElMessage.error(`SKU ${row.sku} 已被单据引用，不可删除（仅可停用）`)
+  if (!realMode && row.referenced) {
+    return ElMessage.error(`产品已被单据/库存引用，不可删除，仅可废弃（停用）: ${row.sku}`)
   }
-  await ElMessageBox.confirm(`确认删除产品 ${row.sku}？`, '删除产品', { type: 'warning' })
+  try {
+    await ElMessageBox.confirm(`确认删除产品 ${row.sku}？`, '删除产品', { type: 'warning' })
+  } catch {
+    return
+  }
+  if (realMode) {
+    if (apiContext.customerId === undefined) {
+      return ElMessage.error('联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID），无法删除')
+    }
+    try {
+      await deleteOmsProduct(getApiClient(), Number(row.id), apiContext.customerId, account.value)
+    } catch (error) {
+      return ElMessage.error(errorText(error))
+    }
+  }
   products.value = products.value.filter((p) => p.id !== row.id)
   ElMessage.success('产品已删除')
+}
+
+/** 废弃（停用）/ 恢复：废弃后新单据不可引用、历史单据仍可查 */
+async function toggleRetired(row: ProductRecord) {
+  const target = !row.retired
+  if (realMode) {
+    if (apiContext.customerId === undefined) {
+      return ElMessage.error('联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID），无法操作')
+    }
+    try {
+      const dto = await setOmsProductRetired(
+        getApiClient(),
+        Number(row.id),
+        apiContext.customerId,
+        account.value,
+        target,
+      )
+      const idx = products.value.findIndex((p) => p.id === row.id)
+      if (idx >= 0) {
+        products.value[idx] = omsProductFromDto(dto, { customerCode: customerCode.value })
+      }
+    } catch (error) {
+      return ElMessage.error(errorText(error))
+    }
+  } else {
+    row.retired = target
+  }
+  ElMessage.success(target ? `产品 ${row.sku} 已废弃（停用）` : `产品 ${row.sku} 已恢复`)
+}
+
+// --- 组合产品（TC-WP02-005） ----------------------------------------------------
+const comboDialog = ref(false)
+const comboForm = reactive({
+  sku: '',
+  name: '',
+  components: [] as { productId: string; qtyPerCombo: number }[],
+})
+/** mock 模式组合子件本地记录（real 模式展开走服务端 /expand 面） */
+const mockComboComponents = ref<Record<string, { productId: string; qtyPerCombo: number }[]>>({})
+
+function openComboCreate() {
+  comboForm.sku = ''
+  comboForm.name = ''
+  comboForm.components = [{ productId: '', qtyPerCombo: 1 }]
+  comboDialog.value = true
+}
+
+async function saveCombo() {
+  if (!comboForm.sku.trim()) return ElMessage.error('SKU 不能为空')
+  if (!comboForm.name.trim()) return ElMessage.error('产品名称不能为空')
+  const components = comboForm.components.filter((c) => c.productId && c.qtyPerCombo > 0)
+  if (!components.length) return ElMessage.error('组合产品必须至少包含一个子件')
+  if (realMode) {
+    if (apiContext.customerId === undefined) {
+      return ElMessage.error('联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID），无法保存')
+    }
+    try {
+      const dto = await createOmsComboProduct(
+        getApiClient(),
+        apiContext.customerId,
+        account.value,
+        {
+          sku: comboForm.sku.trim(),
+          name: comboForm.name.trim(),
+          lengthCm: 1,
+          widthCm: 1,
+          heightCm: 1,
+          weightKg: 0.1,
+          declaredPrice: 0,
+          components: components.map((c) => ({
+            componentProductId: Number(c.productId),
+            qtyPerCombo: c.qtyPerCombo,
+          })),
+        },
+      )
+      products.value.unshift(omsProductFromDto(dto, { customerCode: customerCode.value }))
+      ElMessage.success('组合产品已创建')
+      comboDialog.value = false
+    } catch (error) {
+      ElMessage.error(errorText(error))
+    }
+    return
+  }
+  const conflict = findSkuConflict(products.value, customerCode.value, comboForm.sku.trim())
+  if (conflict) {
+    return ElMessage.error(`SKU ${comboForm.sku} 已在本客户下存在，SKU 客户内唯一（D0006）`)
+  }
+  const id = `p-combo-${Date.now()}`
+  products.value.push({
+    id,
+    customerCode: customerCode.value,
+    sku: comboForm.sku.trim(),
+    barcode: '',
+    name: comboForm.name.trim(),
+    lengthCm: 1,
+    widthCm: 1,
+    heightCm: 1,
+    weightKg: 0.1,
+    declaredPrice: '0.0000',
+    origin: 'CN',
+    type: '普货',
+    status: reviewExempt.value ? '已审核' : '待审核',
+    isNewPending: false,
+    combo: true,
+  })
+  mockComboComponents.value[id] = components.map((c) => ({ ...c }))
+  ElMessage.success('组合产品已创建')
+  comboDialog.value = false
+}
+
+// --- 组合展开预览 ----------------------------------------------------------------
+const expandDialog = ref(false)
+const expandTarget = ref<ProductRecord | null>(null)
+const expandQty = ref(1)
+const expandLines = ref<{ sku: string; qty: number }[]>([])
+
+async function openExpand(row: ProductRecord) {
+  expandTarget.value = row
+  expandQty.value = 1
+  expandLines.value = []
+  expandDialog.value = true
+  await runExpand()
+}
+
+async function runExpand() {
+  const target = expandTarget.value
+  if (!target) return
+  if (realMode) {
+    if (apiContext.customerId === undefined) {
+      return ElMessage.error('联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID），无法展开')
+    }
+    try {
+      const result = await expandOmsProduct(
+        getApiClient(),
+        Number(target.id),
+        apiContext.customerId,
+        expandQty.value,
+      )
+      expandLines.value = Object.entries(result).map(([productId, qty]) => ({
+        sku: products.value.find((p) => p.id === productId)?.sku ?? `#${productId}`,
+        qty,
+      }))
+    } catch (error) {
+      ElMessage.error(errorText(error))
+    }
+    return
+  }
+  const components = mockComboComponents.value[target.id]
+  if (!components?.length) {
+    // 普通产品恒等展开（后端同口径）
+    expandLines.value = [{ sku: target.sku, qty: expandQty.value }]
+    return
+  }
+  expandLines.value = components.map((c) => ({
+    sku: products.value.find((p) => p.id === c.productId)?.sku ?? c.productId,
+    qty: c.qtyPerCombo * expandQty.value,
+  }))
+}
+
+function statusTagType(status: ProductStatus): 'success' | 'warning' | 'danger' {
+  if (status === '已审核') return 'success'
+  if (status === '已驳回') return 'danger'
+  return 'warning'
 }
 </script>
 
@@ -147,11 +426,29 @@ async function removeProduct(row: ProductRecord) {
       >
         <el-option label="待审核" value="待审核" />
         <el-option label="已审核" value="已审核" />
+        <el-option label="已驳回" value="已驳回" />
       </el-select>
       <el-button type="primary" data-testid="oms-products-create" @click="openCreate"
         >新建产品</el-button
       >
+      <el-button data-testid="oms-products-combo-create" @click="openComboCreate"
+        >新建组合产品</el-button
+      >
+      <el-button
+        data-testid="oms-products-box-types-entry"
+        @click="router.push('/products/box-types')"
+        >箱型管理</el-button
+      >
     </div>
+
+    <el-alert
+      v-if="loadError"
+      type="error"
+      :closable="false"
+      :title="loadError"
+      data-testid="oms-products-load-error"
+      class="load-error"
+    />
 
     <el-table :data="filtered" border data-testid="oms-products-table">
       <el-table-column prop="sku" label="SKU" min-width="170" />
@@ -171,14 +468,19 @@ async function removeProduct(row: ProductRecord) {
       <el-table-column label="申报价" width="110">
         <template #default="{ row }">{{ formatMoney(row.declaredPrice) }}</template>
       </el-table-column>
-      <el-table-column label="状态" width="150">
+      <el-table-column label="状态" width="210">
         <template #default="{ row }">
-          <el-tag :type="row.status === '已审核' ? 'success' : 'warning'">{{ row.status }}</el-tag>
+          <el-tag :type="statusTagType(row.status)">{{ row.status }}</el-tag>
+          <el-tag v-if="row.retired" type="info" class="tag-gap">已废弃</el-tag>
+          <el-tag v-if="row.combo" type="primary" class="tag-gap">组合</el-tag>
           <el-tag v-if="row.isNewPending" type="info" class="tag-gap">待新品维护</el-tag>
           <el-tag v-if="row.systemGenerated" type="info" class="tag-gap">系统生成</el-tag>
+          <div v-if="row.status === '已驳回' && row.reviewRejectReason" class="reject-reason">
+            驳回原因：{{ row.reviewRejectReason }}
+          </div>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="140">
+      <el-table-column label="操作" width="220">
         <template #default="{ row }">
           <el-button
             link
@@ -186,6 +488,30 @@ async function removeProduct(row: ProductRecord) {
             :data-testid="`oms-products-row-edit-${row.sku}`"
             @click="openEdit(row)"
             >编辑</el-button
+          >
+          <el-button
+            v-if="!row.retired"
+            link
+            type="warning"
+            :data-testid="`oms-products-row-retire-${row.sku}`"
+            @click="toggleRetired(row)"
+            >废弃</el-button
+          >
+          <el-button
+            v-else
+            link
+            type="primary"
+            :data-testid="`oms-products-row-restore-${row.sku}`"
+            @click="toggleRetired(row)"
+            >恢复</el-button
+          >
+          <el-button
+            v-if="row.combo"
+            link
+            type="primary"
+            :data-testid="`oms-products-row-expand-${row.sku}`"
+            @click="openExpand(row)"
+            >展开</el-button
           >
           <el-button
             link
@@ -274,6 +600,96 @@ async function removeProduct(row: ProductRecord) {
         >
       </template>
     </el-dialog>
+
+    <el-dialog
+      v-model="comboDialog"
+      title="新建组合产品"
+      width="560px"
+      data-testid="oms-products-combo-dialog"
+    >
+      <el-form label-width="90px">
+        <el-form-item label="SKU">
+          <el-input v-model="comboForm.sku" data-testid="oms-products-combo-sku-input" />
+        </el-form-item>
+        <el-form-item label="产品名称">
+          <el-input v-model="comboForm.name" data-testid="oms-products-combo-name-input" />
+        </el-form-item>
+        <el-form-item label="子件">
+          <div v-for="(component, idx) in comboForm.components" :key="idx" class="component-row">
+            <el-select
+              v-model="component.productId"
+              placeholder="选择子件产品"
+              :data-testid="`oms-products-combo-component-select-${idx}`"
+              style="width: 260px"
+            >
+              <el-option
+                v-for="p in products.filter((x) => x.customerCode === customerCode && !x.combo)"
+                :key="p.id"
+                :label="`${p.sku} ${p.name}`"
+                :value="p.id"
+              />
+            </el-select>
+            <el-input-number
+              v-model="component.qtyPerCombo"
+              :min="1"
+              :data-testid="`oms-products-combo-component-qty-${idx}`"
+            />
+            <el-button
+              link
+              type="danger"
+              :data-testid="`oms-products-combo-component-remove-${idx}`"
+              @click="comboForm.components.splice(idx, 1)"
+              >删</el-button
+            >
+          </div>
+          <el-button
+            link
+            type="primary"
+            data-testid="oms-products-combo-component-add"
+            @click="comboForm.components.push({ productId: '', qtyPerCombo: 1 })"
+            >添加子件</el-button
+          >
+        </el-form-item>
+      </el-form>
+      <p class="note">
+        子件须为同客户普通产品、用量为正；组合本体不产生独立库存行（TC-WP02-005）。
+      </p>
+      <template #footer>
+        <el-button data-testid="oms-products-combo-dialog-cancel" @click="comboDialog = false"
+          >取消</el-button
+        >
+        <el-button type="primary" data-testid="oms-products-combo-dialog-confirm" @click="saveCombo"
+          >创建</el-button
+        >
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="expandDialog"
+      title="组合展开预览"
+      width="480px"
+      data-testid="oms-products-expand-dialog"
+    >
+      <el-form label-width="90px">
+        <el-form-item label="展开数量">
+          <el-input-number
+            v-model="expandQty"
+            :min="1"
+            data-testid="oms-products-expand-qty-input"
+            @change="runExpand"
+          />
+        </el-form-item>
+      </el-form>
+      <el-table :data="expandLines" border data-testid="oms-products-expand-table">
+        <el-table-column prop="sku" label="子件 SKU" min-width="200" />
+        <el-table-column prop="qty" label="所需总量" width="120" />
+      </el-table>
+      <template #footer>
+        <el-button data-testid="oms-products-expand-dialog-close" @click="expandDialog = false"
+          >关闭</el-button
+        >
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -295,6 +711,20 @@ async function removeProduct(row: ProductRecord) {
 }
 .tag-gap {
   margin-left: 4px;
+}
+.reject-reason {
+  color: #f56c6c;
+  font-size: 12px;
+  margin-top: 4px;
+}
+.load-error {
+  margin-bottom: 12px;
+}
+.component-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
 }
 .note {
   color: #8492a6;

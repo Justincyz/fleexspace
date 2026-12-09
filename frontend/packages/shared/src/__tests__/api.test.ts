@@ -11,18 +11,29 @@ import {
   getAuthToken,
   getDeviceId,
   getEmployeeMe,
+  confirmOmsInboundDiscrepancy,
+  getOmsInboundOrderDetail,
+  getOmsInboundOrderStatus,
   getOmsMe,
   getOmsOutboundOrderDetail,
   getWmsInboundOrderDetail,
   getWmsOutboundOrderDetail,
   handleWarning,
+  inboundBoxFromDto,
   inboundDetailToOrder,
   inboundDiscrepanciesFromDetail,
   inboundOrderFromDto,
+  inboundStatusLabelFromApi,
   INBOUND_STATUS_FROM_API,
   INBOUND_STATUS_TO_API,
   isRealApiMode,
+  cancelOmsInboundOrder,
+  listOmsInboundDiscrepancies,
+  listOmsInboundOrders,
   listOmsOutboundOrders,
+  omsDiscrepancyFromDto,
+  omsInboundDetailToOrder,
+  submitOmsInboundOrder,
   listWarnings,
   loginEmployee,
   loginOmsAccount,
@@ -1102,15 +1113,17 @@ describe('WMS 异常件处理端点组（契约 WMS v1.0.7，后端 §25.4）', 
       'http://api.test/api/wms/exception-parcels/31/convert-to-claim',
     )
     await confirmWmsExceptionParcelDisposition(client, 31, {
-      disposition: 'TO_DEFECTIVE',
+      dispositionCode: 'EXC_TO_DEFECTIVE',
       defectiveLocationId: 302,
+      destination: '次品暂存区',
     })
     expect(fetchFn.mock.calls[3]![0]).toBe(
       'http://api.test/api/wms/exception-parcels/31/confirm-disposition',
     )
     expect(JSON.parse(fetchFn.mock.calls[3]![1]?.body as string)).toEqual({
-      disposition: 'TO_DEFECTIVE',
+      dispositionCode: 'EXC_TO_DEFECTIVE',
       defectiveLocationId: 302,
+      destination: '次品暂存区',
     })
     await requestWmsExceptionParcelDestruction(client, 31, { confirmed: true })
     expect(fetchFn.mock.calls[4]![0]).toBe(
@@ -1167,7 +1180,7 @@ describe('WMS 异常件处理端点组（契约 WMS v1.0.7，后端 §25.4）', 
       locationCode: 'MUSEKW01',
       refDocNo: 'IB2612060002',
       registeredAt: '2026-12-07T03:20:00Z',
-      disposition: null,
+      dispositionCode: null,
     }
     const directory = new Map([[11, '5PAE001']])
     const row = exceptionQueueItemFromDto(base, {
@@ -1179,6 +1192,24 @@ describe('WMS 异常件处理端点组（契约 WMS v1.0.7，后端 §25.4）', 
     expect(row.sku).toBe('61')
     expect(row.locationCode).toBe('MUSEKW01')
     expect(row.refDocNo).toBe('IB2612060002')
+    expect(row.dispositionCode).toBeNull()
+    // 队列行单读 dispositionCode（契约 WMS v1.0.17；Backend 已对齐队列行
+    // 字段名，backend/README §57）
+    const contractRow = exceptionQueueItemFromDto(
+      { ...base, dispositionCode: 'EXC_RESTORED' },
+      { warehouseCode: 'MUSEZIYING', customerCodeById: directory },
+    )
+    expect(contractRow.dispositionCode).toBe('EXC_RESTORED')
+    // 旧名 disposition 不再被消费：仅含旧名的 wire 数据解析为空（未命中回落）
+    const legacyWire = {
+      ...base,
+      disposition: 'EXC_RETURNED',
+    } as unknown as ExceptionParcelQueueItemDto
+    const legacyRow = exceptionQueueItemFromDto(legacyWire, {
+      warehouseCode: 'MUSEZIYING',
+      customerCodeById: directory,
+    })
+    expect(legacyRow.dispositionCode).toBeNull()
     const claimRow = exceptionQueueItemFromDto(
       { ...base, source: 'CLAIM_ORDER', sourceId: 7, customerId: 99, productId: null },
       { warehouseCode: 'MUSEZIYING', customerCodeById: directory },
@@ -1201,7 +1232,8 @@ describe('WMS 异常件处理端点组（契约 WMS v1.0.7，后端 §25.4）', 
         sourceDocNo: 'IB2612060002',
         locationId: 301,
         status: 'CLOSED',
-        disposition: 'TO_DEFECTIVE',
+        dispositionCode: 'EXC_TO_DEFECTIVE',
+        dispositionDestination: '次品暂存区',
         defectiveLocationId: 302,
         convertedClaimDocNo: null,
         remark: null,
@@ -1239,6 +1271,8 @@ describe('WMS 异常件处理端点组（契约 WMS v1.0.7，后端 §25.4）', 
       locationCode: 'MUSEKW01',
     })
     expect(record.docNo).toBe('EX2612070001')
+    expect(record.dispositionCode).toBe('EXC_TO_DEFECTIVE')
+    expect(record.dispositionDestination).toBe('次品暂存区')
     expect(record.locationCode).toBe('MUSEKW01')
     expect(record.defectiveLocationCode).toBe('ID:302')
     expect(record.registeredAtIso).toBe('2026-12-07T03:20:00Z')
@@ -1247,13 +1281,14 @@ describe('WMS 异常件处理端点组（契约 WMS v1.0.7，后端 §25.4）', 
   })
 })
 
-describe('处置簇端点（D0010，契约 WMS v1.0.16，后端 §42）', () => {
+describe('处置簇端点（D0010，契约 WMS v1.0.17，后端 §42/§56）', () => {
   const STATE_DTO: DispositionStateDto = {
     id: 2,
     code: 'REPAIR_RETURN',
     name: '返修商家',
     actionType: 'RETURN_TO_MERCHANT',
     targetPart: 'DEFECTIVE',
+    scope: 'RETURN_LINE',
     billingAction: 'REPAIR_QTY',
     destinationRequired: true,
     builtIn: true,
@@ -1311,6 +1346,39 @@ describe('处置簇端点（D0010，契约 WMS v1.0.16，后端 §42）', () => 
     expect(fetchFn.mock.calls[2]![0]).toBe('http://api.test/api/wms/disposition-states/9')
     expect(fetchFn.mock.calls[2]![1]?.method).toBe('PUT')
     expect(JSON.parse(String(fetchFn.mock.calls[2]![1]?.body))).toEqual({ enabled: false })
+  })
+
+  it('处置状态列表按适用面筛选：scope 入 query；新增载荷透传 scope（异常件面建态）', async () => {
+    const fetchFn = vi.fn<FetchFn>(async () => jsonResponse(ok([STATE_DTO])))
+    const client = createApiClient({ baseUrl: 'http://api.test', fetchFn })
+    await listDispositionStates(client, 'EXCEPTION_PARCEL')
+    expect(fetchFn.mock.calls[0]![0]).toBe(
+      'http://api.test/api/wms/disposition-states?scope=EXCEPTION_PARCEL',
+    )
+    await listDispositionStates(client, 'RETURN_LINE')
+    expect(fetchFn.mock.calls[1]![0]).toBe(
+      'http://api.test/api/wms/disposition-states?scope=RETURN_LINE',
+    )
+    await createDispositionState(client, {
+      code: 'EXC_HOLD',
+      name: '暂存待确认',
+      actionType: 'RESTORE',
+      targetPart: 'DEFECTIVE',
+      scope: 'EXCEPTION_PARCEL',
+      billingAction: null,
+      destinationRequired: true,
+      sortOrder: 20,
+    })
+    expect(JSON.parse(String(fetchFn.mock.calls[2]![1]?.body))).toEqual({
+      code: 'EXC_HOLD',
+      name: '暂存待确认',
+      actionType: 'RESTORE',
+      targetPart: 'DEFECTIVE',
+      scope: 'EXCEPTION_PARCEL',
+      billingAction: null,
+      destinationRequired: true,
+      sortOrder: 20,
+    })
   })
 
   it('处置状态新增重复代码：400 VALIDATION_FAILED 原文透传', async () => {
@@ -1468,5 +1536,276 @@ describe('处置簇端点（D0010，契约 WMS v1.0.16，后端 §42）', () => 
     expect(fallback.customerCode).toBe('11')
     expect(fallback.sku).toBe('31')
     expect(fallback.locationCode).toBe('102')
+  })
+})
+
+describe('OMS 入库读面与动作（契约 v1.0.13 接真包 + v1.0.14 real 升级小包）', () => {
+  it('状态回读/提交/取消/差异四端点路径与参数逐字对齐', async () => {
+    const fetchFn = vi.fn<FetchFn>(async () => jsonResponse(ok('SUBMITTED')))
+    const client = createApiClient({ baseUrl: 'http://api.test', fetchFn })
+    const status = await getOmsInboundOrderStatus(client, 41)
+    expect(status).toBe('SUBMITTED')
+    expect(fetchFn.mock.calls[0]![0]).toBe('http://api.test/api/oms/inbound-orders/41/status')
+
+    const entity = {
+      id: 41,
+      docNo: 'IB2612090001',
+      customerId: 11,
+      warehouseId: 21,
+      arrivalType: 'CARTON',
+      loadingType: null,
+      trackingNo: 'TRK-1',
+      stagingLocationId: null,
+      status: 'PENDING_REVIEW',
+      hasAbnormal: false,
+      blockedReason: null,
+    }
+    const postFn = vi.fn<FetchFn>(async () => jsonResponse(ok(entity)))
+    const postClient = createApiClient({ baseUrl: 'http://api.test', fetchFn: postFn })
+    const submitted = await submitOmsInboundOrder(postClient, 'musetest', 41)
+    expect(submitted.status).toBe('PENDING_REVIEW')
+    expect(postFn.mock.calls[0]![0]).toBe(
+      'http://api.test/api/oms/inbound-orders/41/submit?account=musetest',
+    )
+    expect(postFn.mock.calls[0]![1]?.method).toBe('POST')
+    await cancelOmsInboundOrder(postClient, 'musetest', 41)
+    expect(postFn.mock.calls[1]![0]).toBe(
+      'http://api.test/api/oms/inbound-orders/41/cancel?account=musetest',
+    )
+
+    const listFn = vi.fn<FetchFn>(async () => jsonResponse(ok([])))
+    const listClient = createApiClient({ baseUrl: 'http://api.test', fetchFn: listFn })
+    await listOmsInboundDiscrepancies(listClient, 11)
+    expect(listFn.mock.calls[0]![0]).toBe(
+      'http://api.test/api/oms/inbound-orders/discrepancies?customerId=11',
+    )
+  })
+
+  it('后端状态标签：十态与 InboundService.STATUS_LABEL 逐字一致，未知值回落原文', () => {
+    expect(inboundStatusLabelFromApi('DRAFT')).toBe('新建')
+    expect(inboundStatusLabelFromApi('PENDING_REVIEW')).toBe('待审核')
+    expect(inboundStatusLabelFromApi('REJECTED')).toBe('已驳回')
+    expect(inboundStatusLabelFromApi('SUBMITTED')).toBe('待入库')
+    expect(inboundStatusLabelFromApi('RECEIVING')).toBe('收货中')
+    expect(inboundStatusLabelFromApi('RECEIVED')).toBe('已收货')
+    expect(inboundStatusLabelFromApi('PUTAWAY_IN_PROGRESS')).toBe('上架中')
+    expect(inboundStatusLabelFromApi('COMPLETED')).toBe('已完成')
+    expect(inboundStatusLabelFromApi('CANCELLING')).toBe('取消中')
+    expect(inboundStatusLabelFromApi('CANCELLED')).toBe('已取消')
+    expect(inboundStatusLabelFromApi('SOME_FUTURE_STATE')).toBe('SOME_FUTURE_STATE')
+  })
+
+  it('客户差异映射：状态口径复用详情映射，SKU 无回读置空串不臆造', () => {
+    const base = {
+      id: 71,
+      inboundOrderId: 41,
+      inboundLineId: 51,
+      customerId: 11,
+      warehouseId: 21,
+      forecastQty: 10,
+      receivedQty: 7,
+      diffQty: 3,
+    }
+    const shortage = omsDiscrepancyFromDto(
+      { ...base, type: 'SHORTAGE', status: 'PENDING_CONFIRM' },
+      { inboundOrderCode: 'IB2612090001', customerCode: '5PAE001' },
+    )
+    expect(shortage).toMatchObject({
+      id: '71',
+      inboundOrderCode: 'IB2612090001',
+      customerCode: '5PAE001',
+      sku: '',
+      kind: 'shortage',
+      status: 'pending_topup',
+      diffQty: 3,
+      closeReason: null,
+    })
+    const overageConfirmed = omsDiscrepancyFromDto(
+      { ...base, id: 72, type: 'OVERAGE', status: 'CONFIRMED' },
+      { inboundOrderCode: 'IB2612090001', customerCode: '5PAE001' },
+    )
+    expect(overageConfirmed.status).toBe('closed_customer')
+    const topup = omsDiscrepancyFromDto(
+      { ...base, id: 73, type: 'SHORTAGE', status: 'TOPUP_RECEIVED' },
+      { inboundOrderCode: 'IB2612090001', customerCode: '5PAE001' },
+    )
+    expect(topup.status).toBe('closed_topup')
+  })
+
+  it('客户维度列表（v1.0.14）：路径与筛选/分页参数逐字对齐，account 定范围不带 customerId', async () => {
+    const pageDto = { items: [], total: 0, page: 0, size: 10 }
+    const fetchFn = vi.fn<FetchFn>(async () => jsonResponse(ok(pageDto)))
+    const client = createApiClient({ baseUrl: 'http://api.test', fetchFn })
+    const result = await listOmsInboundOrders(client, 'musetest', {
+      status: 'RECEIVED',
+      warehouseId: 21,
+      keyword: 'TRK-1',
+      createdFrom: '2026-12-09T00:00:00.000Z',
+      createdTo: '2026-12-09T23:59:59.999Z',
+      page: 0,
+      size: 10,
+    })
+    expect(result).toEqual(pageDto)
+    const url = fetchFn.mock.calls[0]![0]
+    expect(url).toBe(
+      'http://api.test/api/oms/inbound-orders?account=musetest&status=RECEIVED&warehouseId=21' +
+        '&keyword=TRK-1&createdFrom=2026-12-09T00%3A00%3A00.000Z&createdTo=2026-12-09T23%3A59%3A59.999Z&page=0&size=10',
+    )
+    expect(url).not.toContain('customerId')
+    await listOmsInboundOrders(client, 'musetest')
+    expect(fetchFn.mock.calls[1]![0]).toBe(
+      'http://api.test/api/oms/inbound-orders?account=musetest',
+    )
+  })
+
+  it('行级详情（v1.0.14）：路径逐字对齐；详情映射出行三量、箱明细与差异 SKU 解析', async () => {
+    const detail = {
+      order: {
+        id: 41,
+        docNo: 'IB2612090001',
+        customerId: 11,
+        warehouseId: 21,
+        arrivalType: 'CARTON',
+        loadingType: 'PALLETIZED',
+        trackingNo: 'TRK-1',
+        stagingLocationId: null,
+        status: 'RECEIVED',
+        hasAbnormal: true,
+        blockedReason: null,
+        createdAt: '2026-12-09T01:00:00Z',
+      },
+      lines: [
+        {
+          id: 51,
+          inboundOrderId: 41,
+          productId: 31,
+          forecastQty: 10,
+          receivedQty: 7,
+          putawayQty: 3,
+        },
+      ],
+      boxes: [
+        {
+          id: 61,
+          inboundOrderId: 41,
+          boxMarkNo: 'BOX-MARK-1',
+          boxBarcode: null,
+          productId: 31,
+          qty: 7,
+          asBox: false,
+          putawayOrderId: 91,
+        },
+        {
+          id: 62,
+          inboundOrderId: 41,
+          boxMarkNo: 'BOX-MARK-2',
+          boxBarcode: 'BC-2',
+          productId: 99,
+          qty: 3,
+          asBox: true,
+          putawayOrderId: null,
+        },
+      ],
+      discrepancies: [
+        {
+          id: 71,
+          inboundOrderId: 41,
+          inboundLineId: 51,
+          customerId: 11,
+          warehouseId: 21,
+          type: 'SHORTAGE',
+          forecastQty: 10,
+          receivedQty: 7,
+          diffQty: 3,
+          status: 'PENDING_CONFIRM',
+        },
+      ],
+    }
+    const fetchFn = vi.fn<FetchFn>(async () => jsonResponse(ok(detail)))
+    const client = createApiClient({ baseUrl: 'http://api.test', fetchFn })
+    const dto = await getOmsInboundOrderDetail(client, 'musetest', 41)
+    expect(fetchFn.mock.calls[0]![0]).toBe(
+      'http://api.test/api/oms/inbound-orders/41?account=musetest',
+    )
+    const ctx = {
+      warehouseCode: 'MUSEWH01',
+      customerCodeById: new Map([[11, '5PAE001']]),
+      skuByProductId: new Map([[31, 'MUSETESTSKU01']]),
+    }
+    const record = omsInboundDetailToOrder(dto, ctx)
+    expect(record.code).toBe('IB2612090001')
+    expect(record.status).toBe('received')
+    expect(record.lines).toEqual([
+      { sku: 'MUSETESTSKU01', forecastQty: 10, receivedQty: 7, putawayQty: 3 },
+    ])
+    expect(record.boxes).toEqual([
+      {
+        boxMarkNo: 'BOX-MARK-1',
+        boxBarcode: '',
+        sku: 'MUSETESTSKU01',
+        qty: 7,
+        asBox: false,
+        putawayOrderId: 91,
+      },
+      // 产品目录未命中：SKU 如实回落数值 ID，不臆造
+      {
+        boxMarkNo: 'BOX-MARK-2',
+        boxBarcode: 'BC-2',
+        sku: '99',
+        qty: 3,
+        asBox: true,
+        putawayOrderId: null,
+      },
+    ])
+    const discs = inboundDiscrepanciesFromDetail(dto, ctx)
+    expect(discs).toHaveLength(1)
+    expect(discs[0]).toMatchObject({ id: '71', sku: 'MUSETESTSKU01', status: 'pending_topup' })
+  })
+
+  it('箱明细映射：条码可空回空串、整箱标记与上架单 ID 透传', () => {
+    const box = inboundBoxFromDto(
+      {
+        id: 61,
+        inboundOrderId: 41,
+        boxMarkNo: 'M1',
+        boxBarcode: null,
+        productId: 31,
+        qty: 5,
+        asBox: true,
+        putawayOrderId: null,
+      },
+      new Map([[31, 'SKU31']]),
+    )
+    expect(box).toEqual({
+      boxMarkNo: 'M1',
+      boxBarcode: '',
+      sku: 'SKU31',
+      qty: 5,
+      asBox: true,
+      putawayOrderId: null,
+    })
+  })
+
+  it('差异确认（v1.0.14）：POST 路径与 account 参数逐字对齐，回确认后实体', async () => {
+    const confirmed = {
+      id: 71,
+      inboundOrderId: 41,
+      inboundLineId: 51,
+      customerId: 11,
+      warehouseId: 21,
+      type: 'SHORTAGE',
+      forecastQty: 10,
+      receivedQty: 7,
+      diffQty: 3,
+      status: 'CONFIRMED',
+    }
+    const fetchFn = vi.fn<FetchFn>(async () => jsonResponse(ok(confirmed)))
+    const client = createApiClient({ baseUrl: 'http://api.test', fetchFn })
+    const result = await confirmOmsInboundDiscrepancy(client, 'musetest', 71)
+    expect(result.status).toBe('CONFIRMED')
+    expect(fetchFn.mock.calls[0]![0]).toBe(
+      'http://api.test/api/oms/inbound-orders/discrepancies/71/confirm?account=musetest',
+    )
+    expect(fetchFn.mock.calls[0]![1]?.method).toBe('POST')
   })
 })

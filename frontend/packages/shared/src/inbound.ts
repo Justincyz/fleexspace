@@ -22,6 +22,7 @@
  * - 退件（复核 F3）：退件到仓状态定于收货登记时点。
  */
 
+import type { DispositionStateDto } from './api'
 import { MOCK_PRODUCTS, type ProductRecord } from './masterdata'
 import { isExpiredOnWarehouseDate } from './time'
 
@@ -36,6 +37,20 @@ export interface InboundLine {
   putawayQty: number
 }
 
+/**
+ * 入库箱明细（分箱收货，OMS 行级详情回读面，契约 OMS v1.0.14）：
+ * putawayOrderId 为该箱生成的上架单数值 ID，未生成时为 null。
+ */
+export interface InboundBoxRecord {
+  boxMarkNo: string
+  boxBarcode: string
+  sku: string
+  qty: number
+  /** true = 整箱以箱库存形态上架；false = 散件收货 */
+  asBox: boolean
+  putawayOrderId: number | null
+}
+
 export interface InboundOrderRecord {
   code: string
   customerCode: string
@@ -46,6 +61,8 @@ export interface InboundOrderRecord {
   /** inboundOrderMachine 状态码 */
   status: string
   lines: InboundLine[]
+  /** 箱明细：仅行级详情回读面填充（OMS v1.0.14），列表/本地种子无此数据时缺省 */
+  boxes?: InboundBoxRecord[]
   createdAtIso: string
   /** 前置计费名单命中快照（名单口径以后端计费设置为准，规格 §7 / WP-09 采纳口径） */
   preCharge: boolean
@@ -1301,14 +1318,18 @@ export function destroyDecide(
 
 // ---------------------------------------------------------------------------
 // 异常件处理（规格 §10.1 / §3.3 出库组「异常件处理」；后端 WMS 异常件包
-// backend/README §25，契约 WMS v1.0.7）
+// backend/README §25，契约 WMS v1.0.7；处置数据驱动化 v1.0.17 / §56）
 //
 // 队列三来源汇集：① 现场登记异常件 SITE_PARCEL（本节 ExceptionParcelRecord，
 // 破损/缺货，仓库现场发现的包裹级异常）；② 待认领/到期认领单 CLAIM_ORDER；
 // ③ 待确认收货差异 INBOUND_DISCREPANCY。处置动作只作用于现场件；认领/差异
 // 只读汇集、处置走各自既有流程（认领 → 到仓扫描页、差异 → 收货页）。
-// 核心原则「异常必有落点」：登记落点必填、关闭必须有去向（disposition 四选一
-// 或转认领单号）、销毁走二次确认 → 待审批 → 审批/驳回，全程动作留痕。
+// 核心原则「异常必有落点」：登记落点必填、关闭必须有去向、销毁走二次确认
+// → 待审批 → 审批/驳回，全程动作留痕。关闭去向自 v1.0.17 起数据化：
+// dispositionCode 指向处置状态配置集 EXCEPTION_PARCEL 面状态（内置四态
+// EXC_TO_DEFECTIVE / EXC_RETURNED / EXC_DISPOSE / EXC_RESTORED + 自定义态，
+// 不再写死枚举），destination 填了即留痕（dispositionDestination）；转认领
+// 关闭走 convertedClaimDocNo、不占处置状态。
 // 本节纯函数为 mock 模式本地口径，与后端 ExceptionParcelService 规则逐条对齐；
 // real 模式走 api.ts 的异常件端点组，页面 Record 形状两模式共用。
 // ---------------------------------------------------------------------------
@@ -1316,8 +1337,6 @@ export function destroyDecide(
 /** 现场异常件类型（规格 §10.1 原文两类） */
 export type ExceptionParcelType = 'DAMAGED' | 'SHORTAGE'
 export type ExceptionParcelStatus = 'PENDING' | 'DESTRUCTION_PENDING' | 'CLOSED'
-/** 关闭去向四选一（转认领走 convertedClaimDocNo，不在此枚举） */
-export type ExceptionDisposition = 'TO_DEFECTIVE' | 'DESTRUCTION' | 'RETURNED' | 'RESTORED'
 export type ExceptionParcelActionType =
   | 'REGISTER'
   | 'MOVE_TO_ABNORMAL_ZONE'
@@ -1352,7 +1371,10 @@ export interface ExceptionParcelRecord {
   /** 当前物理落点库位代码（real 模式经队列行回填；详情直取时可能为 ID 形，见 api.ts 映射） */
   locationCode: string
   status: ExceptionParcelStatus
-  disposition: ExceptionDisposition | null
+  /** 关闭去向 = 处置状态配置集代码（EXCEPTION_PARCEL 面；未关闭/转认领关闭为 null） */
+  dispositionCode: string | null
+  /** 处置去向留痕（confirm 时 destination 填了即录，未关闭为 null） */
+  dispositionDestination: string | null
   defectiveLocationCode: string | null
   convertedClaimDocNo: string | null
   remark: string | null
@@ -1387,7 +1409,8 @@ export interface ExceptionQueueRow {
   locationCode: string | null
   refDocNo: string | null
   registeredAtIso: string
-  disposition: ExceptionDisposition | null
+  /** 关闭去向 = 处置状态配置集代码（EXCEPTION_PARCEL 面；未关闭为 null） */
+  dispositionCode: string | null
 }
 
 export type ExceptionRowAction =
@@ -1429,7 +1452,8 @@ export const MOCK_EXCEPTION_PARCELS: ExceptionParcelRecord[] = [
     sourceDocNo: 'IB2612060002',
     locationCode: 'MUSEKW01',
     status: 'PENDING',
-    disposition: null,
+    dispositionCode: null,
+    dispositionDestination: null,
     defectiveLocationCode: null,
     convertedClaimDocNo: null,
     remark: '收货清点发现外箱破损、内件挤压',
@@ -1460,7 +1484,8 @@ export const MOCK_EXCEPTION_PARCELS: ExceptionParcelRecord[] = [
     sourceDocNo: null,
     locationCode: 'Virtual_Location',
     status: 'PENDING',
-    disposition: null,
+    dispositionCode: null,
+    dispositionDestination: null,
     defectiveLocationCode: null,
     convertedClaimDocNo: null,
     remark: '巡检发现包裹短少，已移入异常区待核',
@@ -1501,7 +1526,8 @@ export const MOCK_EXCEPTION_PARCELS: ExceptionParcelRecord[] = [
     sourceDocNo: 'IB2612060003',
     locationCode: 'MUSEKW02',
     status: 'DESTRUCTION_PENDING',
-    disposition: null,
+    dispositionCode: null,
+    dispositionDestination: null,
     defectiveLocationCode: null,
     convertedClaimDocNo: null,
     remark: '液体渗漏污染，无修复价值',
@@ -1542,7 +1568,8 @@ export const MOCK_EXCEPTION_PARCELS: ExceptionParcelRecord[] = [
     sourceDocNo: 'IB2612060005',
     locationCode: 'MUSEKW01',
     status: 'CLOSED',
-    disposition: 'RETURNED',
+    dispositionCode: 'EXC_RETURNED',
+    dispositionDestination: null,
     defectiveLocationCode: null,
     convertedClaimDocNo: null,
     remark: null,
@@ -1564,7 +1591,7 @@ export const MOCK_EXCEPTION_PARCELS: ExceptionParcelRecord[] = [
         action: 'CONFIRM_DISPOSITION',
         fromStatus: 'PENDING',
         toStatus: 'CLOSED',
-        detail: '处置去向：RETURNED（退回）',
+        detail: 'dispositionCode=EXC_RETURNED',
         remark: null,
         createdBy: '仓库主管B',
         createdAtIso: '2026-12-05T08:00:00Z',
@@ -1657,7 +1684,8 @@ export function registerExceptionParcel(
     sourceDocNo: input.sourceDocNo?.trim() ? input.sourceDocNo.trim() : null,
     locationCode: input.locationCode,
     status: 'PENDING',
-    disposition: null,
+    dispositionCode: null,
+    dispositionDestination: null,
     defectiveLocationCode: null,
     convertedClaimDocNo: null,
     remark: input.remark?.trim() ? input.remark.trim() : null,
@@ -1731,14 +1759,22 @@ export function convertExceptionParcelToClaim(
 }
 
 /**
- * 确认处置并关闭：去向 TO_DEFECTIVE（转次品，入账库位须次品区）/ RETURNED /
- * RESTORED；DESTRUCTION 不在此入口（须走销毁申请 + 审批，后端 400 同口径）。
+ * 确认处置并关闭（数据驱动，ExceptionParcelService.confirmDisposition +
+ * DispositionStateService.resolve 同源）：按 dispositionCode 在配置集中解析
+ * EXCEPTION_PARCEL 面启用态并执行其落点动作——守卫顺序与文案照后端原文：
+ * 未指定代码 / 状态不存在 / 已停用 / 非异常件面 / DISPOSE 动作（指向销毁
+ * 三段链）/ 去向必填缺失 / 转次品前置（客户与产品未明、入账库位非次品区）。
+ * destination 填了即留痕（dispositionDestination），与后端同口径。
  */
 export function confirmExceptionParcelDisposition(
   parcel: ExceptionParcelRecord,
-  disposition: string,
-  ctx: {
+  states: DispositionStateDto[],
+  input: {
+    dispositionCode: string
+    destination?: string | null
     defectiveLocationCode?: string | null
+  },
+  ctx: {
     defectiveLocationCodes: string[]
     operator: string
     atIso: string
@@ -1746,44 +1782,76 @@ export function confirmExceptionParcelDisposition(
   },
 ): ExceptionOpResult {
   if (parcel.status !== 'PENDING') return illegalState(parcel, '确认处置')
-  if (disposition === 'DESTRUCTION') {
+  const code = input.dispositionCode?.trim() ?? ''
+  if (!code) {
     return {
       ok: false,
-      message: '销毁须走「申请销毁（二次确认）→ 审批」闭环，不可在确认处置中直接关闭',
+      message: '关闭异常件必须指定处置去向（处置状态），不允许无落点关闭',
       parcel,
     }
   }
-  if (disposition !== 'TO_DEFECTIVE' && disposition !== 'RETURNED' && disposition !== 'RESTORED') {
-    return { ok: false, message: '处置去向必填（转次品 / 退回 / 移除异常恢复三选一）', parcel }
+  const state = states.find((s) => s.code === code)
+  if (!state) {
+    return { ok: false, message: `处置状态不存在: ${code}`, parcel }
+  }
+  if (!state.enabled) {
+    return { ok: false, message: `处置状态已停用: ${code}`, parcel }
+  }
+  if (state.scope !== 'EXCEPTION_PARCEL') {
+    return {
+      ok: false,
+      message: `处置状态不适用于异常件（非异常件面状态）: ${state.code}`,
+      parcel,
+    }
+  }
+  if (state.actionType === 'DISPOSE') {
+    return {
+      ok: false,
+      message: '销毁须走二次确认 + 审批流程（requestDestruction），不可直接确认处置',
+      parcel,
+    }
+  }
+  const destination = input.destination?.trim() ? input.destination.trim() : null
+  if (state.destinationRequired && !destination) {
+    return {
+      ok: false,
+      message: `处置状态「${state.name}」必须指定去向（处置必有落点）`,
+      parcel,
+    }
   }
   let defectiveLocationCode: string | null = null
-  if (disposition === 'TO_DEFECTIVE') {
-    defectiveLocationCode = ctx.defectiveLocationCode ?? parcel.locationCode
-    if (!ctx.defectiveLocationCodes.includes(defectiveLocationCode)) {
-      return {
-        ok: false,
-        message: `转次品入账库位 ${defectiveLocationCode} 不是次品区库位，拦截`,
-        parcel,
-      }
+  if (state.actionType === 'PUTAWAY_DEFECTIVE') {
+    if (!parcel.customerCode || !parcel.sku) {
+      return { ok: false, message: '转次品须先明确异常件的客户与产品', parcel }
     }
+    defectiveLocationCode = input.defectiveLocationCode ?? parcel.locationCode
+    if (!ctx.defectiveLocationCodes.includes(defectiveLocationCode)) {
+      return { ok: false, message: '转次品入账库位必须位于次品区', parcel }
+    }
+  }
+  const detailParts = [`dispositionCode=${state.code}`]
+  if (destination) detailParts.push(`destination=${destination}`)
+  if (defectiveLocationCode) {
+    detailParts.push(`defectiveLocationCode=${defectiveLocationCode}`, `qty=${parcel.qty}`)
   }
   const next = withAction(
     parcel,
     'CONFIRM_DISPOSITION',
     {
       status: 'CLOSED',
-      disposition: disposition as ExceptionDisposition,
+      dispositionCode: state.code,
+      dispositionDestination: destination,
       defectiveLocationCode,
       closedAtIso: ctx.atIso,
     },
     {
       operator: ctx.operator,
       atIso: ctx.atIso,
-      detail: `处置去向：${disposition}${defectiveLocationCode ? `（次品入账库位 ${defectiveLocationCode}）` : ''}`,
+      detail: detailParts.join('; '),
       remark: ctx.remark,
     },
   )
-  return { ok: true, message: `已确认处置并关闭（去向 ${disposition}）`, parcel: next }
+  return { ok: true, message: `已确认处置并关闭（${state.name}）`, parcel: next }
 }
 
 /** 销毁申请：须二次确认（未确认 → DESTRUCTION_APPROVAL_REQUIRED 口径），提交后待审批 */
@@ -1822,7 +1890,7 @@ export function approveExceptionParcelDestruction(
   const next = withAction(
     parcel,
     'APPROVE_DESTRUCTION',
-    { status: 'CLOSED', disposition: 'DESTRUCTION', closedAtIso: ctx.atIso },
+    { status: 'CLOSED', dispositionCode: 'EXC_DISPOSE', closedAtIso: ctx.atIso },
     {
       operator: ctx.operator,
       atIso: ctx.atIso,
@@ -1904,7 +1972,7 @@ export function buildExceptionQueue(input: {
         locationCode: p.locationCode,
         refDocNo: p.sourceDocNo,
         registeredAtIso: p.registeredAtIso,
-        disposition: p.disposition,
+        dispositionCode: p.dispositionCode,
       },
       p.status === 'CLOSED',
     )
@@ -1938,7 +2006,7 @@ export function buildExceptionQueue(input: {
         locationCode: claimLandingLocation(c, effective),
         refDocNo: c.code,
         registeredAtIso: `${c.createdDate}T00:00:00Z`,
-        disposition: null,
+        dispositionCode: null,
       },
       effective === 'claimed' || effective === 'converted',
     )
@@ -1964,7 +2032,7 @@ export function buildExceptionQueue(input: {
         locationCode: d.stagingLocationCode ?? null,
         refDocNo: d.inboundOrderCode,
         registeredAtIso: d.createdAtIso ?? '',
-        disposition: null,
+        dispositionCode: null,
       },
       closed,
     )

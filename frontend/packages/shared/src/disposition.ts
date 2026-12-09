@@ -1,11 +1,15 @@
 /**
- * 处置簇领域口径（D0010 定案，backend/README §42；契约 WMS v1.0.15 / v1.0.16）：
+ * 处置簇领域口径（D0010 定案，backend/README §42；契约 WMS v1.0.15 / v1.0.17）：
  *
  * - 核查处置状态集数据化：状态 = code（大写蛇形、租户内唯一、建后不可变）/
  *   name / actionType（落点动作，固定集合、建后不可变）/ targetPart（适用
- *   部分，建后不可变）/ billingAction（计费动作标识，可空）/
- *   destinationRequired（去向必填）/ builtIn / enabled / sortOrder。
- *   首访懒种子三内置态与后端 DispositionStateService.ensureSeeded 逐字一致。
+ *   部分，建后不可变）/ scope（适用面，建后不可变）/ billingAction（计费
+ *   动作标识，可空）/ destinationRequired（去向必填）/ builtIn / enabled /
+ *   sortOrder。适用面（v1.0.17，backend/README §56）：RETURN_LINE 退货面 /
+ *   EXCEPTION_PARCEL 异常件面，同一配置集按面分子集、互不串扰；建态适配
+ *   校验与后端同源（RESTORE 仅异常件面、PUTAWAY_POSITIVE 仅退货面、
+ *   异常件面 targetPart 固定 DEFECTIVE）。首访按面懒种子（退货面三态 +
+ *   异常件面四态）与后端 DispositionStateService.ensureSeeded 逐字一致。
  * - 本地规则（mock 模式）与后端服务逐条同源：守卫顺序、错误码与明示文案
  *   均照 DispositionStateService / ReturnService.processDefectivePart /
  *   DefectiveDisposalService / InventoryService.disposeDefective 原文，
@@ -15,6 +19,7 @@ import type {
   DefectiveDisposalDto,
   DefectiveDisposalStatus,
   DispositionActionType,
+  DispositionScope,
   DispositionStateDto,
   DispositionTargetPart,
 } from './api'
@@ -45,11 +50,17 @@ export const DISPOSITION_ACTION_TYPE_LABELS: Record<DispositionActionType, strin
   PUTAWAY_DEFECTIVE: '入库（次品区）',
   RETURN_TO_MERCHANT: '返修商家（出仓）',
   DISPOSE: '弃置（出仓）',
+  RESTORE: '移除异常恢复',
 }
 
 export const DISPOSITION_TARGET_PART_LABELS: Record<DispositionTargetPart, string> = {
   GOOD: '正品部分',
   DEFECTIVE: '次品部分',
+}
+
+export const DISPOSITION_SCOPE_LABELS: Record<DispositionScope, string> = {
+  RETURN_LINE: '退货处置面',
+  EXCEPTION_PARCEL: '异常件处置面',
 }
 
 export const DEFECTIVE_DISPOSAL_STATUS_LABELS: Record<DefectiveDisposalStatus, string> = {
@@ -69,6 +80,7 @@ export const MOCK_DISPOSITION_STATES: DispositionStateDto[] = [
     name: '全新入库',
     actionType: 'PUTAWAY_POSITIVE',
     targetPart: 'GOOD',
+    scope: 'RETURN_LINE',
     billingAction: null,
     destinationRequired: false,
     builtIn: true,
@@ -81,6 +93,7 @@ export const MOCK_DISPOSITION_STATES: DispositionStateDto[] = [
     name: '返修商家',
     actionType: 'RETURN_TO_MERCHANT',
     targetPart: 'DEFECTIVE',
+    scope: 'RETURN_LINE',
     billingAction: 'REPAIR_QTY',
     destinationRequired: true,
     builtIn: true,
@@ -93,11 +106,66 @@ export const MOCK_DISPOSITION_STATES: DispositionStateDto[] = [
     name: '弃置',
     actionType: 'DISPOSE',
     targetPart: 'DEFECTIVE',
+    scope: 'RETURN_LINE',
     billingAction: 'DISPOSED_QTY',
     destinationRequired: true,
     builtIn: true,
     enabled: true,
     sortOrder: 3,
+  },
+  // 异常件面四内置态（后端懒种子 sortOrder 11–14；计费标识全为空——与
+  // 数据化前零计费等价；EXC_RETURNED 去向非必填、填了留痕，§56 判断项）
+  {
+    id: 11,
+    code: 'EXC_TO_DEFECTIVE',
+    name: '转次品',
+    actionType: 'PUTAWAY_DEFECTIVE',
+    targetPart: 'DEFECTIVE',
+    scope: 'EXCEPTION_PARCEL',
+    billingAction: null,
+    destinationRequired: false,
+    builtIn: true,
+    enabled: true,
+    sortOrder: 11,
+  },
+  {
+    id: 12,
+    code: 'EXC_RETURNED',
+    name: '退回',
+    actionType: 'RETURN_TO_MERCHANT',
+    targetPart: 'DEFECTIVE',
+    scope: 'EXCEPTION_PARCEL',
+    billingAction: null,
+    destinationRequired: false,
+    builtIn: true,
+    enabled: true,
+    sortOrder: 12,
+  },
+  {
+    id: 13,
+    code: 'EXC_DISPOSE',
+    name: '销毁',
+    actionType: 'DISPOSE',
+    targetPart: 'DEFECTIVE',
+    scope: 'EXCEPTION_PARCEL',
+    billingAction: null,
+    destinationRequired: false,
+    builtIn: true,
+    enabled: true,
+    sortOrder: 13,
+  },
+  {
+    id: 14,
+    code: 'EXC_RESTORED',
+    name: '移除异常恢复',
+    actionType: 'RESTORE',
+    targetPart: 'DEFECTIVE',
+    scope: 'EXCEPTION_PARCEL',
+    billingAction: null,
+    destinationRequired: false,
+    builtIn: true,
+    enabled: true,
+    sortOrder: 14,
   },
 ]
 
@@ -180,6 +248,7 @@ export function createDispositionStateLocal(
     name: string
     actionType: DispositionActionType | null
     targetPart: DispositionTargetPart | null
+    scope?: DispositionScope | null
     billingAction?: string | null
     destinationRequired: boolean
     sortOrder: number
@@ -199,6 +268,24 @@ export function createDispositionStateLocal(
   if (!input.actionType || !input.targetPart) {
     return fail('VALIDATION_FAILED', '处置状态必须指定落点动作与适用部分')
   }
+  // 面/动作适配校验（DispositionStateService.create 同源、同序）：建态即拦截
+  // 不适配组合，执行面不再出现无义状态
+  const effectiveScope: DispositionScope = input.scope ?? 'RETURN_LINE'
+  if (input.actionType === 'RESTORE' && effectiveScope !== 'EXCEPTION_PARCEL') {
+    return fail('VALIDATION_FAILED', '移除异常恢复（RESTORE）仅适用于异常件处置面，退货面不可选用')
+  }
+  if (input.actionType === 'PUTAWAY_POSITIVE' && effectiveScope !== 'RETURN_LINE') {
+    return fail(
+      'VALIDATION_FAILED',
+      '正品上架（PUTAWAY_POSITIVE）仅适用于退货处置面，异常件面不可选用',
+    )
+  }
+  if (effectiveScope === 'EXCEPTION_PARCEL' && input.targetPart !== 'DEFECTIVE') {
+    return fail(
+      'VALIDATION_FAILED',
+      '异常件面无正/次品清点分流，适用部分固定为次品部分（DEFECTIVE）',
+    )
+  }
   if (states.some((s) => s.code === code)) {
     return fail('VALIDATION_FAILED', `处置状态代码已存在: ${code}`)
   }
@@ -209,6 +296,7 @@ export function createDispositionStateLocal(
     name: input.name.trim(),
     actionType: input.actionType,
     targetPart: input.targetPart,
+    scope: effectiveScope,
     billingAction: billing ? billing : null,
     destinationRequired: input.destinationRequired,
     builtIn: false,
@@ -287,6 +375,10 @@ export function processDefectiveLocal(
   if (!resolved.ok || !resolved.value)
     return fail(resolved.code ?? 'VALIDATION_FAILED', resolved.message)
   const state = resolved.value
+  // 适用面守卫（ReturnService 同源、先于适用部分）：异常件面状态不串扰退货面
+  if (state.scope !== 'RETURN_LINE') {
+    return fail('VALIDATION_FAILED', `处置状态不适用于次品部分（非退货面状态）: ${state.code}`)
+  }
   if (state.targetPart !== 'DEFECTIVE') {
     return fail('VALIDATION_FAILED', `处置状态不适用于次品部分: ${state.code}`)
   }
@@ -319,6 +411,12 @@ export function processDefectiveLocal(
       )
     case 'PUTAWAY_POSITIVE':
       return fail('VALIDATION_FAILED', `处置状态不适用于次品部分: ${state.code}`)
+    case 'RESTORE':
+      // 建态矩阵已拦截 RESTORE 落退货面；此处为穷举兜底（与建态原文同口径）
+      return fail(
+        'VALIDATION_FAILED',
+        '移除异常恢复（RESTORE）仅适用于异常件处置面，退货面不可选用',
+      )
   }
 }
 

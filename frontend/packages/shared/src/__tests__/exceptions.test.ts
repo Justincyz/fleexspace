@@ -15,16 +15,24 @@ import {
   validateExceptionParcelInput,
   type ExceptionParcelRecord,
 } from '../inbound'
+import { MOCK_DISPOSITION_STATES } from '../disposition'
+import type { DispositionStateDto } from '../api'
 
 /**
  * 异常件处理本地口径单测（mock 模式规则真源，与后端 ExceptionParcelService 对齐）：
  * 登记校验（落点必填）、处理闭环状态机（移入异常区/转认领/确认处置/销毁三步）、
  * 非法状态与无去向关闭的拦截、队列三来源汇集与筛选、行内动作集按 source 分流。
+ * 确认处置自 v1.0.17（backend §56）数据驱动：按 dispositionCode 在处置状态
+ * 配置集 EXCEPTION_PARCEL 面解析执行，守卫与文案与后端 confirmDisposition
+ * 逐条同源（自定义状态可用、退货面状态拒绝、去向必填/留痕口径）。
  */
 
 const OPERATOR = '仓库操作员A'
 const AT = '2026-12-07T06:00:00Z'
 const DEFECTIVE_CODES = ['MUSEKW02']
+
+const dispStates = (): DispositionStateDto[] => MOCK_DISPOSITION_STATES.map((s) => ({ ...s }))
+const confirmCtx = { defectiveLocationCodes: DEFECTIVE_CODES, operator: OPERATOR, atIso: AT }
 
 function freshParcel(): ExceptionParcelRecord {
   const res = registerExceptionParcel(
@@ -83,11 +91,12 @@ describe('异常件处理闭环（状态机与拦截）', () => {
     const again = moveExceptionParcelToAbnormalZone(moved.parcel, { operator: OPERATOR, atIso: AT })
     expect(again.ok).toBe(false)
     expect(again.message).toContain('已在异常区')
-    const closed = confirmExceptionParcelDisposition(moved.parcel, 'RETURNED', {
-      defectiveLocationCodes: DEFECTIVE_CODES,
-      operator: OPERATOR,
-      atIso: AT,
-    })
+    const closed = confirmExceptionParcelDisposition(
+      moved.parcel,
+      dispStates(),
+      { dispositionCode: 'EXC_RETURNED' },
+      confirmCtx,
+    )
     expect(closed.ok).toBe(true)
     const illegal = moveExceptionParcelToAbnormalZone(closed.parcel, {
       operator: OPERATOR,
@@ -106,7 +115,7 @@ describe('异常件处理闭环（状态机与拦截）', () => {
     expect(converted.ok).toBe(true)
     expect(converted.parcel.status).toBe('CLOSED')
     expect(converted.parcel.convertedClaimDocNo).toBe('IC2612070RS')
-    expect(converted.parcel.disposition).toBeNull()
+    expect(converted.parcel.dispositionCode).toBeNull()
     const noTracking = registerExceptionParcel(
       { type: 'SHORTAGE', locationCode: 'MUSEKW01', qty: 1 },
       {
@@ -126,34 +135,126 @@ describe('异常件处理闭环（状态机与拦截）', () => {
     expect(blocked.message).toContain('无跟踪号')
   })
 
-  it('确认处置：DESTRUCTION 不在此入口；转次品须次品区库位；无去向不存在', () => {
+  it('确认处置（数据驱动）：DISPOSE 动作不在此入口；转次品须次品区库位；无去向不存在', () => {
     const parcel = freshParcel()
-    const viaDestruction = confirmExceptionParcelDisposition(parcel, 'DESTRUCTION', {
-      defectiveLocationCodes: DEFECTIVE_CODES,
-      operator: OPERATOR,
-      atIso: AT,
-    })
-    expect(viaDestruction.ok).toBe(false)
-    expect(viaDestruction.message).toContain('申请销毁')
-    const wrongZone = confirmExceptionParcelDisposition(parcel, 'TO_DEFECTIVE', {
-      defectiveLocationCode: 'MUSEKW01',
-      defectiveLocationCodes: DEFECTIVE_CODES,
-      operator: OPERATOR,
-      atIso: AT,
-    })
+    const viaDispose = confirmExceptionParcelDisposition(
+      parcel,
+      dispStates(),
+      { dispositionCode: 'EXC_DISPOSE' },
+      confirmCtx,
+    )
+    expect(viaDispose.ok).toBe(false)
+    expect(viaDispose.message).toBe(
+      '销毁须走二次确认 + 审批流程（requestDestruction），不可直接确认处置',
+    )
+    const wrongZone = confirmExceptionParcelDisposition(
+      parcel,
+      dispStates(),
+      { dispositionCode: 'EXC_TO_DEFECTIVE', defectiveLocationCode: 'MUSEKW01' },
+      confirmCtx,
+    )
     expect(wrongZone.ok).toBe(false)
-    expect(wrongZone.message).toContain('不是次品区库位')
-    const toDefective = confirmExceptionParcelDisposition(parcel, 'TO_DEFECTIVE', {
-      defectiveLocationCode: 'MUSEKW02',
-      defectiveLocationCodes: DEFECTIVE_CODES,
-      operator: OPERATOR,
-      atIso: AT,
-    })
+    expect(wrongZone.message).toBe('转次品入账库位必须位于次品区')
+    const toDefective = confirmExceptionParcelDisposition(
+      parcel,
+      dispStates(),
+      { dispositionCode: 'EXC_TO_DEFECTIVE', defectiveLocationCode: 'MUSEKW02' },
+      confirmCtx,
+    )
     expect(toDefective.ok).toBe(true)
     expect(toDefective.parcel.status).toBe('CLOSED')
-    expect(toDefective.parcel.disposition).toBe('TO_DEFECTIVE')
+    expect(toDefective.parcel.dispositionCode).toBe('EXC_TO_DEFECTIVE')
     expect(toDefective.parcel.defectiveLocationCode).toBe('MUSEKW02')
     expect(toDefective.parcel.closedAtIso).toBe(AT)
+  })
+
+  it('确认处置解析链：未指定/不存在/已停用/退货面状态 → 逐项后端原文拦截', () => {
+    const parcel = freshParcel()
+    expect(
+      confirmExceptionParcelDisposition(parcel, dispStates(), { dispositionCode: ' ' }, confirmCtx)
+        .message,
+    ).toBe('关闭异常件必须指定处置去向（处置状态），不允许无落点关闭')
+    expect(
+      confirmExceptionParcelDisposition(
+        parcel,
+        dispStates(),
+        { dispositionCode: 'NOPE' },
+        confirmCtx,
+      ).message,
+    ).toBe('处置状态不存在: NOPE')
+    const disabled = dispStates().map((s) =>
+      s.code === 'EXC_RETURNED' ? { ...s, enabled: false } : s,
+    )
+    expect(
+      confirmExceptionParcelDisposition(
+        parcel,
+        disabled,
+        { dispositionCode: 'EXC_RETURNED' },
+        confirmCtx,
+      ).message,
+    ).toBe('处置状态已停用: EXC_RETURNED')
+    expect(
+      confirmExceptionParcelDisposition(
+        parcel,
+        dispStates(),
+        { dispositionCode: 'REPAIR_RETURN', destination: '商家仓' },
+        confirmCtx,
+      ).message,
+    ).toBe('处置状态不适用于异常件（非异常件面状态）: REPAIR_RETURN')
+  })
+
+  it('确认处置自定义状态：去向必填拦截原文；EXC_RETURNED 去向非必填、填了留痕', () => {
+    const parcel = freshParcel()
+    const withHold: DispositionStateDto[] = [
+      ...dispStates(),
+      {
+        id: 21,
+        code: 'EXC_HOLD',
+        name: '暂存待客户确认',
+        actionType: 'RESTORE',
+        targetPart: 'DEFECTIVE',
+        scope: 'EXCEPTION_PARCEL',
+        billingAction: null,
+        destinationRequired: true,
+        builtIn: false,
+        enabled: true,
+        sortOrder: 21,
+      },
+    ]
+    const missing = confirmExceptionParcelDisposition(
+      parcel,
+      withHold,
+      { dispositionCode: 'EXC_HOLD' },
+      confirmCtx,
+    )
+    expect(missing.ok).toBe(false)
+    expect(missing.message).toBe('处置状态「暂存待客户确认」必须指定去向（处置必有落点）')
+    const held = confirmExceptionParcelDisposition(
+      parcel,
+      withHold,
+      { dispositionCode: 'EXC_HOLD', destination: '异常区 A 架' },
+      confirmCtx,
+    )
+    expect(held.ok).toBe(true)
+    expect(held.parcel.dispositionCode).toBe('EXC_HOLD')
+    expect(held.parcel.dispositionDestination).toBe('异常区 A 架')
+    const returnedNoDest = confirmExceptionParcelDisposition(
+      parcel,
+      dispStates(),
+      { dispositionCode: 'EXC_RETURNED' },
+      confirmCtx,
+    )
+    expect(returnedNoDest.ok).toBe(true)
+    expect(returnedNoDest.parcel.dispositionDestination).toBeNull()
+    const returnedWithDest = confirmExceptionParcelDisposition(
+      parcel,
+      dispStates(),
+      { dispositionCode: 'EXC_RETURNED', destination: '寄回客户指定地址' },
+      confirmCtx,
+    )
+    expect(returnedWithDest.ok).toBe(true)
+    expect(returnedWithDest.parcel.dispositionDestination).toBe('寄回客户指定地址')
+    expect(returnedWithDest.parcel.actions.at(-1)?.detail).toContain('destination=寄回客户指定地址')
   })
 
   it('销毁三步：未确认拦截 → 待审批 → 驳回回待处理 → 再申请审批通过以销毁关闭（留痕五段）', () => {
@@ -174,11 +275,12 @@ describe('异常件处理闭环（状态机与拦截）', () => {
     expect(requested.parcel.status).toBe('DESTRUCTION_PENDING')
     // 待审批中不可再走普通处置
     expect(
-      confirmExceptionParcelDisposition(requested.parcel, 'RETURNED', {
-        defectiveLocationCodes: DEFECTIVE_CODES,
-        operator: OPERATOR,
-        atIso: AT,
-      }).ok,
+      confirmExceptionParcelDisposition(
+        requested.parcel,
+        dispStates(),
+        { dispositionCode: 'EXC_RETURNED' },
+        confirmCtx,
+      ).ok,
     ).toBe(false)
     const rejected = rejectExceptionParcelDestruction(requested.parcel, {
       operator: OPERATOR,
@@ -197,7 +299,8 @@ describe('异常件处理闭环（状态机与拦截）', () => {
     })
     expect(approved.ok).toBe(true)
     expect(approved.parcel.status).toBe('CLOSED')
-    expect(approved.parcel.disposition).toBe('DESTRUCTION')
+    // 销毁审批关闭回填异常件面 DISPOSE 启用态代码（内置 EXC_DISPOSE，§56）
+    expect(approved.parcel.dispositionCode).toBe('EXC_DISPOSE')
     expect(approved.parcel.actions.map((a) => a.action)).toEqual([
       'REGISTER',
       'REQUEST_DESTRUCTION',
@@ -270,6 +373,8 @@ describe('异常件队列汇集（三来源 + 筛选 + 动作集分流）', () =
     expect(damaged.every((r) => r.type === 'DAMAGED')).toBe(true)
     const closed = build('CLOSED')
     expect(closed.map((r) => r.docNo)).toContain('EX2612070004')
+    // 已关闭现场件的队列行关闭去向为配置集代码（EXC_RETURNED，非旧枚举）
+    expect(closed.find((r) => r.docNo === 'EX2612070004')?.dispositionCode).toBe('EXC_RETURNED')
     expect(
       closed.every(
         (r) =>

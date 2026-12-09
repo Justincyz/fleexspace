@@ -8,7 +8,9 @@ import { mountPage, seedSession } from './helpers'
 /**
  * WMS 异常件处理页 real 模式组件测试（契约 WMS v1.0.7，后端 backend/README §25.4；
  * 目录端点接线包 2026-12-08 升契约 WMS v1.0.12，后端 §35：详情 SKU 经产品目录
- * 回填、登记落点与处置次品库位改经库位目录下拉）：
+ * 回填、登记落点与处置次品库位改经库位目录下拉；处置数据驱动化升 v1.0.17，
+ * 后端 §56：确认处置选项按处置状态配置集 EXCEPTION_PARCEL 面动态渲染、
+ * confirm 下发 dispositionCode + destination、DISPOSE 选中明示三段链）：
  * 队列三来源汇集呈现（落点/关联单据/责任队列）、行内动作集按 source 分流、
  * type/status 筛选参数、登记必填校验与提交形状、销毁二次确认流
  * （未确认不提交 → confirmed=true → DESTRUCTION_PENDING → 审批关闭）、
@@ -64,7 +66,7 @@ function queueItem(overrides: Record<string, unknown>) {
     locationCode: 'MUSEKW01',
     refDocNo: 'IB2612060002',
     registeredAt: '2026-12-07T03:20:00Z',
-    disposition: null,
+    dispositionCode: null,
     ...overrides,
   }
 }
@@ -94,6 +96,84 @@ const DISC_ITEM = queueItem({
   registeredAt: '2026-12-04T02:10:00Z',
 })
 
+/** 处置状态配置集 stub（两面全集：退货面三态 + 异常件面四内置态 + 自定义必填去向态） */
+function dispositionState(overrides: Record<string, unknown>) {
+  return {
+    id: 1,
+    code: 'BRAND_NEW',
+    name: '全新入库',
+    actionType: 'PUTAWAY_POSITIVE',
+    targetPart: 'GOOD',
+    scope: 'RETURN_LINE',
+    billingAction: null,
+    destinationRequired: false,
+    builtIn: true,
+    enabled: true,
+    sortOrder: 1,
+    ...overrides,
+  }
+}
+const DISPOSITION_STATES = [
+  dispositionState({}),
+  dispositionState({
+    id: 2,
+    code: 'REPAIR_RETURN',
+    name: '返修商家',
+    actionType: 'RETURN_TO_MERCHANT',
+    targetPart: 'DEFECTIVE',
+    billingAction: 'REPAIR_QTY',
+    destinationRequired: true,
+    sortOrder: 2,
+  }),
+  dispositionState({
+    id: 11,
+    code: 'EXC_TO_DEFECTIVE',
+    name: '转次品',
+    actionType: 'PUTAWAY_DEFECTIVE',
+    targetPart: 'DEFECTIVE',
+    scope: 'EXCEPTION_PARCEL',
+    sortOrder: 11,
+  }),
+  dispositionState({
+    id: 12,
+    code: 'EXC_RETURNED',
+    name: '退回',
+    actionType: 'RETURN_TO_MERCHANT',
+    targetPart: 'DEFECTIVE',
+    scope: 'EXCEPTION_PARCEL',
+    sortOrder: 12,
+  }),
+  dispositionState({
+    id: 13,
+    code: 'EXC_DISPOSE',
+    name: '销毁',
+    actionType: 'DISPOSE',
+    targetPart: 'DEFECTIVE',
+    scope: 'EXCEPTION_PARCEL',
+    sortOrder: 13,
+  }),
+  dispositionState({
+    id: 14,
+    code: 'EXC_RESTORED',
+    name: '移除异常恢复',
+    actionType: 'RESTORE',
+    targetPart: 'DEFECTIVE',
+    scope: 'EXCEPTION_PARCEL',
+    sortOrder: 14,
+  }),
+  dispositionState({
+    id: 21,
+    code: 'EXC_HOLD',
+    name: '暂存待客户确认',
+    actionType: 'RESTORE',
+    targetPart: 'DEFECTIVE',
+    scope: 'EXCEPTION_PARCEL',
+    destinationRequired: true,
+    builtIn: false,
+    sortOrder: 21,
+  }),
+]
+
 /** 可变现场件状态：动作 stub 推进状态机，队列 stub 按 status/type 参数过滤 */
 let siteStatus = 'PENDING'
 
@@ -101,6 +181,7 @@ function makeFetch(moveError = false, dispositionGuardError = false) {
   return vi.fn(async (input: string, init?: RequestInit) => {
     const url = new URL(input)
     const path = url.pathname
+    if (path === '/api/wms/disposition-states') return jsonResponse(ok(DISPOSITION_STATES))
     if (path === '/api/wms/customers') return jsonResponse(ok([customerDto(11, '5PAE001')]))
     if (path === '/api/wms/products') {
       return jsonResponse(
@@ -178,7 +259,8 @@ function makeFetch(moveError = false, dispositionGuardError = false) {
           sourceDocNo: null,
           locationId: body.locationId,
           status: 'PENDING',
-          disposition: null,
+          dispositionCode: null,
+          dispositionDestination: null,
           defectiveLocationId: null,
           convertedClaimDocNo: null,
           remark: null,
@@ -201,7 +283,8 @@ function makeFetch(moveError = false, dispositionGuardError = false) {
             sourceDocNo: 'IB2612060002',
             locationId: 301,
             status: siteStatus,
-            disposition: siteStatus === 'CLOSED' ? 'DESTRUCTION' : null,
+            dispositionCode: siteStatus === 'CLOSED' ? 'EXC_DISPOSE' : null,
+            dispositionDestination: null,
             defectiveLocationId: null,
             convertedClaimDocNo: null,
             remark: null,
@@ -244,6 +327,28 @@ function makeFetch(moveError = false, dispositionGuardError = false) {
           {
             code: 'VALIDATION_FAILED',
             message: '次品库存只能入次品区库位（目标库位 MUSEKW01 位于正品区）',
+            data: null,
+          },
+          400,
+        )
+      }
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+      // 后端 confirmDisposition 同口径：DISPOSE 动作走三段链、去向必填态缺去向拦截
+      if (body.dispositionCode === 'EXC_DISPOSE') {
+        return jsonResponse(
+          {
+            code: 'VALIDATION_FAILED',
+            message: '销毁须走二次确认 + 审批流程（requestDestruction），不可直接确认处置',
+            data: null,
+          },
+          400,
+        )
+      }
+      if (body.dispositionCode === 'EXC_HOLD' && !body.destination) {
+        return jsonResponse(
+          {
+            code: 'VALIDATION_FAILED',
+            message: '处置状态「暂存待客户确认」必须指定去向（处置必有落点）',
             data: null,
           },
           400,
@@ -475,21 +580,108 @@ describe('WMS 异常件处理联调 real 模式', { timeout: 30000 }, () => {
   })
 
   it('确认处置转次品：D-23-01 质量↔库区守卫 400 文案原文落弹窗错误区', async () => {
-    vi.stubGlobal('fetch', makeFetch(false, true))
+    const fetchMock = makeFetch(false, true)
+    vi.stubGlobal('fetch', fetchMock)
     await mountPage(ExceptionsView)
     await settle()
     byTestId('wms-exceptions-row-disposition-SITE_PARCEL:31').click()
     await settle()
-    // 次品入账库位改经目录下拉（仅次品区可选 MUSEKW02）；本 stub 场景的
-    // 守卫 400 为 canned 响应，原文呈现断言不变
+    // 选项按配置集动态渲染：缺省选中首个异常件面启用态 EXC_TO_DEFECTIVE
+    // （转次品），次品入账库位经目录下拉（仅次品区可选 MUSEKW02）；本 stub
+    // 场景的守卫 400 为 canned 响应，原文呈现断言不变
     await pickSelectOption('wms-exceptions-disposition-location-select', 'MUSEKW02')
     byTestId('wms-exceptions-disposition-confirm').click()
     await settle()
+    const confirmCall = fetchMock.mock.calls.find(([url]) =>
+      String(url).includes('/confirm-disposition'),
+    )
+    expect(JSON.parse(String(confirmCall![1]?.body))).toEqual({
+      dispositionCode: 'EXC_TO_DEFECTIVE',
+      defectiveLocationId: 302,
+      destination: null,
+    })
     const errorArea = byTestId('wms-exceptions-disposition-error')
     expect(errorArea.textContent).toContain('VALIDATION_FAILED')
     expect(errorArea.textContent).toContain(
       '次品库存只能入次品区库位（目标库位 MUSEKW01 位于正品区）',
     )
+  })
+
+  it('确认处置选项数据驱动：异常件面启用态全列（含自定义态），退货面状态不入列', async () => {
+    vi.stubGlobal('fetch', makeFetch())
+    await mountPage(ExceptionsView)
+    await settle()
+    byTestId('wms-exceptions-row-disposition-SITE_PARCEL:31').click()
+    await settle()
+    const dialog = byTestId('wms-exceptions-disposition-dialog')
+    expect(dialog.textContent).toContain('转次品（EXC_TO_DEFECTIVE）')
+    expect(dialog.textContent).toContain('退回（EXC_RETURNED）')
+    expect(dialog.textContent).toContain('销毁（EXC_DISPOSE）')
+    expect(dialog.textContent).toContain('移除异常恢复（EXC_RESTORED）')
+    expect(dialog.textContent).toContain('暂存待客户确认（EXC_HOLD）')
+    // 退货面状态（同为配置集成员）不串扰异常件处置面
+    expect(dialog.textContent).not.toContain('返修商家（REPAIR_RETURN）')
+    expect(dialog.textContent).not.toContain('全新入库（BRAND_NEW）')
+  })
+
+  it('去向必填态（自定义 EXC_HOLD）：缺去向 400 原文落错误区；补填后下发 destination 关闭', async () => {
+    const fetchMock = makeFetch()
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = await mountPage(ExceptionsView)
+    await settle()
+    byTestId('wms-exceptions-row-disposition-SITE_PARCEL:31').click()
+    await settle()
+    byTestId('wms-exceptions-disposition-option-EXC_HOLD').click()
+    await settle()
+    byTestId('wms-exceptions-disposition-confirm').click()
+    await settle()
+    const errorArea = byTestId('wms-exceptions-disposition-error')
+    expect(errorArea.textContent).toContain(
+      '处置状态「暂存待客户确认」必须指定去向（处置必有落点）',
+    )
+    const destRoot = byTestId('wms-exceptions-disposition-destination-input')
+    const input = (
+      destRoot.matches('input, textarea')
+        ? destRoot
+        : (destRoot.querySelector('input, textarea') ?? destRoot)
+    ) as HTMLInputElement
+    input.value = '异常区 A 架'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+    byTestId('wms-exceptions-disposition-confirm').click()
+    await settle()
+    const confirmCalls = fetchMock.mock.calls.filter(([url]) =>
+      String(url).includes('/confirm-disposition'),
+    )
+    expect(JSON.parse(String(confirmCalls.at(-1)![1]?.body))).toEqual({
+      dispositionCode: 'EXC_HOLD',
+      defectiveLocationId: null,
+      destination: '异常区 A 架',
+    })
+    // 关闭成功：错误区清空且该件离队（OPEN 队列不再呈现）
+    expect(maybeTestId('wms-exceptions-disposition-error')).toBeNull()
+    expect(wrapper.text()).not.toContain('EX2612070001')
+  })
+
+  it('DISPOSE 选项：选中即明示销毁三段链；提交 400 原文落弹窗错误区不吞', async () => {
+    vi.stubGlobal('fetch', makeFetch())
+    await mountPage(ExceptionsView)
+    await settle()
+    byTestId('wms-exceptions-row-disposition-SITE_PARCEL:31').click()
+    await settle()
+    expect(maybeTestId('wms-exceptions-disposition-dispose-note')).toBeNull()
+    byTestId('wms-exceptions-disposition-option-EXC_DISPOSE').click()
+    await settle()
+    const note = byTestId('wms-exceptions-disposition-dispose-note')
+    expect(note.textContent).toContain('三段链')
+    byTestId('wms-exceptions-disposition-confirm').click()
+    await settle()
+    const errorArea = byTestId('wms-exceptions-disposition-error')
+    expect(errorArea.textContent).toContain(
+      '销毁须走二次确认 + 审批流程（requestDestruction），不可直接确认处置',
+    )
+    // 弹窗不关、错误不吞：该件仍在队（未被误关闭）
+    expect(maybeTestId('wms-exceptions-row-disposition-SITE_PARCEL:31')).not.toBeNull()
   })
 
   it('详情抽屉：单据字段 + 全量留痕时间线呈现（动作/迁移/操作人）', async () => {

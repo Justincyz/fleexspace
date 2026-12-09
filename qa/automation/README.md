@@ -209,3 +209,40 @@ npm install          # 首次
   （§7.2 第 5 条），映射与逐卷状态见 FEATURE-MAP「黄金数据集金额钉入注记」。
 - 新增 feature 时同步更新 `regression/FEATURE-MAP.md` 的已落地清单与逐条编号。
 - 本工程不取代前后端各自的单元测试（AGENTS.md §5）。
+- **预警模块卷（第 30 轮新增，第 31 轮补转）**：`regression/features/warning-module.feature`
+  （19 场景，P0009 新模块自建核验卷，用例库无专属 TC，依据见 feature 头；
+  第 31 轮补转 O-30-01 待复核超时 / ORDER_EXCEPTION_DROPSHIP /
+  O-30-02 中文文案复核三场景，已接源条件行为转化 10/10）。
+  本卷依赖 run-all.sh 的 QA_SERVER_ENV 启动环境：调度仅开 warning-scan
+  （每 10 秒，超时扫描无手动触发端点）+ webhook 假端点 truststore
+  （`webhook-stub-setup.sh` 生成，`lib/webhook-stub.ts` 本地 HTTPS 按
+  路径回放 errcode）+ `-Djava.net.preferIPv4Stack=true`（沙箱 Java
+  直连必备项）；单独跑本卷（隔离实例）时须同口径自备上述环境，
+  细节见 FEATURE-MAP 第 30/31 轮落地注记。
+- **费用项计费命中卷（第 32 轮新增）**：`regression/features/feeitem-billing-hit.feature`
+  （4 场景，自建核验卷，用例库无专属 TC，依据见 feature 头）：
+  费用项经 real 保存面下发条件后，计费引擎在真实单据事实上的
+  条件求值（CHANNEL_CODE EQ/NE、ARRIVAL_TYPE × 分档、条件整体
+  替换、数值四算子边界）与金额按命中分档计算逐项实证。本卷带
+  @r32balance 余额中性化钩子（`lib/db.ts` 第 32 轮夹具组：场景
+  Before 快照 / After 还原演示客户 USD 余额，不走充值面、不落
+  流水），细节见 FEATURE-MAP 第 32 轮落地注记。
+- **OMS 入库 real 全链卷（第 34 轮新增）**：`regression/features/oms-inbound-real.feature`
+  （4 场景，自建核验卷，用例库无专属 TC，依据见 feature 头）：
+  契约 OMS v1.0.14 三端点（客户维度列表 / 行级详情 / 差异客户
+  确认）的全链逐节点回读、列表筛选服务端行为、越权 404 面与
+  重复确认 409 原文逐项实证。本轮另含一项基础设施修正：
+  `feeitem-hit.steps.ts` 的 @r32balance 前后钩子补显式 30 秒超时
+  （DbTool 子进程 JVM 冷启动口径，与 warning 卷既有惯例对齐，
+  断言与语义未动），细节见 FEATURE-MAP 第 34 轮落地注记。
+- **异常件处置数据驱动卷（第 35 轮新增）**：`regression/features/exception-disposition.feature`
+  （5 场景，自建核验卷，用例库无专属 TC，依据见 feature 头）：
+  异常件面（EXCEPTION_PARCEL）内置四态绑定与等价落点、零计费
+  反向钉、自定义状态计费端到端（EXCEPTION_PARCEL 来源费用单）、
+  守卫面双向交叉拒绝、队列 wire dispositionCode 对齐逐项实证。
+  造数纪律注记：转次品等入账类落点绑场景新建产品，不得作用于
+  种子产品（首跑污染 TC-WP05-001 种子可用量断言后回改，细节
+  见 FEATURE-MAP 第 35 轮落地注记）。
+  现行基线（第 35 轮共享坐标从零严格模式实测）：Playwright
+  **21 passed** + Cucumber **270 场景 / 2939 步**，
+  `AUTOMATION ALL PASS`。

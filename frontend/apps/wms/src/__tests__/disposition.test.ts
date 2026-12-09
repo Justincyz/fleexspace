@@ -19,7 +19,9 @@ async function settle(ms = 60) {
  * 处置簇页面 · mock 模式（处置簇接线包 2026-12-08，D0010）：
  * - 次品弃置单面：种子队列回显（已执行单 feeDocNo）、未确认申请原文拦截、
  *   确认后申请入队、审批执行回填费用单号；
- * - 处置状态配置：内置三态回显、code 校验原文、新建自定义态、编辑与启停；
+ * - 处置状态配置：两面内置态回显（退货面三态 + 异常件面四态，§56）、适用面
+ *   筛选、code 校验原文、新建自定义态（含异常件面建态与面/动作适配矩阵
+ *   原文拦截）、编辑与启停；
  * - 退件次品处置：选项动态渲染（正品部分状态不入列）、返修去向强制、
  *   DISPOSE 直执原文拦截 + 销毁三段链二次确认闸。
  */
@@ -61,7 +63,9 @@ async function pickSelectOption(selectTestId: string, text: string) {
   select.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
   select.dispatchEvent(new MouseEvent('click', { bubbles: true }))
   await settle(120)
-  const dropdownId = select.getAttribute('aria-controls')
+  const dropdownId =
+    select.querySelector('input')?.getAttribute('aria-controls') ??
+    select.getAttribute('aria-controls')
   const scope: ParentNode = dropdownId
     ? (document.getElementById(dropdownId) ?? document.body)
     : document.body
@@ -130,7 +134,7 @@ describe('WMS 次品处理 · 弃置单面（mock 模式）', () => {
 })
 
 describe('WMS 处置状态配置（mock 模式）', () => {
-  it('内置三态回显（代码/动作/计费标识/去向必填/内置标记）', async () => {
+  it('两面内置态回显（退货面三态 + 异常件面四态；代码/动作/计费标识/适用面/内置标记）', async () => {
     await mountView(DefectiveDisposalView, 'states')
     const text = document.body.textContent ?? ''
     expect(text).toContain('BRAND_NEW')
@@ -138,7 +142,52 @@ describe('WMS 处置状态配置（mock 模式）', () => {
     expect(text).toContain('REPAIR_QTY')
     expect(text).toContain('DISPOSE')
     expect(text).toContain('DISPOSED_QTY')
+    expect(text).toContain('EXC_TO_DEFECTIVE')
+    expect(text).toContain('EXC_RETURNED')
+    expect(text).toContain('EXC_DISPOSE')
+    expect(text).toContain('EXC_RESTORED')
+    expect(text).toContain('退货处置面')
+    expect(text).toContain('异常件处置面')
     expect(text).toContain('内置')
+  })
+
+  it('适用面筛选（mock 本地过滤）：异常件面只剩 EXC 态；退货面只剩三态', async () => {
+    await mountView(DefectiveDisposalView, 'states')
+    await pickSelectOption('wms-disposition-states-scope-filter', '异常件处置面')
+    let tableText = byTestId('wms-disposition-states-table').textContent ?? ''
+    expect(tableText).toContain('EXC_TO_DEFECTIVE')
+    expect(tableText).toContain('EXC_RESTORED')
+    expect(tableText).not.toContain('BRAND_NEW')
+    expect(tableText).not.toContain('REPAIR_RETURN')
+    await pickSelectOption('wms-disposition-states-scope-filter', '退货处置面')
+    tableText = byTestId('wms-disposition-states-table').textContent ?? ''
+    expect(tableText).toContain('BRAND_NEW')
+    expect(tableText).not.toContain('EXC_TO_DEFECTIVE')
+  })
+
+  it('异常件面建态：scope + RESTORE 合法入列；RESTORE 落退货面 → 适配矩阵原文拦截', async () => {
+    await mountView(DefectiveDisposalView, 'states')
+    byTestId('wms-disposition-states-create').click()
+    await settle()
+    await setInputValue('wms-disposition-state-create-code-input', 'EXC_HOLD')
+    await setInputValue('wms-disposition-state-create-name-input', '暂存待客户确认')
+    await pickSelectOption('wms-disposition-state-create-scope-select', '异常件处置面')
+    await pickSelectOption('wms-disposition-state-create-action-select', '移除异常恢复')
+    byTestId('wms-disposition-state-create-confirm').click()
+    await settle()
+    expect(document.body.textContent).toContain('EXC_HOLD')
+    // 同一动作落退货面：建态即原文拦截（与后端校验同源）
+    byTestId('wms-disposition-states-create').click()
+    await settle()
+    await setInputValue('wms-disposition-state-create-code-input', 'BAD_RESTORE')
+    await setInputValue('wms-disposition-state-create-name-input', '错面恢复')
+    await pickSelectOption('wms-disposition-state-create-action-select', '移除异常恢复')
+    byTestId('wms-disposition-state-create-confirm').click()
+    await settle()
+    expect(byTestId('wms-disposition-state-create-error').textContent).toContain(
+      '移除异常恢复（RESTORE）仅适用于异常件处置面，退货面不可选用',
+    )
+    expect(document.body.textContent).not.toContain('BAD_RESTORE')
   })
 
   it('新增：code 非大写蛇形 → 后端原文拦截；修正后入列', async () => {
@@ -191,6 +240,9 @@ describe('WMS 退件次品处置 · 动态状态集（mock 模式）', () => {
     expect(optionsText).toContain('返修商家')
     expect(optionsText).toContain('弃置')
     expect(optionsText).not.toContain('BRAND_NEW')
+    // 异常件面状态不串扰退货处置下拉（两面子集互不串扰，§56）
+    expect(optionsText).not.toContain('EXC_RETURNED')
+    expect(optionsText).not.toContain('EXC_TO_DEFECTIVE')
     await pickSelectOption('wms-returns-defective-state-select', '返修商家')
     byTestId('wms-returns-defective-submit').click()
     await settle()

@@ -2,7 +2,7 @@
  * 真实 API 客户端层（联调轮 · 前端接真实 REST 的统一边界）。
  *
  * 口径来源（不自创）：
- * - 契约：contracts/omp.openapi.yaml v1.0.14、oms v1.0.13、wms v1.0.16——路径、参数名、响应结构以契约为准；
+ * - 契约：contracts/omp.openapi.yaml v1.0.14、oms v1.0.14、wms v1.0.16——路径、参数名、响应结构以契约为准；
  * - 统一响应：ApiResponse{code, message, data}，code === "0" 为成功，否则 code 为错误码枚举名
  *   （如 ORDERABLE_INSUFFICIENT / ORDER_LIMIT_EXCEEDED），message 为后端明示文案原文；
  * - 鉴权（安全轮 2026-12-07，后端 backend/README §21/§22/§23）：real 模式走服务端会话令牌——
@@ -28,19 +28,35 @@
  * 单测默认 mock 模式：未显式 configureApi 的页面行为与 Mock 种子完全一致。
  */
 
-import type { CustomerCreditLimitRecord, CustomerRecord, CustomerStatus } from './masterdata'
+import type {
+  ApiKeyViewRecord,
+  BoxTypeRecord,
+  CustomerCreditLimitRecord,
+  CustomerRecord,
+  CustomerStatus,
+  ProductRecord,
+  SourcePlatformRecord,
+  StoreRecord,
+} from './masterdata'
 import type { BillingSettingsRecord, WarningMessageRecord } from './billing'
-import type { RentInventoryType, RentTableRecord, RentTierRecord } from './pricing'
+import { feeItemLadderFromRules } from './pricing'
+import type {
+  FeeItem,
+  FeeItemRule,
+  RentInventoryType,
+  RentTableRecord,
+  RentTierRecord,
+} from './pricing'
 import type { DefectiveDisposalRecord } from './disposition'
 import type {
   BoxFrameGuideRecord,
   BoxInventoryRecord,
   DiscrepancyRecord,
   DiscrepancyStatus,
-  ExceptionDisposition,
   ExceptionParcelActionRecord,
   ExceptionParcelRecord,
   ExceptionQueueRow,
+  InboundBoxRecord,
   InboundLine,
   InboundOrderRecord,
   LocationStockRecord,
@@ -1388,7 +1404,8 @@ export function inboundDiscrepanciesFromDetail(
 }
 
 // ---------------------------------------------------------------------------
-// WMS 异常件处理（契约 WMS v1.0.7，后端 backend/README §25.4 接线口径）
+// WMS 异常件处理（契约 WMS v1.0.7，后端 backend/README §25.4 接线口径；
+// v1.0.17 异常件处置数据驱动化，backend/README §56）
 // 队列 GET /api/wms/exception-parcels（warehouseId 必填，type/status 可筛，
 // status 缺省 OPEN）；登记 POST 同路径；详情 GET /{id}（单据 + 留痕）；
 // 动作 POST /{id}/move-to-abnormal-zone | convert-to-claim |
@@ -1397,6 +1414,13 @@ export function inboundDiscrepanciesFromDetail(
 // 认领单/差异在队列中只读汇集。错误口径：无去向/参数问题 400
 // VALIDATION_FAILED、状态不许 400 ILLEGAL_STATE_TRANSITION、销毁未确认 400
 // DESTRUCTION_APPROVAL_REQUIRED，message 明示文案由页面错误区直显。
+// v1.0.17：确认处置入参 disposition（写死枚举）废止，改 dispositionCode
+// （处置状态配置集 EXCEPTION_PARCEL 面代码）+ 新增 destination（状态
+// destinationRequired 时必填、填了即留痕）；回读 disposition 改为
+// dispositionCode + dispositionDestination。队列行字段名曾与契约 schema
+// 不一致（后端 QueueItem record 组件名为 disposition），Backend 已对齐
+// 为 dispositionCode（backend/README §57，契约 WMS v1.0.17 不变），映射层
+// 单读 dispositionCode、旧名不再消费。
 // ---------------------------------------------------------------------------
 
 /** 与后端 ExceptionParcelService.QueueItem 记录逐字对齐 */
@@ -1416,7 +1440,8 @@ export interface ExceptionParcelQueueItemDto {
   locationCode: string | null
   refDocNo: string | null
   registeredAt: string
-  disposition: string | null
+  /** 关闭去向 = 处置状态配置集代码（契约 v1.0.17 schema 名 dispositionCode） */
+  dispositionCode?: string | null
 }
 
 /** 与后端 ExceptionParcel 实体逐字对齐 */
@@ -1433,7 +1458,10 @@ export interface ExceptionParcelDto {
   sourceDocNo: string | null
   locationId: number
   status: string
-  disposition: string | null
+  /** 关闭去向 = 处置状态配置集代码（v1.0.17 由 disposition 枚举改名数据化） */
+  dispositionCode: string | null
+  /** 处置去向留痕（confirm 时 destination 填了即录） */
+  dispositionDestination: string | null
   defectiveLocationId: number | null
   convertedClaimDocNo: string | null
   remark: string | null
@@ -1529,10 +1557,21 @@ export function convertWmsExceptionParcelToClaim(
   )
 }
 
+/**
+ * 确认异常处置并关闭（数据驱动，契约 v1.0.17）：dispositionCode 按配置集
+ * EXCEPTION_PARCEL 面解析执行落点动作；destination 在状态
+ * destinationRequired 时必填（缺失 400 原文）、填了即留痕回读
+ * dispositionDestination；DISPOSE 动作在此入口 400 指向 request-destruction。
+ */
 export function confirmWmsExceptionParcelDisposition(
   client: ApiClient,
   id: number,
-  payload: { disposition: string; defectiveLocationId?: number | null; remark?: string | null },
+  payload: {
+    dispositionCode: string
+    defectiveLocationId?: number | null
+    destination?: string | null
+    remark?: string | null
+  },
 ): Promise<ExceptionParcelDto> {
   return client.post<ExceptionParcelDto>(
     `/api/wms/exception-parcels/${id}/confirm-disposition`,
@@ -1609,7 +1648,7 @@ export function exceptionQueueItemFromDto(
     locationCode: dto.locationCode,
     refDocNo: dto.refDocNo,
     registeredAtIso: dto.registeredAt,
-    disposition: (dto.disposition as ExceptionDisposition | null) ?? null,
+    dispositionCode: dto.dispositionCode ?? null,
   }
 }
 
@@ -1665,7 +1704,8 @@ export function exceptionParcelFromDto(
     locationCode:
       ctx.locationCode ?? ctx.locationCodeById?.get(dto.locationId) ?? `ID:${dto.locationId}`,
     status: dto.status as ExceptionParcelRecord['status'],
-    disposition: (dto.disposition as ExceptionDisposition | null) ?? null,
+    dispositionCode: dto.dispositionCode ?? null,
+    dispositionDestination: dto.dispositionDestination ?? null,
     defectiveLocationCode:
       dto.defectiveLocationId === null
         ? null
@@ -2796,6 +2836,203 @@ export function createOmsInboundOrder(
 }
 
 // ---------------------------------------------------------------------------
+// OMS 入库单读面与单据动作（OMS 入库列表/详情接真包 2026-12-09；real 升级小包
+// 同日续，契约 OMS v1.0.14）
+//
+// v1.0.13 时 OMS 入库面只有建单 / 提交 / 取消 / 状态 / 差异 / 认领，客户维度
+// 列表、行级详情、差异确认三端点缺失（frontend/README §29 登记），real 模式
+// 曾降级为「本页建单回执集合 + 逐单状态回读 + 差异只读」。后端三缺口补面包
+// （backend/README §55）落地后三端点齐备，本段全量升级：
+// - 列表 GET /api/oms/inbound-orders：客户维度服务端分页——范围由 account
+//   归属客户在服务端定死（**不接受自报 customerId 扩权**，与 OMS 出库列表
+//   同口径），status / warehouseId / keyword（单号或跟踪号、大小写不敏感
+//   子串）/ createdFrom / createdTo（双闭窗，from 晚于 to 回 400）筛选，
+//   page 0 起、size 1~200、id 降序，只回单头；
+// - 详情 GET /api/oms/inbound-orders/{id}：单头 + 行三量（预报/实收/已上架）
+//   + 箱明细 + 差异行，他人单据回 404 NOT_FOUND 不泄露存在性；
+// - 差异确认 POST /api/oms/inbound-orders/discrepancies/{id}/confirm：服务层
+//   confirmDiscrepancy 口径（PENDING_CONFIRM → CONFIRMED），重复确认回 409
+//   ILLEGAL_STATE_TRANSITION 服务层原文，他人差异回 404。
+// 页面状态仍以服务端回读为准、不本地推演（详情回读即最新状态真源）。
+// ---------------------------------------------------------------------------
+
+/** OMS 入库单列表查询（契约 OMS v1.0.14；status 为后端 Status 枚举名） */
+export interface OmsInboundOrderListQuery {
+  status?: string
+  warehouseId?: number
+  keyword?: string
+  /** 创建时间窗下界（含），ISO date-time */
+  createdFrom?: string
+  /** 创建时间窗上界（含），ISO date-time */
+  createdTo?: string
+  /** 0 起 */
+  page?: number
+  /** 1~200 */
+  size?: number
+}
+
+/**
+ * OMS 入库单列表（客户维度服务端分页）：范围由 account 归属客户决定，
+ * 筛选/分页参数与契约逐项对齐；只回单头（行级数据走详情端点）。
+ */
+export function listOmsInboundOrders(
+  client: ApiClient,
+  account: string,
+  query: OmsInboundOrderListQuery = {},
+): Promise<PageDto<InboundOrderDto>> {
+  return client.get<PageDto<InboundOrderDto>>('/api/oms/inbound-orders', { account, ...query })
+}
+
+/** 与后端 InboundBox 实体逐字对齐（分箱收货：一箱一行，每箱一张独立上架单） */
+export interface InboundBoxDto {
+  id: number
+  tenantId?: number
+  inboundOrderId: number
+  boxMarkNo: string
+  boxBarcode: string | null
+  productId: number
+  qty: number
+  asBox: boolean
+  putawayOrderId: number | null
+  createdAt?: string
+  updatedAt?: string
+}
+
+/** 与后端 InboundOrderCustomerDetail 记录逐字对齐（OMS v1.0.14 行级详情） */
+export interface OmsInboundOrderDetailDto {
+  order: InboundOrderDto
+  lines: InboundLineDto[]
+  boxes: InboundBoxDto[]
+  discrepancies: InboundDiscrepancyDto[]
+}
+
+/** OMS 入库单行级详情（客户维度；他人单据 404 NOT_FOUND 不泄露存在性） */
+export function getOmsInboundOrderDetail(
+  client: ApiClient,
+  account: string,
+  id: number,
+): Promise<OmsInboundOrderDetailDto> {
+  return client.get<OmsInboundOrderDetailDto>(`/api/oms/inbound-orders/${id}`, { account })
+}
+
+/**
+ * 差异客户确认（PENDING_CONFIRM → CONFIRMED，回确认后差异实体）；
+ * 重复确认回 409 ILLEGAL_STATE_TRANSITION 服务层原文，他人差异回 404。
+ */
+export function confirmOmsInboundDiscrepancy(
+  client: ApiClient,
+  account: string,
+  discrepancyId: number,
+): Promise<InboundDiscrepancyDto> {
+  return client.post<InboundDiscrepancyDto>(
+    `/api/oms/inbound-orders/discrepancies/${discrepancyId}/confirm`,
+    {},
+    { account },
+  )
+}
+
+/** 箱明细 DTO → 页面记录：SKU 经产品目录回填，未命中如实呈现数值 ID（不臆造） */
+export function inboundBoxFromDto(
+  dto: InboundBoxDto,
+  skuByProductId?: ReadonlyMap<number, string>,
+): InboundBoxRecord {
+  return {
+    boxMarkNo: dto.boxMarkNo,
+    boxBarcode: dto.boxBarcode ?? '',
+    sku: skuByProductId?.get(dto.productId) ?? String(dto.productId),
+    qty: dto.qty,
+    asBox: dto.asBox,
+    putawayOrderId: dto.putawayOrderId,
+  }
+}
+
+/**
+ * 客户详情 → 页面记录：单头/行映射复用 WMS 详情同源口径（预报/实收/已上架
+ * 三量真实值），另附箱明细；差异行经 inboundDiscrepanciesFromDetail 映射。
+ */
+export function omsInboundDetailToOrder(
+  detail: OmsInboundOrderDetailDto,
+  ctx: {
+    warehouseCode: string
+    customerCodeById?: ReadonlyMap<number, string>
+    skuByProductId?: ReadonlyMap<number, string>
+  },
+): InboundOrderRecord {
+  const record = inboundDetailToOrder(detail, ctx)
+  record.boxes = detail.boxes.map((box) => inboundBoxFromDto(box, ctx.skuByProductId))
+  return record
+}
+
+/** OMS 入库单状态回读（GET /{id}/status → 后端 Status 枚举名原文，如 SUBMITTED） */
+export function getOmsInboundOrderStatus(client: ApiClient, id: number): Promise<string> {
+  return client.get<string>(`/api/oms/inbound-orders/${id}/status`)
+}
+
+/** OMS 提交预报（DRAFT / REJECTED → PENDING_REVIEW；回保存后实体） */
+export function submitOmsInboundOrder(
+  client: ApiClient,
+  account: string,
+  id: number,
+): Promise<InboundOrderDto> {
+  return client.post<InboundOrderDto>(`/api/oms/inbound-orders/${id}/submit`, {}, { account })
+}
+
+/** OMS 取消预报（→ CANCELLING，待 OMP 完成取消落 CANCELLED；回保存后实体） */
+export function cancelOmsInboundOrder(
+  client: ApiClient,
+  account: string,
+  id: number,
+): Promise<InboundOrderDto> {
+  return client.post<InboundOrderDto>(`/api/oms/inbound-orders/${id}/cancel`, {}, { account })
+}
+
+/** OMS 本客户差异列表（GET /discrepancies?customerId=，少收必有落点、客户可见） */
+export function listOmsInboundDiscrepancies(
+  client: ApiClient,
+  customerId: number,
+): Promise<InboundDiscrepancyDto[]> {
+  return client.get<InboundDiscrepancyDto[]>('/api/oms/inbound-orders/discrepancies', {
+    customerId,
+  })
+}
+
+/**
+ * 后端 Status 枚举名 → 后端中文标签（InboundService.STATUS_LABEL 逐字对齐）。
+ * 前端入库状态机六态外的后端状态（PENDING_REVIEW / REJECTED / CANCELLING /
+ * CANCELLED）不硬套前端状态机，以后端标签原文呈现（与 INBOUND_STATUS_FROM_API
+ * 回落小写原文码同一处理原则）。
+ */
+export const INBOUND_STATUS_LABEL_FROM_API: Record<string, string> = {
+  DRAFT: '新建',
+  PENDING_REVIEW: '待审核',
+  REJECTED: '已驳回',
+  SUBMITTED: '待入库',
+  RECEIVING: '收货中',
+  RECEIVED: '已收货',
+  PUTAWAY_IN_PROGRESS: '上架中',
+  COMPLETED: '已完成',
+  CANCELLING: '取消中',
+  CANCELLED: '已取消',
+}
+
+export function inboundStatusLabelFromApi(apiStatus: string): string {
+  return INBOUND_STATUS_LABEL_FROM_API[apiStatus] ?? apiStatus
+}
+
+/**
+ * 客户差异行 → 页面差异记录：差异面不回行级数据，SKU 无从解析（inboundLineId
+ * 指向服务端行 ID、本面不回行），sku 置空串、页面以「—」呈现，不臆造；
+ * 状态口径复用 inboundDiscrepancyFromDto（少收未闭环统一待补收、超收待确认/
+ * 已确认关闭、补收完成关闭）。
+ */
+export function omsDiscrepancyFromDto(
+  dto: InboundDiscrepancyDto,
+  ctx: { inboundOrderCode: string; customerCode: string },
+): DiscrepancyRecord {
+  return inboundDiscrepancyFromDto(dto, { ...ctx, sku: '' })
+}
+
+// ---------------------------------------------------------------------------
 // 账号簇（账号簇前端接线包 2026-12-08；契约 OMS v1.0.12 新增面 / OMP v1.0.12 新增面，
 // 现行 OMS v1.0.13 / OMP v1.0.14）：OMS 权限树枚举、OMS 角色管理、OMS 子账号管理、
 // OMP 员工详情/数据范围/启停、OMP 审计日志查询、OMP 客户软删与 SSO 发起、
@@ -3127,14 +3364,22 @@ export function startOmpCustomerSsoLogin(client: ApiClient, id: number): Promise
 }
 
 // ---------------------------------------------------------------------------
-// 处置簇（D0010 定案，backend/README §42；契约 WMS v1.0.15 新增 / v1.0.16 现行）
+// 处置簇（D0010 定案，backend/README §42；契约 WMS v1.0.15 新增 / v1.0.17 现行）
 // - 处置状态配置集：GET/POST /api/wms/disposition-states、PUT /{id}——状态数据化
-//   （code 大写蛇形、租户内唯一、建后不可变；落点动作/适用部分建后不可变；
-//   可变字段 = name / billingAction / destinationRequired / sortOrder / enabled）。
-//   首访懒种子三内置态：BRAND_NEW 全新入库（PUTAWAY_POSITIVE / GOOD、无计费
-//   标识）/ REPAIR_RETURN 返修商家（RETURN_TO_MERCHANT / DEFECTIVE、计费标识
-//   REPAIR_QTY、去向必填）/ DISPOSE 弃置（DISPOSE / DEFECTIVE、计费标识
-//   DISPOSED_QTY、去向必填）。
+//   （code 大写蛇形、租户内唯一、建后不可变；落点动作/适用部分/适用面建后
+//   不可变；可变字段 = name / billingAction / destinationRequired /
+//   sortOrder / enabled）。适用面 scope（v1.0.17，backend/README §56）：
+//   RETURN_LINE 退货面 / EXCEPTION_PARCEL 异常件面，两面子集互不串扰；
+//   GET 可按 scope 筛选、POST 可指定 scope（缺省 RETURN_LINE）；建态适配
+//   校验：RESTORE 仅异常件面、PUTAWAY_POSITIVE 仅退货面、异常件面
+//   targetPart 固定 DEFECTIVE，不适配回 400 原文。
+//   首访按面懒种子：退货面三内置态 BRAND_NEW 全新入库（PUTAWAY_POSITIVE /
+//   GOOD、无计费标识）/ REPAIR_RETURN 返修商家（RETURN_TO_MERCHANT /
+//   DEFECTIVE、计费标识 REPAIR_QTY、去向必填）/ DISPOSE 弃置（DISPOSE /
+//   DEFECTIVE、计费标识 DISPOSED_QTY、去向必填）；异常件面四内置态
+//   EXC_TO_DEFECTIVE 转次品 / EXC_RETURNED 退回 / EXC_DISPOSE 销毁 /
+//   EXC_RESTORED 移除异常恢复（均 DEFECTIVE、计费标识为空——与数据化前
+//   零计费等价；EXC_RETURNED 去向非必填、填了留痕）。
 // - 退件次品处置：POST /api/wms/return-orders/{id}/process-defective 按
 //   dispositionCode 数据驱动执行（不再写死枚举）；DISPOSE 动作回 400
 //   VALIDATION_FAILED「弃置须走二次确认 + 审批流程（requestDestruction），
@@ -3152,10 +3397,13 @@ export function startOmpCustomerSsoLogin(client: ApiClient, id: number): Promise
 
 /** 处置状态落点动作（后端 DispositionState.ActionType 枚举名，建后不可变） */
 export type DispositionActionType =
-  'PUTAWAY_POSITIVE' | 'PUTAWAY_DEFECTIVE' | 'RETURN_TO_MERCHANT' | 'DISPOSE'
+  'PUTAWAY_POSITIVE' | 'PUTAWAY_DEFECTIVE' | 'RETURN_TO_MERCHANT' | 'DISPOSE' | 'RESTORE'
 
 /** 处置状态适用部分（后端 DispositionState.TargetPart 枚举名，建后不可变） */
 export type DispositionTargetPart = 'GOOD' | 'DEFECTIVE'
+
+/** 处置状态适用面（后端 DispositionState.Scope 枚举名，建后不可变） */
+export type DispositionScope = 'RETURN_LINE' | 'EXCEPTION_PARCEL'
 
 /** 与后端 DispositionState 实体逐字对齐（BaseEntity 字段一并下发） */
 export interface DispositionStateDto {
@@ -3165,6 +3413,7 @@ export interface DispositionStateDto {
   name: string
   actionType: DispositionActionType
   targetPart: DispositionTargetPart
+  scope: DispositionScope
   billingAction: string | null
   destinationRequired: boolean
   builtIn: boolean
@@ -3179,6 +3428,8 @@ export interface DispositionStateCreatePayload {
   name: string
   actionType: DispositionActionType
   targetPart: DispositionTargetPart
+  /** 适用面（缺省 RETURN_LINE，与后端 create 口径一致） */
+  scope?: DispositionScope | null
   billingAction?: string | null
   destinationRequired: boolean
   sortOrder: number
@@ -3193,9 +3444,17 @@ export interface DispositionStateUpdatePayload {
   enabled?: boolean | null
 }
 
-/** 处置状态列表：sortOrder 升序（同序按 id）；首访懒种子三内置态 */
-export function listDispositionStates(client: ApiClient): Promise<DispositionStateDto[]> {
-  return client.get<DispositionStateDto[]>('/api/wms/disposition-states')
+/**
+ * 处置状态列表：sortOrder 升序（同序按 id）；首访按面懒种子（退货面三态 +
+ * 异常件面四态）。scope 给定时按适用面筛选（后端 ?scope= 同口径）。
+ */
+export function listDispositionStates(
+  client: ApiClient,
+  scope?: DispositionScope,
+): Promise<DispositionStateDto[]> {
+  return scope
+    ? client.get<DispositionStateDto[]>('/api/wms/disposition-states', { scope })
+    : client.get<DispositionStateDto[]>('/api/wms/disposition-states')
 }
 
 /** 新增自定义状态：code 格式/重名、名称为空等回 400 VALIDATION_FAILED 原文 */
@@ -3386,4 +3645,824 @@ export function defectiveDisposalFromDto(
     sku: ctx.skuByProductId?.get(dto.productId) ?? String(dto.productId),
     locationCode: ctx.locationCodeById?.get(dto.locationId) ?? String(dto.locationId),
   }
+}
+
+// ---------------------------------------------------------------------------
+// 预警规则与预警消息队列（P0009 入规格 §10.3，backend/README §47；
+// 契约 OMP v1.0.16 新增面、v1.0.17 波次落点修订（WAVE_ORDER 消息客户可空，
+// backend/README §49），与既有 /api/omp/warnings 事件面并存不互扰）
+// - 规则面：GET/POST /api/omp/warning-rules、GET/PUT/DELETE /{id}、
+//   POST /{id}/enabled、POST /{id}/test-push。webhook 地址为密钥规格：
+//   视图只回 remindTargetMasked（固定 ********）+ 长度 + 是否已设置，
+//   明文永不回显（D0011）；更新入参 remindTarget 的三态语义——
+//   未提供（null）= 保留原值、空串 = 清空、非空 = 换新；切 SYSTEM_NOTICE
+//   时后端自动清空对象。保存校验全明示 400 VALIDATION_FAILED（名称必填、
+//   条件集非空不重复、阈值型必填 >0 小时阈值、事件型不得带阈值、
+//   WEBHOOK 必须带 https 地址），页面错误区直显原文（不吞、不改写）。
+// - 测试推送：WEBHOOK 同步试发、按响应体 errcode 判定，失败原文回传
+//   （message 含 errcode/errmsg）；SYSTEM_NOTICE 生成 TEST 测试消息入队，
+//   回 warningMessageId；WEBHOOK 地址未填回 400「webhook 地址未填，
+//   测试不可用」。
+// - 消息面：GET /api/omp/warning-messages（warningType / status /
+//   handlerId / warehouseId / customerId / ruleId / docNo / warnedFrom /
+//   warnedTo 组合筛选，均可空、离散参数精确匹配、时间窗 [from, to)，
+//   按预警时间倒序）、GET /{id}、POST /{id}/handle（处理人 = 当前登录
+//   员工，已处理再标记幂等不改写）、POST /{id}/unhandle（回退清空处理痕）。
+//   消息必绑单据 + 仓库 + 客户（异常必有落点；仅 TEST 消息可空落点，
+//   波次单消息 docType=WAVE_ORDER 绑波次单据 + 所属仓、客户可空——波次
+//   跨客户、无单一客户落点，契约 OMP v1.0.17 / 总控裁定 2026-12-08）。
+// ---------------------------------------------------------------------------
+
+/** 提醒方式（后端 WarningRule.RemindType 枚举名） */
+export type WarningRemindType = 'SYSTEM_NOTICE' | 'WECOM_WEBHOOK'
+
+/** 条件规格：code 取条件全集枚举名；thresholdHours 阈值型必填 >0、事件型必须为空 */
+export interface WarningConditionSpecDto {
+  code: string
+  thresholdHours: number | null
+}
+
+/** 与后端 WarningRuleController.WarningRuleView 逐字对齐（地址只出掩码 + 长度） */
+export interface WarningRuleViewDto {
+  id: number
+  name: string
+  remindType: WarningRemindType
+  remindTargetPresent: boolean
+  remindTargetMasked: string | null
+  remindTargetLength: number | null
+  conditions: WarningConditionSpecDto[]
+  enabled: boolean
+  lastPushAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+/**
+ * 规则保存入参（契约 WarningRuleSave）：remindTarget 省略/为 null = 未提供
+ * （更新时保留原值、新建时视为未填）；enabled 省略 = 新建默认启用、更新不改。
+ */
+export interface WarningRuleSavePayload {
+  name: string
+  remindType: WarningRemindType
+  remindTarget?: string | null
+  conditions: WarningConditionSpecDto[]
+  enabled?: boolean | null
+}
+
+/** 测试推送结果（后端 TestPushView）：成败与原文均如实回传，页面不吞不改写 */
+export interface WarningTestPushResultDto {
+  remindType: WarningRemindType
+  success: boolean
+  errcode: number | null
+  message: string
+  warningMessageId: number | null
+}
+
+/** 预警消息状态（后端 WarningMessage.Status 枚举名） */
+export type WarningMessageStatus = 'PENDING' | 'HANDLED'
+
+/** 群推送留痕状态（后端 WarningMessage.PushStatus 枚举名；系统提示渠道恒 NOT_REQUIRED） */
+export type WarningPushStatus = 'NOT_REQUIRED' | 'PENDING' | 'SENT' | 'FAILED'
+
+/** 与后端 WarningMessage 实体逐字对齐（契约 WarningMessage schema） */
+export interface WarningMessageDto {
+  id: number
+  tenantId?: number
+  ruleId: number
+  warningType: string
+  docNo: string
+  docType: string
+  warehouseId: number | null
+  customerId: number | null
+  summary: string
+  warnedAt: string
+  status: WarningMessageStatus
+  handlerId: number | null
+  handlerName: string | null
+  handledAt: string | null
+  waveAt: string | null
+  pickedAt: string | null
+  outboundAt: string | null
+  onlineAt: string | null
+  deliveredAt: string | null
+  receivedAt: string | null
+  countedAt: string | null
+  pushStatus: WarningPushStatus
+  pushError: string | null
+  pushedAt: string | null
+}
+
+/** 消息队列筛选面：各参数可空、空即不筛；时间窗为 [warnedFrom, warnedTo) */
+export interface WarningMessageFilter {
+  warningType?: string
+  status?: WarningMessageStatus
+  handlerId?: number
+  warehouseId?: number
+  customerId?: number
+  ruleId?: number
+  docNo?: string
+  /** ISO date-time */
+  warnedFrom?: string
+  /** ISO date-time */
+  warnedTo?: string
+}
+
+/** 规则列表：按 id 升序；webhook 地址只出掩码 + 长度 */
+export function listWarningRules(client: ApiClient): Promise<WarningRuleViewDto[]> {
+  return client.get<WarningRuleViewDto[]>('/api/omp/warning-rules')
+}
+
+export function getWarningRule(client: ApiClient, id: number): Promise<WarningRuleViewDto> {
+  return client.get<WarningRuleViewDto>(`/api/omp/warning-rules/${id}`)
+}
+
+/** 新建规则：校验违规回 400 VALIDATION_FAILED 原文（条件全集与校验口径见段首） */
+export function createWarningRule(
+  client: ApiClient,
+  payload: WarningRuleSavePayload,
+): Promise<WarningRuleViewDto> {
+  return client.post<WarningRuleViewDto>('/api/omp/warning-rules', payload)
+}
+
+/** 更新规则：remindTarget 三态语义见段首；校验同新建 */
+export function updateWarningRule(
+  client: ApiClient,
+  id: number,
+  payload: WarningRuleSavePayload,
+): Promise<WarningRuleViewDto> {
+  return client.put<WarningRuleViewDto>(`/api/omp/warning-rules/${id}`, payload)
+}
+
+/** 规则启停：停用规则不参与评估命中 */
+export function setWarningRuleEnabled(
+  client: ApiClient,
+  id: number,
+  enabled: boolean,
+): Promise<WarningRuleViewDto> {
+  return client.post<WarningRuleViewDto>(`/api/omp/warning-rules/${id}/enabled`, { enabled })
+}
+
+/** 删除规则：已产生消息为历史记录、按 ruleId 保留可筛，不随删 */
+export function deleteWarningRule(client: ApiClient, id: number): Promise<void> {
+  return client.del<void>(`/api/omp/warning-rules/${id}`)
+}
+
+/** 测试推送：结果原文回传（成功/失败均以响应体呈现，地址未填回 400 原文） */
+export function testPushWarningRule(
+  client: ApiClient,
+  id: number,
+): Promise<WarningTestPushResultDto> {
+  return client.post<WarningTestPushResultDto>(`/api/omp/warning-rules/${id}/test-push`)
+}
+
+/** 消息队列：组合筛选（口径见段首），按预警时间倒序 */
+export function listWarningMessages(
+  client: ApiClient,
+  filter: WarningMessageFilter = {},
+): Promise<WarningMessageDto[]> {
+  return client.get<WarningMessageDto[]>('/api/omp/warning-messages', {
+    warningType: filter.warningType,
+    status: filter.status,
+    handlerId: filter.handlerId,
+    warehouseId: filter.warehouseId,
+    customerId: filter.customerId,
+    ruleId: filter.ruleId,
+    docNo: filter.docNo,
+    warnedFrom: filter.warnedFrom,
+    warnedTo: filter.warnedTo,
+  })
+}
+
+export function getWarningMessage(client: ApiClient, id: number): Promise<WarningMessageDto> {
+  return client.get<WarningMessageDto>(`/api/omp/warning-messages/${id}`)
+}
+
+/** 标记已处理：处理人 = 当前登录员工；已处理再标记幂等不改写首次处理痕 */
+export function handleWarningMessage(client: ApiClient, id: number): Promise<WarningMessageDto> {
+  return client.post<WarningMessageDto>(`/api/omp/warning-messages/${id}/handle`)
+}
+
+/** 标记待处理（回退）：清空处理人/处理时间，消息重回待处理队列 */
+export function unhandleWarningMessage(client: ApiClient, id: number): Promise<WarningMessageDto> {
+  return client.post<WarningMessageDto>(`/api/omp/warning-messages/${id}/unhandle`)
+}
+
+// ---------------------------------------------------------------------------
+// 主数据 REST 面（主数据簇接线包 2026-12-09；后端 backend/README §42 落地，
+// 契约 OMS v1.0.13 / OMP v1.0.13）：产品动作按审计主体拆分——客户侧动作
+// （建/改/删/废弃/组合/展开/入库可选）在 OMS 面、审核动作（approve/reject）
+// 在 OMP 面；箱型/店铺归 OMS 客户面，来源（平台/ERP）维度归 OMP 面；
+// 客户 API Key 查询面只回长度 + 固定掩码；OMP 代管重置 OMS 账号密码走
+// 客户行端点（运营方在弹窗内录入新密码一次提交，响应不回密码、页面不留存）。
+// DTO 与后端实体/视图逐字对齐，映射到页面 Record 的动作在本段收口。
+// ---------------------------------------------------------------------------
+
+/** 与后端 Product 实体逐字对齐（OMS 产品面与 OMP 审核面同形回读） */
+export interface OmsProductDto {
+  id: number
+  customerId: number
+  sku: string
+  barcode: string | null
+  name: string
+  lengthCm: number | null
+  widthCm: number | null
+  heightCm: number | null
+  weightKg: number | null
+  declaredPrice: number | null
+  origin: string | null
+  type: string | null
+  /** PENDING_REVIEW / APPROVED / REJECTED */
+  status: string
+  /** NORMAL / COMBO */
+  kind: string
+  retired: boolean
+  newPending: boolean
+  reviewReason: string | null
+}
+
+export const OMS_PRODUCT_STATUS_FROM_API: Record<string, ProductRecord['status']> = {
+  PENDING_REVIEW: '待审核',
+  APPROVED: '已审核',
+  REJECTED: '已驳回',
+}
+
+/** 产品 DTO → 页面记录：状态/驳回原因/废弃/组合标记如实映射，尺寸缺失回 0 呈现由页面兜底 */
+export function omsProductFromDto(
+  dto: OmsProductDto,
+  ctx: { customerCode: string },
+): ProductRecord {
+  return {
+    id: String(dto.id),
+    customerCode: ctx.customerCode,
+    sku: dto.sku,
+    barcode: dto.barcode ?? '',
+    name: dto.name,
+    lengthCm: dto.lengthCm ?? 0,
+    widthCm: dto.widthCm ?? 0,
+    heightCm: dto.heightCm ?? 0,
+    weightKg: dto.weightKg ?? 0,
+    declaredPrice: (dto.declaredPrice ?? 0).toFixed(4),
+    origin: dto.origin ?? '',
+    type: dto.type ?? '',
+    status: OMS_PRODUCT_STATUS_FROM_API[dto.status] ?? '待审核',
+    isNewPending: dto.newPending,
+    reviewRejectReason: dto.reviewReason ?? undefined,
+    retired: dto.retired,
+    combo: dto.kind === 'COMBO',
+  }
+}
+
+export interface OmsProductSavePayload {
+  sku: string
+  barcode?: string
+  name: string
+  lengthCm: number
+  widthCm: number
+  heightCm: number
+  weightKg: number
+  declaredPrice: number
+  origin?: string
+  type?: string
+}
+
+/** OMS 产品列表（客户维度；回本客户全部产品含驳回/废弃，页面侧筛选） */
+export function listOmsProducts(client: ApiClient, customerId: number): Promise<OmsProductDto[]> {
+  return client.get<OmsProductDto[]>('/api/oms/products', { customerId })
+}
+
+export function createOmsProduct(
+  client: ApiClient,
+  customerId: number,
+  account: string,
+  payload: OmsProductSavePayload,
+): Promise<OmsProductDto> {
+  return client.post<OmsProductDto>('/api/oms/products', payload, { customerId, account })
+}
+
+export function updateOmsProduct(
+  client: ApiClient,
+  id: number,
+  customerId: number,
+  account: string,
+  payload: OmsProductSavePayload,
+): Promise<OmsProductDto> {
+  return client.put<OmsProductDto>(`/api/oms/products/${id}`, payload, { customerId, account })
+}
+
+/** 删除产品：被单据/库存引用回 400 原文（仅可废弃）；未引用物理删除 */
+export function deleteOmsProduct(
+  client: ApiClient,
+  id: number,
+  customerId: number,
+  account: string,
+): Promise<void> {
+  return client.del<void>(`/api/oms/products/${id}`, { customerId, account })
+}
+
+/** 废弃（停用）/ 恢复产品 */
+export function setOmsProductRetired(
+  client: ApiClient,
+  id: number,
+  customerId: number,
+  account: string,
+  retired: boolean,
+): Promise<OmsProductDto> {
+  return client.post<OmsProductDto>(
+    `/api/oms/products/${id}/retire`,
+    { retired },
+    {
+      customerId,
+      account,
+    },
+  )
+}
+
+export interface OmsComboComponentPayload {
+  componentProductId: number
+  qtyPerCombo: number
+}
+
+/** 建组合产品（子件须同客户普通产品、用量为正；组合本体不产生独立库存行） */
+export function createOmsComboProduct(
+  client: ApiClient,
+  customerId: number,
+  account: string,
+  payload: OmsProductSavePayload & { components: OmsComboComponentPayload[] },
+): Promise<OmsProductDto> {
+  return client.post<OmsProductDto>('/api/oms/products/combo', payload, { customerId, account })
+}
+
+/** 组合展开：qty 件 → 子件产品 id → 所需总量（普通产品恒等展开） */
+export function expandOmsProduct(
+  client: ApiClient,
+  id: number,
+  customerId: number,
+  qty: number,
+): Promise<Record<string, number>> {
+  return client.get<Record<string, number>>(`/api/oms/products/${id}/expand`, { customerId, qty })
+}
+
+/** 入库可选产品面：仅已审核且未废弃（驳回/待审核/废弃不出现） */
+export function listOmsApprovableProducts(
+  client: ApiClient,
+  customerId: number,
+): Promise<OmsProductDto[]> {
+  return client.get<OmsProductDto[]>('/api/oms/products/approvable-for-inbound', { customerId })
+}
+
+/** OMP 产品审核通过：仅待审核可流转，其余回 409 原文 */
+export function approveOmpProduct(client: ApiClient, id: number): Promise<OmsProductDto> {
+  return client.post<OmsProductDto>(`/api/omp/products/${id}/approve`)
+}
+
+/** OMP 产品审核驳回：原因必填（空回 400 原文），驳回后状态与原因对 OMS 可见 */
+export function rejectOmpProduct(
+  client: ApiClient,
+  id: number,
+  reason: string,
+): Promise<OmsProductDto> {
+  return client.post<OmsProductDto>(`/api/omp/products/${id}/reject`, { reason })
+}
+
+/** OMP 代管重置客户 OMS 账号密码：新密码由运营方录入一次提交，响应不回密码 */
+export function resetOmpCustomerOmsPassword(
+  client: ApiClient,
+  customerId: number,
+  account: string,
+  newPassword: string,
+): Promise<void> {
+  return client.post<void>(
+    `/api/omp/customers/${customerId}/oms-accounts/${account}/reset-password`,
+    {
+      newPassword,
+    },
+  )
+}
+
+// --- 箱型（OMS 客户面，TC-WP02-008） -----------------------------------------
+
+/** 与后端 BoxType 实体逐字对齐 */
+export interface BoxTypeDto {
+  id: number
+  customerId: number
+  barcode: string
+  name: string
+  lengthCm: number | null
+  widthCm: number | null
+  heightCm: number | null
+  weightKg: number | null
+}
+
+export function boxTypeFromDto(dto: BoxTypeDto, ctx: { customerCode: string }): BoxTypeRecord {
+  return {
+    id: String(dto.id),
+    customerCode: ctx.customerCode,
+    barcode: dto.barcode,
+    name: dto.name,
+    lengthCm: dto.lengthCm ?? 0,
+    widthCm: dto.widthCm ?? 0,
+    heightCm: dto.heightCm ?? 0,
+    weightKg: dto.weightKg ?? 0,
+  }
+}
+
+export interface BoxTypeSavePayload {
+  barcode: string
+  name: string
+  lengthCm: number
+  widthCm: number
+  heightCm: number
+  weightKg: number
+}
+
+export function listOmsBoxTypes(client: ApiClient, customerId: number): Promise<BoxTypeDto[]> {
+  return client.get<BoxTypeDto[]>('/api/oms/box-types', { customerId })
+}
+
+export function createOmsBoxType(
+  client: ApiClient,
+  customerId: number,
+  account: string,
+  payload: BoxTypeSavePayload,
+): Promise<BoxTypeDto> {
+  return client.post<BoxTypeDto>('/api/oms/box-types', payload, { customerId, account })
+}
+
+export function updateOmsBoxType(
+  client: ApiClient,
+  id: number,
+  customerId: number,
+  account: string,
+  payload: BoxTypeSavePayload,
+): Promise<BoxTypeDto> {
+  return client.put<BoxTypeDto>(`/api/oms/box-types/${id}`, payload, { customerId, account })
+}
+
+/** 删除箱型：被入库单引用回 400 拦截原文；不属该客户回 404 */
+export function deleteOmsBoxType(
+  client: ApiClient,
+  id: number,
+  customerId: number,
+  account: string,
+): Promise<void> {
+  return client.del<void>(`/api/oms/box-types/${id}`, { customerId, account })
+}
+
+// --- 店铺（OMS 客户面）与来源（OMP 面）（TC-WP02-010 / TC-WP01-016） -----------
+
+/** 与后端 OmsStoreController.StoreView 逐字对齐：credentialRef 只出掩码 + 在册标记 */
+export interface StoreViewDto {
+  id: number
+  customerId: number
+  sourceCode: string
+  shopCode: string
+  name: string
+  siteRegion: string | null
+  authStatus: string
+  syncStatus: string
+  connectionId: string | null
+  credentialRefMasked: string | null
+  credentialRefPresent: boolean
+  extAttrs: Record<string, string>
+  inventorySyncEnabled: boolean
+}
+
+export function storeFromDto(dto: StoreViewDto, ctx: { customerCode: string }): StoreRecord {
+  return {
+    id: String(dto.id),
+    customerCode: ctx.customerCode,
+    sourceCode: dto.sourceCode,
+    shopCode: dto.shopCode,
+    name: dto.name,
+    siteRegion: dto.siteRegion,
+    authStatus: dto.authStatus as StoreRecord['authStatus'],
+    syncStatus: dto.syncStatus as StoreRecord['syncStatus'],
+    connectionId: dto.connectionId,
+    credentialRefMasked: dto.credentialRefMasked,
+    credentialRefPresent: dto.credentialRefPresent,
+    extAttrs: { ...dto.extAttrs },
+    inventorySyncEnabled: dto.inventorySyncEnabled,
+  }
+}
+
+export function listOmsStores(client: ApiClient, customerId: number): Promise<StoreViewDto[]> {
+  return client.get<StoreViewDto[]>('/api/oms/stores', { customerId })
+}
+
+export interface OmsStoreCreatePayload {
+  customerId: number
+  sourceCode: string
+  shopCode: string
+  name: string
+  siteRegion?: string
+  connectionId?: string
+  credentialRef?: string
+  extAttrs?: Record<string, string>
+  inventorySyncEnabled: boolean
+}
+
+export function createOmsStore(
+  client: ApiClient,
+  account: string,
+  payload: OmsStoreCreatePayload,
+): Promise<StoreViewDto> {
+  return client.post<StoreViewDto>('/api/oms/stores', payload, { account })
+}
+
+export interface OmsStoreUpdatePayload {
+  shopCode: string
+  name?: string
+  siteRegion?: string
+  extAttrs?: Record<string, string>
+  authStatus?: string
+  syncStatus?: string
+  credentialRef?: string
+}
+
+export function updateOmsStore(
+  client: ApiClient,
+  id: number,
+  customerId: number,
+  account: string,
+  payload: OmsStoreUpdatePayload,
+): Promise<StoreViewDto> {
+  return client.put<StoreViewDto>(`/api/oms/stores/${id}`, payload, { customerId, account })
+}
+
+/** 与后端 SourcePlatform 实体逐字对齐 */
+export interface SourcePlatformDto {
+  id: number
+  code: string
+  name: string
+  /** PLATFORM / ERP */
+  sourceType: string
+  adapterId: string | null
+  authorizable: boolean
+}
+
+export function sourcePlatformFromDto(dto: SourcePlatformDto): SourcePlatformRecord {
+  return {
+    id: String(dto.id),
+    code: dto.code,
+    name: dto.name,
+    sourceType: dto.sourceType as SourcePlatformRecord['sourceType'],
+    adapterId: dto.adapterId,
+    authorizable: dto.authorizable,
+  }
+}
+
+/** OMP 来源列表：sourceType 必填分面（PLATFORM / ERP 分别读取后合并呈现） */
+export function listOmpSourcePlatforms(
+  client: ApiClient,
+  sourceType: 'PLATFORM' | 'ERP',
+): Promise<SourcePlatformDto[]> {
+  return client.get<SourcePlatformDto[]>('/api/omp/source-platforms', { sourceType })
+}
+
+export interface SourcePlatformCreatePayload {
+  code: string
+  name: string
+  sourceType: 'PLATFORM' | 'ERP'
+  adapterId?: string
+  authorizable: boolean
+}
+
+/** OMP 新建来源：代码租户内唯一，撞码回 409 原文；来源维度无更新/删除端点（服务层仅 create/list） */
+export function createOmpSourcePlatform(
+  client: ApiClient,
+  payload: SourcePlatformCreatePayload,
+): Promise<SourcePlatformDto> {
+  return client.post<SourcePlatformDto>('/api/omp/source-platforms', payload)
+}
+
+// --- 客户 API Key 查询面（TC-WP02-002） ----------------------------------------
+
+/** 与后端 OmsApiKeyController.ApiKeyView 逐字对齐：secret 只回长度 + 固定掩码 */
+export interface ApiKeyViewDto {
+  id: number
+  customerId: number
+  appKey: string
+  appSecretLength: number
+  appSecretMasked: string
+  remark: string | null
+  createdAt: string
+  createdBy: string
+}
+
+export function apiKeyFromDto(dto: ApiKeyViewDto, ctx: { customerCode: string }): ApiKeyViewRecord {
+  return {
+    id: String(dto.id),
+    customerCode: ctx.customerCode,
+    appKey: dto.appKey,
+    appSecretLength: dto.appSecretLength,
+    appSecretMasked: dto.appSecretMasked,
+    remark: dto.remark ?? '',
+    createdAt: dto.createdAt,
+    createdBy: dto.createdBy,
+  }
+}
+
+/** 客户 API Key 查询：客户不存在回 404；响应永不含 secret 原文 */
+export function listOmsApiKeys(client: ApiClient, customerId: number): Promise<ApiKeyViewDto[]> {
+  return client.get<ApiKeyViewDto[]>('/api/oms/api-keys', { customerId })
+}
+
+// --- 费用项 CRUD（OMP 面，契约 FeeItemSave / FeeItemView） ----------------------
+
+/** 与后端 FeeItem 实体逐字对齐（POST/PUT 响应形状：保存后实体，不含 rules） */
+export interface FeeItemDto {
+  id: number
+  name: string
+  category: string
+  calcVariable: string
+  dispositionAction: string | null
+  pricingMode: string
+  weightUnit: string
+  weightBasis: string
+  dimDivisor: number | null
+  boxWeightLimitLb: number | null
+  freeQty: number
+  minCharge: number | null
+  maxCharge: number | null
+  applicableChannels: string[]
+  enabled: boolean
+}
+
+/**
+ * 费用项回读视图（契约 OMP v1.0.18 FeeItemView，GET 单查/列表）：实体全部字段
+ * + 审计四字段 + rules（规则/条件/分档，形状与 FeeItemSave.rules 逐字段同源
+ * 对称；无规则时为空数组）。条件算子为落库生效值（保存省略时已按 EQ 落库）。
+ */
+export interface FeeItemViewDto extends FeeItemDto {
+  tenantId: number
+  createdAt: string
+  updatedAt: string
+  createdBy: string | null
+  updatedBy: string | null
+  rules: FeeItemRulePayload[]
+}
+
+export interface FeeItemRulePayload {
+  conditions: { field: string; operator: string; value: string }[]
+  tiers: { rangeFrom: number | null; rangeTo: number | null; unitPrice: number }[]
+}
+
+export interface FeeItemSavePayload {
+  name: string
+  category: string
+  calcVariable: string
+  pricingMode: string
+  weightUnit: string
+  weightBasis: string
+  dimDivisor?: number | null
+  boxWeightLimitLb?: number | null
+  freeQty: number
+  minCharge?: number | null
+  maxCharge?: number | null
+  applicableChannels: string[]
+  enabled: boolean
+  dispositionAction?: string | null
+  rules: FeeItemRulePayload[]
+}
+
+export const FEE_ITEM_CATEGORY_FROM_API: Record<string, FeeItem['category']> = {
+  INBOUND_OPERATION: '入库操作费',
+  OUTBOUND_OPERATION: '出库操作费',
+  RETURN_OPERATION: '退件操作费',
+  VALUE_ADDED: '增值服务',
+}
+
+export const FEE_ITEM_CATEGORY_TO_API: Record<FeeItem['category'], string> = {
+  入库操作费: 'INBOUND_OPERATION',
+  出库操作费: 'OUTBOUND_OPERATION',
+  退件操作费: 'RETURN_OPERATION',
+  增值服务: 'VALUE_ADDED',
+}
+
+const FEE_ITEM_VARIABLE_FROM_API: Record<string, FeeItem['billingVariable']> = {
+  QTY: '件数',
+  TICKET: '票数',
+  TICKET_WEIGHT: '票总重',
+  MAX_SKU_WEIGHT: '单SKU重量',
+  DISPOSITION_QTY: 'DISPOSITION_QTY',
+  BOX_QTY: 'BOX_QTY',
+  ELIGIBLE_BOX_QTY: 'ELIGIBLE_BOX_QTY',
+  SKU_KIND_COUNT: 'SKU_KIND_COUNT',
+  RELABEL_QTY: 'RELABEL_QTY',
+  COUNTED_QTY: 'COUNTED_QTY',
+  DISPOSED_QTY: 'DISPOSED_QTY',
+}
+
+const FEE_ITEM_VARIABLE_TO_API: Record<string, string> = {
+  件数: 'QTY',
+  票数: 'TICKET',
+  票总重: 'TICKET_WEIGHT',
+  单SKU重量: 'MAX_SKU_WEIGHT',
+}
+
+/**
+ * 费用项回读视图 → 页面记录（契约 OMP v1.0.18 起 GET 单查/列表回 FeeItemView）：
+ * rules 逐字段映射（条件 field/operator/value、分档 rangeFrom/rangeTo/unitPrice，
+ * 顺序即回读序、不重排）；tiers 派生为 rules[0] 的阶梯视图（引擎-facing 不变量，
+ * 见 pricing.ts feeItemLadderFromRules）；标量字段（pricingMode/freeQty/
+ * dimDivisor/boxWeightLimitLb/minCharge/maxCharge）逐字回环，编辑保存不丢失。
+ * 渠道含后端显式值 ALL_CHANNELS 时回页面「全部渠道」哨兵 'ALL'。
+ * POST/PUT 响应为保存后实体（无 rules），以同一函数映射时 rules 视为空数组。
+ */
+export function feeItemFromDto(dto: FeeItemDto & { rules?: FeeItemRulePayload[] }): FeeItem {
+  const rules: FeeItemRule[] = (dto.rules ?? []).map((rule) => ({
+    conditions: rule.conditions.map((c) => ({
+      field: c.field as FeeItemRule['conditions'][number]['field'],
+      operator: c.operator as FeeItemRule['conditions'][number]['operator'],
+      value: c.value,
+    })),
+    tiers: rule.tiers.map((t) => ({
+      rangeFrom: t.rangeFrom,
+      rangeTo: t.rangeTo,
+      unitPrice: t.unitPrice,
+    })),
+  }))
+  return {
+    id: String(dto.id),
+    name: dto.name,
+    category: FEE_ITEM_CATEGORY_FROM_API[dto.category] ?? '出库操作费',
+    billingVariable: FEE_ITEM_VARIABLE_FROM_API[dto.calcVariable] ?? '件数',
+    dispositionAction: dto.dispositionAction,
+    pricingMode: dto.pricingMode === 'FLAT_PER_TICKET' ? 'FLAT_PER_TICKET' : 'PER_UNIT',
+    rules,
+    weightUnit: dto.weightUnit === 'LB' ? 'lb' : 'kg',
+    weightBasis: dto.weightBasis === 'MAX_ACTUAL_VOLUMETRIC' ? '实重与体积重取大' : '实重',
+    dimDivisor: dto.dimDivisor,
+    boxWeightLimitLb: dto.boxWeightLimitLb,
+    freeQty: dto.freeQty,
+    minCharge: dto.minCharge,
+    maxCharge: dto.maxCharge,
+    tiers: feeItemLadderFromRules(rules),
+    applicableChannels: dto.applicableChannels.includes('ALL_CHANNELS')
+      ? 'ALL'
+      : [...dto.applicableChannels],
+    enabled: dto.enabled,
+  }
+}
+
+/**
+ * 页面费用项 → 保存载荷：rules 按编辑面原样下发（条件三段 field/operator/value
+ * 与分档 rangeFrom/rangeTo/unitPrice 逐字段对应后端模型，顺序不变），后端按
+ * 整体替换口径落库；pricingMode 与标量字段逐字回环（重量型变量须 FLAT 的
+ * 口径由 validateFeeItem 同源拦截、编辑面选变量时自动切换，不在此静默改写）。
+ */
+export function feeItemToSavePayload(item: FeeItem): FeeItemSavePayload {
+  const calcVariable = FEE_ITEM_VARIABLE_TO_API[item.billingVariable] ?? item.billingVariable
+  return {
+    name: item.name,
+    category: FEE_ITEM_CATEGORY_TO_API[item.category],
+    calcVariable,
+    pricingMode: item.pricingMode,
+    weightUnit: item.weightUnit === 'lb' ? 'LB' : 'KG',
+    weightBasis: item.weightBasis === '实重与体积重取大' ? 'MAX_ACTUAL_VOLUMETRIC' : 'ACTUAL',
+    dimDivisor: item.dimDivisor,
+    boxWeightLimitLb: item.boxWeightLimitLb,
+    freeQty: item.freeQty,
+    minCharge: item.minCharge,
+    maxCharge: item.maxCharge,
+    applicableChannels:
+      item.applicableChannels === 'ALL' ? ['ALL_CHANNELS'] : [...item.applicableChannels],
+    enabled: item.enabled,
+    dispositionAction: item.dispositionAction,
+    rules: item.rules.map((rule) => ({
+      conditions: rule.conditions.map((c) => ({
+        field: c.field,
+        operator: c.operator,
+        value: c.value,
+      })),
+      tiers: rule.tiers.map((t) => ({
+        rangeFrom: t.rangeFrom,
+        rangeTo: t.rangeTo,
+        unitPrice: t.unitPrice,
+      })),
+    })),
+  }
+}
+
+export function listOmpFeeItems(client: ApiClient): Promise<FeeItemViewDto[]> {
+  return client.get<FeeItemViewDto[]>('/api/omp/fee-items')
+}
+
+export function getOmpFeeItem(client: ApiClient, id: number): Promise<FeeItemViewDto> {
+  return client.get<FeeItemViewDto>(`/api/omp/fee-items/${id}`)
+}
+
+export function createOmpFeeItem(
+  client: ApiClient,
+  payload: FeeItemSavePayload,
+): Promise<FeeItemDto> {
+  return client.post<FeeItemDto>('/api/omp/fee-items', payload)
+}
+
+export function updateOmpFeeItem(
+  client: ApiClient,
+  id: number,
+  payload: FeeItemSavePayload,
+): Promise<FeeItemDto> {
+  return client.put<FeeItemDto>(`/api/omp/fee-items/${id}`, payload)
 }

@@ -25,10 +25,17 @@ describe('MENU_CATALOG_CODES 完备性', () => {
         `菜单节点 ${code} 缺对应条目`,
       ).toBe(true)
     }
-    // 键集 = 菜单节点集 + 页内入口型页面键（非菜单节点，见 menu-catalog.ts 注记：
-    // omp.tools.audit-logs 审计日志查询页，经任务中心页内入口进入）
-    expect(Object.keys(MENU_CATALOG_CODES).length).toBe(allCodes.length + 1)
+    // 键集 = 菜单节点集 + 页内入口型页面键 3 个（非菜单节点，见 menu-catalog.ts
+    // 注记：omp.tools.audit-logs 审计日志查询页经任务中心页内入口进入；
+    // omp.system.warning-messages 预警消息队列页经预警设置页内入口进入，
+    // 前端预警包 2026-12-08 新增；omp.tools.source-platforms 来源平台维护页
+    // 经任务中心页内入口进入，主数据簇接线包 2026-12-09 新增）
+    expect(Object.keys(MENU_CATALOG_CODES).length).toBe(allCodes.length + 3)
     expect(MENU_CATALOG_CODES['omp.tools.audit-logs']).toBe('OMP-11.1')
+    expect(MENU_CATALOG_CODES['omp.system.warning-messages']).toBe('OMP-7.8')
+    expect(MENU_CATALOG_CODES['omp.tools.source-platforms']).toBe('OMP-7.6')
+    // 预警设置按权限目录位修正：OMP-7.4「消息推送」（其按钮集 = 规则 CRUD）
+    expect(MENU_CATALOG_CODES['omp.system.alert-settings']).toBe('OMP-7.4')
   })
 
   it('非 null 对应值均为对应端的目录一级/二级码形状', () => {

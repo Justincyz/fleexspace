@@ -248,7 +248,7 @@ describe('目录构建与 DTO → Record 回填映射', () => {
       locationCode: 'MUSEKW01',
       refDocNo: null,
       registeredAt: '2026-12-07T03:20:00Z',
-      disposition: null,
+      dispositionCode: null,
     }
     const hit = exceptionQueueItemFromDto(dto, {
       warehouseCode: 'MUSEZIYING',
@@ -272,7 +272,8 @@ describe('目录构建与 DTO → Record 回填映射', () => {
       sourceDocNo: null,
       locationId: 999,
       status: 'CLOSED',
-      disposition: 'TO_DEFECTIVE',
+      dispositionCode: 'EXC_TO_DEFECTIVE',
+      dispositionDestination: null,
       defectiveLocationId: 302,
       convertedClaimDocNo: null,
       remark: null,

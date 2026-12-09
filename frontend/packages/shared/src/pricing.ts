@@ -908,6 +908,113 @@ export interface FeeTier {
   price: number
 }
 
+/**
+ * 费用项条件字段（后端 FeeItemCondition.Field 全集 8 值，契约 FeeItemSave /
+ * FeeItemView 的 conditions.field；与后端枚举逐字一致，不得增删改名）。
+ */
+export type FeeConditionField =
+  | 'ARRIVAL_TYPE'
+  | 'LOADING_TYPE'
+  | 'CHANNEL_CODE'
+  | 'CHANNEL_TYPE'
+  | 'MAX_SKU_WEIGHT_KG'
+  | 'MAX_SKU_WEIGHT_LB'
+  | 'HAS_RELABEL_WORK'
+  | 'CONTAINER_NO'
+
+/** 费用项条件算子（后端 FeeItemCondition.Operator 全集；保存省略时后端按 EQ 落库） */
+export type FeeConditionOperator = 'EQ' | 'NE' | 'GT' | 'GTE' | 'LT' | 'LTE'
+
+export const FEE_CONDITION_OPERATOR_LABELS: Record<FeeConditionOperator, string> = {
+  EQ: '等于',
+  NE: '不等于',
+  GT: '大于',
+  GTE: '大于等于',
+  LT: '小于',
+  LTE: '小于等于',
+}
+
+/** 费用项条件（后端模型三段：字段 / 算子 / 值；同规则内 AND 关系，≤3 个） */
+export interface FeeItemCondition {
+  field: FeeConditionField
+  operator: FeeConditionOperator
+  value: string
+}
+
+/** 费用项分档（后端模型：rangeFrom / rangeTo / unitPrice；边界可空 = 不限） */
+export interface FeeItemTierBand {
+  rangeFrom: number | null
+  rangeTo: number | null
+  unitPrice: number
+}
+
+/** 费用项规则行（条件集 + 分档集；保存时整体替换，规格 §7.2） */
+export interface FeeItemRule {
+  conditions: FeeItemCondition[]
+  tiers: FeeItemTierBand[]
+}
+
+/**
+ * 条件字段 → 单据录入字段登记（与后端 BillableFieldRegistry 逐项同源镜像）：
+ * 条件字段必须与单据可录入字段一一对应——无录入字段的字段保存时被后端死规则
+ * 校验拦截（领星整柜卸货费教训：装柜方式在领星无录入入口、AND 永假，批次 K
+ * 定论，TC-WP07-011）。本系统已给 InboundOrder 补 loadingType 录入字段，故
+ * LOADING_TYPE 可达；CONTAINER_NO 无录入字段、引用即死规则（后端演示口径）。
+ */
+export const FEE_CONDITION_FIELD_REGISTRY: Record<
+  FeeConditionField,
+  { label: string; documentLanding: string; enterable: boolean; note: string }
+> = {
+  ARRIVAL_TYPE: {
+    label: '到仓方式',
+    documentLanding: 'InboundOrder.arrivalType',
+    enterable: true,
+    note: '到仓方式，OMS 建单录入',
+  },
+  LOADING_TYPE: {
+    label: '装柜方式',
+    documentLanding: 'InboundOrder.loadingType',
+    enterable: true,
+    note: '装柜方式，WP-07 补录入字段（领星无此入口为缺陷）',
+  },
+  CHANNEL_CODE: {
+    label: '物流渠道代码',
+    documentLanding: 'OutboundOrder.channelCode',
+    enterable: true,
+    note: '物流渠道代码，OMS 建单选择',
+  },
+  CHANNEL_TYPE: {
+    label: '渠道类型',
+    documentLanding: 'OutboundOrder.channelType',
+    enterable: true,
+    note: '渠道类型，OMS 建单选择',
+  },
+  MAX_SKU_WEIGHT_KG: {
+    label: '最重单件 SKU 重量（kg）',
+    documentLanding: 'Product.weightKg / measuredWeightKg',
+    enterable: true,
+    note: '产品重量主数据，单据行引用',
+  },
+  MAX_SKU_WEIGHT_LB: {
+    label: '最重单件 SKU 重量（lb）',
+    documentLanding: 'Product.weightKg / measuredWeightKg',
+    enterable: true,
+    note: '产品重量主数据（lb 换算）',
+  },
+  HAS_RELABEL_WORK: {
+    label: '是否有换标作业记录',
+    documentLanding: '换标作业记录',
+    enterable: true,
+    note: '条件费用须有触发凭证才计（TC-WP07-013）',
+  },
+  CONTAINER_NO: {
+    label: '柜号',
+    documentLanding: '（无）',
+    enterable: false,
+    note: '单据无柜号录入字段，引用此字段的条件永假',
+  },
+}
+
 export interface FeeItem {
   id: string
   name: string
@@ -916,8 +1023,22 @@ export interface FeeItem {
    * 计费变量（1 个）。前四值为页面口径标签；DISPOSITION_QTY 为后端计费变量
    * 枚举名原文（D0010 按处置状态计费，契约 OMP v1.0.14 FeeItemSave.calcVariable
    * 全集 11 值，编辑面只增本包涉及的这一值，其余枚举值不在本面呈现）。
+   * 主数据簇接线包（2026-12-09）：费用项列表接真后，服务端既有费用项可带
+   * 其余枚举值（BOX_QTY 等）——如实以枚举名原文呈现，不臆造页面标签；
+   * 编辑下拉仍只提供页面口径五值，新建/改选只走五值，原文值保存时原样回传。
    */
-  billingVariable: '件数' | '票数' | '票总重' | '单SKU重量' | 'DISPOSITION_QTY'
+  billingVariable:
+    | '件数'
+    | '票数'
+    | '票总重'
+    | '单SKU重量'
+    | 'DISPOSITION_QTY'
+    | 'BOX_QTY'
+    | 'ELIGIBLE_BOX_QTY'
+    | 'SKU_KIND_COUNT'
+    | 'RELABEL_QTY'
+    | 'COUNTED_QTY'
+    | 'DISPOSED_QTY'
   /**
    * 计费动作标识（D0010，契约 FeeItemSave.dispositionAction，maxLength 32，可空）：
    * 计费变量 = DISPOSITION_QTY 时必填非空（缺失由后端 FeeItemService.validate
@@ -925,34 +1046,55 @@ export interface FeeItem {
    * 处置状态 billingAction 与本标识相同的事实量。其余计费变量下可空置。
    */
   dispositionAction: string | null
-  /** 条件变量（≤3 个，AND 关系） */
-  conditionVariables: string[]
+  /**
+   * 定价模式（契约 FeeItemSave.pricingMode 枚举原文，回读/保存逐字回环）：
+   * PER_UNIT 按计费量逐件计价；FLAT_PER_TICKET 每票固定额。重量型计费变量
+   * （票总重/单SKU重量）后端强制 FLAT_PER_TICKET（validateFeeItem 同源拦截）。
+   */
+  pricingMode: 'PER_UNIT' | 'FLAT_PER_TICKET'
+  /**
+   * 规则集（后端模型，权威编辑/回读面）：条件（字段/算子/值）+ 分档
+   * （rangeFrom/rangeTo/unitPrice），顺序即回读序、保存整体替换。
+   * 既有标签式条件（到仓方式/装柜方式等中文标签）仅在 mock 种子里保形映射
+   * 到本模型（见 MOCK_FEE_ITEMS），页面与保存一律走本模型。
+   */
+  rules: FeeItemRule[]
   weightUnit: 'kg' | 'lb'
   /** 分档重量口径；取大必须真正执行（复刻修正） */
   weightBasis: '实重' | '实重与体积重取大'
+  /** 体积重除数（契约 FeeItemSave.dimDivisor，可空；编辑面不呈现、回读原样回环防丢失） */
+  dimDivisor: number | null
+  /** 单箱重量上限 lb（ELIGIBLE_BOX_QTY 必填，同上回环字段） */
+  boxWeightLimitLb: number | null
+  /** 免计数量（契约 FeeItemSave.freeQty，同上回环字段） */
+  freeQty: number
+  /** 最低收费（契约 FeeItemSave.minCharge，可空，同上回环字段） */
+  minCharge: number | null
+  /** 最高收费（契约 FeeItemSave.maxCharge，可空，同上回环字段） */
+  maxCharge: number | null
+  /**
+   * 试算/列表引擎-facing 分档阶梯（派生视图，不变量：≡ rules[0] 的分档链以
+   * upTo 形式表示，见 feeItemLadderFromRules）。权威数据在 rules；一切构造/
+   * 变更路径必须经该 helper 同步本字段，禁止手写两套。
+   */
   tiers: FeeTier[]
   applicableChannels: ChannelScope
   enabled: boolean
 }
 
-/**
- * 条件变量 → 单据录入字段登记（TC-WP07-011 ★）：
- * 条件变量无对应可录入字段 = 永不触发的死规则，保存时必须报警。
- * 「装柜方式」在领星三端单据均无录入字段（整柜卸货费 8 条规则全灭的根因）。
- */
-export const CONDITION_FIELD_REGISTRY: Record<string, { field: string; enterable: boolean }> = {
-  到仓方式: { field: '入库单·到仓方式', enterable: true },
-  箱型: { field: '入库单·箱型/柜型', enterable: true },
-  渠道: { field: '出库单·物流渠道', enterable: true },
-  产品: { field: '单据行·产品', enterable: true },
-  仓库: { field: '单据·仓库', enterable: true },
-  装柜方式: { field: '（三端单据均无此录入字段）', enterable: false },
+/** rules[0] 分档链 → FeeTier 阶梯（rangeTo → upTo、unitPrice → price，顺序不变） */
+export function feeItemLadderFromRules(rules: FeeItemRule[]): FeeTier[] {
+  return (rules[0]?.tiers ?? []).map((band) => ({ upTo: band.rangeTo, price: band.unitPrice }))
 }
 
-/** 计费项渠道口径校验（F14 定论）：适用渠道必填非空，清空保存必须拦截 */
+/**
+ * 计费项渠道口径校验（F14 定论）：适用渠道必填非空，清空保存必须拦截。
+ * 返回后端 FeeItemService.validate 校验 1 的文案（不含费用项名前缀，
+ * validateFeeItem 拼全后端原文）。
+ */
 export function validateFeeItemChannels(item: Pick<FeeItem, 'applicableChannels'>): string | null {
   if (Array.isArray(item.applicableChannels) && item.applicableChannels.length === 0) {
-    return '物流渠道不能为空'
+    return '适用渠道不能为空：渠道为必填项，全部渠道须显式选择 ALL_CHANNELS（F14 口径）'
   }
   return null
 }
@@ -962,6 +1104,12 @@ export interface FeeItemValidation {
   warnings: string[]
 }
 
+/**
+ * 费用项保存校验（与后端 FeeItemService.validate 逐项同源镜像，mock 模式本地
+ * 判定与 real 模式后端判定同文案同结论；real 模式本函数为前端预检、后端原文
+ * 仍为最终判定）。warnings 自条件模型对齐后端后恒空（后端校验全为硬拦截，
+ * 无警告级口径），保留字段形状供页面呈现层兼容。
+ */
 export function validateFeeItem(item: FeeItem): FeeItemValidation {
   const errors: string[] = []
   const warnings: string[] = []
@@ -976,18 +1124,57 @@ export function validateFeeItem(item: FeeItem): FeeItemValidation {
       `费用项「${item.name}」按处置状态计费（DISPOSITION_QTY）必须指定计费动作标识 dispositionAction`,
     )
   }
-  if (!item.tiers.length) errors.push('至少配置一档价格')
+  // 重量型计费变量 + PER_UNIT → 后端原文拦截（计费量落整数件数、重量须按票计）
+  if (
+    item.pricingMode === 'PER_UNIT' &&
+    (item.billingVariable === '票总重' || item.billingVariable === '单SKU重量')
+  ) {
+    errors.push(`费用项「${item.name}」重量型计费变量须使用每票固定额（FLAT_PER_TICKET）分档定价`)
+  }
+  if (item.billingVariable === 'ELIGIBLE_BOX_QTY' && item.boxWeightLimitLb == null) {
+    errors.push(`费用项「${item.name}」按合格箱数计费须设置单箱重量上限（lb）`)
+  }
   const channelError = validateFeeItemChannels(item)
-  if (channelError) errors.push(channelError)
-  if (item.conditionVariables.length > 3) errors.push('条件变量最多 3 个')
-  for (const v of item.conditionVariables) {
-    const reg = CONDITION_FIELD_REGISTRY[v]
-    if (!reg) {
-      warnings.push(`条件变量「${v}」未登记对应单据字段，请确认其有录入入口`)
-    } else if (!reg.enterable) {
-      warnings.push(
-        `条件变量「${v}」在单据上无录入字段（${reg.field}），含此条件的规则将永不触发（死规则）`,
-      )
+  if (channelError) errors.push(`费用项「${item.name}」${channelError}`)
+  if (!item.rules.length) {
+    errors.push(`费用项「${item.name}」至少需要一行规则`)
+  }
+  for (const rule of item.rules) {
+    if (rule.conditions.length > 3) {
+      errors.push(`费用项「${item.name}」单行规则条件变量不得超过 3 个（规格 §7.2）`)
+    }
+    for (const condition of rule.conditions) {
+      if (!condition.value || !condition.value.trim()) {
+        errors.push(`费用项「${item.name}」条件变量「${condition.field}」的条件值不能为空`)
+      }
+      const meta = FEE_CONDITION_FIELD_REGISTRY[condition.field]
+      if (meta && !meta.enterable) {
+        errors.push(
+          `费用项「${item.name}」条件变量「${condition.field}」在单据上无录入字段（${meta.note}），该规则将永假成为死规则，禁止保存（TC-WP07-011）`,
+        )
+      }
+    }
+    if (!rule.tiers.length) {
+      errors.push(`费用项「${item.name}」每行规则至少需要一档价格`)
+    }
+    for (const band of rule.tiers) {
+      if (band.unitPrice == null || Number.isNaN(band.unitPrice)) {
+        errors.push(`费用项「${item.name}」分档单价不能为空`)
+      }
+    }
+    // 分档重叠判定与后端同算法：按 rangeFrom 升序（null 视为 -∞）后，相邻
+    // 上一档 rangeTo 为空（不限）或本档 rangeFrom 小于上一档 rangeTo 即重叠
+    const sorted = [...rule.tiers].sort(
+      (a, b) =>
+        (a.rangeFrom ?? Number.NEGATIVE_INFINITY) - (b.rangeFrom ?? Number.NEGATIVE_INFINITY),
+    )
+    for (let i = 1; i < sorted.length; i++) {
+      const prevTo = sorted[i - 1].rangeTo
+      const curFrom = sorted[i].rangeFrom
+      if (prevTo === null || (curFrom !== null && curFrom < prevTo)) {
+        errors.push(`费用项「${item.name}」分档区间重叠`)
+        break
+      }
     }
   }
   return { errors, warnings }
@@ -1801,7 +1988,13 @@ export const MOCK_FEE_ITEMS: FeeItem[] = [
     category: '入库操作费',
     billingVariable: '件数',
     dispositionAction: null,
-    conditionVariables: [],
+    pricingMode: 'PER_UNIT',
+    rules: [{ conditions: [], tiers: [{ rangeFrom: null, rangeTo: null, unitPrice: 0.5 }] }],
+    dimDivisor: null,
+    boxWeightLimitLb: null,
+    freeQty: 0,
+    minCharge: null,
+    maxCharge: null,
     weightUnit: 'kg',
     weightBasis: '实重',
     tiers: [{ upTo: null, price: 0.5 }],
@@ -1814,7 +2007,13 @@ export const MOCK_FEE_ITEMS: FeeItem[] = [
     category: '出库操作费',
     billingVariable: '件数',
     dispositionAction: null,
-    conditionVariables: [],
+    pricingMode: 'PER_UNIT',
+    rules: [{ conditions: [], tiers: [{ rangeFrom: null, rangeTo: null, unitPrice: 1 }] }],
+    dimDivisor: null,
+    boxWeightLimitLb: null,
+    freeQty: 0,
+    minCharge: null,
+    maxCharge: null,
     weightUnit: 'kg',
     weightBasis: '实重',
     tiers: [{ upTo: null, price: 1 }],
@@ -1827,7 +2026,25 @@ export const MOCK_FEE_ITEMS: FeeItem[] = [
     category: '出库操作费',
     billingVariable: '票总重',
     dispositionAction: null,
-    conditionVariables: [],
+    pricingMode: 'FLAT_PER_TICKET',
+    rules: [
+      {
+        conditions: [],
+        tiers: [
+          { rangeFrom: null, rangeTo: 1, unitPrice: 0.5 },
+          { rangeFrom: 1, rangeTo: 4, unitPrice: 0.65 },
+          { rangeFrom: 4, rangeTo: 10, unitPrice: 0.8 },
+          { rangeFrom: 10, rangeTo: 30, unitPrice: 2.5 },
+          { rangeFrom: 30, rangeTo: 60, unitPrice: 3 },
+          { rangeFrom: 60, rangeTo: 120, unitPrice: 5 },
+        ],
+      },
+    ],
+    dimDivisor: null,
+    boxWeightLimitLb: null,
+    freeQty: 0,
+    minCharge: null,
+    maxCharge: null,
     weightUnit: 'lb',
     weightBasis: '实重与体积重取大',
     tiers: [
@@ -1847,7 +2064,13 @@ export const MOCK_FEE_ITEMS: FeeItem[] = [
     category: '出库操作费',
     billingVariable: '票数',
     dispositionAction: null,
-    conditionVariables: [],
+    pricingMode: 'PER_UNIT',
+    rules: [{ conditions: [], tiers: [{ rangeFrom: null, rangeTo: null, unitPrice: 0.5 }] }],
+    dimDivisor: null,
+    boxWeightLimitLb: null,
+    freeQty: 0,
+    minCharge: null,
+    maxCharge: null,
     weightUnit: 'kg',
     weightBasis: '实重',
     tiers: [{ upTo: null, price: 0.5 }],
@@ -1867,7 +2090,25 @@ export const MOCK_FEE_ITEMS: FeeItem[] = [
     category: '入库操作费',
     billingVariable: '票数',
     dispositionAction: null,
-    conditionVariables: ['到仓方式', '装柜方式'],
+    pricingMode: 'PER_UNIT',
+    // 标签式条件保形映射（mock 种子）：到仓方式 → ARRIVAL_TYPE；本条目的
+    // 「含死规则条件」演示在后端模型下落 CONTAINER_NO（柜号无录入字段，
+    // 后端 BillableFieldRegistry 演示口径）——整柜费以柜号为条件正是领星
+    // 整柜卸货费死规则的同型场景；装柜方式在本系统已补录入字段（可达）。
+    rules: [
+      {
+        conditions: [
+          { field: 'ARRIVAL_TYPE', operator: 'EQ', value: 'FCL_40HQ' },
+          { field: 'CONTAINER_NO', operator: 'EQ', value: 'MSKU1234567' },
+        ],
+        tiers: [{ rangeFrom: null, rangeTo: null, unitPrice: 150 }],
+      },
+    ],
+    dimDivisor: null,
+    boxWeightLimitLb: null,
+    freeQty: 0,
+    minCharge: null,
+    maxCharge: null,
     weightUnit: 'kg',
     weightBasis: '实重',
     tiers: [{ upTo: null, price: 150 }],
@@ -1880,7 +2121,13 @@ export const MOCK_FEE_ITEMS: FeeItem[] = [
     category: '增值服务',
     billingVariable: '件数',
     dispositionAction: null,
-    conditionVariables: [],
+    pricingMode: 'PER_UNIT',
+    rules: [{ conditions: [], tiers: [{ rangeFrom: null, rangeTo: null, unitPrice: 0.5 }] }],
+    dimDivisor: null,
+    boxWeightLimitLb: null,
+    freeQty: 0,
+    minCharge: null,
+    maxCharge: null,
     weightUnit: 'kg',
     weightBasis: '实重',
     tiers: [{ upTo: null, price: 0.5 }],
@@ -1895,7 +2142,13 @@ export const MOCK_FEE_ITEMS: FeeItem[] = [
     category: '退件操作费',
     billingVariable: 'DISPOSITION_QTY',
     dispositionAction: 'DISPOSED_QTY',
-    conditionVariables: [],
+    pricingMode: 'PER_UNIT',
+    rules: [{ conditions: [], tiers: [{ rangeFrom: null, rangeTo: null, unitPrice: 0.8 }] }],
+    dimDivisor: null,
+    boxWeightLimitLb: null,
+    freeQty: 0,
+    minCharge: null,
+    maxCharge: null,
     weightUnit: 'kg',
     weightBasis: '实重',
     tiers: [{ upTo: null, price: 0.8 }],

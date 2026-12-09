@@ -10,6 +10,7 @@ import {
   getApiClient,
   getOmsTransshipmentOrderDetail,
   isRealApiMode,
+  listOmsBusinessWarehouses,
   listOmsTransshipmentOrders,
   listSelectableProducts,
   MENU_CATALOG_CODES,
@@ -19,6 +20,7 @@ import {
   transshipmentBoxProgress,
   transshipmentOrderFromDto,
   transshipmentViewToRecord,
+  type OmsBusinessWarehouseDto,
   type SelectableProductDto,
   type TransshipmentOrderRecord,
 } from '@fleex/shared'
@@ -206,6 +208,44 @@ const productOptions = computed<{ productId: number; sku: string }[]>(() =>
     : mockProductOptions.value,
 )
 
+/**
+ * 建单仓库选择器（主数据簇接线包 2026-12-09）：real 模式选项源切至仓库业务
+ * 端点 GET /api/oms/warehouses/business——只回启用仓，停用仓不进下拉（选择面
+ * 明示不可选）；提交以所选仓的数值 ID 寻址（不再用联调上下文固定仓）。仓在
+ * 加载后被停用的竞态由后端 WAREHOUSE_DISABLED 守卫兜底，原文经弹窗错误区
+ * 呈现。mock 模式选项 = 会话可用仓（种子仓均为启用态，同语义）。
+ */
+const businessWarehouses = ref<OmsBusinessWarehouseDto[]>([])
+const warehouseOptions = computed<{ code: string; name: string }[]>(() =>
+  realMode
+    ? businessWarehouses.value.map((w) => ({ code: w.code, name: w.name }))
+    : (session.result?.warehouses ?? []).map((w) => ({ code: w.code, name: w.name })),
+)
+
+function selectedWarehouseId(): number | undefined {
+  return businessWarehouses.value.find((w) => w.code === createDialog.warehouseCode)?.id
+}
+
+async function loadRealProductsForSelectedWarehouse() {
+  const { customerId } = apiContext
+  const warehouseId = selectedWarehouseId()
+  if (customerId === undefined || warehouseId === undefined) {
+    createDialog.error =
+      '联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID）或未选业务仓，无法加载可选产品'
+    return
+  }
+  try {
+    realProducts.value = await listSelectableProducts(getApiClient(), customerId, warehouseId)
+  } catch (error) {
+    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    createDialog.error = `可选产品加载失败：${text}`
+  }
+}
+
+async function onCreateWarehouseChange() {
+  if (realMode) await loadRealProductsForSelectedWarehouse()
+}
+
 async function openCreate() {
   createDialog.warehouseCode = session.currentWarehouseCode
   createDialog.destinationType = ''
@@ -214,18 +254,17 @@ async function openCreate() {
   createDialog.error = ''
   createDialog.visible = true
   if (realMode) {
-    const { customerId, warehouseId } = apiContext
-    if (customerId === undefined || warehouseId === undefined) {
-      createDialog.error =
-        '联调上下文缺失：未配置 customerId / warehouseId（VITE_CUSTOMER_ID / VITE_WAREHOUSE_ID），无法加载可选产品'
-      return
-    }
     try {
-      realProducts.value = await listSelectableProducts(getApiClient(), customerId, warehouseId)
+      businessWarehouses.value = await listOmsBusinessWarehouses(getApiClient())
     } catch (error) {
       const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
-      createDialog.error = `可选产品加载失败：${text}`
+      createDialog.error = `业务仓库加载失败：${text}`
+      return
     }
+    if (!businessWarehouses.value.some((w) => w.code === createDialog.warehouseCode)) {
+      createDialog.warehouseCode = businessWarehouses.value[0]?.code ?? ''
+    }
+    await loadRealProductsForSelectedWarehouse()
   }
 }
 
@@ -262,10 +301,11 @@ async function submitCreate() {
     return
   }
   if (realMode) {
-    const { customerId, warehouseId } = apiContext
+    const { customerId } = apiContext
+    const warehouseId = selectedWarehouseId()
     if (customerId === undefined || warehouseId === undefined) {
       createDialog.error =
-        '联调上下文缺失：未配置 customerId / warehouseId（VITE_CUSTOMER_ID / VITE_WAREHOUSE_ID），无法建单'
+        '联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID）或所选仓库不在业务下拉内（可能已停用），无法建单'
       return
     }
     try {
@@ -512,14 +552,19 @@ async function submitCreate() {
             v-model="createDialog.warehouseCode"
             data-testid="oms-transshipment-create-warehouse-select"
             style="width: 240px"
+            @change="onCreateWarehouseChange"
           >
             <el-option
-              v-for="w in session.result?.warehouses ?? []"
+              v-for="w in warehouseOptions"
               :key="w.code"
               :label="`${w.code} ${w.name}`"
               :value="w.code"
             />
           </el-select>
+          <div v-if="realMode" class="field-note">
+            选项来自仓库业务下拉（仅启用仓）：停用仓不可选；提交时后端另有 WAREHOUSE_DISABLED
+            守卫，拦截原文在本弹窗错误区呈现。
+          </div>
         </el-form-item>
         <el-form-item label="目的地" required>
           <el-select
@@ -604,6 +649,11 @@ async function submitCreate() {
 .section-title {
   font-size: 15px;
   margin: 18px 0 10px;
+}
+.field-note {
+  color: #8492a6;
+  font-size: 12px;
+  margin-top: 4px;
 }
 .note {
   color: #8492a6;

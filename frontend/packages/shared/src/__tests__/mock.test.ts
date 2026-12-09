@@ -112,7 +112,10 @@ describe('OMP 菜单权威枚举对齐（QA 第 4 轮 S3-4 差额复核）', () 
     expect(warehouse?.children).toBeUndefined()
   })
 
-  it('套餐锁集合恰为 4 项且带 locked 标记，登录过滤后标记保留', async () => {
+  it('套餐锁集合恰为 3 项且带 locked 标记，登录过滤后标记保留', async () => {
+    // 前端预警包（2026-12-08）口径变更：预警设置随预警规则模块落地
+    // （P0009 / 契约 OMP v1.0.16）解除套餐锁，锁集合由 4 项收为 3 项；
+    // 预警设置节点本身仍在菜单内（下方断言其存在且未锁定）。
     const lockedTitles: string[] = []
     const walk = (nodes: typeof OMP_MENUS) => {
       for (const n of nodes) {
@@ -121,7 +124,12 @@ describe('OMP 菜单权威枚举对齐（QA 第 4 轮 S3-4 差额复核）', () 
       }
     }
     walk(OMP_MENUS)
-    expect(lockedTitles.sort()).toEqual(['公告设置', '品牌设置', '序列号管理', '预警设置'])
+    expect(lockedTitles.sort()).toEqual(['公告设置', '品牌设置', '序列号管理'])
+    const alertSettings = OMP_MENUS.flatMap((m) => m.children ?? []).find(
+      (c) => c.code === 'omp.system.alert-settings',
+    )
+    expect(alertSettings?.title).toBe('预警设置')
+    expect(alertSettings?.locked).toBeUndefined()
     const admin = await mockLogin('omp', 'admin', 'mock1234')
     const grantedLocked: string[] = []
     const walkGranted = (nodes: typeof admin.menus) => {
@@ -131,7 +139,7 @@ describe('OMP 菜单权威枚举对齐（QA 第 4 轮 S3-4 差额复核）', () 
       }
     }
     walkGranted(admin.menus)
-    expect(grantedLocked.sort()).toEqual(['公告设置', '品牌设置', '序列号管理', '预警设置'])
+    expect(grantedLocked.sort()).toEqual(['公告设置', '品牌设置', '序列号管理'])
   })
 })
 

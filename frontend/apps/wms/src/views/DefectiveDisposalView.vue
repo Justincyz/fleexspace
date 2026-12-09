@@ -11,6 +11,7 @@ import {
   DEFECTIVE_DISPOSAL_STATUS_LABELS,
   defectiveDisposalFromDto,
   DISPOSITION_ACTION_TYPE_LABELS,
+  DISPOSITION_SCOPE_LABELS,
   DISPOSITION_TARGET_PART_LABELS,
   formatDateTimeInTimeZone,
   getApiClient,
@@ -40,6 +41,7 @@ import {
   type DefectiveDisposalRecord,
   type DefectiveDisposalStatus,
   type DispositionActionType,
+  type DispositionScope,
   type DispositionStateDto,
   type DispositionTargetPart,
   type LocationStockRecord,
@@ -55,10 +57,14 @@ import { session } from '../session'
  *   未确认回 DESTRUCTION_APPROVAL_REQUIRED、正品行/量超可用等守卫原文落
  *   错误区（不吞、不改写）。real 接 defective-disposals 五面；mock 走 shared
  *   本地规则同文案运行。
- * - 处置状态配置：处置状态集数据化维护——内置三态（BRAND_NEW 全新入库 /
- *   REPAIR_RETURN 返修商家 / DISPOSE 弃置）与自定义态同表呈现（落点动作 /
- *   适用部分 / 计费标识 / 去向必填 / 启停 / 排序）；新增自定义状态（code
- *   大写蛇形校验与后端原文错误透出）、编辑可变字段与启停。real 接
+ * - 处置状态配置：处置状态集数据化维护——两面分面呈现（适用面 scope，
+ *   v1.0.17 / backend §56：RETURN_LINE 退货面内置三态 BRAND_NEW 全新入库 /
+ *   REPAIR_RETURN 返修商家 / DISPOSE 弃置；EXCEPTION_PARCEL 异常件面内置
+ *   四态 EXC_TO_DEFECTIVE 转次品 / EXC_RETURNED 退回 / EXC_DISPOSE 销毁 /
+ *   EXC_RESTORED 移除异常恢复）与自定义态同表呈现（落点动作 / 适用部分 /
+ *   适用面 / 计费标识 / 去向必填 / 启停 / 排序），可按适用面筛选（real 走
+ *   后端 ?scope=、mock 本地过滤）；新增自定义状态（code 大写蛇形校验、面/
+ *   动作适配矩阵均与后端原文错误透出）、编辑可变字段与启停。real 接
  *   disposition-states 三面；mock 走本地规则同文案。
  */
 const props = defineProps<{ tab?: 'disposals' | 'states' }>()
@@ -96,15 +102,30 @@ const states = ref<DispositionStateDto[]>(
   realMode ? [] : MOCK_DISPOSITION_STATES.map((s) => ({ ...s })),
 )
 const statesError = ref('')
+/** 适用面筛选：'' = 全部两面；real 模式经后端 ?scope= 筛选、mock 本地过滤 */
+const stateScopeFilter = ref<DispositionScope | ''>('')
+const visibleStates = computed(() =>
+  realMode
+    ? states.value
+    : states.value.filter((s) => !stateScopeFilter.value || s.scope === stateScopeFilter.value),
+)
 
 async function loadStates() {
   try {
-    states.value = await listDispositionStates(getApiClient())
+    states.value = await listDispositionStates(getApiClient(), stateScopeFilter.value || undefined)
     statesError.value = ''
   } catch (error) {
     statesError.value = `处置状态加载失败：${errorText(error)}`
   }
 }
+
+function onStateScopeFilterChange() {
+  if (realMode) void loadStates()
+}
+
+const SCOPE_OPTIONS = (Object.keys(DISPOSITION_SCOPE_LABELS) as DispositionScope[]).map(
+  (value) => ({ value, label: DISPOSITION_SCOPE_LABELS[value] }),
+)
 
 const ACTION_OPTIONS = (Object.keys(DISPOSITION_ACTION_TYPE_LABELS) as DispositionActionType[]).map(
   (value) => ({ value, label: DISPOSITION_ACTION_TYPE_LABELS[value] }),
@@ -120,6 +141,7 @@ const createForm = reactive({
   name: '',
   actionType: 'PUTAWAY_DEFECTIVE' as DispositionActionType,
   targetPart: 'DEFECTIVE' as DispositionTargetPart,
+  scope: 'RETURN_LINE' as DispositionScope,
   billingAction: '',
   destinationRequired: false,
   sortOrder: 4,
@@ -131,12 +153,19 @@ function openStateCreate() {
     name: '',
     actionType: 'PUTAWAY_DEFECTIVE',
     targetPart: 'DEFECTIVE',
+    // 自某面筛选下打开新增时，默认建在该面（仍可改选）
+    scope: stateScopeFilter.value || 'RETURN_LINE',
     billingAction: '',
     destinationRequired: false,
     sortOrder: states.value.length + 1,
   })
   createError.value = ''
   createDialog.value = true
+}
+
+/** 适用面切换：异常件面无正/次品清点分流，适用部分随面固定为次品部分 */
+function onCreateScopeChange(scope: DispositionScope) {
+  if (scope === 'EXCEPTION_PARCEL') createForm.targetPart = 'DEFECTIVE'
 }
 
 async function submitStateCreate() {
@@ -146,6 +175,7 @@ async function submitStateCreate() {
     name: createForm.name,
     actionType: createForm.actionType,
     targetPart: createForm.targetPart,
+    scope: createForm.scope,
     billingAction: createForm.billingAction.trim() || null,
     destinationRequired: createForm.destinationRequired,
     sortOrder: createForm.sortOrder,
@@ -153,9 +183,14 @@ async function submitStateCreate() {
   if (realMode) {
     try {
       const created = await createDispositionState(getApiClient(), payload)
-      states.value = [...states.value, created].sort(
-        (a, b) => a.sortOrder - b.sortOrder || a.id - b.id,
-      )
+      if (stateScopeFilter.value && created.scope !== stateScopeFilter.value) {
+        // 当前筛选面与新建状态不同面：按筛选口径重拉，不把异面状态混入列表
+        await loadStates()
+      } else {
+        states.value = [...states.value, created].sort(
+          (a, b) => a.sortOrder - b.sortOrder || a.id - b.id,
+        )
+      }
       ElMessage.success(`处置状态「${created.name}（${created.code}）」已新增`)
       createDialog.value = false
     } catch (error) {
@@ -736,6 +771,21 @@ onMounted(() => {
           >
             新增处置状态
           </el-button>
+          <el-select
+            v-model="stateScopeFilter"
+            data-testid="wms-disposition-states-scope-filter"
+            placeholder="全部适用面"
+            clearable
+            style="width: 170px; margin-left: 12px"
+            @change="onStateScopeFilterChange"
+          >
+            <el-option
+              v-for="opt in SCOPE_OPTIONS"
+              :key="opt.value"
+              :label="opt.label"
+              :value="opt.value"
+            />
+          </el-select>
         </div>
         <el-alert
           v-if="statesError"
@@ -745,10 +795,15 @@ onMounted(() => {
           data-testid="wms-disposition-states-error"
           class="load-error"
         />
-        <el-table :data="states" border data-testid="wms-disposition-states-table">
+        <el-table :data="visibleStates" border data-testid="wms-disposition-states-table">
           <el-table-column prop="sortOrder" label="排序" width="70" />
           <el-table-column prop="code" label="状态代码" width="170" />
           <el-table-column prop="name" label="状态名称" min-width="130" />
+          <el-table-column label="适用面" width="110">
+            <template #default="{ row }">
+              {{ DISPOSITION_SCOPE_LABELS[row.scope as DispositionScope] ?? row.scope }}
+            </template>
+          </el-table-column>
           <el-table-column label="落点动作" width="150">
             <template #default="{ row }">
               {{
@@ -797,9 +852,12 @@ onMounted(() => {
           </el-table-column>
         </el-table>
         <p class="note">
-          状态代码（大写蛇形）、落点动作与适用部分建后不可变；名称、计费动作标识、去向必填、排序与
-          启停可编辑。计费动作标识与费用项 DISPOSITION_QTY 的 dispositionAction 对应，处置事实
-          按标识发出、价格表按标识计价。
+          状态代码（大写蛇形）、落点动作、适用部分与适用面建后不可变；名称、计费动作标识、去向必填、排序与
+          启停可编辑。两面子集互不串扰：退货面状态只用于退件次品核查处置、异常件面状态只用于
+          异常件处理页确认处置；建态适配——移除异常恢复（RESTORE）仅异常件面、正品上架
+          （PUTAWAY_POSITIVE）仅退货面、异常件面适用部分固定次品部分，不适配提交即原文拦截。
+          计费动作标识与费用项 DISPOSITION_QTY 的 dispositionAction 对应，处置事实
+          按标识发出、价格表按标识计价（异常件面内置四态计费标识为空，与数据化前零计费等价）。
         </p>
       </el-tab-pane>
     </el-tabs>
@@ -875,6 +933,23 @@ onMounted(() => {
             data-testid="wms-disposition-state-create-name-input"
           />
         </el-form-item>
+        <el-form-item label="适用面">
+          <el-select
+            v-model="createForm.scope"
+            data-testid="wms-disposition-state-create-scope-select"
+            @change="onCreateScopeChange"
+          >
+            <el-option
+              v-for="opt in SCOPE_OPTIONS"
+              :key="opt.value"
+              :label="opt.label"
+              :value="opt.value"
+            />
+          </el-select>
+          <p class="note" style="margin: 4px 0 0">
+            建后不可变；异常件面无正/次品清点分流，适用部分固定次品部分。
+          </p>
+        </el-form-item>
         <el-form-item label="落点动作">
           <el-select
             v-model="createForm.actionType"
@@ -887,11 +962,15 @@ onMounted(() => {
               :value="opt.value"
             />
           </el-select>
+          <p class="note" style="margin: 4px 0 0">
+            适配矩阵：移除异常恢复仅异常件面、正品上架仅退货面，不适配提交即原文拦截。
+          </p>
         </el-form-item>
         <el-form-item label="适用部分">
           <el-select
             v-model="createForm.targetPart"
             data-testid="wms-disposition-state-create-target-select"
+            :disabled="createForm.scope === 'EXCEPTION_PARCEL'"
           >
             <el-option
               v-for="opt in TARGET_OPTIONS"
@@ -961,6 +1040,11 @@ onMounted(() => {
         </el-form-item>
         <el-form-item label="适用部分">
           <span>{{ DISPOSITION_TARGET_PART_LABELS[editTarget.targetPart] }}（建后不可变）</span>
+        </el-form-item>
+        <el-form-item label="适用面">
+          <span data-testid="wms-disposition-state-edit-scope"
+            >{{ DISPOSITION_SCOPE_LABELS[editTarget.scope] }}（建后不可变）</span
+          >
         </el-form-item>
         <el-form-item label="状态名称">
           <el-input v-model="editForm.name" data-testid="wms-disposition-state-edit-name-input" />

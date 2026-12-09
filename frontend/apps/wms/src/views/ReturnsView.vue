@@ -77,9 +77,14 @@ const realMode = isRealApiMode()
 const dispStates = ref<DispositionStateDto[]>(
   realMode ? [] : MOCK_DISPOSITION_STATES.map((s) => ({ ...s })),
 )
-/** 处置选项 = 启用且适用次品部分的状态（停用/正品部分状态不入列，与后端 resolve 口径一致） */
+/**
+ * 处置选项 = 退货面（RETURN_LINE）启用且适用次品部分的状态（停用/正品部分/
+ * 异常件面状态不入列——两面子集互不串扰，与后端 resolve + scope 守卫口径一致）
+ */
 const defectiveStateOptions = computed(() =>
-  dispStates.value.filter((s) => s.enabled && s.targetPart === 'DEFECTIVE'),
+  dispStates.value.filter(
+    (s) => s.enabled && s.scope === 'RETURN_LINE' && s.targetPart === 'DEFECTIVE',
+  ),
 )
 const dispError = ref('')
 const dispResult = ref('')
@@ -119,7 +124,7 @@ const destroyResult = ref('')
 async function loadDispositionSupport() {
   const client = getApiClient()
   try {
-    dispStates.value = await listDispositionStates(client)
+    dispStates.value = await listDispositionStates(client, 'RETURN_LINE')
   } catch (error) {
     dispError.value = `处置状态加载失败：${errorText(error)}`
   }
