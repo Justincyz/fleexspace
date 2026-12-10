@@ -171,6 +171,90 @@ class RelabelWorkEndpointsTest extends AbstractIntegrationTest {
                 .andExpect(jsonPath("$.data[0].returnOrderId").value(fx.order().getId()));
     }
 
+    /**
+     * 队列仓库隔离钉（换标队列仓库切换面补齐包）：同租户两仓各建一张作业，
+     * 队列按 warehouseId 严格分仓——全量与各状态页签均互不可见；他租户的
+     * warehouseId 回空集不泄露（服务层按 tenantId + warehouseId 定界查询，
+     * 与盘点列表 §59 仓库维度同形；停用仓不挡列表回读——停用只挡新建单据，
+     * 既有作业仍须可查可清，沿 WAREHOUSE_DISABLED 守卫既有口径）。
+     */
+    @Test
+    void wmsQueue_warehouseIsolation() throws Exception {
+        Fx fx = scenario();
+        long tid = fx.tenantId();
+        int n = SEQ.incrementAndGet();
+
+        // 第二仓 + 同客户一张已清点退件单（4 件正品）
+        Warehouse whB = newWarehouse(tid, "RLBWH-B" + n);
+        ReturnOrder orderB = returnService.createReturn(tid, new ReturnService.CreateReturnCommand(
+                ReturnOrder.Type.PLATFORM, fx.custA().getId(), whB.getId(), "RLB-TRK-B" + n,
+                "RM-RLB-B" + n, true,
+                List.of(new ReturnService.LineSpec(fx.prodA().getId(), 4))), OP);
+        returnService.registerArrival(tid, orderB.getId(), OP);
+        Long lineIdB = returnService.listLines(tid, orderB.getId()).get(0).getId();
+        returnService.count(tid, orderB.getId(), lineIdB, 4, 0, OP);
+        returnService.closeCounting(tid, orderB.getId(), true, OP);
+
+        // A 仓作业保持 PENDING；B 仓作业推进到 PROCESSING
+        mockMvc.perform(post("/api/wms/relabel-work-records")
+                        .header("X-Tenant-Id", tid)
+                        .contentType(MediaType.APPLICATION_JSON).content(createBody(fx, 2)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.warehouseId").value(fx.warehouse().getId()));
+        String createdB = mockMvc.perform(post("/api/wms/relabel-work-records")
+                        .header("X-Tenant-Id", tid)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"returnOrderId\":" + orderB.getId() + ",\"returnLineId\":" + lineIdB
+                                + ",\"plannedQty\":3}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.warehouseId").value(whB.getId()))
+                .andReturn().getResponse().getContentAsString();
+        long recordIdB = ((Number) com.jayway.jsonpath.JsonPath.read(createdB, "$.data.id")).longValue();
+        mockMvc.perform(post("/api/wms/relabel-work-records/" + recordIdB + "/start")
+                        .header("X-Tenant-Id", tid))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/api/wms/relabel-work-records/" + recordIdB + "/pick")
+                        .header("X-Tenant-Id", tid))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("PROCESSING"));
+
+        long whA = fx.warehouse().getId();
+        // 全量：各仓只见本仓
+        mockMvc.perform(get("/api/wms/relabel-work-records").header("X-Tenant-Id", tid)
+                        .param("warehouseId", String.valueOf(whA)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data", hasSize(1)))
+                .andExpect(jsonPath("$.data[0].warehouseId").value(whA));
+        mockMvc.perform(get("/api/wms/relabel-work-records").header("X-Tenant-Id", tid)
+                        .param("warehouseId", String.valueOf(whB.getId())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data", hasSize(1)))
+                .andExpect(jsonPath("$.data[0].id").value(recordIdB));
+        // 状态页签随仓：PENDING 只在 A、PROCESSING 只在 B
+        mockMvc.perform(get("/api/wms/relabel-work-records").header("X-Tenant-Id", tid)
+                        .param("warehouseId", String.valueOf(whA)).param("status", "PENDING"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data", hasSize(1)));
+        mockMvc.perform(get("/api/wms/relabel-work-records").header("X-Tenant-Id", tid)
+                        .param("warehouseId", String.valueOf(whB.getId())).param("status", "PENDING"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data", hasSize(0)));
+        mockMvc.perform(get("/api/wms/relabel-work-records").header("X-Tenant-Id", tid)
+                        .param("warehouseId", String.valueOf(whA)).param("status", "PROCESSING"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data", hasSize(0)));
+        mockMvc.perform(get("/api/wms/relabel-work-records").header("X-Tenant-Id", tid)
+                        .param("warehouseId", String.valueOf(whB.getId())).param("status", "PROCESSING"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data", hasSize(1)));
+        // 他租户以本租户 warehouseId 查询 → 空集（租户定界，不泄露存在性）
+        long otherTid = tenantService.createTenant("T-RLB-X" + n, "换标面他租户" + n, "5PAE").getId();
+        mockMvc.perform(get("/api/wms/relabel-work-records").header("X-Tenant-Id", otherTid)
+                        .param("warehouseId", String.valueOf(whA)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data", hasSize(0)));
+    }
+
     @Test
     void omsReadFace_customerScopeAndReadOnly() throws Exception {
         Fx fx = scenario();

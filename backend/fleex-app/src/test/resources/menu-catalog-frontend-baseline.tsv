@@ -51,7 +51,7 @@ OMP	MENU	omp.accounts.roles	omp.accounts	角色管理	/accounts/roles			OMP-4.2
 OMP	MENU	omp.system		系统设置				OMP-7
 OMP	MENU	omp.system.global	omp.system	全局设置	/system/global			OMP-7.7
 OMP	MENU	omp.system.print-templates	omp.system	打印模板	/system/print-templates			OMP-7.9
-OMP	MENU	omp.system.announcements	omp.system	公告设置	/system/announcements		true	OMP-7.2
+OMP	MENU	omp.system.announcements	omp.system	公告设置	/system/announcements			OMP-7.2
 OMP	MENU	omp.system.branding	omp.system	品牌设置	/system/branding		true	OMP-7.3
 OMP	MENU	omp.system.agents	omp.system	代理设置	/system/agents			OMP-7.5
 OMP	MENU	omp.system.erp-auth	omp.system	ERP授权	/system/erp-auth			OMP-7.6

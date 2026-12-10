@@ -2935,3 +2935,12 @@ QA WP-02 收官补转卡点：`BoxTypeService.deleteBoxType` 经 `ObjectProvider
 - **测试**：新增 fleex-app `AnnouncementEndpointsTest` 4 例——① 状态机全腿（新建回读字段集/草稿编辑/发布落 publishedAt/已发布编辑 409 原文/重复发布 409/已发布废弃/废弃终态双拦/草稿直废/DELETE 集合与单条均 405/废弃后仍可回读）；② 校验腿（名称 BV 中文/指定客户空集 400/目标客户不存在 404/附件扩展名、大小、个数三拦/列表状态与关键字筛选）；③ 受众定界（ALL 全见、SPECIFIC 目标外不可见、草稿不可见、废弃后退出可见集、子账号同见、OMS 视图无 createdBy）；④ 弹窗确认（待确认集进出、确认后公告区仍在、按账号互不代偿、幂等 confirmedAt 不变、不可见确认 404、未知账号 ACCOUNT_NOT_FOUND）。后端全量回归数字见本包交付单。
 - **开放项挂账（不臆造）**：P0010 开放项 1/2/4/5/6 已按建议口径拍板落地（见上）；开放项 3 已读回执一期不做（已定案）；开放项 7 公告分类不设字段（已定案）。发布后行为的领星实测补测（向 MUSE- 测试客户发定向公告）属对外触达、未获单独批准，本包未执行、不阻塞本面实现。
 - **接续**：总控集成；Infra 接——第十八支迁移落定审核（通过后回填 migrations README 与 Infra 进度、schema 节去草案注）；Frontend 接——OMP 公告设置页（列表/筛选/新建编辑表单/发布/废弃，附件元数据面）+ OMS 公告区与登录弹窗接线包；QA 接——状态机/受众定界/附件规格/弹窗确认转化候选（本包 4 例可作转化底本）。
+
+## 68. 换标队列仓库定界复核 + 两仓隔离测试钉（2026-12-10，分支 feat/relabel-warehouse-switch）——端点既有 warehouseId 过滤的口径核对，本包后端零代码变更
+
+前端「WMS 换标队列仓库切换面补齐包」（frontend/README §48）的后端侧核对：§66 落点时队列端点 `GET /api/wms/relabel-work-records` 已按契约 WMS v1.0.20 声明 `warehouseId` 必填 + `status` 页签筛选，`RelabelWorkService.listForWarehouse` 以 (tenantId, warehouseId[, status]) 定界查询——**过滤参数本已支持，本包后端不补参数、不升契约**（WMS 契约维持 v1.0.20 / 103 操作）。
+
+- **服务层定界口径复核（与既有列表面先例逐项对齐）**：① 租户定界——查询恒带 tenantId，他租户以本租户 warehouseId 查询回空集、不泄露存在性；② 仓库存在性——不做存在性校验，与盘点列表（§59 `InventoryQueryService.stocktakes`，仓库为必填维度、按 tenantId + warehouseId 直查）同形；③ 停用仓——列表回读不挡：停用守卫 `WAREHOUSE_DISABLED` 只拦新建单据（退件建单 `ReturnService.createReturn` 等建单簇），既有作业队列仍须可查可清（异常必有落点），换标队列沿此口径不加停用拦截。
+- **测试钉**：`RelabelWorkEndpointsTest` 新增 `wmsQueue_warehouseIsolation` 1 例——同租户两仓各建一张已清点退件单的换标作业（A 仓 PENDING、B 仓推进至 PROCESSING），断言两仓全量队列各仅见本仓、PENDING/PROCESSING 页签计数随仓互斥、他租户查本租户 warehouseId 回空集。定向跑 `Tests run: 3, Failures: 0, Errors: 0`（含既有 2 例）；后端全量回归 **570 例全绿**（inventory 28 / inbound 58 / outbound 49 / billing 121 / fleex-app 314；基线 569 只增不减，+1 即本钉）。
+- **真后端抽查**：与前端同包共用隔离实例实跑 30/30（见 frontend/README §48），队列隔离断言与本节测试钉同口径互证。
+- **接续**：总控集成；QA 转化候选——换标队列仓库隔离（本节测试钉 + 抽查 30 项可作底本，QA40 relabel-work 卷可加仓库维度场景）。
