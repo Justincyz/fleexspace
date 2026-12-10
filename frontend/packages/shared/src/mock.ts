@@ -12,11 +12,11 @@
 import {
   collectMenuCodes,
   filterMenus,
-  filterMenusByCatalogGrants,
   type MenuNode,
+  type PageEntryVisibility,
 } from './permissions'
-import { MENU_CATALOG_CODES } from './menu-catalog'
-import type { EmployeeMeDto, OmsMeDto } from './api'
+import { catalogCodeCovers, MENU_CATALOG_CODES } from './menu-catalog'
+import { menuNodesFromDto, type AuthMenusDto, type EmployeeMeDto, type OmsMeDto } from './api'
 
 export type AppId = 'omp' | 'oms' | 'wms'
 
@@ -32,6 +32,12 @@ export interface UserProfile {
 }
 
 export interface WarehouseOption {
+  /**
+   * 服务端仓库数字 ID（real 装配由 /me 下发的 MeWarehouseDto.id 透传；
+   * mock 演示装配不带——按仓库维度调真实端点的页面在 mock 模式以页面
+   * 本地演示口径映射代码 → ID，real 模式以本字段为当前仓 ID 真源）。
+   */
+  id?: number
   code: string
   name: string
   timeZone: string
@@ -49,6 +55,8 @@ export interface LoginResult {
   /** 已授予的菜单权限码（过滤后的菜单由 menus 字段直接给出） */
   permissions: string[]
   menus: MenuNode[]
+  /** 页内入口键可见性（real 由 /auth/menus 下发、mock 由本地装配同语义生成） */
+  pageEntries: PageEntryVisibility[]
   warehouses: WarehouseOption[]
   customers: CustomerOption[]
 }
@@ -209,10 +217,12 @@ export const OMP_MENUS: MenuNode[] = [
       { code: 'omp.system.global', title: '全局设置', path: '/system/global' },
       { code: 'omp.system.print-templates', title: '打印模板', path: '/system/print-templates' },
       {
+        // 公告模块已落地（P0010 入规格 §10.4、契约 OMP v1.0.22）：套餐锁定
+        // 形态解除，节点按权限授予正常可见（公告前端接线包 2026-12-10，
+        // 同预警设置解除锁定先例；后端菜单种子与基线夹具同轮同步）
         code: 'omp.system.announcements',
         title: '公告设置',
         path: '/system/announcements',
-        locked: true,
       },
       { code: 'omp.system.branding', title: '品牌设置', path: '/system/branding', locked: true },
       { code: 'omp.system.agents', title: '代理设置', path: '/system/agents' },
@@ -599,6 +609,35 @@ export const MOCK_ACCOUNTS: MockAccount[] = [
 ]
 
 /**
+ * mock 模式页内入口键可见性（与后端 MenuCatalog.pageEntryVisibilities 同语义）：
+ * 入口键 = 对应表中属本端、且不在本端菜单树内的键（现行仅 OMP 3 个）；可见性按
+ * 叶子口径判定——mock 授权是菜单码，先经对应表译为目录码集（'*' 全量直通），
+ * 再判授权集含入口键本身（自由字符串兼容）或与入口目录码同链覆盖；入口无目录
+ * 对应码时恒可见。
+ */
+function mockPageEntries(app: AppId, grants: '*' | string[]): PageEntryVisibility[] {
+  const treeCodes = new Set(collectMenuCodes(APP_MENUS[app]))
+  const codes = Object.keys(MENU_CATALOG_CODES).filter(
+    (code) => code.startsWith(`${app}.`) && !treeCodes.has(code),
+  )
+  return codes.map((code) => {
+    const catalogCode = MENU_CATALOG_CODES[code] ?? null
+    let visible: boolean
+    if (grants === '*' || catalogCode === null) {
+      visible = true
+    } else {
+      const catalogSet = new Set(
+        grants
+          .map((g) => MENU_CATALOG_CODES[g])
+          .filter((c): c is string => c !== null && c !== undefined),
+      )
+      visible = grants.includes(code) || catalogCodeCovers(catalogSet, catalogCode)
+    }
+    return { code, catalogCode, visible }
+  })
+}
+
+/**
  * Mock 登录。错误口径（§8.3）：
  * - 账号不存在或密码错误 →「账号或密码不正确」
  * - 密码校验通过但客户已停用 →「账号已经被停用，请联系WMS管理员」
@@ -623,33 +662,35 @@ export async function mockLogin(
     profile: account.profile,
     permissions: grantedCodes,
     menus,
+    pageEntries: mockPageEntries(app, account.grants),
     warehouses: account.warehouses,
     customers: account.customers ?? [],
   }
 }
 
 /**
- * real 模式会话装配（安全轮 · 会话装配接线，2026-12-07）：以服务端 /auth/me 下发
- * （backend/README §22.1）装配 LoginResult，替换 §16.9 的过渡装配 buildRealLoginResult
- * （已退役，无兜底保留——real 模式登录/恢复一律以 /me 为装配真源，mock 模式不走本函数）。
+ * real 模式会话装配（安全轮 · 会话装配接线，2026-12-07；2026-12-09 菜单目录
+ * 消费包改版）：以服务端 /auth/me + /auth/menus 双下发装配 LoginResult
+ * （backend/README §22.1 / §58），无兜底保留——real 模式登录/恢复一律以服务端
+ * 下发为装配真源，任一回读失败即装配失败（调用方清令牌/保留旧会话并明示，
+ * 不回落本地菜单），mock 模式不走本函数。
  *
  * 口径：
  * - profile 只填 /me 可证实字段：员工端 name / roleName（联系方式不在员工装配内，
  *   置空串不臆造）；OMS 端 email / phone 为账号本人字段（F5）、customer 回所属客户；
- * - 菜单按 /me 的 permissions（权限目录节点码集）经 MENU_CATALOG_CODES 对应表收口
- *   （filterMenusByCatalogGrants，与服务端同链判定口径）；OMS 管理员账号无角色、
- *   permissions 为空集——按后端「管理员直通」口径（OmsReportController 先例）呈现
- *   全量菜单；
+ * - 菜单树与页内入口键可见性以 /auth/menus 下发为准（节点/锁定/排序/过滤均由
+ *   后端按当前账号权限集装配，OMS 管理员全量亦由后端直通下发），前端只做 DTO →
+ *   MenuNode 规范化映射（menuNodesFromDto），不再本地过滤——本地 menu-catalog.ts
+ *   与 APP_MENUS 退出 real 装配路径（仅 mock 模式与基线断言在用）；
  * - warehouses / customers 用 /me 下发清单（{id, code, name}）：WarehouseOption 的
  *   timeZone / currency 不在装配口径内，置空串不臆造；permissions 原样保存目录码集。
  * 装配只是呈现层：授权边界仍在服务端各业务端点（规格 §8.2）。
  */
 export function buildLoginResultFromEmployeeMe(
-  app: 'omp' | 'wms',
   me: EmployeeMeDto,
+  menus: AuthMenusDto,
   token: string,
 ): LoginResult {
-  const granted = new Set(me.permissions)
   return {
     token,
     profile: {
@@ -661,11 +702,14 @@ export function buildLoginResultFromEmployeeMe(
       accountType: 'employee',
     },
     permissions: [...me.permissions],
-    menus: filterMenusByCatalogGrants(APP_MENUS[app], granted, (code) => {
-      const mapped = MENU_CATALOG_CODES[code]
-      return mapped === undefined ? null : mapped
-    }),
+    menus: menuNodesFromDto(menus.menus),
+    pageEntries: menus.pageEntries.map((e) => ({
+      code: e.code,
+      catalogCode: e.catalogCode,
+      visible: e.visible,
+    })),
     warehouses: me.warehouses.map((w) => ({
+      id: w.id,
       code: w.code,
       name: w.name,
       timeZone: '',
@@ -676,15 +720,11 @@ export function buildLoginResultFromEmployeeMe(
 }
 
 /** OMS 会话装配：口径同上；所属客户落 profile，仓库清单用账号有效范围。 */
-export function buildLoginResultFromOmsMe(me: OmsMeDto, token: string): LoginResult {
-  const allMenus = APP_MENUS.oms
-  const menus =
-    me.type === 'ADMIN'
-      ? filterMenus(allMenus, new Set(collectMenuCodes(allMenus)))
-      : filterMenusByCatalogGrants(allMenus, new Set(me.permissions), (code) => {
-          const mapped = MENU_CATALOG_CODES[code]
-          return mapped === undefined ? null : mapped
-        })
+export function buildLoginResultFromOmsMe(
+  me: OmsMeDto,
+  menus: AuthMenusDto,
+  token: string,
+): LoginResult {
   return {
     token,
     profile: {
@@ -698,8 +738,14 @@ export function buildLoginResultFromOmsMe(me: OmsMeDto, token: string): LoginRes
       customerName: me.customer.name,
     },
     permissions: [...me.permissions],
-    menus,
+    menus: menuNodesFromDto(menus.menus),
+    pageEntries: menus.pageEntries.map((e) => ({
+      code: e.code,
+      catalogCode: e.catalogCode,
+      visible: e.visible,
+    })),
     warehouses: me.warehouses.map((w) => ({
+      id: w.id,
       code: w.code,
       name: w.name,
       timeZone: '',

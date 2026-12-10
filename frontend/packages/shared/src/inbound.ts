@@ -1111,6 +1111,349 @@ export function shipTransshipmentLineLocal(
 }
 
 // ---------------------------------------------------------------------------
+// 退件单页面记录（OMS 退货出库页接线包，2026-12-10；退货出库页 real 列表
+// 接线小包同日续，契约 OMS v1.0.20 现行，后端 OmsReturnController /
+// ReturnService / ReturnQueryService）：与后端 ReturnOrder / ReturnLine
+// 实体同构的页面形状——DTO → 本记录的映射在 api.ts 收口
+// （omsReturnOrderToRecord / omsReturnOrderSummaryToRecord），mock 模式由
+// 本节种子 + 本地规则函数供数。
+// 口径钉（与后端逐条对齐）：
+// - 退货出库 = 客户对 **FBA 退件单**发起出库申请（POST
+//   /api/oms/return-orders/{id}/request-return-outbound），服务端仅置
+//   returnOutboundRequested 标记、无状态守卫；非 FBA 回 400
+//   VALIDATION_FAILED「退货出库仅适用于 FBA 退件」（TC-WP04-012）；
+//   申请面定界先于守卫——他人单回 404、本⼈非 FBA 仍回 400。
+// - 列表 GET /api/oms/return-orders 客户维度服务端分页（后端退件列表补
+//   面包 backend/README §64 新增）：范围由账号归属客户定死，status /
+//   requested / warehouseId / keyword / 创建时间窗 [from, to] 双闭筛选 +
+//   分页、id 降序、只回单头；本地规则 pageOmsReturnOrdersLocal 与之逐项
+//   同语义（仓库以代码定界、时间窗按 createdAtIso 双闭比较）。
+// - 详情/lines 已定界收口（account 必填，他人单 404 不泄露存在性）：本地
+//   规则按演示客户定界、未命中同 404 语义，与 real 现行面一致（§40 登记
+//   的租户维度差异自此消除）。
+// - 行次品处置呈现走处置状态配置集解析（§37 同路）：real 回读
+//   GET /api/oms/disposition-states?scope=RETURN_LINE、mock 用
+//   MOCK_OMS_RETURN_DISPOSITION_STATES，名称未命中回落代码原文。
+// ---------------------------------------------------------------------------
+
+/** 退件类型（后端 ReturnOrder.Type 枚举名） */
+export type ReturnOrderType = 'BUYER' | 'PLATFORM' | 'PROVIDER'
+
+/** 退件单状态（后端 ReturnOrder.Status 枚举名） */
+export type ReturnOrderStatus = 'FORECAST' | 'RECEIVED' | 'COUNTING' | 'COUNTED' | 'PROCESSED'
+
+/** 到仓状态（后端 ReturnOrder.ArrivalStatus 枚举名；F3 口径：收货登记事件驱动） */
+export type ReturnArrivalStatus = 'NOT_ARRIVED' | 'ARRIVED'
+
+export interface ReturnOrderPageLine {
+  id: number
+  productId: number
+  /** SKU（real 由产品目录回填、mock 种子自带；未命中回落数值 ID 呈现） */
+  sku: string
+  forecastQty: number
+  countedGoodQty: number
+  countedDefectiveQty: number
+  goodProcessed: boolean
+  defectiveProcessed: boolean
+  /** 次品处置状态代码（D0010 数据化；未处置为 null） */
+  defectiveDispositionCode: string | null
+  /** 出仓类处置执行单据号（返修 = RPR 单号；留痕） */
+  dispositionDocNo: string | null
+  /** 出仓类处置去向（落点留痕） */
+  dispositionDestination: string | null
+}
+
+export interface ReturnOrderPageRecord {
+  id: number
+  docNo: string
+  type: ReturnOrderType
+  customerCode: string
+  warehouseCode: string
+  trackingNo: string | null
+  /** 平台退件移除单号（非必填） */
+  removalOrderNo: string | null
+  fba: boolean
+  status: ReturnOrderStatus
+  arrivalStatus: ReturnArrivalStatus
+  /** 退货出库申请标记（仅 FBA 适用） */
+  returnOutboundRequested: boolean
+  createdAtIso: string
+  lines: ReturnOrderPageLine[]
+}
+
+/**
+ * OMS 退货出库页 mock 种子（仅供本页 mock 模式与页面测试，不进全局演示
+ * 基线）：演示客户 5PAE001 四单覆盖申请主链各态——已清点待申请（次品已
+ * 返修处置）/ 已处理已申请（次品走演示自定义态）/ 非 FBA（申请拒绝原文）/
+ * 未到仓 FBA（无状态守卫、可申请）；另 5PAE002 一单钉客户定界不出现。
+ */
+export const MOCK_OMS_RETURN_ORDERS: ReturnOrderPageRecord[] = [
+  {
+    id: 501,
+    docNo: 'RT2612080501',
+    type: 'BUYER',
+    customerCode: '5PAE001',
+    warehouseCode: 'MUSEZIYING',
+    trackingNo: 'MUSETEST-RTN-FBA-001',
+    removalOrderNo: null,
+    fba: true,
+    status: 'COUNTED',
+    arrivalStatus: 'ARRIVED',
+    returnOutboundRequested: false,
+    createdAtIso: '2026-12-08T02:00:00Z',
+    lines: [
+      {
+        id: 5011,
+        productId: 31,
+        sku: 'MUSETESTSKU01',
+        forecastQty: 3,
+        countedGoodQty: 2,
+        countedDefectiveQty: 1,
+        goodProcessed: false,
+        defectiveProcessed: true,
+        defectiveDispositionCode: 'REPAIR_RETURN',
+        dispositionDocNo: 'RPR00000501',
+        dispositionDestination: '商家售后仓（本地演示）',
+      },
+    ],
+  },
+  {
+    id: 502,
+    docNo: 'RT2612080502',
+    type: 'PLATFORM',
+    customerCode: '5PAE001',
+    warehouseCode: 'MUSEZIYING',
+    trackingNo: 'MUSETEST-RTN-FBA-002',
+    removalOrderNo: 'FBA-REM-0502',
+    fba: true,
+    status: 'PROCESSED',
+    arrivalStatus: 'ARRIVED',
+    returnOutboundRequested: true,
+    createdAtIso: '2026-12-07T02:00:00Z',
+    lines: [
+      {
+        id: 5021,
+        productId: 32,
+        sku: 'MUSETESTSKU02',
+        forecastQty: 2,
+        countedGoodQty: 0,
+        countedDefectiveQty: 2,
+        goodProcessed: true,
+        defectiveProcessed: true,
+        defectiveDispositionCode: 'RTN_VENDOR_RECHECK',
+        dispositionDocNo: 'RPR00000502',
+        dispositionDestination: '供方复检中心（本地演示）',
+      },
+    ],
+  },
+  {
+    id: 503,
+    docNo: 'RT2612080503',
+    type: 'BUYER',
+    customerCode: '5PAE001',
+    warehouseCode: 'MUSEZIYING',
+    trackingNo: 'MUSETEST-RTN-003',
+    removalOrderNo: null,
+    fba: false,
+    status: 'RECEIVED',
+    arrivalStatus: 'ARRIVED',
+    returnOutboundRequested: false,
+    createdAtIso: '2026-12-09T02:00:00Z',
+    lines: [
+      {
+        id: 5031,
+        productId: 31,
+        sku: 'MUSETESTSKU01',
+        forecastQty: 1,
+        countedGoodQty: 0,
+        countedDefectiveQty: 0,
+        goodProcessed: false,
+        defectiveProcessed: false,
+        defectiveDispositionCode: null,
+        dispositionDocNo: null,
+        dispositionDestination: null,
+      },
+    ],
+  },
+  {
+    id: 504,
+    docNo: 'RT2612090504',
+    type: 'BUYER',
+    customerCode: '5PAE001',
+    warehouseCode: 'MUSEZIYING',
+    trackingNo: 'MUSETEST-RTN-FBA-004',
+    removalOrderNo: null,
+    fba: true,
+    status: 'FORECAST',
+    arrivalStatus: 'NOT_ARRIVED',
+    returnOutboundRequested: false,
+    createdAtIso: '2026-12-09T06:00:00Z',
+    lines: [
+      {
+        id: 5041,
+        productId: 31,
+        sku: 'MUSETESTSKU01',
+        forecastQty: 5,
+        countedGoodQty: 0,
+        countedDefectiveQty: 0,
+        goodProcessed: false,
+        defectiveProcessed: false,
+        defectiveDispositionCode: null,
+        dispositionDocNo: null,
+        dispositionDestination: null,
+      },
+    ],
+  },
+  {
+    id: 505,
+    docNo: 'RT2612090505',
+    type: 'BUYER',
+    customerCode: '5PAE002',
+    warehouseCode: 'MUSEZIYING',
+    trackingNo: 'MUSETEST-RTN-FBA-005',
+    removalOrderNo: null,
+    fba: true,
+    status: 'COUNTED',
+    arrivalStatus: 'ARRIVED',
+    returnOutboundRequested: false,
+    createdAtIso: '2026-12-09T07:00:00Z',
+    lines: [
+      {
+        id: 5051,
+        productId: 31,
+        sku: 'MUSETESTSKU01',
+        forecastQty: 1,
+        countedGoodQty: 1,
+        countedDefectiveQty: 0,
+        goodProcessed: false,
+        defectiveProcessed: false,
+        defectiveDispositionCode: null,
+        dispositionDocNo: null,
+        dispositionDestination: null,
+      },
+    ],
+  },
+]
+
+export interface OmsReturnOrderLocalQuery {
+  customerCode: string
+  status?: string
+  /** 申请状态筛选（true = 已申请 / false = 未申请；缺省全部） */
+  requested?: boolean
+  /** 仓库筛选（本地以仓库代码定界；real 模式下发数值 warehouseId） */
+  warehouseCode?: string
+  /** 关键词：单号 / 跟踪号包含匹配（不分大小写） */
+  keyword?: string
+  /** 创建时间窗下界（含），ISO date-time */
+  createdFrom?: string
+  /** 创建时间窗上界（含），ISO date-time */
+  createdTo?: string
+  /** 0 起 */
+  page?: number
+  /** 1~200 */
+  size?: number
+}
+
+/** 本地筛选（与后端 ReturnQueryService.pageForCustomer 逐项同语义，id 降序） */
+function filterOmsReturnOrdersLocal(
+  orders: ReturnOrderPageRecord[],
+  query: OmsReturnOrderLocalQuery,
+): ReturnOrderPageRecord[] {
+  const keyword = query.keyword?.trim().toLowerCase() ?? ''
+  const fromMs = query.createdFrom ? Date.parse(query.createdFrom) : null
+  const toMs = query.createdTo ? Date.parse(query.createdTo) : null
+  return orders
+    .filter((o) => o.customerCode === query.customerCode)
+    .filter((o) => !query.status || o.status === query.status)
+    .filter((o) => query.requested === undefined || o.returnOutboundRequested === query.requested)
+    .filter((o) => !query.warehouseCode || o.warehouseCode === query.warehouseCode)
+    .filter(
+      (o) =>
+        !keyword ||
+        o.docNo.toLowerCase().includes(keyword) ||
+        (o.trackingNo ?? '').toLowerCase().includes(keyword),
+    )
+    .filter((o) => fromMs === null || Date.parse(o.createdAtIso) >= fromMs)
+    .filter((o) => toMs === null || Date.parse(o.createdAtIso) <= toMs)
+    .sort((a, b) => b.id - a.id)
+}
+
+/** mock 列表（全量）：客户定界 + 筛选 + id 降序 */
+export function listOmsReturnOrdersLocal(
+  orders: ReturnOrderPageRecord[],
+  query: OmsReturnOrderLocalQuery,
+): ReturnOrderPageRecord[] {
+  return filterOmsReturnOrdersLocal(orders, query)
+}
+
+export interface OmsReturnOrderLocalPage {
+  items: ReturnOrderPageRecord[]
+  total: number
+  page: number
+  size: number
+}
+
+/**
+ * mock 列表（分页）：与 real 列表端点同形回 {items, total, page, size}——
+ * 筛选全集先定界过滤、再按 page/size 切片（服务端分页同语义）。
+ */
+export function pageOmsReturnOrdersLocal(
+  orders: ReturnOrderPageRecord[],
+  query: OmsReturnOrderLocalQuery,
+): OmsReturnOrderLocalPage {
+  const page = query.page ?? 0
+  const size = query.size ?? 20
+  const filtered = filterOmsReturnOrdersLocal(orders, query)
+  return {
+    items: filtered.slice(page * size, page * size + size),
+    total: filtered.length,
+    page,
+    size,
+  }
+}
+
+/** mock 详情：客户定界未命中回 null（他人/不存在不泄露，同 404 语义） */
+export function getOmsReturnOrderLocal(
+  orders: ReturnOrderPageRecord[],
+  customerCode: string,
+  id: number,
+): ReturnOrderPageRecord | null {
+  return orders.find((o) => o.id === id && o.customerCode === customerCode) ?? null
+}
+
+export interface OmsReturnOutboundLocalResult {
+  ok: boolean
+  /** 失败时的错误码（与 real 模式 ApiError 同形呈现 `[code] message`） */
+  code: 'NOT_FOUND' | 'VALIDATION_FAILED' | null
+  message: string
+  order: ReturnOrderPageRecord | null
+}
+
+/**
+ * 申请退货出库（本地规则，与 ReturnService.requestReturnOutbound 逐条
+ * 同源）：定界未命中回「退件单不存在: {id}」；非 FBA 回「退货出库仅适用于
+ * FBA 退件」；无状态守卫，成功仅置申请标记（已申请再申请同为置真、无
+ * 副作用差异）。返回新记录对象，调用方回填本地集。
+ */
+export function requestOmsReturnOutboundLocal(
+  orders: ReturnOrderPageRecord[],
+  customerCode: string,
+  id: number,
+): OmsReturnOutboundLocalResult {
+  const found = getOmsReturnOrderLocal(orders, customerCode, id)
+  if (!found) return { ok: false, code: 'NOT_FOUND', message: `退件单不存在: ${id}`, order: null }
+  if (!found.fba)
+    return {
+      ok: false,
+      code: 'VALIDATION_FAILED',
+      message: '退货出库仅适用于 FBA 退件',
+      order: null,
+    }
+  const next: ReturnOrderPageRecord = { ...found, returnOutboundRequested: true }
+  return { ok: true, code: null, message: `退件单 ${found.docNo} 已申请退货出库`, order: next }
+}
+
+// ---------------------------------------------------------------------------
 // 库存查询 / 客户产品库存
 // ---------------------------------------------------------------------------
 
@@ -1599,6 +1942,101 @@ export const MOCK_EXCEPTION_PARCELS: ExceptionParcelRecord[] = [
     ],
   },
 ]
+
+/**
+ * 现场异常件 → 队列行（OMS 只读面行形状，与 WMS 队列行同一归一形状）：
+ * source 恒 SITE_PARCEL、queue 恒 WMS_EXCEPTION（责任队列在仓库侧，OMS 只读
+ * 呈现），落点 locationCode 直传（登记必填、恒非空）。
+ */
+export function exceptionParcelQueueRowOf(parcel: ExceptionParcelRecord): ExceptionQueueRow {
+  return {
+    key: `SITE_PARCEL:${parcel.id}`,
+    source: 'SITE_PARCEL',
+    sourceId: parcel.id,
+    docNo: parcel.docNo,
+    type: parcel.type,
+    status: parcel.status,
+    queue: 'WMS_EXCEPTION',
+    warehouseCode: parcel.warehouseCode,
+    customerCode: parcel.customerCode,
+    trackingNo: parcel.trackingNo,
+    sku: parcel.sku,
+    qty: parcel.qty,
+    locationCode: parcel.locationCode,
+    refDocNo: parcel.sourceDocNo,
+    registeredAtIso: parcel.registeredAtIso,
+    dispositionCode: parcel.dispositionCode,
+  }
+}
+
+export interface OmsExceptionParcelLocalQuery {
+  /** 当前演示客户代码（定界：仅 customerCode 相等件可见） */
+  customerCode: string
+  status?: string
+  type?: string
+  warehouseCode?: string
+  /** 登记时间窗下界（ISO-8601 UTC，含界；与后端 createdFrom 同口径） */
+  createdFrom?: string
+  /** 登记时间窗上界（ISO-8601 UTC，含界；与后端 createdTo 同口径） */
+  createdTo?: string
+  /** 0 起页码（缺省 0） */
+  page?: number
+  /** 每页条数（缺省 20，与后端缺省同值） */
+  size?: number
+}
+
+export interface OmsExceptionParcelLocalPage {
+  items: ExceptionQueueRow[]
+  total: number
+  page: number
+  size: number
+}
+
+/**
+ * OMS 异常件列表本地查询（mock）：与后端 GET /api/oms/exception-parcels
+ * （ExceptionParcelQueryService.pageForCustomer）逐项同语义——客户定界
+ * （customerCode 相等才可见；无主件 customerCode 为 null 永不命中、他客户件
+ * 不出现），status / type / 仓库可选等值筛选，创建时间窗 [from, to] 双闭
+ * （时刻比较），降序（登记时间倒序、同刻单号倒序，拟后端 id 降序）服务端式
+ * 分页，只回队列行（单据本体与留痕走详情）。
+ */
+export function listOmsExceptionParcelsLocal(
+  parcels: ExceptionParcelRecord[],
+  query: OmsExceptionParcelLocalQuery,
+): OmsExceptionParcelLocalPage {
+  const page = query.page ?? 0
+  const size = query.size ?? 20
+  const fromMs = query.createdFrom ? Date.parse(query.createdFrom) : null
+  const toMs = query.createdTo ? Date.parse(query.createdTo) : null
+  const filtered = parcels
+    .filter((p) => p.customerCode !== null && p.customerCode === query.customerCode)
+    .filter((p) => !query.status || p.status === query.status)
+    .filter((p) => !query.type || p.type === query.type)
+    .filter((p) => !query.warehouseCode || p.warehouseCode === query.warehouseCode)
+    .filter((p) => fromMs === null || Date.parse(p.registeredAtIso) >= fromMs)
+    .filter((p) => toMs === null || Date.parse(p.registeredAtIso) <= toMs)
+    .sort((a, b) => {
+      const byTime = Date.parse(b.registeredAtIso) - Date.parse(a.registeredAtIso)
+      return byTime !== 0 ? byTime : b.docNo.localeCompare(a.docNo)
+    })
+  const items = filtered.slice(page * size, page * size + size).map(exceptionParcelQueueRowOf)
+  return { items, total: filtered.length, page, size }
+}
+
+/**
+ * OMS 异常件详情本地查询（mock）：id 与客户定界双命中才回记录；他人件、
+ * 无主件、不存在一律 null——与后端 404 NOT_FOUND「不泄露存在性」同语义，
+ * 页面以同一文案呈现。
+ */
+export function getOmsExceptionParcelLocal(
+  parcels: ExceptionParcelRecord[],
+  customerCode: string,
+  id: string,
+): ExceptionParcelRecord | null {
+  const found = parcels.find((p) => p.id === id)
+  if (!found || found.customerCode === null || found.customerCode !== customerCode) return null
+  return found
+}
 
 export interface ExceptionParcelInput {
   type: string
@@ -2547,12 +2985,12 @@ export interface StocktakeLineRecord {
 }
 
 /**
- * 盘点单详情页面形状（单头 + 全部盘点行留痕）：盘点单无独立单号字段，
- * 以 id 标识；范围类型 scopeType = PRODUCT 按产品 / LOCATION 按库位，
+ * 盘点单单头页面形状（列表行粒度）：盘点单无独立单号字段，以 id 标识；
+ * 范围类型 scopeType = PRODUCT 按产品 / LOCATION 按库位，
  * 状态 status = IN_PROGRESS / COMPLETED / CANCELLED（后端枚举名原文）。
  * 客户 / 仓库 / 产品 / 库位呈现字段由目录回填（real）或样例直带（mock）。
  */
-export interface StocktakeDetailRecord {
+export interface StocktakeSummaryRecord {
   id: number
   scopeType: string
   status: string
@@ -2565,6 +3003,10 @@ export interface StocktakeDetailRecord {
   locationId: number | null
   locationCode: string | null
   createdAtIso: string
+}
+
+/** 盘点单详情页面形状（单头 + 全部盘点行留痕） */
+export interface StocktakeDetailRecord extends StocktakeSummaryRecord {
   lines: StocktakeLineRecord[]
 }
 
@@ -2614,6 +3056,266 @@ export function stocktakeDetailLocal(
   id: number,
 ): StocktakeDetailRecord | null {
   return stocktakes.find((s) => s.id === id) ?? null
+}
+
+/** 盘点单详情记录 → 单头记录（剥离行明细；列表呈现粒度） */
+export function stocktakeSummaryOf(detail: StocktakeDetailRecord): StocktakeSummaryRecord {
+  return {
+    id: detail.id,
+    scopeType: detail.scopeType,
+    status: detail.status,
+    customerId: detail.customerId,
+    customerCode: detail.customerCode,
+    warehouseId: detail.warehouseId,
+    warehouseCode: detail.warehouseCode,
+    productId: detail.productId,
+    sku: detail.sku,
+    locationId: detail.locationId,
+    locationCode: detail.locationCode,
+    createdAtIso: detail.createdAtIso,
+  }
+}
+
+export interface StocktakeListLocalQuery {
+  /** 仓库必填维度（与后端列表端点同口径：他仓单不出现） */
+  warehouseId: number
+  status?: string
+  scopeType?: string
+  customerId?: number
+  /** 创建时间窗下界（ISO-8601 UTC，含界；与后端 createdAt >= from 同口径） */
+  from?: string
+  /** 创建时间窗上界（ISO-8601 UTC，含界；与后端 createdAt <= to 同口径） */
+  to?: string
+  /** 0 起页码（缺省 0） */
+  page?: number
+  /** 每页条数（缺省 50，与后端缺省同值） */
+  size?: number
+}
+
+export interface StocktakeListLocalPage {
+  items: StocktakeSummaryRecord[]
+  total: number
+  page: number
+  size: number
+}
+
+/**
+ * 盘点单列表本地查询（mock）：与后端 GET /api/wms/inventory/stocktakes
+ * （InventoryQueryService.stocktakes + pageStocktakes JPQL）逐项同语义——
+ * 仓库必填维度，status / scopeType / customerId 可选等值筛选，创建时间窗
+ * [from, to] 双闭（时刻比较），按 id 降序服务端式分页，只回单头集
+ * （行明细仍走详情）。本地集以详情记录承载，列表项剥离 lines 呈单头。
+ */
+export function listStocktakesLocal(
+  stocktakes: StocktakeDetailRecord[],
+  query: StocktakeListLocalQuery,
+): StocktakeListLocalPage {
+  const page = query.page ?? 0
+  const size = query.size ?? 50
+  const fromMs = query.from ? Date.parse(query.from) : null
+  const toMs = query.to ? Date.parse(query.to) : null
+  const filtered = stocktakes
+    .filter((s) => s.warehouseId === query.warehouseId)
+    .filter((s) => !query.status || s.status === query.status)
+    .filter((s) => !query.scopeType || s.scopeType === query.scopeType)
+    .filter((s) => query.customerId === undefined || s.customerId === query.customerId)
+    .filter((s) => fromMs === null || Date.parse(s.createdAtIso) >= fromMs)
+    .filter((s) => toMs === null || Date.parse(s.createdAtIso) <= toMs)
+    .sort((a, b) => b.id - a.id)
+  const items = filtered.slice(page * size, page * size + size).map(stocktakeSummaryOf)
+  return { items, total: filtered.length, page, size }
+}
+
+export interface StocktakeLocalResult {
+  ok: boolean
+  /** 失败时的错误码（与后端 ErrorCode 枚举名一致，页面以 [code] 前缀呈现） */
+  code: 'VALIDATION_FAILED' | 'ILLEGAL_STATE_TRANSITION' | null
+  /** 失败时为后端同源明示文案；成功时为完成文案 */
+  message: string
+  /** 操作后的盘点单（成功时） */
+  order?: StocktakeDetailRecord
+  /** 提交落账后的库存行集（仅提交成功时；总量 / 可用同步 ±差异，锁定不动） */
+  rows?: AdjustableInventoryRow[]
+}
+
+/**
+ * 盘点发起本地规则（与 InventoryService.startStocktake 逐条同源，守卫顺序一致）：
+ * ① 按产品缺 productId → VALIDATION_FAILED「按产品盘点必须给 productId」；
+ *   按库位缺 locationId → VALIDATION_FAILED「按库位盘点必须给 locationId」；
+ * ② 范围（客户 × 仓 × 产品 / 库位）内无库存行 → VALIDATION_FAILED「盘点范围内无库存」；
+ * ③ 范围行已被进行中盘点冻结 → VALIDATION_FAILED「范围内已有进行中的盘点（inventory=<id>）」。
+ * 成功：新单 IN_PROGRESS，行以发起时点总量快照为账面数（counted / diff 为 null）。
+ * 呈现字段（客户 / 仓 / SKU / 库位代码）由调用方按目录回填注入 ctx。
+ */
+export function startStocktakeLocal(
+  rows: AdjustableInventoryRow[],
+  stocktakes: StocktakeDetailRecord[],
+  input: {
+    customerId: number
+    warehouseId: number
+    scopeType: string
+    productId?: number | null
+    locationId?: number | null
+  },
+  ctx: {
+    nextId: number
+    nextLineId: number
+    customerCode: string
+    warehouseCode: string
+    sku: string | null
+    locationCode: string | null
+    nowIso: string
+  },
+): StocktakeLocalResult {
+  if (
+    input.scopeType === 'PRODUCT' &&
+    (input.productId === undefined || input.productId === null)
+  ) {
+    return { ok: false, code: 'VALIDATION_FAILED', message: '按产品盘点必须给 productId' }
+  }
+  if (
+    input.scopeType === 'LOCATION' &&
+    (input.locationId === undefined || input.locationId === null)
+  ) {
+    return { ok: false, code: 'VALIDATION_FAILED', message: '按库位盘点必须给 locationId' }
+  }
+  const scopeRows = rows.filter(
+    (r) =>
+      r.customerId === input.customerId &&
+      r.warehouseId === input.warehouseId &&
+      (input.scopeType === 'PRODUCT'
+        ? r.productId === input.productId
+        : r.locationId === input.locationId),
+  )
+  if (scopeRows.length === 0) {
+    return { ok: false, code: 'VALIDATION_FAILED', message: '盘点范围内无库存' }
+  }
+  const frozenIds = new Set(
+    stocktakes
+      .filter((s) => s.status === 'IN_PROGRESS')
+      .flatMap((s) => s.lines.map((l) => l.inventoryId)),
+  )
+  const overlap = scopeRows.find((r) => frozenIds.has(r.id))
+  if (overlap) {
+    return {
+      ok: false,
+      code: 'VALIDATION_FAILED',
+      message: `范围内已有进行中的盘点（inventory=${overlap.id}）`,
+    }
+  }
+  const order: StocktakeDetailRecord = {
+    id: ctx.nextId,
+    scopeType: input.scopeType,
+    status: 'IN_PROGRESS',
+    customerId: input.customerId,
+    customerCode: ctx.customerCode,
+    warehouseId: input.warehouseId,
+    warehouseCode: ctx.warehouseCode,
+    productId: input.scopeType === 'PRODUCT' ? (input.productId ?? null) : null,
+    sku: input.scopeType === 'PRODUCT' ? ctx.sku : null,
+    locationId: input.scopeType === 'LOCATION' ? (input.locationId ?? null) : null,
+    locationCode: input.scopeType === 'LOCATION' ? ctx.locationCode : null,
+    createdAtIso: ctx.nowIso,
+    lines: scopeRows.map((r, i) => ({
+      id: ctx.nextLineId + i,
+      stocktakeId: ctx.nextId,
+      inventoryId: r.id,
+      bookQty: r.qtyTotal,
+      countedQty: null,
+      diffQty: null,
+    })),
+  }
+  return { ok: true, code: null, message: '盘点已发起', order }
+}
+
+/**
+ * 盘点提交本地规则（与 InventoryService.submitStocktake 逐条同源）：
+ * ① 非进行中 → ILLEGAL_STATE_TRANSITION「只有进行中的盘点单可提交，当前状态: <status>」；
+ * ② 任一行缺实盘数 / 实盘为负 → VALIDATION_FAILED「缺合法实盘数（inventory=<id>）」
+ *   （全行必填报销，后端逐行校验、事务回滚——本地先全量校验再落账，净效果一致）；
+ * ③ D0002：盘亏超过可用量（被锁定占用）→ VALIDATION_FAILED
+ *   「盘亏超过可用库存（部分被锁定占用），请先处理锁定单据（inventory=<id>）」，
+ *   页面只呈现后端 / 本地同源原文，不本地推演替代口径。
+ * 成功：差异即时落账（行总量 / 可用 ±差异、锁定不动），行落 counted / diff，
+ * 单状态 COMPLETED（提交即落账，无独立审核 / 过账环节）。
+ */
+export function submitStocktakeLocal(
+  rows: AdjustableInventoryRow[],
+  order: StocktakeDetailRecord,
+  countedByInventoryId: Record<number, number | undefined>,
+): StocktakeLocalResult {
+  if (order.status !== 'IN_PROGRESS') {
+    return {
+      ok: false,
+      code: 'ILLEGAL_STATE_TRANSITION',
+      message: `只有进行中的盘点单可提交，当前状态: ${order.status}`,
+    }
+  }
+  const diffs = new Map<number, number>()
+  for (const line of order.lines) {
+    const counted = countedByInventoryId[line.inventoryId]
+    if (counted === undefined || counted === null || counted < 0) {
+      return {
+        ok: false,
+        code: 'VALIDATION_FAILED',
+        message: `缺合法实盘数（inventory=${line.inventoryId}）`,
+      }
+    }
+    const row = rows.find((r) => r.id === line.inventoryId)
+    if (!row) {
+      return {
+        ok: false,
+        code: 'VALIDATION_FAILED',
+        message: `缺合法实盘数（inventory=${line.inventoryId}）`,
+      }
+    }
+    const diff = counted - line.bookQty
+    if (row.qtyAvailable + diff < 0) {
+      return {
+        ok: false,
+        code: 'VALIDATION_FAILED',
+        message: `盘亏超过可用库存（部分被锁定占用），请先处理锁定单据（inventory=${row.id}）`,
+      }
+    }
+    diffs.set(line.inventoryId, diff)
+  }
+  const nextRows = rows.map((r) => {
+    const diff = diffs.get(r.id)
+    return diff === undefined || diff === 0
+      ? r
+      : { ...r, qtyTotal: r.qtyTotal + diff, qtyAvailable: r.qtyAvailable + diff }
+  })
+  const nextOrder: StocktakeDetailRecord = {
+    ...order,
+    status: 'COMPLETED',
+    lines: order.lines.map((l) => ({
+      ...l,
+      countedQty: countedByInventoryId[l.inventoryId] ?? null,
+      diffQty: diffs.get(l.inventoryId) ?? 0,
+    })),
+  }
+  return { ok: true, code: null, message: '盘点提交完成', order: nextOrder, rows: nextRows }
+}
+
+/**
+ * 盘点取消本地规则（与 InventoryService.cancelStocktake 同源）：非进行中 →
+ * ILLEGAL_STATE_TRANSITION「只有进行中的盘点单可取消，当前状态: <status>」；
+ * 成功落 CANCELLED（解冻不落账，行量不变）。
+ */
+export function cancelStocktakeLocal(order: StocktakeDetailRecord): StocktakeLocalResult {
+  if (order.status !== 'IN_PROGRESS') {
+    return {
+      ok: false,
+      code: 'ILLEGAL_STATE_TRANSITION',
+      message: `只有进行中的盘点单可取消，当前状态: ${order.status}`,
+    }
+  }
+  return {
+    ok: true,
+    code: null,
+    message: '盘点已取消',
+    order: { ...order, status: 'CANCELLED' },
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -2714,4 +3416,352 @@ export function claimExpiryRunLocal(
         claimEffectiveStatus(c, nowIso, warehouseTimeZone) === 'expired',
     )
     .map((c) => c.code)
+}
+
+// ---------------------------------------------------------------------------
+// 换标作业记录（TC-WP07-013 落点包）：本地规则与后端 RelabelWorkService
+// 逐条同源——建单守卫（退件单须已结束清点、正品部分未处理、计划件数
+// 1 ~ 清点正品数、同行唯一未完成作业）、状态机（待处理 → 待拣货 →
+// 处理中 → 已处理）、完成录实际件数（0 = 核销完成、不构成计费凭证）。
+// 记录形状与后端 RelabelWorkRecord 实体 / api.ts RelabelWorkRecordDto 一致。
+// ---------------------------------------------------------------------------
+
+export type RelabelWorkStatusLocal = 'PENDING' | 'TO_PICK' | 'PROCESSING' | 'COMPLETED'
+
+export interface RelabelWorkRecordLocal {
+  id: number
+  docNo: string
+  returnOrderId: number
+  returnLineId: number
+  customerId: number
+  warehouseId: number
+  productId: number
+  newFnsku: string | null
+  newFnskuBarcode: string | null
+  plannedQty: number
+  completedQty: number
+  status: RelabelWorkStatusLocal
+  createdBy: string | null
+  updatedBy: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface RelabelWorkLocalResult {
+  ok: boolean
+  /** 失败时的错误码（与 real 模式 ApiError 同形呈现 `[code] message`） */
+  code: 'NOT_FOUND' | 'ILLEGAL_STATE_TRANSITION' | 'VALIDATION_FAILED' | null
+  message: string
+  record: RelabelWorkRecordLocal | null
+}
+
+const RELABEL_STATUS_LABEL: Record<RelabelWorkStatusLocal, string> = {
+  PENDING: '待处理',
+  TO_PICK: '待拣货',
+  PROCESSING: '处理中',
+  COMPLETED: '已处理',
+}
+
+/** 作业状态中文名（页签/列表呈现与后端原文一致） */
+export function relabelWorkStatusLabel(status: RelabelWorkStatusLocal): string {
+  return RELABEL_STATUS_LABEL[status]
+}
+
+/**
+ * 换标服务页 mock 种子（仅供换标页 mock 模式与页面测试，不进全局演示
+ * 基线）：演示仓 MUSEZIYING（id 1）两条——退件单 501 行 5011 一条处理中
+ * （计划 2 件）、退件单 504 行 5041 一条已处理（计划/实际 3 件，计费
+ * 凭证样例）；另演示客户二（id 8）一条待处理，钉 OMS 客户定界不出现。
+ */
+export const MOCK_RELABEL_WORK_RECORDS: RelabelWorkRecordLocal[] = [
+  {
+    id: 9001,
+    docNo: 'FRST00009001',
+    returnOrderId: 501,
+    returnLineId: 5011,
+    customerId: 7,
+    warehouseId: 1,
+    productId: 31,
+    newFnsku: 'X002RELABEL1',
+    newFnskuBarcode: 'X002RELABEL1',
+    plannedQty: 2,
+    completedQty: 0,
+    status: 'PROCESSING',
+    createdBy: 'wms-operator',
+    updatedBy: 'wms-operator',
+    createdAt: '2026-12-08T03:00:00Z',
+    updatedAt: '2026-12-08T03:30:00Z',
+  },
+  {
+    id: 9002,
+    docNo: 'FRST00009002',
+    returnOrderId: 504,
+    returnLineId: 5041,
+    customerId: 7,
+    warehouseId: 1,
+    productId: 31,
+    newFnsku: 'X002RELABEL2',
+    newFnskuBarcode: 'X002RELABEL2',
+    plannedQty: 3,
+    completedQty: 3,
+    status: 'COMPLETED',
+    createdBy: 'wms-operator',
+    updatedBy: 'wms-operator',
+    createdAt: '2026-12-07T03:00:00Z',
+    updatedAt: '2026-12-07T05:00:00Z',
+  },
+  {
+    id: 9003,
+    docNo: 'FRST00009003',
+    returnOrderId: 505,
+    returnLineId: 5051,
+    customerId: 8,
+    warehouseId: 1,
+    productId: 32,
+    newFnsku: null,
+    newFnskuBarcode: null,
+    plannedQty: 1,
+    completedQty: 0,
+    status: 'PENDING',
+    createdBy: 'wms-operator',
+    updatedBy: 'wms-operator',
+    createdAt: '2026-12-08T04:00:00Z',
+    updatedAt: '2026-12-08T04:00:00Z',
+  },
+]
+
+/** WMS 队列（按仓库列，status 省略 = 全部；id 升序，与后端队列口径一致） */
+export function listWmsRelabelWorkRecordsLocal(
+  records: RelabelWorkRecordLocal[],
+  warehouseId: number,
+  status?: RelabelWorkStatusLocal,
+): RelabelWorkRecordLocal[] {
+  return records
+    .filter((r) => r.warehouseId === warehouseId && (status == null || r.status === status))
+    .slice()
+    .sort((a, b) => a.id - b.id)
+}
+
+/** 按退件单回查（id 升序） */
+export function listRelabelWorkRecordsByReturnOrderLocal(
+  records: RelabelWorkRecordLocal[],
+  returnOrderId: number,
+): RelabelWorkRecordLocal[] {
+  return records
+    .filter((r) => r.returnOrderId === returnOrderId)
+    .slice()
+    .sort((a, b) => a.id - b.id)
+}
+
+/** 该行是否存在未完成换标作业（正品上架守卫，与后端 hasOpenRecordForLine 同源） */
+export function hasOpenRelabelWorkForLineLocal(
+  records: RelabelWorkRecordLocal[],
+  returnLineId: number,
+): boolean {
+  return records.some((r) => r.returnLineId === returnLineId && r.status !== 'COMPLETED')
+}
+
+/** 已完成记录的实际换标件数合计（计费触发量；与后端 actualRelabeledQty 同源） */
+export function relabelActualQtyLocal(
+  records: RelabelWorkRecordLocal[],
+  returnOrderId: number,
+): number {
+  return records
+    .filter((r) => r.returnOrderId === returnOrderId && r.status === 'COMPLETED')
+    .reduce((sum, r) => sum + r.completedQty, 0)
+}
+
+export interface CreateRelabelWorkLocalInput {
+  order: ReturnOrderPageRecord
+  lineId: number
+  customerId: number
+  warehouseId: number
+  plannedQty: number
+  newFnsku?: string | null
+  newFnskuBarcode?: string | null
+  /** 新记录 id 与任务号（调用方按本地集生成，保持纯函数可测） */
+  nextId: number
+  docNo: string
+  nowIso: string
+}
+
+/**
+ * 建立换标作业记录（本地规则，与 RelabelWorkService.create 逐条同源）：
+ * 退件单须已结束清点（COUNTED）；行须属单且正品部分未处理；计划件数
+ * 1 ~ 清点正品数；同行同时只许一张未完成作业。成功回新记录（PENDING）。
+ */
+export function createRelabelWorkRecordLocal(
+  records: RelabelWorkRecordLocal[],
+  input: CreateRelabelWorkLocalInput,
+): RelabelWorkLocalResult {
+  const { order, lineId } = input
+  if (order.status !== 'COUNTED')
+    return {
+      ok: false,
+      code: 'ILLEGAL_STATE_TRANSITION',
+      message: '退件单未完成清点，不可建立换标作业',
+      record: null,
+    }
+  const line = order.lines.find((l) => l.id === lineId)
+  if (!line)
+    return { ok: false, code: 'NOT_FOUND', message: `退件行不存在: ${lineId}`, record: null }
+  if (line.goodProcessed)
+    return {
+      ok: false,
+      code: 'ILLEGAL_STATE_TRANSITION',
+      message: '该行正品已上架处置，不可再建立换标作业',
+      record: null,
+    }
+  if (!Number.isInteger(input.plannedQty) || input.plannedQty < 1)
+    return {
+      ok: false,
+      code: 'VALIDATION_FAILED',
+      message: '计划换标件数必须大于 0',
+      record: null,
+    }
+  if (input.plannedQty > line.countedGoodQty)
+    return {
+      ok: false,
+      code: 'VALIDATION_FAILED',
+      message: `计划换标件数不得超过清点正品数 ${line.countedGoodQty}`,
+      record: null,
+    }
+  if (hasOpenRelabelWorkForLineLocal(records, lineId))
+    return {
+      ok: false,
+      code: 'ILLEGAL_STATE_TRANSITION',
+      message: '该行已有未完成的换标作业记录',
+      record: null,
+    }
+  const record: RelabelWorkRecordLocal = {
+    id: input.nextId,
+    docNo: input.docNo,
+    returnOrderId: order.id,
+    returnLineId: lineId,
+    customerId: input.customerId,
+    warehouseId: input.warehouseId,
+    productId: line.productId,
+    newFnsku: input.newFnsku?.trim() ? input.newFnsku.trim() : null,
+    newFnskuBarcode: input.newFnskuBarcode?.trim() ? input.newFnskuBarcode.trim() : null,
+    plannedQty: input.plannedQty,
+    completedQty: 0,
+    status: 'PENDING',
+    createdBy: 'wms-operator',
+    updatedBy: 'wms-operator',
+    createdAt: input.nowIso,
+    updatedAt: input.nowIso,
+  }
+  return { ok: true, code: null, message: `换标作业 ${record.docNo} 已建立`, record }
+}
+
+function relabelTransitionLocal(
+  records: RelabelWorkRecordLocal[],
+  id: number,
+  from: RelabelWorkStatusLocal,
+  to: RelabelWorkStatusLocal,
+  nowIso: string,
+  wrongStateMessage: string,
+  completedQty?: number,
+): RelabelWorkLocalResult {
+  const found = records.find((r) => r.id === id)
+  if (!found)
+    return { ok: false, code: 'NOT_FOUND', message: `换标作业记录不存在: ${id}`, record: null }
+  if (found.status !== from)
+    return {
+      ok: false,
+      code: 'ILLEGAL_STATE_TRANSITION',
+      message: wrongStateMessage,
+      record: null,
+    }
+  if (to === 'COMPLETED') {
+    if (
+      completedQty == null ||
+      !Number.isInteger(completedQty) ||
+      completedQty < 0 ||
+      completedQty > found.plannedQty
+    )
+      return {
+        ok: false,
+        code: 'VALIDATION_FAILED',
+        message: `实际换标件数须在 0 ~ 计划件数 ${found.plannedQty} 之间`,
+        record: null,
+      }
+  }
+  const record: RelabelWorkRecordLocal = {
+    ...found,
+    status: to,
+    completedQty: to === 'COMPLETED' ? (completedQty as number) : found.completedQty,
+    updatedAt: nowIso,
+  }
+  return { ok: true, code: null, message: `换标作业 ${found.docNo} 已更新`, record }
+}
+
+/** 确认并开始处理（待处理 → 待拣货；与后端 start 同源） */
+export function startRelabelWorkLocal(
+  records: RelabelWorkRecordLocal[],
+  id: number,
+  nowIso: string,
+): RelabelWorkLocalResult {
+  return relabelTransitionLocal(
+    records,
+    id,
+    'PENDING',
+    'TO_PICK',
+    nowIso,
+    '只有待处理的换标作业可开始处理',
+  )
+}
+
+/** 拣货确认（待拣货 → 处理中；与后端 pick 同源） */
+export function pickRelabelWorkLocal(
+  records: RelabelWorkRecordLocal[],
+  id: number,
+  nowIso: string,
+): RelabelWorkLocalResult {
+  return relabelTransitionLocal(
+    records,
+    id,
+    'TO_PICK',
+    'PROCESSING',
+    nowIso,
+    '只有待拣货的换标作业可确认拣货',
+  )
+}
+
+/** 完成换标作业（处理中 → 已处理，录实际件数；0 = 核销完成、不构成计费凭证） */
+export function completeRelabelWorkLocal(
+  records: RelabelWorkRecordLocal[],
+  id: number,
+  completedQty: number,
+  nowIso: string,
+): RelabelWorkLocalResult {
+  return relabelTransitionLocal(
+    records,
+    id,
+    'PROCESSING',
+    'COMPLETED',
+    nowIso,
+    '只有处理中的换标作业可完成',
+    completedQty,
+  )
+}
+
+/** OMS 列表（客户维度只读：只回本客户记录，id 降序，与后端读面同源） */
+export function listOmsRelabelWorkRecordsLocal(
+  records: RelabelWorkRecordLocal[],
+  customerId: number,
+): RelabelWorkRecordLocal[] {
+  return records
+    .filter((r) => r.customerId === customerId)
+    .slice()
+    .sort((a, b) => b.id - a.id)
+}
+
+/** OMS 详情（客户维度只读：他人记录回 null，不泄露存在性） */
+export function getOmsRelabelWorkRecordLocal(
+  records: RelabelWorkRecordLocal[],
+  customerId: number,
+  id: number,
+): RelabelWorkRecordLocal | null {
+  return records.find((r) => r.id === id && r.customerId === customerId) ?? null
 }

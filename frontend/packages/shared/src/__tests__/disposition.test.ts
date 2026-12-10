@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest'
 import {
   approveDefectiveDisposalLocal,
   createDispositionStateLocal,
+  dispositionStateNameOf,
   MOCK_DEFECTIVE_DISPOSALS,
   MOCK_DISPOSITION_STATES,
+  MOCK_OMS_DISPOSITION_STATES,
   processDefectiveLocal,
   rejectDefectiveDisposalLocal,
   requestDefectiveDisposalLocal,
@@ -467,5 +469,40 @@ describe('次品弃置单（DefectiveDisposalService 同源）', () => {
     expect(res.ok).toBe(false)
     expect(res.code).toBe('INSUFFICIENT_STOCK')
     expect(res.message).toBe('次品可用库存不足：可用 0，需 1')
+  })
+})
+
+describe('OMS 只读面本地配置集与名称解析（契约 OMS v1.0.17，后端 §61）', () => {
+  it('本地集 = 异常件面内置四态六字段投影 + 演示自定义态 EXC_HOLD，运营侧字段不出集', () => {
+    expect(MOCK_OMS_DISPOSITION_STATES.map((s) => s.code)).toEqual([
+      'EXC_TO_DEFECTIVE',
+      'EXC_RETURNED',
+      'EXC_DISPOSE',
+      'EXC_RESTORED',
+      'EXC_HOLD',
+    ])
+    for (const s of MOCK_OMS_DISPOSITION_STATES) {
+      expect(Object.keys(s).sort()).toEqual(
+        ['actionType', 'code', 'enabled', 'name', 'scope', 'sortOrder'].sort(),
+      )
+      expect(s.scope).toBe('EXCEPTION_PARCEL')
+    }
+    const demo = MOCK_OMS_DISPOSITION_STATES.find((s) => s.code === 'EXC_HOLD')!
+    expect(demo.name).toBe('暂存待确认')
+    expect(demo.enabled).toBe(true)
+    // 本体种子集仍与后端懒种子逐字一致（七态），演示自定义态不入本体
+    expect(MOCK_DISPOSITION_STATES.map((s) => s.code)).not.toContain('EXC_HOLD')
+    expect(MOCK_DISPOSITION_STATES.length).toBe(7)
+  })
+
+  it('名称解析：内置态与自定义态同一路径；停用态不断链；未登记代码回 null', () => {
+    expect(dispositionStateNameOf(MOCK_OMS_DISPOSITION_STATES, 'EXC_RETURNED')).toBe('退回')
+    expect(dispositionStateNameOf(MOCK_OMS_DISPOSITION_STATES, 'EXC_HOLD')).toBe('暂存待确认')
+    const withDisabled = MOCK_OMS_DISPOSITION_STATES.map((s) =>
+      s.code === 'EXC_HOLD' ? { ...s, enabled: false } : s,
+    )
+    expect(dispositionStateNameOf(withDisabled, 'EXC_HOLD')).toBe('暂存待确认')
+    expect(dispositionStateNameOf(MOCK_OMS_DISPOSITION_STATES, 'EXC_NOT_REGISTERED')).toBeNull()
+    expect(dispositionStateNameOf([], 'EXC_RETURNED')).toBeNull()
   })
 })

@@ -1062,15 +1062,41 @@ export interface FeeItem {
   weightUnit: 'kg' | 'lb'
   /** 分档重量口径；取大必须真正执行（复刻修正） */
   weightBasis: '实重' | '实重与体积重取大'
-  /** 体积重除数（契约 FeeItemSave.dimDivisor，可空；编辑面不呈现、回读原样回环防丢失） */
+  /**
+   * 体积重除数（契约 FeeItemSave.dimDivisor，可空；编辑面已呈现——标量字段
+   * 编辑面补齐包 2026-12-10）。后端语义（FeeCalculationService.ticketWeight）：
+   * 仅计费变量 = 票总重且 weightBasis = 实重与体积重取大时消费，体积重 =
+   * 总体积（cm³）÷ 除数（kg 口径）；为 null 时引擎取缺省 5000。后端保存面
+   * 对本字段无任何校验（控制器无 BV、服务层 validate 不涉及）。
+   */
   dimDivisor: number | null
-  /** 单箱重量上限 lb（ELIGIBLE_BOX_QTY 必填，同上回环字段） */
+  /**
+   * 单箱重量上限 lb（契约 FeeItemSave.boxWeightLimitLb，可空；编辑面已呈现）。
+   * 后端语义（FeeCalculationService.measure）：仅计费变量 = ELIGIBLE_BOX_QTY
+   * 时消费，统计单箱重量 ≤ 上限（lb，含等于）的箱数；该变量下为 null 时
+   * 保存被服务层拦截（validateFeeItem 同源镜像原文）。其余变量下不消费。
+   */
   boxWeightLimitLb: number | null
-  /** 免计数量（契约 FeeItemSave.freeQty，同上回环字段） */
+  /**
+   * 免计数量（减免量，契约 FeeItemSave.freeQty，不可空、缺省 0；编辑面已
+   * 呈现）。后端语义（FeeCalculationService.calculateItem）：仅 PER_UNIT
+   * 定价模式消费——计费量先扣减免量再计价，扣后 ≤ 0 则该规则行不计费；
+   * FLAT_PER_TICKET 不消费。落库口径：请求省略/null 时后端控制器不赋值、
+   * 实体缺省 0（FeeItemView.freeQty 非空），故编辑面清空按 0 保存、无 null 态。
+   */
   freeQty: number
-  /** 最低收费（契约 FeeItemSave.minCharge，可空，同上回环字段） */
+  /**
+   * 最低收费（契约 FeeItemSave.minCharge，可空；编辑面已呈现）。后端语义
+   * （FeeCalculationService.clamp，两种定价模式均经）：命中金额 > 0 且低于
+   * 下限时按下限收取；null = 不设下限。后端保存面无校验（含与 maxCharge
+   * 的大小关系，后端不拦、前端不另立口径）。
+   */
   minCharge: number | null
-  /** 最高收费（契约 FeeItemSave.maxCharge，可空，同上回环字段） */
+  /**
+   * 最高收费（契约 FeeItemSave.maxCharge，可空；编辑面已呈现）。后端语义
+   * （FeeCalculationService.clamp）：命中金额高于上限时按上限封顶；null =
+   * 不设上限。后端保存面无校验（同 minCharge 注）。
+   */
   maxCharge: number | null
   /**
    * 试算/列表引擎-facing 分档阶梯（派生视图，不变量：≡ rules[0] 的分档链以

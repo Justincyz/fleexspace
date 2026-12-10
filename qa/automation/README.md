@@ -246,3 +246,122 @@ npm install          # 首次
   现行基线（第 35 轮共享坐标从零严格模式实测）：Playwright
   **21 passed** + Cucumber **270 场景 / 2939 步**，
   `AUTOMATION ALL PASS`。
+- **盘点列表 + OMS 异常件只读面双卷（第 37 轮新增）**：
+  `regression/features/stocktake-list.feature`（5 场景）与
+  `regression/features/oms-exception-parcels.feature`（3 场景），
+  均为自建核验卷（用例库无专属 TC，依据见各 feature 头）：
+  盘点列表单头集/筛选/服务端分页/创建时间窗双闭/跨仓隔离/
+  分页守卫原文；OMS 异常件客户定界/行全形/落点非空/筛选
+  分页/详情留痕/四路 404/只读面 405。隔离口径注记：两卷以
+  「场景时间窗起点不回拨 + 客户」圈定断言集（回拨 60 秒与
+  1 秒均曾使上一场景尾部单据落窗，第 37 轮三易其稿定案，
+  理由写入 steps 注释）；OMS 卷 After 钩子以 EXC_RESTORED
+  关闭本场景待处理件、盘点卷 After 钩子取消未终态单，防跨
+  场景污染。同轮基础设施修正：`warning.steps.ts` 全局
+  After 钩子补显式超时 60 秒（DbTool 冷启动清理，默认 5 秒
+  高负载必超时；与第 34 轮钩子超时口径一致，断言未动）。
+  现行基线（第 37 轮从零严格模式实测）：Playwright
+  **21 passed** + Cucumber **278 场景 / 3018 步**，
+  `AUTOMATION ALL PASS`。
+- **汇率腿 + 报表 F4 双卷（第 38 轮新增）**：
+  `regression/features/exchange-rates.feature`（4 场景，
+  TC-WP01-014 汇率腿；品牌腿随 D0011 关闭、公告腿随 P0010
+  待批，均维持登记不转）与 `regression/features/report-f4.feature`
+  （4 场景，TC-WP10-005 ★）：汇率维护回读/keyword 搜索/
+  upsert 原地更新/操作日志双留痕/校验原文/删除审计；报表
+  次品分行/合计逐列复算勾稽/期末与 stockOf 勾稽/双端同
+  口径/库龄分段与批次勾稽/负值 anomaly 照实呈现/窗口
+  守卫/OMS 定界。负值腿脏账经 DbTool 无源出库夹具造景
+  （lib/db.insertOrphanTxFixture，feature 头登记、After
+  钩子按 doc_no 清理）。独立 REST 抽核 21/21。
+  现行基线（第 38 轮从零严格模式实测）：Playwright
+  **21 passed** + Cucumber **286 场景 / 3098 步**，
+  `AUTOMATION ALL PASS`。
+- **换标链 + OMS 处置读面双卷（第 40 轮新增）**：
+  `regression/features/relabel-work.feature`（6 场景，
+  TC-WP07-013：作业全链/建单守卫四腿/上架挡板/OMS 只读面/
+  计费金额腿/0 件核销）与
+  `regression/features/oms-disposition-states.feature`
+  （3 场景，OMS 处置状态配置只读面：第 37 轮起挂账，本轮
+  转化）：同源一致/六字段最小披露/scope 筛选/停用不断链/
+  只读 405·404/无令牌 401。`lib/api-client.ts` 新增换标
+  九方法与 OMS 处置读面三方法。余额中性化夹具登记：换标卷
+  带 @r40balance 的三景 Before 快照 / After 逐分还原演示
+  客户 USD 余额（与第 32 轮 @r32balance 同口径，lib/db
+  余额夹具），首跑未挂夹具时下游 TC-WP07-023 余额预警
+  穿越触发被本卷充值净变动抬高基线挤失（1 红），挂夹具后
+  复跑全绿——跨卷干扰处置详见第 40 轮报告。独立 REST
+  抽核 27/27；迁移 17 落定复核：flyway success 17 /
+  public BASE TABLE 108（107 实体表 + 历史表）。
+  现行基线（第 40 轮从零严格模式实测）：Playwright
+  **21 passed** + Cucumber **295 场景 / 3194 步**，
+  `AUTOMATION ALL PASS`。
+- **公告模块全链卷（第 41 轮新增）**：
+  `regression/features/announcements.feature`（5 场景，
+  TC-WP01-014 公告腿，P0010 定案 / 规格 §10.4 / D0012）：
+  状态机全腿原文（草稿编辑/发布落时刻/已发布编辑 409/废弃
+  终态双拦/草稿直废/DELETE 405 无删除面/废弃后 OMP 可回
+  读）/校验与附件规格四拦原文/OMP 列表筛选（状态+关键字/
+  倒序/倒置窗 400）/受众定界（ALL 全见/SPECIFIC 目标外不
+  可见/草稿与废弃不可见/子账号同见/OMS 恰六字段最小披
+  露）/弹窗确认（待确认集进出/按账号互不代偿/幂等毫秒级/
+  不可见 ack 404/错配 403/无令牌 401）。`lib/api-client.ts`
+  新增公告十一方法。子账号经 REST 管理面新建、设备信任以
+  DbTool 夹具补行（feature 头登记、After 钩子删行）；公告
+  无删除路径，After 钩子把本场景公告一律废弃至终态。未知
+  账号 ACCOUNT_NOT_FOUND 严格模式黑盒不可达（令牌↔账号
+  绑定先行 403），由后端单测覆盖、feature 头登记（同第
+  37 轮先例）。同轮合并树基线复核：菜单三方同步（前端
+  mock / menu-catalog.tsv / 后端基线夹具）静态逐项一致 +
+  运行时抽核 announcements 节点 locked=false、锁定集恰
+  {serial-numbers, branding}；迁移 18 落定复核（flyway
+  success 18 / public 110 = 实体 109 + 历史表 1）；后端
+  569 / 前端 920 / testid 1204 / 契约 OMP v1.0.22·141 /
+  OMS v1.0.22·85 / WMS v1.0.20·103 实测回读一致。过程注
+  记：首跑 1 红为本卷子账号角色名同轮冲突（QA 侧夹具缺
+  陷），改逐次唯一后复跑全绿，详见第 41 轮报告。
+  现行基线（第 41 轮从零严格模式实测）：Playwright
+  **21 passed** + Cucumber **300 场景 / 3271 步**，
+  `AUTOMATION ALL PASS`。
+- **费用项五标量 + 合格箱数实扣链卷（第 42 轮新增）**：
+  `regression/features/feeitem-scalars.feature`（4 场景，
+  前端 §46 编辑面补齐包的转化候选，用例库无专属 TC）：
+  五标量 REST 往返等价（创建响应/回读五值保真、PUT 改值、
+  四可空清空回 null、freeQty 省略与显式 null 均回 0）/
+  试算四判别（扣 freeQty 量、minCharge 下限、maxCharge
+  封顶、全额减免不出线）/ dimDivisor 两判别（自定义 6000
+  落一档 vs 缺省 5000 落二档）/ ELIGIBLE_BOX_QTY 实扣链
+  （无上限保存 400 原文拦截；三箱入库上架：1.125kg 箱
+  kgToLb = 2.4802 lb 恰等于上限计入、0.5kg 箱计入、2kg
+  箱不计，费用单金额 6.0000、计费量 2）——§46 登记的
+  boxWeightLimitLb 金额消费未走通项至此销项。事实口径
+  登记：逐箱重量由 BillingFactsFactory 按产品单重 × 箱内
+  件数推导换算，系统无逐箱称重录入面，本卷按真实收货链
+  造景、未以夹具写箱重（feature 头登记）；余额中性化复
+  用 @r32balance 钩子。本轮零缺陷、首跑收尾门全绿。
+  现行基线（第 42 轮从零严格模式实测）：Playwright
+  **21 passed** + Cucumber **304 场景 / 3321 步**，
+  `AUTOMATION ALL PASS`。
+- **WMS 仓库隔离 + 转运建单门矩阵卷（第 43 轮新增）**：
+  `regression/features/warehouse-isolation.feature`（7 场景，
+  近三包 backend §68 / frontend §47/§48/§49 登记的转化候选，
+  用例库无专属 TC）：两场景自建隔离仓（甲/乙）六面两仓互斥
+  ——换标队列（恰 1 条 + 页签随仓）/入库列表/出库处理队列
+  （各恰 1 条）+ 库存汇总两仓独立勾稽（6/4/2）/异常件队列
+  （统一队列 QueueItem 以 sourceId+跟踪号钉）/转运台账；
+  跨仓详情读 NOT_FOUND 守卫两面（入库/转运，他仓维度 404
+  原文、本仓对照成功）；转运建单门授权矩阵黑盒可达集（管
+  理员直通 + 子账号祖先 OMS-3/子孙 OMS-3.1.5/菜单码直命中
+  三形态门开、无关 OMS-2.4 门关且装配集恰为首页与库存子
+  树）；§47 反钉分歧态黑盒不可达登记（feature 头）、子账号
+  设备信任 DbTool 夹具登记（同第 41 轮）。`lib/api-client.ts`
+  新增仓库隔离面五方法。同轮合并树基线复核：后端 570 例
+  全绿（28/58/49/121/314）、前端 938 例全过（498/191/122/
+  127）、testid 1209（§13 登记口径）、契约 OMP v1.0.22·141 /
+  OMS v1.0.22·85 / WMS v1.0.20·103（YAML 解析实测）、迁移
+  18 支 / public 110 表（DbTool 实查 flyway success=18）。
+  本轮零缺陷；过程注记 2 项均为 QA 侧夹具问题（仓编码同轮
+  重名 409、异常件队列行形认知修正），详见第 43 轮报告。
+  现行基线（第 43 轮从零严格模式实测）：Playwright
+  **21 passed** + Cucumber **311 场景 / 3362 步**，
+  `AUTOMATION ALL PASS`。

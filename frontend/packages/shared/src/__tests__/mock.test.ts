@@ -7,7 +7,7 @@ import {
   OMP_MENUS,
   OMS_MENUS,
 } from '../mock'
-import type { EmployeeMeDto, OmsMeDto } from '../api'
+import type { AuthMenusDto, EmployeeMeDto, MenuNodeDto, OmsMeDto, PageEntryDto } from '../api'
 
 describe('菜单权限过滤（规格 §8）', () => {
   it('分组节点在子项全部未授予时隐藏，部分授予时只留子项', () => {
@@ -112,10 +112,12 @@ describe('OMP 菜单权威枚举对齐（QA 第 4 轮 S3-4 差额复核）', () 
     expect(warehouse?.children).toBeUndefined()
   })
 
-  it('套餐锁集合恰为 3 项且带 locked 标记，登录过滤后标记保留', async () => {
+  it('套餐锁集合恰为 2 项且带 locked 标记，登录过滤后标记保留', async () => {
     // 前端预警包（2026-12-08）口径变更：预警设置随预警规则模块落地
     // （P0009 / 契约 OMP v1.0.16）解除套餐锁，锁集合由 4 项收为 3 项；
-    // 预警设置节点本身仍在菜单内（下方断言其存在且未锁定）。
+    // 公告前端接线包（2026-12-10）口径变更：公告设置随公告模块落地
+    // （P0010 / 契约 OMP v1.0.22）解除套餐锁，锁集合由 3 项收为 2 项；
+    // 两节点本身仍在菜单内（下方断言其存在且未锁定）。
     const lockedTitles: string[] = []
     const walk = (nodes: typeof OMP_MENUS) => {
       for (const n of nodes) {
@@ -124,12 +126,17 @@ describe('OMP 菜单权威枚举对齐（QA 第 4 轮 S3-4 差额复核）', () 
       }
     }
     walk(OMP_MENUS)
-    expect(lockedTitles.sort()).toEqual(['公告设置', '品牌设置', '序列号管理'])
+    expect(lockedTitles.sort()).toEqual(['品牌设置', '序列号管理'])
     const alertSettings = OMP_MENUS.flatMap((m) => m.children ?? []).find(
       (c) => c.code === 'omp.system.alert-settings',
     )
     expect(alertSettings?.title).toBe('预警设置')
     expect(alertSettings?.locked).toBeUndefined()
+    const announcements = OMP_MENUS.flatMap((m) => m.children ?? []).find(
+      (c) => c.code === 'omp.system.announcements',
+    )
+    expect(announcements?.title).toBe('公告设置')
+    expect(announcements?.locked).toBeUndefined()
     const admin = await mockLogin('omp', 'admin', 'mock1234')
     const grantedLocked: string[] = []
     const walkGranted = (nodes: typeof admin.menus) => {
@@ -139,7 +146,7 @@ describe('OMP 菜单权威枚举对齐（QA 第 4 轮 S3-4 差额复核）', () 
       }
     }
     walkGranted(admin.menus)
-    expect(grantedLocked.sort()).toEqual(['公告设置', '品牌设置', '序列号管理'])
+    expect(grantedLocked.sort()).toEqual(['品牌设置', '序列号管理'])
   })
 })
 
@@ -207,9 +214,31 @@ describe('Mock 登录（规格 §2.2 / §8.3）', () => {
     const picker = await mockLogin('wms', 'wms.picker', 'mock1234')
     expect(picker.menus.some((m) => m.code === 'wms.settings')).toBe(false)
   })
+
+  it('页内入口键可见性：OMP 全量账号 3 键全显，受限账号按目录同链口径（mock 同语义装配）', async () => {
+    const admin = await mockLogin('omp', 'admin', 'mock1234')
+    expect(admin.pageEntries).toEqual([
+      { code: 'omp.tools.audit-logs', catalogCode: 'OMP-11.1', visible: true },
+      { code: 'omp.system.warning-messages', catalogCode: 'OMP-7.8', visible: true },
+      { code: 'omp.tools.source-platforms', catalogCode: 'OMP-7.6', visible: true },
+    ])
+    // omp.ops 授予任务中心（菜单码 omp.tools.tasks → 目录码 OMP-11.1）：审计日志
+    // 入口可见；预警消息（OMP-7.8）/来源平台（OMP-7.6）无同链授予 → 不可见
+    const ops = await mockLogin('omp', 'omp.ops', 'mock1234')
+    expect(ops.pageEntries).toEqual([
+      { code: 'omp.tools.audit-logs', catalogCode: 'OMP-11.1', visible: true },
+      { code: 'omp.system.warning-messages', catalogCode: 'OMP-7.8', visible: false },
+      { code: 'omp.tools.source-platforms', catalogCode: 'OMP-7.6', visible: false },
+    ])
+    // WMS / OMS 两端无页内入口键（后端基线同口径）
+    const wms = await mockLogin('wms', 'musetestwms', 'mock1234')
+    expect(wms.pageEntries).toEqual([])
+    const oms = await mockLogin('oms', 'musetest', 'mock1234')
+    expect(oms.pageEntries).toEqual([])
+  })
 })
 
-describe('real 模式会话装配（安全轮 · /auth/me 下发）', () => {
+describe('real 模式会话装配（安全轮 · /auth/me + /auth/menus 双下发）', () => {
   function employeeMe(partial: Partial<EmployeeMeDto>): EmployeeMeDto {
     return {
       end: 'OMP',
@@ -224,10 +253,68 @@ describe('real 模式会话装配（安全轮 · /auth/me 下发）', () => {
     }
   }
 
-  it('员工装配：profile/清单用 /me 可证实字段，菜单按目录授权集收口（子项级）', () => {
+  function menuDto(partial: Partial<MenuNodeDto> & { code: string; title: string }): MenuNodeDto {
+    return {
+      path: null,
+      placement: null,
+      locked: false,
+      catalogCode: null,
+      sortOrder: 0,
+      children: [],
+      ...partial,
+    }
+  }
+
+  function authMenus(
+    end: string,
+    menus: MenuNodeDto[],
+    pageEntries: PageEntryDto[] = [],
+  ): AuthMenusDto {
+    return { end, menus, pageEntries }
+  }
+
+  it('员工装配：profile/清单用 /me 可证实字段，菜单与入口键以 /menus 下发为准', () => {
+    // menus 夹具 = 后端按 permissions ['OMP-1.1'] 过滤的下发形状（后端 §58 与
+    // AuthMenusTest 钉住过滤口径）：客户管理仅剩客户列表、产品管理仅剩无目录
+    // 对应节点的序列号管理（锁定）；入口键逐键可见性随下发携带。
     const result = buildLoginResultFromEmployeeMe(
-      'omp',
       employeeMe({ permissions: ['OMP-1.1'] }),
+      authMenus(
+        'OMP',
+        [
+          menuDto({
+            code: 'omp.customer',
+            title: '客户管理',
+            catalogCode: 'OMP-1',
+            children: [
+              menuDto({
+                code: 'omp.customer.list',
+                title: '客户列表',
+                path: '/customer/list',
+                catalogCode: 'OMP-1.1',
+              }),
+            ],
+          }),
+          menuDto({
+            code: 'omp.product',
+            title: '产品管理',
+            catalogCode: 'OMP-2',
+            children: [
+              menuDto({
+                code: 'omp.product.serial-numbers',
+                title: '序列号管理',
+                path: '/product/serial-numbers',
+                locked: true,
+              }),
+            ],
+          }),
+        ],
+        [
+          { code: 'omp.tools.audit-logs', catalogCode: 'OMP-11.1', visible: false },
+          { code: 'omp.system.warning-messages', catalogCode: 'OMP-7.8', visible: false },
+          { code: 'omp.tools.source-platforms', catalogCode: 'OMP-7.6', visible: false },
+        ],
+      ),
       'tok-me-1',
     )
     expect(result.token).toBe('tok-me-1')
@@ -242,56 +329,90 @@ describe('real 模式会话装配（安全轮 · /auth/me 下发）', () => {
     expect(result.profile.phone).toBe('')
     expect(result.permissions).toEqual(['OMP-1.1'])
     expect(result.warehouses.map((w) => w.code)).toEqual(['WH01'])
+    // 仓库数字 ID 随装配透传（换标队列仓库切换面补齐包：按仓调真实端点的
+    // 页面以会话当前仓 ID 为真源，不再恒用联调静态上下文）
+    expect(result.warehouses.map((w) => w.id)).toEqual([1])
     expect(result.customers.map((c) => c.code)).toEqual(['5PAE001'])
-    // 只授予「客户列表」(OMP-1.1)：客户管理组仅剩客户列表，充值审核与首页均收口；
-    // 产品管理组只剩序列号管理——目录无对应节点的套餐锁占位项，呈现层不设门（§16.10 口径）
-    expect(result.menus.map((m) => m.code)).toEqual(['omp.customer', 'omp.product'])
-    expect(result.menus[0]?.children?.map((c) => c.code)).toEqual(['omp.customer.list'])
-    expect(result.menus[1]?.children?.map((c) => c.code)).toEqual(['omp.product.serial-numbers'])
+    // 菜单 = 下发树的规范化映射（分组无 path 不落字段、锁定仅 true 落字段）
+    expect(result.menus).toEqual([
+      {
+        code: 'omp.customer',
+        title: '客户管理',
+        children: [{ code: 'omp.customer.list', title: '客户列表', path: '/customer/list' }],
+      },
+      {
+        code: 'omp.product',
+        title: '产品管理',
+        children: [
+          {
+            code: 'omp.product.serial-numbers',
+            title: '序列号管理',
+            path: '/product/serial-numbers',
+            locked: true,
+          },
+        ],
+      },
+    ])
+    expect(result.pageEntries).toEqual([
+      { code: 'omp.tools.audit-logs', catalogCode: 'OMP-11.1', visible: false },
+      { code: 'omp.system.warning-messages', catalogCode: 'OMP-7.8', visible: false },
+      { code: 'omp.tools.source-platforms', catalogCode: 'OMP-7.6', visible: false },
+    ])
   })
 
-  it('员工装配：祖先授予覆盖子项、按钮级授予反显其菜单（与服务端同链口径）', () => {
-    const byAncestor = buildLoginResultFromEmployeeMe(
-      'omp',
-      employeeMe({ permissions: ['OMP-13'] }),
+  it('员工装配：菜单只认 /menus 下发，不再按 /me 权限集本地推导（本地目录退出 real 路径）', () => {
+    // /me 权限集与下发树故意不一致：装配结果以下发为准（旧本地过滤口径会得出
+    // 客户管理树，本断言钉住退役——过滤口径由后端 AuthMenusTest 守住）
+    const result = buildLoginResultFromEmployeeMe(
+      employeeMe({ permissions: ['OMP-1.1'] }),
+      authMenus('OMP', [menuDto({ code: 'omp.dashboard', title: '首页', path: '/home' })]),
       'tok-me-2',
     )
-    const orders = byAncestor.menus.find((m) => m.code === 'omp.global-orders')
-    expect(orders?.children?.map((c) => c.code)).toEqual([
-      'omp.global-orders.arrival',
-      'omp.global-orders.outbound',
-      'omp.global-orders.stocking',
-      'omp.global-orders.returns',
-      'omp.global-orders.claims',
-      'omp.global-orders.workorders',
-    ])
-    const byButton = buildLoginResultFromEmployeeMe(
-      'omp',
-      employeeMe({ permissions: ['OMP-1.1.3'] }),
-      'tok-me-3',
-    )
-    expect(byButton.menus.map((m) => m.code)).toEqual(['omp.customer', 'omp.product'])
-    expect(byButton.menus[0]?.children?.map((c) => c.code)).toEqual(['omp.customer.list'])
+    expect(result.menus).toEqual([{ code: 'omp.dashboard', title: '首页', path: '/home' }])
+    expect(result.pageEntries).toEqual([])
   })
 
-  it('员工装配：授权集含前端菜单码（骨架期自由字符串角色）同样视为已授予', () => {
+  it('WMS 装配：顶栏入口（placement=topbar）与分组/叶子形状以下发为准', () => {
     const result = buildLoginResultFromEmployeeMe(
-      'omp',
-      employeeMe({ permissions: ['omp.customer.list'] }),
-      'tok-me-4',
-    )
-    expect(result.menus.map((m) => m.code)).toEqual(['omp.customer', 'omp.product'])
-    expect(result.menus[0]?.children?.map((c) => c.code)).toEqual(['omp.customer.list'])
-  })
-
-  it('WMS 装配：按 WMS 维权限集收口（收货 = 预到货通知单节点），顶栏设置同口径', () => {
-    const result = buildLoginResultFromEmployeeMe(
-      'wms',
-      employeeMe({ end: 'WMS', permissions: ['WMS-1.1'] }),
+      employeeMe({
+        end: 'WMS',
+        permissions: ['WMS-1.1'],
+        // 两仓带 ID：WMS 各页 real 定仓真源（仓库上下文统一包）——ID 须逐项
+        // 按下发序透传，页面以 code 命中当前仓后取其 id 定仓
+        warehouses: [
+          { id: 21, code: 'WH-A', name: '甲仓' },
+          { id: 22, code: 'WH-B', name: '乙仓' },
+        ],
+      }),
+      authMenus('WMS', [
+        menuDto({
+          code: 'wms.inbound',
+          title: '入库',
+          catalogCode: 'WMS-1',
+          children: [
+            menuDto({
+              code: 'wms.inbound.receiving',
+              title: '收货',
+              path: '/inbound/receiving',
+              catalogCode: 'WMS-1.1',
+            }),
+          ],
+        }),
+        menuDto({
+          code: 'wms.settings',
+          title: '设置',
+          path: '/system',
+          placement: 'topbar',
+          catalogCode: 'WMS-12',
+        }),
+      ]),
       'tok-me-5',
     )
-    expect(result.menus.map((m) => m.code)).toEqual(['wms.inbound'])
+    expect(result.menus.map((m) => m.code)).toEqual(['wms.inbound', 'wms.settings'])
     expect(result.menus[0]?.children?.map((c) => c.code)).toEqual(['wms.inbound.receiving'])
+    expect(result.menus[1]?.placement).toBe('topbar')
+    expect(result.warehouses.map((w) => w.id)).toEqual([21, 22])
+    expect(result.warehouses.map((w) => w.code)).toEqual(['WH-A', 'WH-B'])
   })
 
   function omsMe(partial: Partial<OmsMeDto>): OmsMeDto {
@@ -309,8 +430,25 @@ describe('real 模式会话装配（安全轮 · /auth/me 下发）', () => {
     }
   }
 
-  it('OMS 管理员装配：无角色口径呈现全量菜单，客户/联系方式用 /me 字段', () => {
-    const result = buildLoginResultFromOmsMe(omsMe({}), 'tok-me-6')
+  it('OMS 管理员装配：全量菜单由后端直通下发（前端不再本地直通），客户/联系方式用 /me 字段', () => {
+    const result = buildLoginResultFromOmsMe(
+      omsMe({}),
+      authMenus('OMS', [
+        menuDto({ code: 'oms.home', title: '首页', path: '/home' }),
+        menuDto({
+          code: 'oms.inventory',
+          title: '库存',
+          children: [
+            menuDto({
+              code: 'oms.inventory.products',
+              title: '产品库存',
+              path: '/inventory/products',
+            }),
+          ],
+        }),
+      ]),
+      'tok-me-6',
+    )
     expect(result.profile).toMatchObject({
       account: 'devcust',
       accountType: 'customer_admin',
@@ -319,12 +457,18 @@ describe('real 模式会话装配（安全轮 · /auth/me 下发）', () => {
       customerCode: '5PAE001',
       customerName: '客户一',
     })
-    expect(collectMenuCodes(result.menus)).toEqual(collectMenuCodes(OMS_MENUS))
+    expect(collectMenuCodes(result.menus)).toEqual([
+      'oms.home',
+      'oms.inventory',
+      'oms.inventory.products',
+    ])
     expect(result.warehouses.map((w) => w.code)).toEqual(['WH01'])
+    // OMS 装配同透传仓库数字 ID（与员工装配同口径，防单边漂移）
+    expect(result.warehouses.map((w) => w.id)).toEqual([1])
     expect(result.customers).toEqual([])
   })
 
-  it('OMS 子账号装配：菜单按角色目录授权集收口，无目录对应节点的首页恒显', () => {
+  it('OMS 子账号装配：菜单以 /menus 下发为准（首页无目录对应节点恒显亦由后端下发）', () => {
     const result = buildLoginResultFromOmsMe(
       omsMe({
         account: 'sub01',
@@ -333,6 +477,21 @@ describe('real 模式会话装配（安全轮 · /auth/me 下发）', () => {
         roleName: '子账号角色',
         permissions: ['OMS-2.4'],
       }),
+      authMenus('OMS', [
+        menuDto({ code: 'oms.home', title: '首页', path: '/home' }),
+        menuDto({
+          code: 'oms.inventory',
+          title: '库存',
+          children: [
+            menuDto({
+              code: 'oms.inventory.products',
+              title: '产品库存',
+              path: '/inventory/products',
+              catalogCode: 'OMS-2.4',
+            }),
+          ],
+        }),
+      ]),
       'tok-me-7',
     )
     expect(result.profile.accountType).toBe('customer_sub')

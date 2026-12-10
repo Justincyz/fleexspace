@@ -649,3 +649,48 @@ export async function deleteTrustedDeviceFixture(accountId: number): Promise<voi
     `DELETE FROM oms_trusted_device WHERE account_id=${accountId} AND created_by='qa-automation-fixture' RETURNING id`,
   );
 }
+
+/**
+ * 直落「无源出库」脏账流水夹具（第 38 轮，TC-WP10-005 负值腿）：报表负值
+ * 场景须以脏账造景——真实业务链有守卫拦截，不可能产生「流水指向的账本
+ * 行不存在」的损坏数据，故按 backend/README §63 后端单测同法直落一条
+ * DEDUCT_OUT 流水：inventory_id 指向不存在的账本行（无 FK 约束，直落
+ * 可行），before 三维为 0、after = before + delta（负值）。报表服务口径
+ * 为「不静默丢弃、按流水维度成行、质量回落 POSITIVE、期末为负触发
+ * anomaly」——本夹具只负责造出这条脏流水，报表回读与 anomaly 断言全
+ * 走真实 REST。这不是库存流水功能的接口覆盖（流水覆盖在 WP-03 卷）；
+ * 场景结束以 deleteOrphanTxFixture 按 doc_no 删除清理。
+ */
+export async function insertOrphanTxFixture(args: {
+  tenantId: number;
+  customerId: number;
+  warehouseId: number;
+  productId: number;
+  /** 指向不存在账本行的 inventory_id（调用方取一个大额未用 id）。 */
+  orphanInventoryId: number;
+  /** 出库量（正数，内部取负落 delta）。 */
+  qty: number;
+  docNo: string;
+}): Promise<number> {
+  const d = -Math.abs(args.qty);
+  const lines = await runSql(
+    `INSERT INTO inv_inventory_transaction ` +
+      `(tenant_id, created_at, updated_at, created_by, inventory_id, customer_id, warehouse_id, product_id, ` +
+      `type, doc_type, doc_no, delta_total, delta_available, delta_locked, ` +
+      `before_total, before_available, before_locked, after_total, after_available, after_locked, ` +
+      `operator, remark, occurred_at, warehouse_local_time) VALUES ` +
+      `(${args.tenantId}, now(), now(), 'qa-automation-fixture', ${args.orphanInventoryId}, ${args.customerId}, ` +
+      `${args.warehouseId}, ${args.productId}, 'DEDUCT_OUT', NULL, '${args.docNo}', ${d}, ${d}, 0, ` +
+      `0, 0, 0, ${d}, ${d}, 0, 'qa-automation', '第38轮脏账夹具：无源出库流水（账本行不存在）', now(), now()) RETURNING id`,
+  );
+  const id = Number(lines[0]);
+  if (!id) throw new Error(`脏账流水夹具直落失败：${lines.join('; ')}`);
+  return id;
+}
+
+/** 删除 insertOrphanTxFixture 落下的脏账流水（按 doc_no 清理，幂等）。 */
+export async function deleteOrphanTxFixture(docNo: string): Promise<void> {
+  await runSql(
+    `DELETE FROM inv_inventory_transaction WHERE doc_no = '${docNo}' AND created_by = 'qa-automation-fixture' RETURNING id`,
+  );
+}

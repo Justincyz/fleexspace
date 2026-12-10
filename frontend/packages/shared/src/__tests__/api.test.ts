@@ -11,6 +11,9 @@ import {
   getAuthToken,
   getDeviceId,
   getEmployeeMe,
+  getEmployeeMenus,
+  getOmsMenus,
+  menuNodesFromDto,
   confirmOmsInboundDiscrepancy,
   getOmsInboundOrderDetail,
   getOmsInboundOrderStatus,
@@ -45,6 +48,7 @@ import {
   listWmsProcessingQueue,
   OMS_STATUS_FROM_API,
   OMS_STATUS_TO_API,
+  omsOrderListViewToRecord,
   omsOutboundDetailToRecord,
   outboundOrderFromDto,
   pageOmpCustomers,
@@ -676,6 +680,24 @@ describe('DTO → Record 映射', () => {
     expect(record.parcels[1]).toMatchObject({ parcelNo: 2, weightKg: null, status: 'removed' })
   })
 
+  it('OMS 出库列表行（v1.0.20 视图行）：嵌套 order 映射 + waveCode 逐字透传，未入波次为 null 不回落 waveId', () => {
+    const inWave = omsOrderListViewToRecord(
+      { order: { ...ORDER_DTO, waveId: 3 }, waveCode: 'WAV00000003' },
+      { customerCode: '5PAE001', warehouseCode: 'MUSEZIYING' },
+    )
+    expect(inWave.code).toBe('OBS2612070001')
+    expect(inWave.customerCode).toBe('5PAE001')
+    expect(inWave.warehouseCode).toBe('MUSEZIYING')
+    expect(inWave.omsStatus).toBe('pending_submit')
+    expect(inWave.waveCode).toBe('WAV00000003')
+    expect(inWave.lines).toEqual([])
+    const notInWave = omsOrderListViewToRecord(
+      { order: { ...ORDER_DTO, waveId: 3 }, waveCode: null },
+      { customerCode: '5PAE001', warehouseCode: 'MUSEZIYING' },
+    )
+    expect(notInWave.waveCode).toBeNull()
+  })
+
   it('WMS 出库详情：停用标记透传 + 明细/包裹行与 OMS 同一映射口径', () => {
     const detail: WmsOutboundOrderDetailDto = {
       order: { ...ORDER_DTO, omsStatus: 'WAREHOUSE_PROCESSING', wmsStatus: 'PENDING_REVIEW' },
@@ -993,6 +1015,117 @@ describe('安全轮 · 令牌鉴权接线（契约形状 stub）', () => {
     const omsMe = await getOmsMe(realClient(omsFetch))
     expect(omsMe.customer.code).toBe('5PAE001')
     expect(omsFetch.mock.calls[0]![0]).toBe('http://api.test/api/oms/auth/me')
+  })
+
+  it('菜单装配端点：员工 /menus 与 OMS /menus 路径与令牌携带（契约 OMP v1.0.19 / OMS v1.0.15 / WMS v1.0.18）', async () => {
+    setAuthToken({ token: 'tok-menus', expiresAt: null, account: 'admin', end: 'omp' })
+    const menusBody = {
+      end: 'OMP',
+      menus: [
+        {
+          code: 'omp.customer',
+          title: '客户管理',
+          path: null,
+          placement: null,
+          locked: false,
+          catalogCode: 'OMP-1',
+          sortOrder: 0,
+          children: [
+            {
+              code: 'omp.customer.list',
+              title: '客户列表',
+              path: '/customer/list',
+              placement: null,
+              locked: false,
+              catalogCode: 'OMP-1.1',
+              sortOrder: 0,
+              children: [],
+            },
+          ],
+        },
+      ],
+      pageEntries: [{ code: 'omp.tools.audit-logs', catalogCode: 'OMP-11.1', visible: false }],
+    }
+    const fetchFn = vi.fn<FetchFn>(async () => jsonResponse(ok(menusBody)))
+    const menus = await getEmployeeMenus(realClient(fetchFn), 'omp')
+    expect(menus.end).toBe('OMP')
+    expect(menus.pageEntries).toEqual([
+      { code: 'omp.tools.audit-logs', catalogCode: 'OMP-11.1', visible: false },
+    ])
+    const [url, init] = fetchFn.mock.calls[0]!
+    expect(url).toBe('http://api.test/api/omp/auth/menus')
+    expect((init?.headers as Record<string, string>)['Authorization']).toBe('Bearer tok-menus')
+
+    const wmsFetch = vi.fn<FetchFn>(async () => jsonResponse(ok({ ...menusBody, end: 'WMS' })))
+    await getEmployeeMenus(realClient(wmsFetch), 'wms')
+    expect(wmsFetch.mock.calls[0]![0]).toBe('http://api.test/api/wms/auth/menus')
+
+    const omsFetch = vi.fn<FetchFn>(async () => jsonResponse(ok({ ...menusBody, end: 'OMS' })))
+    const omsMenus = await getOmsMenus(realClient(omsFetch))
+    expect(omsMenus.end).toBe('OMS')
+    expect(omsFetch.mock.calls[0]![0]).toBe('http://api.test/api/oms/auth/menus')
+  })
+
+  it('menuNodesFromDto：下发 → MenuNode 规范化（空 path/非 topbar/未锁定/空 children 不落字段，下发序不重排）', () => {
+    const nodes = menuNodesFromDto([
+      {
+        code: 'wms.settings',
+        title: '设置',
+        path: '/system',
+        placement: 'topbar',
+        locked: false,
+        catalogCode: 'WMS-12',
+        sortOrder: 9,
+        children: [],
+      },
+      {
+        code: 'omp.product',
+        title: '产品管理',
+        path: null,
+        placement: null,
+        locked: false,
+        catalogCode: 'OMP-2',
+        sortOrder: 1,
+        children: [
+          {
+            code: 'omp.product.serial-numbers',
+            title: '序列号管理',
+            path: '/product/serial-numbers',
+            placement: null,
+            locked: true,
+            catalogCode: null,
+            sortOrder: 2,
+            children: [],
+          },
+          {
+            code: 'omp.product.review',
+            title: '产品审核',
+            path: '/product/review',
+            placement: null,
+            locked: false,
+            catalogCode: 'OMP-2.1',
+            sortOrder: 0,
+            children: [],
+          },
+        ],
+      },
+    ])
+    expect(nodes).toEqual([
+      { code: 'wms.settings', title: '设置', path: '/system', placement: 'topbar' },
+      {
+        code: 'omp.product',
+        title: '产品管理',
+        children: [
+          {
+            code: 'omp.product.serial-numbers',
+            title: '序列号管理',
+            path: '/product/serial-numbers',
+            locked: true,
+          },
+          { code: 'omp.product.review', title: '产品审核', path: '/product/review' },
+        ],
+      },
+    ])
   })
 
   it('deviceId：前端生成、会话级保持（同会话稳定、存储落点为 sessionStorage）', () => {

@@ -106,14 +106,15 @@ test.describe('OMS 建单 → 提交（D0007 提交门）', () => {
     });
     expect(mine.status()).toBe(200);
     const mineBody = await mine.json();
-    expect((mineBody.data as any[]).some((o) => o.id === id)).toBe(true);
+    // 列表行形状自后端 §65（契约 OMS v1.0.20）起为 { order, waveCode } 嵌套，单头字段在 order 下。
+    expect((mineBody.data as any[]).some((o) => o.order.id === id)).toBe(true);
 
     const other = await request.get(`/api/oms/outbound-orders?account=${seed.OMS_ACCOUNT2}`, {
       headers: headersFor(seed.OMS_ACCOUNT2),
     });
     expect(other.status()).toBe(200);
     const otherBody = await other.json();
-    expect((otherBody.data as any[]).some((o) => o.id === id)).toBe(false);
+    expect((otherBody.data as any[]).some((o) => o.order.id === id)).toBe(false);
   });
 
   test('OMS 出库列表 account 与令牌不一致 → 403 FORBIDDEN（令牌口径取代骨架期未知账号 404）', async ({

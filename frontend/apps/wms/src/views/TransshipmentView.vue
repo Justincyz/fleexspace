@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   ApiError,
@@ -96,8 +96,21 @@ const orders = computed(() =>
       ),
 )
 
+/**
+ * 当前仓数字 ID（仓库上下文统一包，§48 换标页同口径推广）：会话装配下发的
+ * WarehouseOption.id 为真源，装配缺失时回落联调静态上下文（既有壳层口径），
+ * 皆无则 undefined（real 落既有「联调上下文缺失」错误区、不回落本地表）；
+ * 壳层切仓即以新仓 ID 重载台账。mock 语义不变。
+ */
+const currentWarehouse = computed(() =>
+  session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode),
+)
+const currentWarehouseId = computed<number | undefined>(
+  () => currentWarehouse.value?.id ?? resolveApiConfig().context.warehouseId,
+)
+
 function warehouseIdOrError(): number | null {
-  const warehouseId = resolveApiConfig().context.warehouseId
+  const warehouseId = currentWarehouseId.value
   if (warehouseId === undefined) {
     pageError.value = '联调上下文缺失：未配置 warehouseId（VITE_WAREHOUSE_ID），无法加载转运台账'
     return null
@@ -131,6 +144,14 @@ async function loadOrders() {
 onMounted(() => {
   if (realMode) void loadOrders()
 })
+
+/** 壳层切仓 → 以新仓装配 ID 重载台账（real；mock 台账由计算属性随仓呈现，语义不变） */
+watch(
+  () => session.currentWarehouseCode,
+  () => {
+    if (realMode) void loadOrders()
+  },
+)
 
 function onFilterChange() {
   if (realMode) void loadOrders()

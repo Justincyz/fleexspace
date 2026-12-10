@@ -1,5 +1,17 @@
 /**
- * 前端菜单 ↔ 后端权限目录 对应表（安全轮 · 会话装配接线，2026-12-07）。
+ * 前端菜单 ↔ 后端权限目录 对应表（安全轮 · 会话装配接线，2026-12-07；
+ * 2026-12-09 菜单目录消费包更新定位）。
+ *
+ * 定位更新（后端 §58 / 契约 OMP v1.0.19 · OMS v1.0.15 · WMS v1.0.18）：菜单↔目录
+ * 映射已收归后端权威，real 模式三端壳菜单改消费 GET /api/{end}/auth/menus 下发
+ * （见 api.ts 的 AuthMenusDto 与 mock.ts 的装配函数），本表退出 real 装配路径。
+ * 本表保留的消费方只有：① mock 模式装配（mockLogin 的页内入口键可见性推导，
+ * 与后端 MenuCatalog.pageEntryVisibilities 同语义）；② OMS 转运页建单入口门
+ * 的 mock 模式腿（以 /me 权限集为据的按钮级判定；real 模式自菜单目录退役
+ * 收口包起改读会话装配菜单集，本表退出该页 real 路径）；③ menu-catalog.test.ts
+ * 的基线完备性断言（本地菜单树 + 本表须与后端基线夹具逐项一致）。本表数据与
+ * mock.ts 三端菜单树同为后端种子的前端基线镜像，任一侧变更须同步后端
+ * menu-catalog.tsv 与基线夹具（后端 MenuCatalogBaselineTest 同步守住）。
  *
  * 背景：后端 /api/{end}/auth/me 下发的 permissions 是权限目录节点码
  * （PermissionCatalog 编码 `<树>-<一级序号>[.<二级序号>[.<按钮序号>]]`，源 =

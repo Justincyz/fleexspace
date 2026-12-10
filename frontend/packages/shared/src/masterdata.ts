@@ -1042,6 +1042,227 @@ export function filterAuditLogsLocal(
   return { items: matched.slice(page * size, page * size + size), total: matched.length }
 }
 
+// ---------------------------------------------------------------------------
+// 汇率管理（系统设置 · TC-WP01-014 汇率腿；OMP 汇率管理页接线包 2026-12-10）
+// mock 本地规则与后端 SystemSettingService 逐项同语义：
+// - searchRates：keyword 空白即全量；否则 trim + 大写后对源/目标币种代码
+//   包含匹配（不分大小写），原序返回（服务端仓储原序）。
+// - upsertRate：校验顺序与后端一致（BV 文案在前：币种空 → 汇率空 →
+//   汇率 ≤ 0；服务层同币对守卫在后）；同币对已存在即原地更新（id /
+//   createdAt 不变、rate 与 updatedAt 刷新），否则新建；两种情形均落
+//   审计 EXCHANGE_RATE_UPDATED（操作人沿后端过渡口径 omp-operator、
+//   detail = FROM->TO=rate）。
+// - deleteRate：物理删除 + 审计 EXCHANGE_RATE_DELETED；不存在回
+//   NOT_FOUND「汇率不存在: {id}」（与后端 404 不泄露口径同文）。
+// 操作日志本地回读直接复用 filterAuditLogsLocal（targetType 固定
+// ExchangeRate），种子与会话内新增留痕同集供数。
+// 定位注记与 real 面一致：汇率仅为参考表，不接任何计费路径。
+// ---------------------------------------------------------------------------
+
+export interface ExchangeRateRecord {
+  id: number
+  fromCurrency: string
+  toCurrency: string
+  rate: number
+  createdAtIso: string
+  /** 上次更新时间（TC-WP01-014 留痕要求） */
+  updatedAtIso: string
+}
+
+export const MOCK_EXCHANGE_RATES: ExchangeRateRecord[] = [
+  {
+    id: 1,
+    fromCurrency: 'USD',
+    toCurrency: 'CNY',
+    rate: 7.123456,
+    createdAtIso: '2026-12-05T02:00:00Z',
+    updatedAtIso: '2026-12-08T03:15:00Z',
+  },
+  {
+    id: 2,
+    fromCurrency: 'EUR',
+    toCurrency: 'USD',
+    rate: 1.08425,
+    createdAtIso: '2026-12-05T02:05:00Z',
+    updatedAtIso: '2026-12-05T02:05:00Z',
+  },
+  {
+    id: 3,
+    fromCurrency: 'USD',
+    toCurrency: 'EUR',
+    rate: 0.922315,
+    createdAtIso: '2026-12-06T06:30:00Z',
+    updatedAtIso: '2026-12-06T06:30:00Z',
+  },
+  {
+    id: 4,
+    fromCurrency: 'GBP',
+    toCurrency: 'USD',
+    rate: 1.2674,
+    createdAtIso: '2026-12-07T01:10:00Z',
+    updatedAtIso: '2026-12-07T01:10:00Z',
+  },
+]
+
+/** 汇率操作日志种子（与 MOCK_AUDIT_LOGS 同形，targetType 固定 ExchangeRate） */
+export const MOCK_EXCHANGE_RATE_LOGS: AuditLogRecord[] = [
+  {
+    id: 204,
+    actorType: 'EMPLOYEE',
+    actorAccount: 'omp-operator',
+    action: 'EXCHANGE_RATE_UPDATED',
+    targetType: 'ExchangeRate',
+    targetId: '1',
+    detail: 'USD->CNY=7.123456',
+    createdAtIso: '2026-12-08T03:15:00Z',
+  },
+  {
+    id: 203,
+    actorType: 'EMPLOYEE',
+    actorAccount: 'omp-operator',
+    action: 'EXCHANGE_RATE_UPDATED',
+    targetType: 'ExchangeRate',
+    targetId: '4',
+    detail: 'GBP->USD=1.2674',
+    createdAtIso: '2026-12-07T01:10:00Z',
+  },
+  {
+    id: 202,
+    actorType: 'EMPLOYEE',
+    actorAccount: 'omp-operator',
+    action: 'EXCHANGE_RATE_UPDATED',
+    targetType: 'ExchangeRate',
+    targetId: '3',
+    detail: 'USD->EUR=0.922315',
+    createdAtIso: '2026-12-06T06:30:00Z',
+  },
+  {
+    id: 201,
+    actorType: 'EMPLOYEE',
+    actorAccount: 'omp-operator',
+    action: 'EXCHANGE_RATE_DELETED',
+    targetType: 'ExchangeRate',
+    targetId: '9',
+    detail: 'AUD->USD=0.6591',
+    createdAtIso: '2026-12-05T04:40:00Z',
+  },
+]
+
+// 本地规则结果（与 WarningLocalResult / DispositionLocalResult 同形）
+export interface ExchangeRateLocalResult<T> {
+  ok: boolean
+  code: string
+  message: string
+  value?: T
+}
+
+function exchangeRateFail<T>(code: string, message: string): ExchangeRateLocalResult<T> {
+  return { ok: false, code, message }
+}
+
+/** 与服务端 searchRates 同语义：空白全量、否则币种代码包含匹配（不分大小写） */
+export function searchExchangeRatesLocal(
+  rows: ExchangeRateRecord[],
+  keyword?: string,
+): ExchangeRateRecord[] {
+  if (!keyword || !keyword.trim()) return [...rows]
+  const kw = keyword.trim().toUpperCase()
+  return rows.filter(
+    (row) =>
+      row.fromCurrency.toUpperCase().includes(kw) || row.toCurrency.toUpperCase().includes(kw),
+  )
+}
+
+export interface ExchangeRateUpsertOutcome {
+  /** 保存后记录（新建或原地更新后的同一条） */
+  rate: ExchangeRateRecord
+  /** true = 本次为新建币对；false = 同币对原地更新 */
+  created: boolean
+  /** 本次维护落下的审计留痕（EXCHANGE_RATE_UPDATED） */
+  log: AuditLogRecord
+}
+
+/**
+ * 与服务端 upsertRate 同语义（含校验顺序与文案）：返回新数组（不改入参），
+ * 页面以 outcome.rate 替换/追加行、outcome.log 追加进本地日志集。
+ */
+export function upsertExchangeRateLocal(
+  rows: ExchangeRateRecord[],
+  input: { fromCurrency: string; toCurrency: string; rate: number | null },
+  ctx: { nextId: number; nextLogId: number; nowIso: string },
+): ExchangeRateLocalResult<{ rows: ExchangeRateRecord[]; outcome: ExchangeRateUpsertOutcome }> {
+  const from = input.fromCurrency ?? ''
+  const to = input.toCurrency ?? ''
+  if (!from.trim()) return exchangeRateFail('VALIDATION_FAILED', '源币种不能为空')
+  if (!to.trim()) return exchangeRateFail('VALIDATION_FAILED', '目标币种不能为空')
+  if (input.rate == null || Number.isNaN(input.rate))
+    return exchangeRateFail('VALIDATION_FAILED', '汇率不能为空')
+  if (input.rate <= 0) return exchangeRateFail('VALIDATION_FAILED', '汇率必须大于 0')
+  if (from === to) return exchangeRateFail('VALIDATION_FAILED', '源币种与目标币种不能相同')
+
+  const existing = rows.find((row) => row.fromCurrency === from && row.toCurrency === to)
+  const saved: ExchangeRateRecord = existing
+    ? { ...existing, rate: input.rate, updatedAtIso: ctx.nowIso }
+    : {
+        id: ctx.nextId,
+        fromCurrency: from,
+        toCurrency: to,
+        rate: input.rate,
+        createdAtIso: ctx.nowIso,
+        updatedAtIso: ctx.nowIso,
+      }
+  const log: AuditLogRecord = {
+    id: ctx.nextLogId,
+    actorType: 'EMPLOYEE',
+    actorAccount: 'omp-operator',
+    action: 'EXCHANGE_RATE_UPDATED',
+    targetType: 'ExchangeRate',
+    targetId: String(saved.id),
+    detail: `${from}->${to}=${input.rate}`,
+    createdAtIso: ctx.nowIso,
+  }
+  return {
+    ok: true,
+    code: '0',
+    message: 'ok',
+    value: {
+      rows: existing ? rows.map((row) => (row.id === saved.id ? saved : row)) : [...rows, saved],
+      outcome: { rate: saved, created: !existing, log },
+    },
+  }
+}
+
+export interface ExchangeRateDeleteOutcome {
+  /** 本次删除落下的审计留痕（EXCHANGE_RATE_DELETED） */
+  log: AuditLogRecord
+}
+
+/** 与服务端 deleteRate 同语义：物理删除 + 审计；不存在回 NOT_FOUND 原文 */
+export function deleteExchangeRateLocal(
+  rows: ExchangeRateRecord[],
+  id: number,
+  ctx: { nextLogId: number; nowIso: string },
+): ExchangeRateLocalResult<{ rows: ExchangeRateRecord[]; outcome: ExchangeRateDeleteOutcome }> {
+  const existing = rows.find((row) => row.id === id)
+  if (!existing) return exchangeRateFail('NOT_FOUND', `汇率不存在: ${id}`)
+  const log: AuditLogRecord = {
+    id: ctx.nextLogId,
+    actorType: 'EMPLOYEE',
+    actorAccount: 'omp-operator',
+    action: 'EXCHANGE_RATE_DELETED',
+    targetType: 'ExchangeRate',
+    targetId: String(existing.id),
+    detail: `${existing.fromCurrency}->${existing.toCurrency}=${existing.rate}`,
+    createdAtIso: ctx.nowIso,
+  }
+  return {
+    ok: true,
+    code: '0',
+    message: 'ok',
+    value: { rows: rows.filter((row) => row.id !== id), outcome: { log } },
+  }
+}
+
 export interface EmployeeLocalFilter {
   /** 账号或姓名包含匹配（大小写不敏感），空白不过滤 */
   keyword?: string

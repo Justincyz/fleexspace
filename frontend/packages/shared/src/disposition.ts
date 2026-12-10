@@ -22,6 +22,7 @@ import type {
   DispositionScope,
   DispositionStateDto,
   DispositionTargetPart,
+  OmsDispositionStateDto,
 } from './api'
 
 /**
@@ -168,6 +169,76 @@ export const MOCK_DISPOSITION_STATES: DispositionStateDto[] = [
     sortOrder: 14,
   },
 ]
+
+/**
+ * OMS 只读面本地配置集（mock 模式供数；OMS 异常件页状态名解析接线包
+ * 2026-12-10，契约 OMS v1.0.17，后端 §61）：与 real 模式
+ * `GET /api/oms/disposition-states?scope=EXCEPTION_PARCEL` 回读同形——
+ * 异常件面内置四态投影为客户可见子集六字段（运营侧字段不出面），另含
+ * 一条**演示自定义态** EXC_HOLD 暂存待确认（模拟租户在 WMS 配置面自建的
+ * 自定义态，供页面测试钉自定义态名称解析；MOCK_DISPOSITION_STATES 本体
+ * 仍与后端懒种子逐字一致、不含此条）。停用态同 real 口径照常入集（名称
+ * 解析不断链），本集各态均为启用态仅为演示简化。
+ */
+export const MOCK_OMS_DISPOSITION_STATES: OmsDispositionStateDto[] = [
+  ...MOCK_DISPOSITION_STATES.filter((s) => s.scope === 'EXCEPTION_PARCEL').map((s) => ({
+    code: s.code,
+    name: s.name,
+    scope: s.scope,
+    actionType: s.actionType,
+    enabled: s.enabled,
+    sortOrder: s.sortOrder,
+  })),
+  {
+    code: 'EXC_HOLD',
+    name: '暂存待确认',
+    scope: 'EXCEPTION_PARCEL',
+    actionType: 'PUTAWAY_DEFECTIVE',
+    enabled: true,
+    sortOrder: 15,
+  },
+]
+
+/**
+ * OMS 退货面本地配置集（mock 模式供数；OMS 退货出库页接线包 2026-12-10，
+ * 契约 OMS v1.0.17，后端 §61）：与 real 模式
+ * `GET /api/oms/disposition-states?scope=RETURN_LINE` 回读同形——退货面
+ * 内置三态投影为客户可见子集六字段，另含一条**演示自定义态**
+ * RTN_VENDOR_RECHECK 寄回供方复检（模拟租户在 WMS 配置面自建的自定义态，
+ * 供页面测试钉退货面自定义态名称解析；与 §37 异常件面 EXC_HOLD 同先例，
+ * MOCK_DISPOSITION_STATES 本体仍与后端懒种子逐字一致、不含此条）。
+ */
+export const MOCK_OMS_RETURN_DISPOSITION_STATES: OmsDispositionStateDto[] = [
+  ...MOCK_DISPOSITION_STATES.filter((s) => s.scope === 'RETURN_LINE').map((s) => ({
+    code: s.code,
+    name: s.name,
+    scope: s.scope,
+    actionType: s.actionType,
+    enabled: s.enabled,
+    sortOrder: s.sortOrder,
+  })),
+  {
+    code: 'RTN_VENDOR_RECHECK',
+    name: '寄回供方复检',
+    scope: 'RETURN_LINE',
+    actionType: 'RETURN_TO_MERCHANT',
+    enabled: true,
+    sortOrder: 4,
+  },
+]
+
+/**
+ * 处置状态名称解析（OMS 只读页关闭去向呈现）：在配置集内按 code 查 name，
+ * 内置态与自定义态同一路径；**不按 enabled 过滤**（停用态照常回读、历史
+ * 单据去向名称解析不断链，与后端 §61 口径一致）；代码不在集内回 null，
+ * 页面回落代码原文呈现（不空白、不臆造名称）。
+ */
+export function dispositionStateNameOf(
+  states: readonly OmsDispositionStateDto[],
+  code: string,
+): string | null {
+  return states.find((s) => s.code === code)?.name ?? null
+}
 
 export const MOCK_DEFECTIVE_DISPOSALS: DefectiveDisposalDto[] = [
   {

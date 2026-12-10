@@ -16,15 +16,19 @@ import {
   getWmsStockSummary,
   getWmsStocktakeDetail,
   isRealApiMode,
+  listStocktakesLocal,
   listWmsBoxInventory,
   listWmsCustomers,
   listWmsInventoryAdjustments,
   listWmsLocations,
   listWmsLocationStock,
   listWmsProducts,
+  listWmsStocktakes,
   listWmsStockTransactions,
   locationCodeDirectory,
   locationStockFromDto,
+  cancelStocktakeLocal,
+  cancelWmsStocktake,
   MOCK_ADJUSTABLE_ROWS,
   MOCK_BOX_INVENTORY,
   MOCK_INVENTORY_ADJUSTMENTS,
@@ -35,12 +39,17 @@ import {
   productSkuDirectory,
   resolveApiConfig,
   selectBoxFrameLocal,
+  startStocktakeLocal,
+  startWmsStocktake,
   stockSummaryFromDto,
   stockSummaryFromStockRecord,
   stocktakeDetailFromDto,
   stocktakeDetailLocal,
+  stocktakeSummaryFromDto,
   stockTransactionFromDto,
+  submitStocktakeLocal,
   submitWmsInventoryAdjustment,
+  submitWmsStocktake,
   wmsBoxInventoryRows,
   type AdjustableInventoryRow,
   type BoxFrameGuideRecord,
@@ -50,6 +59,7 @@ import {
   type ProductDirectoryEntryDto,
   type StockSummaryRecord,
   type StocktakeDetailRecord,
+  type StocktakeSummaryRecord,
   type StockTransactionRecord,
 } from '@fleex/shared'
 import { session } from '../session'
@@ -78,9 +88,23 @@ import { session } from '../session'
  *   ADJUST 子集）。调整行选择 real 由库位库存列表供行、mock 由样例行
  *   供行（本地规则与服务层逐条同源，含幽灵行样例）。
  * - 盘点单：GET /api/wms/inventory/stocktakes/{id} 详情（单头 + 行级
- *   账面 / 实盘 / 差异留痕）；盘点单无列表端点，real 以 ID 直查（不存在
- *   / 跨租户 404 原文呈现），mock 以样例单本地查询同文案运行。盘点单
- *   发起 / 提交 / 取消端点接线不在本包范围。
+ *   账面 / 实盘 / 差异留痕）；不存在 / 跨租户 404 原文呈现，mock 以样例
+ *   单本地查询同文案运行。盘点单列表（StockView real 列表接线小包
+ *   2026-12-09，契约 WMS v1.0.19，后端 §59）：GET /api/wms/inventory/
+ *   stocktakes 仓库维度服务端分页 + 状态 / 范围 / 客户 / 创建时间窗四件
+ *   筛选（时间窗按日下发 [当日 00:00:00Z, 当日 23:59:59.999Z] 双闭，
+ *   与 OMS 入库列表同口径），行「查看」进既有详情面；mock 由
+ *   listStocktakesLocal 本地规则同语义供数（仓库维度 / 筛选 / 时间窗 /
+ *   id 降序分页逐项同源）。
+ * - 盘点发起 / 提交 / 取消（盘点链前端接线包 2026-12-09，契约 WMS
+ *   v1.0.17，后端 InventoryService）：POST /api/wms/inventory/stocktakes
+ *   发起（按产品 / 按库位，范围行即时冻结、账面快照落行）；POST
+ *   /{id}/submit 提交（全行实盘必填，差异即时落账——提交即落账、无独立
+ *   审核 / 过账环节；D0002 盘亏超可用量回后端原文「盘亏超过可用库存
+ *   （部分被锁定占用），请先处理锁定单据」落错误区，不本地推演）；
+ *   POST /{id}/cancel 取消（解冻不落账）。非进行中提交 / 取消回 409
+ *   原文。mock 由 startStocktakeLocal / submitStocktakeLocal /
+ *   cancelStocktakeLocal 本地规则同文案运行（守卫与服务层逐条同源）。
  */
 const realMode = isRealApiMode()
 const activeTab = ref('products')
@@ -90,8 +114,22 @@ const warehouseTz = computed(
     'UTC',
 )
 
+/**
+ * 当前仓数字 ID（仓库上下文统一包，§48 换标页同口径推广）：会话装配下发的
+ * WarehouseOption.id 为真源，装配缺失时回落联调静态上下文（既有壳层口径），
+ * 皆无则 undefined（real 落既有「联调上下文缺失」错误区、不回落本地表）；
+ * 壳层切仓即以新仓 ID 重载产品/库位目录与已懒加载的调整行/盘点列表。
+ * mock 语义不变。
+ */
+const currentWarehouse = computed(() =>
+  session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode),
+)
+const currentWarehouseId = computed<number | undefined>(
+  () => currentWarehouse.value?.id ?? resolveApiConfig().context.warehouseId,
+)
+
 function warehouseIdOrError(setError: (text: string) => void): number | null {
-  const warehouseId = resolveApiConfig().context.warehouseId
+  const warehouseId = currentWarehouseId.value
   if (warehouseId === undefined) {
     setError('联调上下文缺失：未配置 warehouseId（VITE_WAREHOUSE_ID），无法加载库存数据')
     return null
@@ -154,7 +192,7 @@ async function loadCustomers() {
 }
 
 async function loadDirectories() {
-  const warehouseId = resolveApiConfig().context.warehouseId
+  const warehouseId = currentWarehouseId.value
   if (warehouseId === undefined) return
   const client = getApiClient()
   const [products, locations] = await Promise.all([
@@ -471,7 +509,7 @@ function adjustRowLabel(row: AdjustableInventoryRow): string {
 }
 
 async function loadAdjustableRows() {
-  const warehouseId = resolveApiConfig().context.warehouseId
+  const warehouseId = currentWarehouseId.value
   if (warehouseId === undefined) return
   try {
     const page = await listWmsLocationStock(getApiClient(), {
@@ -608,9 +646,22 @@ const STOCKTAKE_SCOPE_LABELS: Record<string, string> = {
 const stocktakeIdInput = ref<number | undefined>(undefined)
 const stocktakeDetail = ref<StocktakeDetailRecord | null>(null)
 const stocktakeError = ref('')
+const stocktakeActionResult = ref('')
+/** 进行中盘点单的实盘录入（inventoryId → 实盘数；详情切换时按行重灌） */
+const countedInputs = reactive<Record<number, number | undefined>>({})
+
+watch(stocktakeDetail, (detail) => {
+  for (const key of Object.keys(countedInputs)) delete countedInputs[Number(key)]
+  if (detail) {
+    for (const line of detail.lines) {
+      countedInputs[line.inventoryId] = line.countedQty ?? undefined
+    }
+  }
+})
 
 async function queryStocktake() {
   stocktakeError.value = ''
+  stocktakeActionResult.value = ''
   stocktakeDetail.value = null
   if (stocktakeIdInput.value === undefined || stocktakeIdInput.value === null) {
     stocktakeError.value = '请输入盘点单 ID 后查询'
@@ -618,7 +669,7 @@ async function queryStocktake() {
   }
   const id = stocktakeIdInput.value
   if (!realMode) {
-    const found = stocktakeDetailLocal(MOCK_STOCKTAKES, id)
+    const found = stocktakeDetailLocal(mockStocktakes.value, id)
     if (!found) {
       stocktakeError.value = `[NOT_FOUND] 盘点单不存在: ${id}`
       return
@@ -639,14 +690,322 @@ async function queryStocktake() {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 盘点发起 / 提交 / 取消（盘点链前端接线包 2026-12-09；real 接 POST
+// /api/wms/inventory/stocktakes 与 /{id}/submit、/{id}/cancel；mock 本地
+// 规则与 InventoryService 逐条同源，见 shared startStocktakeLocal 等）
+// ---------------------------------------------------------------------------
+
+/** mock 盘点状态（样例单 + 本地库存行副本；发起 / 提交 / 取消在本地集上演进） */
+const mockStocktakes = ref<StocktakeDetailRecord[]>(
+  MOCK_STOCKTAKES.map((s) => ({ ...s, lines: s.lines.map((l) => ({ ...l })) })),
+)
+const mockStocktakeRows = ref<AdjustableInventoryRow[]>(MOCK_ADJUSTABLE_ROWS.map((r) => ({ ...r })))
+const mockNextStocktakeId = ref(3)
+const mockNextStocktakeLineId = ref(4)
+
+const startForm = reactive({
+  customerId: undefined as number | undefined,
+  scopeType: 'PRODUCT' as string,
+  productId: undefined as number | undefined,
+  locationId: undefined as number | undefined,
+})
+const startError = ref('')
+const startResult = ref('')
+
+/** 发起表单选项：real 经客户 / 产品 / 库位目录，mock 由本地行集派生（双模式同形） */
+const startCustomerOptions = computed<CustomerOption[]>(() => {
+  if (realMode) return customerOptions.value
+  const seen = new Map<number, string>()
+  for (const r of mockStocktakeRows.value) {
+    if (!seen.has(r.customerId)) seen.set(r.customerId, r.customerCode)
+  }
+  return [...seen.entries()].map(([id, code]) => ({ id, code, name: code }))
+})
+const startProductOptions = computed(() => {
+  if (realMode) {
+    return productEntries.value
+      .filter((p) => startForm.customerId === undefined || p.customerId === startForm.customerId)
+      .map((p) => ({ id: p.id, label: p.sku }))
+  }
+  const seen = new Map<number, string>()
+  for (const r of mockStocktakeRows.value) {
+    if (startForm.customerId !== undefined && r.customerId !== startForm.customerId) continue
+    if (!seen.has(r.productId)) seen.set(r.productId, r.sku)
+  }
+  return [...seen.entries()].map(([id, label]) => ({ id, label }))
+})
+const startLocationOptions = computed(() => {
+  if (realMode) return locationEntries.value.map((l) => ({ id: l.id, label: l.code }))
+  const seen = new Map<number, string>()
+  for (const r of mockStocktakeRows.value) {
+    if (!seen.has(r.locationId)) seen.set(r.locationId, r.locationCode)
+  }
+  return [...seen.entries()].map(([id, label]) => ({ id, label }))
+})
+
+async function submitStartStocktake() {
+  startError.value = ''
+  startResult.value = ''
+  if (startForm.customerId === undefined) {
+    startError.value = '[VALIDATION_FAILED] 客户不能为空'
+    return
+  }
+  if (startForm.scopeType === 'PRODUCT' && startForm.productId === undefined) {
+    startError.value = '[VALIDATION_FAILED] 按产品盘点必须给 productId'
+    return
+  }
+  if (startForm.scopeType === 'LOCATION' && startForm.locationId === undefined) {
+    startError.value = '[VALIDATION_FAILED] 按库位盘点必须给 locationId'
+    return
+  }
+  if (!realMode) {
+    const warehouseId = mockStocktakeRows.value[0]?.warehouseId ?? 0
+    const res = startStocktakeLocal(
+      mockStocktakeRows.value,
+      mockStocktakes.value,
+      {
+        customerId: startForm.customerId,
+        warehouseId,
+        scopeType: startForm.scopeType,
+        productId: startForm.scopeType === 'PRODUCT' ? startForm.productId : null,
+        locationId: startForm.scopeType === 'LOCATION' ? startForm.locationId : null,
+      },
+      {
+        nextId: mockNextStocktakeId.value,
+        nextLineId: mockNextStocktakeLineId.value,
+        customerCode:
+          startCustomerOptions.value.find((c) => c.id === startForm.customerId)?.code ??
+          String(startForm.customerId),
+        warehouseCode: session.currentWarehouseCode,
+        sku: startProductOptions.value.find((p) => p.id === startForm.productId)?.label ?? null,
+        locationCode:
+          startLocationOptions.value.find((l) => l.id === startForm.locationId)?.label ?? null,
+        nowIso: new Date().toISOString(),
+      },
+    )
+    if (!res.ok || !res.order) {
+      startError.value = `[${res.code ?? 'VALIDATION_FAILED'}] ${res.message}`
+      return
+    }
+    mockStocktakes.value = [...mockStocktakes.value, res.order]
+    mockNextStocktakeId.value += 1
+    mockNextStocktakeLineId.value += res.order.lines.length
+    startResult.value = `盘点单 #${res.order.id} 已发起（进行中），范围内 ${res.order.lines.length} 行已冻结、账面数已快照`
+    stocktakeIdInput.value = res.order.id
+    stocktakeDetail.value = res.order
+    stocktakeListPage.value = 1
+    void loadStocktakeList()
+    return
+  }
+  const warehouseId = warehouseIdOrError((t) => (startError.value = t))
+  if (warehouseId === null) return
+  try {
+    const dto = await startWmsStocktake(getApiClient(), {
+      customerId: startForm.customerId,
+      warehouseId,
+      scopeType: startForm.scopeType,
+      productId: startForm.scopeType === 'PRODUCT' ? startForm.productId : null,
+      locationId: startForm.scopeType === 'LOCATION' ? startForm.locationId : null,
+    })
+    startResult.value = `盘点单 #${dto.id} 已发起（进行中），范围内库存行已冻结、账面数已快照`
+    stocktakeIdInput.value = dto.id
+    await queryStocktake()
+    stocktakeListPage.value = 1
+    await loadStocktakeList()
+  } catch (error) {
+    startError.value = `盘点发起失败：${errorText(error)}`
+  }
+}
+
+async function submitStocktakeAction() {
+  const detail = stocktakeDetail.value
+  if (!detail || detail.status !== 'IN_PROGRESS') return
+  stocktakeError.value = ''
+  stocktakeActionResult.value = ''
+  // 全行实盘必填（与后端逐行校验同源）：缺填先本地拦截同文案，不下发半成品
+  for (const line of detail.lines) {
+    const counted = countedInputs[line.inventoryId]
+    if (counted === undefined || counted === null || counted < 0) {
+      stocktakeError.value = `[VALIDATION_FAILED] 缺合法实盘数（inventory=${line.inventoryId}）`
+      return
+    }
+  }
+  const countedMap: Record<number, number> = {}
+  for (const line of detail.lines) countedMap[line.inventoryId] = countedInputs[line.inventoryId]!
+  if (!realMode) {
+    const res = submitStocktakeLocal(mockStocktakeRows.value, detail, countedMap)
+    if (!res.ok || !res.order) {
+      stocktakeError.value = `[${res.code ?? 'VALIDATION_FAILED'}] ${res.message}`
+      return
+    }
+    if (res.rows) mockStocktakeRows.value = res.rows
+    mockStocktakes.value = mockStocktakes.value.map((s) =>
+      s.id === res.order!.id ? res.order! : s,
+    )
+    stocktakeDetail.value = res.order
+    stocktakeActionResult.value = `盘点单 #${res.order.id} 已提交，差异即时落账（流水单据号 ST-${res.order.id}）`
+    void loadStocktakeList()
+    return
+  }
+  try {
+    await submitWmsStocktake(getApiClient(), detail.id, countedMap)
+    await queryStocktake()
+    stocktakeActionResult.value = `盘点单 #${detail.id} 已提交，差异即时落账（流水单据号 ST-${detail.id}）`
+    await loadStocktakeList()
+  } catch (error) {
+    stocktakeError.value = `盘点提交失败：${errorText(error)}`
+  }
+}
+
+async function cancelStocktakeAction() {
+  const detail = stocktakeDetail.value
+  if (!detail || detail.status !== 'IN_PROGRESS') return
+  stocktakeError.value = ''
+  stocktakeActionResult.value = ''
+  if (!realMode) {
+    const res = cancelStocktakeLocal(detail)
+    if (!res.ok || !res.order) {
+      stocktakeError.value = `[${res.code ?? 'ILLEGAL_STATE_TRANSITION'}] ${res.message}`
+      return
+    }
+    mockStocktakes.value = mockStocktakes.value.map((s) =>
+      s.id === res.order!.id ? res.order! : s,
+    )
+    stocktakeDetail.value = res.order
+    stocktakeActionResult.value = `盘点单 #${res.order.id} 已取消，范围内库存行已解冻、不落账`
+    void loadStocktakeList()
+    return
+  }
+  try {
+    await cancelWmsStocktake(getApiClient(), detail.id)
+    await queryStocktake()
+    stocktakeActionResult.value = `盘点单 #${detail.id} 已取消，范围内库存行已解冻、不落账`
+    await loadStocktakeList()
+  } catch (error) {
+    stocktakeError.value = `盘点取消失败：${errorText(error)}`
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 盘点单列表（StockView real 列表接线小包 2026-12-09；real 接 GET
+// /api/wms/inventory/stocktakes，契约 WMS v1.0.19，后端 §59；mock 由
+// listStocktakesLocal 同语义供数）：仓库维度服务端分页 + 状态 / 范围 /
+// 客户 / 创建时间窗四件筛选；时间窗按日下发（[当日 00:00:00Z, 当日
+// 23:59:59.999Z] 双闭，与 OMS 入库列表同口径，mock 按时刻同界比较）。
+// 列表只呈单头，行「查看」进既有详情面（详情端点不变）。
+// ---------------------------------------------------------------------------
+
+const stocktakeListRows = ref<StocktakeSummaryRecord[]>([])
+const stocktakeListTotal = ref(0)
+const stocktakeListError = ref('')
+const stocktakeListPage = ref(1)
+const stocktakeListSize = ref(10)
+const stocktakeListQuery = reactive({
+  status: '',
+  scopeType: '',
+  customerId: undefined as number | undefined,
+})
+const stocktakeCreatedRange = ref<[string, string] | null>(null)
+
+/** 创建时间窗（按日）→ UTC 时刻双闭边界；未选窗不下发 from / to */
+function stocktakeCreatedBounds(): { from?: string; to?: string } {
+  const range = stocktakeCreatedRange.value
+  if (!range) return {}
+  return { from: `${range[0]}T00:00:00.000Z`, to: `${range[1]}T23:59:59.999Z` }
+}
+
+/** mock 列表的仓库维度：取本地集当前会话仓的 warehouseId（与样例集保形） */
+function mockStocktakeWarehouseId(): number {
+  return (
+    mockStocktakes.value.find((s) => s.warehouseCode === session.currentWarehouseCode)
+      ?.warehouseId ??
+    mockStocktakes.value[0]?.warehouseId ??
+    0
+  )
+}
+
+async function loadStocktakeList() {
+  const bounds = stocktakeCreatedBounds()
+  const filters = {
+    status: stocktakeListQuery.status || undefined,
+    scopeType: stocktakeListQuery.scopeType || undefined,
+    customerId: stocktakeListQuery.customerId,
+    from: bounds.from,
+    to: bounds.to,
+    page: stocktakeListPage.value - 1,
+    size: stocktakeListSize.value,
+  }
+  if (!realMode) {
+    const page = listStocktakesLocal(mockStocktakes.value, {
+      ...filters,
+      warehouseId: mockStocktakeWarehouseId(),
+    })
+    stocktakeListRows.value = page.items
+    stocktakeListTotal.value = page.total
+    stocktakeListError.value = ''
+    return
+  }
+  const warehouseId = warehouseIdOrError((t) => (stocktakeListError.value = t))
+  if (warehouseId === null) return
+  try {
+    const page = await listWmsStocktakes(getApiClient(), { ...filters, warehouseId })
+    stocktakeListRows.value = page.items.map((dto) =>
+      stocktakeSummaryFromDto(dto, {
+        customerCodeById: customerDirectory.value,
+        warehouseCode: session.currentWarehouseCode,
+        skuByProductId: skuDirectory.value,
+        locationCodeById: locationDirectory.value,
+      }),
+    )
+    stocktakeListTotal.value = page.total
+    stocktakeListError.value = ''
+  } catch (error) {
+    stocktakeListError.value = `盘点单列表查询失败：${errorText(error)}`
+  }
+}
+
+function searchStocktakeList() {
+  stocktakeListPage.value = 1
+  void loadStocktakeList()
+}
+
+function onStocktakeListSizeChange() {
+  stocktakeListPage.value = 1
+  void loadStocktakeList()
+}
+
+/** 列表行「查看」：以行 ID 走既有详情面（与 ID 直查同路径） */
+async function openStocktakeFromList(row: StocktakeSummaryRecord) {
+  stocktakeIdInput.value = row.id
+  await queryStocktake()
+}
+
 /** 调整行清单懒加载：首次切到库存调整 tab 时才拉（不污染其他 tab 的端点调用序） */
 const adjustRowsLoaded = ref(false)
+/** 盘点单列表懒加载：首次切到盘点单 tab 时才拉（双模式同口径） */
+const stocktakeListLoaded = ref(false)
 watch(activeTab, (tab) => {
   if (realMode && tab === 'adjustments' && !adjustRowsLoaded.value) {
     adjustRowsLoaded.value = true
     void loadAdjustableRows()
   }
+  if (tab === 'stocktakes' && !stocktakeListLoaded.value) {
+    stocktakeListLoaded.value = true
+    void loadStocktakeList()
+  }
 })
+
+/** 壳层切仓 → 以新仓装配 ID 重载目录与已懒加载面（real；mock 语义不变） */
+watch(
+  () => session.currentWarehouseCode,
+  () => {
+    if (!realMode) return
+    void loadDirectories()
+    if (adjustRowsLoaded.value) void loadAdjustableRows()
+    if (stocktakeListLoaded.value) void loadStocktakeList()
+  },
+)
 
 onMounted(() => {
   if (realMode) {
@@ -1196,6 +1555,205 @@ onMounted(() => {
       </el-tab-pane>
       <el-tab-pane label="盘点单" name="stocktakes" data-testid="wms-stock-tab-stocktakes">
         <el-form inline class="filter-form">
+          <el-form-item label="客户">
+            <el-select
+              v-model="startForm.customerId"
+              data-testid="wms-stocktake-start-customer-select"
+              placeholder="选择客户"
+              style="width: 180px"
+            >
+              <el-option
+                v-for="c in startCustomerOptions"
+                :key="c.id"
+                :label="c.code"
+                :value="c.id"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="盘点范围">
+            <el-select
+              v-model="startForm.scopeType"
+              data-testid="wms-stocktake-start-scope-select"
+              style="width: 130px"
+            >
+              <el-option label="按产品" value="PRODUCT" />
+              <el-option label="按库位" value="LOCATION" />
+            </el-select>
+          </el-form-item>
+          <el-form-item v-if="startForm.scopeType === 'PRODUCT'" label="产品">
+            <el-select
+              v-model="startForm.productId"
+              data-testid="wms-stocktake-start-product-select"
+              placeholder="选择产品"
+              style="width: 200px"
+            >
+              <el-option
+                v-for="p in startProductOptions"
+                :key="p.id"
+                :label="p.label"
+                :value="p.id"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item v-if="startForm.scopeType === 'LOCATION'" label="库位">
+            <el-select
+              v-model="startForm.locationId"
+              data-testid="wms-stocktake-start-location-select"
+              placeholder="选择库位"
+              style="width: 180px"
+            >
+              <el-option
+                v-for="l in startLocationOptions"
+                :key="l.id"
+                :label="l.label"
+                :value="l.id"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item>
+            <el-button
+              type="primary"
+              data-testid="wms-stocktake-start-submit"
+              @click="submitStartStocktake"
+              >发起盘点</el-button
+            >
+          </el-form-item>
+        </el-form>
+        <el-alert
+          v-if="startError"
+          type="error"
+          :closable="false"
+          :title="startError"
+          data-testid="wms-stocktake-start-error"
+          class="load-error"
+        />
+        <p v-if="startResult" class="note" data-testid="wms-stocktake-start-result">
+          {{ startResult }}
+        </p>
+        <el-form inline class="filter-form">
+          <el-form-item label="状态">
+            <el-select
+              v-model="stocktakeListQuery.status"
+              data-testid="wms-stocktake-list-status-select"
+              placeholder="全部状态"
+              clearable
+              style="width: 140px"
+            >
+              <el-option label="进行中" value="IN_PROGRESS" />
+              <el-option label="已完成" value="COMPLETED" />
+              <el-option label="已取消" value="CANCELLED" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="范围">
+            <el-select
+              v-model="stocktakeListQuery.scopeType"
+              data-testid="wms-stocktake-list-scope-select"
+              placeholder="全部范围"
+              clearable
+              style="width: 130px"
+            >
+              <el-option label="按产品" value="PRODUCT" />
+              <el-option label="按库位" value="LOCATION" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="客户">
+            <el-select
+              v-model="stocktakeListQuery.customerId"
+              data-testid="wms-stocktake-list-customer-select"
+              placeholder="全部客户"
+              clearable
+              style="width: 160px"
+            >
+              <el-option
+                v-for="c in startCustomerOptions"
+                :key="c.id"
+                :label="c.code"
+                :value="c.id"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="创建时间">
+            <el-date-picker
+              v-model="stocktakeCreatedRange"
+              type="daterange"
+              value-format="YYYY-MM-DD"
+              range-separator="至"
+              start-placeholder="创建起"
+              end-placeholder="创建止"
+              data-testid="wms-stocktake-list-created-range"
+            />
+          </el-form-item>
+          <el-form-item>
+            <el-button
+              type="primary"
+              data-testid="wms-stocktake-list-query"
+              @click="searchStocktakeList"
+              >查询列表</el-button
+            >
+          </el-form-item>
+        </el-form>
+        <el-alert
+          v-if="stocktakeListError"
+          type="error"
+          :closable="false"
+          :title="stocktakeListError"
+          data-testid="wms-stocktake-list-error"
+          class="load-error"
+        />
+        <el-table
+          :data="stocktakeListRows"
+          border
+          empty-text="暂无盘点单"
+          data-testid="wms-stocktake-list-table"
+        >
+          <el-table-column label="盘点单" width="100">
+            <template #default="{ row }">#{{ row.id }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="90">
+            <template #default="{ row }">
+              {{ STOCKTAKE_STATUS_LABELS[row.status] ?? row.status }}
+            </template>
+          </el-table-column>
+          <el-table-column label="范围" width="90">
+            <template #default="{ row }">
+              {{ STOCKTAKE_SCOPE_LABELS[row.scopeType] ?? row.scopeType }}
+            </template>
+          </el-table-column>
+          <el-table-column prop="customerCode" label="客户" width="110" />
+          <el-table-column label="产品" min-width="150">
+            <template #default="{ row }">{{ row.sku ?? '—' }}</template>
+          </el-table-column>
+          <el-table-column label="库位" width="120">
+            <template #default="{ row }">{{ row.locationCode ?? '—' }}</template>
+          </el-table-column>
+          <el-table-column label="创建时间" width="170">
+            <template #default="{ row }">
+              {{ row.createdAtIso.replace('T', ' ').slice(0, 19) }}
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="90">
+            <template #default="{ row }">
+              <el-button
+                size="small"
+                :data-testid="`wms-stocktake-list-row-detail-${row.id}`"
+                @click="openStocktakeFromList(row)"
+                >查看</el-button
+              >
+            </template>
+          </el-table-column>
+        </el-table>
+        <el-pagination
+          v-model:current-page="stocktakeListPage"
+          v-model:page-size="stocktakeListSize"
+          :total="stocktakeListTotal"
+          :page-sizes="[10, 20, 50]"
+          layout="total, sizes, prev, pager, next"
+          data-testid="wms-stocktake-list-pagination"
+          style="margin-top: 10px"
+          @current-change="loadStocktakeList"
+          @size-change="onStocktakeListSizeChange"
+        />
+        <el-form inline class="filter-form">
           <el-form-item label="盘点单 ID">
             <el-input-number
               v-model="stocktakeIdInput"
@@ -1211,7 +1769,9 @@ onMounted(() => {
               >查询盘点单</el-button
             >
           </el-form-item>
-          <span class="note">盘点单无列表端点，按 ID 直查详情（单头 + 全部盘点行留痕）。</span>
+          <span class="note"
+            >也可按 ID 直查详情（单头 + 全部盘点行留痕）；上方列表行「查看」同达。</span
+          >
         </el-form>
         <el-alert
           v-if="stocktakeError"
@@ -1254,8 +1814,19 @@ onMounted(() => {
           >
             <el-table-column prop="inventoryId" label="库存行 ID" width="110" />
             <el-table-column prop="bookQty" label="账面数" width="100" />
-            <el-table-column label="实盘数" width="100">
-              <template #default="{ row }">{{ row.countedQty ?? '—' }}</template>
+            <el-table-column label="实盘数" width="160">
+              <template #default="{ row }">
+                <el-input-number
+                  v-if="stocktakeDetail.status === 'IN_PROGRESS'"
+                  v-model="countedInputs[row.inventoryId]"
+                  :data-testid="`wms-stocktake-counted-input-${row.inventoryId}`"
+                  :min="0"
+                  :step="1"
+                  placeholder="实盘数"
+                  style="width: 130px"
+                />
+                <template v-else>{{ row.countedQty ?? '—' }}</template>
+              </template>
             </el-table-column>
             <el-table-column label="差异（实盘 − 账面）" width="150">
               <template #default="{ row }">
@@ -1263,9 +1834,31 @@ onMounted(() => {
               </template>
             </el-table-column>
           </el-table>
+          <div v-if="stocktakeDetail.status === 'IN_PROGRESS'" style="margin-top: 12px">
+            <el-button
+              type="primary"
+              data-testid="wms-stocktake-submit"
+              @click="submitStocktakeAction"
+              >提交盘点</el-button
+            >
+            <el-button data-testid="wms-stocktake-cancel" @click="cancelStocktakeAction"
+              >取消盘点</el-button
+            >
+            <span class="note">
+              提交即落账：全行实盘必填，差异即时落账（盘亏 / 盘盈流水，单据号 ST-{{
+                stocktakeDetail.id
+              }}）；取消则解冻不落账。
+            </span>
+          </div>
+          <p v-if="stocktakeActionResult" class="note" data-testid="wms-stocktake-action-result">
+            {{ stocktakeActionResult }}
+          </p>
           <p class="note">
             盘点行留痕：账面数为盘点开始时点的总量快照；实盘数 / 差异在提交盘点时落账，
-            进行中的盘点单实盘与差异为空。盘点单发起 / 提交 / 取消不在本页范围。
+            进行中的盘点单提交前实盘与差异为空。提交即落账、无独立审核 / 过账环节；盘亏
+            超过可用量（部分被锁定占用）时后端拒绝提交并提示先处理锁定单据，原文在上方
+            错误区呈现，本页不另行推演。发起后以新单 ID 回读详情，上方列表同步刷新 （新单按 id
+            降序居首）。
           </p>
         </template>
       </el-tab-pane>

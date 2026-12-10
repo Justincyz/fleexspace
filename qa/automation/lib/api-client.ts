@@ -667,16 +667,23 @@ export class FleexClient {
     );
   }
 
-  /** OMS 退件单详情（到仓状态 arrivalStatus 为 F3 口径断言面）。 */
+  /** OMS 退件单详情（到仓状态 arrivalStatus 为 F3 口径断言面）。
+   * 契约 OMS v1.0.19（后端 §64 定界收口）起详情须下发 account 定界，他人单 404。 */
   async omsReturnOrder(account: string, returnId: number) {
     const token = await omsToken(account);
-    return this.get(`/api/oms/return-orders/${returnId}`, token);
+    return this.get(
+      `/api/oms/return-orders/${returnId}?account=${encodeURIComponent(account)}`,
+      token,
+    );
   }
 
-  /** OMS 退件行（清点正/次品数与处置标记）。 */
+  /** OMS 退件行（清点正/次品数与处置标记）。account 定界同详情（契约 OMS v1.0.19）。 */
   async omsReturnLines(account: string, returnId: number) {
     const token = await omsToken(account);
-    return this.get(`/api/oms/return-orders/${returnId}/lines`, token);
+    return this.get(
+      `/api/oms/return-orders/${returnId}/lines?account=${encodeURIComponent(account)}`,
+      token,
+    );
   }
 
   /** OMS 申请退货出库（仅 FBA 退件适用）。 */
@@ -937,6 +944,209 @@ export class FleexClient {
     return this.empPut(`/api/wms/disposition-states/${id}`, body);
   }
 
+  // ----- OMS 处置状态配置只读面（backend/README §61，契约 OMS v1.0.17；第 40 轮转化） -----
+
+  /**
+   * OMS 处置状态列表（客户可见六字段子集：code/name/scope/actionType/
+   * enabled/sortOrder；运营侧字段不出面）。本面无 account 参数，靠 OMS
+   * 令牌鉴权（与令牌账号无关，任一演示客户令牌可读）。
+   */
+  async omsDispositionStates(account: string, scope?: string) {
+    const token = await omsToken(account);
+    return this.get(`/api/oms/disposition-states${scope ? `?scope=${scope}` : ''}`, token);
+  }
+
+  /** OMS 处置面写方法/单条路径原文尝试（集合写 405、单条路径无映射 404 断言用）。 */
+  async omsDispositionStatesWrite(
+    account: string,
+    method: 'POST' | 'PUT' | 'DELETE' | 'GET',
+    id?: number,
+  ) {
+    const token = await omsToken(account);
+    const path = id === undefined ? '/api/oms/disposition-states' : `/api/oms/disposition-states/${id}`;
+    return this.request(method, path, method === 'DELETE' || method === 'GET' ? undefined : {}, token);
+  }
+
+  /** 无令牌直打 OMS 处置面（严格模式 401 断言用）。 */
+  async omsDispositionStatesNoToken() {
+    return this.get('/api/oms/disposition-states');
+  }
+
+  // ----- 公告模块（P0010 / 规格 §10.4，契约 OMP v1.0.22 / OMS v1.0.22；第 41 轮转化） -----
+  // 发布面 = OMP 员工令牌口径；展示面 = OMS 账号令牌口径（account 定归属
+  // 客户、令牌账号须与 account 一致，严格模式过滤器先行核对）。租户头由
+  // 令牌会话注入（TokenAuthFilter），本层不自报。
+
+  /** OMP 新建公告（落草稿；名称/正文 BV、受众与附件规格校验失败原文返回）。 */
+  async createAnnouncement(body: unknown) {
+    return this.empPost('/api/omp/announcements', body);
+  }
+
+  /** OMP 公告详情（废弃后仍可回读：废弃 ≠ 删除）。 */
+  async getAnnouncement(id: number) {
+    return this.empGet(`/api/omp/announcements/${id}`);
+  }
+
+  /** OMP 公告搜索（状态/名称关键字/创建时间窗均可选，创建时间倒序）。 */
+  async listAnnouncements(
+    params: { status?: string; keyword?: string; createdFrom?: string; createdTo?: string } = {},
+  ) {
+    const qs = new URLSearchParams();
+    if (params.status) qs.set('status', params.status);
+    if (params.keyword) qs.set('keyword', params.keyword);
+    if (params.createdFrom) qs.set('createdFrom', params.createdFrom);
+    if (params.createdTo) qs.set('createdTo', params.createdTo);
+    const q = qs.toString();
+    return this.empGet(`/api/omp/announcements${q ? `?${q}` : ''}`);
+  }
+
+  /** OMP 编辑公告（仅草稿；已发布/已废弃回 409 ILLEGAL_STATE_TRANSITION 原文）。 */
+  async updateAnnouncement(id: number, body: unknown) {
+    return this.empPut(`/api/omp/announcements/${id}`, body);
+  }
+
+  /** OMP 发布公告（仅草稿；publishedAt = 发布动作时刻）。 */
+  async publishAnnouncement(id: number) {
+    return this.empPost(`/api/omp/announcements/${id}/publish`);
+  }
+
+  /** OMP 废弃公告（草稿/已发布可废弃；已废弃为终态、重复废弃 409）。 */
+  async discardAnnouncement(id: number) {
+    return this.empPost(`/api/omp/announcements/${id}/discard`);
+  }
+
+  /** OMP 删除面尝试（无删除面断言用：集合/单条 DELETE 均应回 405）。 */
+  async deleteAnnouncementAttempt(id?: number) {
+    const token = await employeeToken();
+    const path = id === undefined ? '/api/omp/announcements' : `/api/omp/announcements/${id}`;
+    return this.request('DELETE', path, undefined, token);
+  }
+
+  /** OMS 公告区列表（本客户可见的已发布公告；token 可显式传入支撑子账号/错配断言）。 */
+  async omsAnnouncements(account: string, token?: string) {
+    return this.get(
+      `/api/oms/announcements?account=${encodeURIComponent(account)}`,
+      token ?? (await omsToken(account)),
+    );
+  }
+
+  /** OMS 弹窗待确认集（可见集 − 本账号 ack 集）。 */
+  async omsPopupPending(account: string, token?: string) {
+    return this.get(
+      `/api/oms/announcements/popup-pending?account=${encodeURIComponent(account)}`,
+      token ?? (await omsToken(account)),
+    );
+  }
+
+  /** OMS 弹窗确认回写（账号维度落痕、重复确认幂等；不可见/不存在回 404）。 */
+  async omsAckAnnouncement(account: string, id: number, token?: string) {
+    return this.post(
+      `/api/oms/announcements/${id}/ack?account=${encodeURIComponent(account)}`,
+      undefined,
+      token ?? (await omsToken(account)),
+    );
+  }
+
+  /** 无令牌直打 OMS 公告面（严格模式 401 断言用）。 */
+  async omsAnnouncementsNoToken(account: string) {
+    return this.get(`/api/oms/announcements?account=${encodeURIComponent(account)}`);
+  }
+
+  // ----- 换标工作记录（TC-WP07-013，backend/README §66，契约 WMS v1.0.20 / OMS v1.0.21；第 40 轮转化） -----
+
+  /** WMS 建立换标作业记录（退件单须 COUNTED；守卫原文见 §66）。 */
+  async createRelabelWork(body: unknown) {
+    return this.empPost('/api/wms/relabel-work-records', body);
+  }
+
+  /** WMS 换标作业队列（warehouseId 必填 + status 页签筛选，省略 status = 全部）。 */
+  async relabelQueue(warehouseId: number, status?: string) {
+    return this.empGet(
+      `/api/wms/relabel-work-records?warehouseId=${warehouseId}${status ? `&status=${status}` : ''}`,
+    );
+  }
+
+  /** WMS 换标作业详情。 */
+  async relabelDetail(id: number) {
+    return this.empGet(`/api/wms/relabel-work-records/${id}`);
+  }
+
+  /** WMS 按退件单回查换标作业记录（不限状态）。 */
+  async relabelByReturnOrder(returnOrderId: number) {
+    return this.empGet(`/api/wms/relabel-work-records/by-return-order/${returnOrderId}`);
+  }
+
+  /** 推进：确认并开始处理（PENDING → TO_PICK）。 */
+  async startRelabel(id: number) {
+    return this.empPost(`/api/wms/relabel-work-records/${id}/start`);
+  }
+
+  /** 推进：拣货确认（TO_PICK → PROCESSING）。 */
+  async pickRelabel(id: number) {
+    return this.empPost(`/api/wms/relabel-work-records/${id}/pick`);
+  }
+
+  /** 推进：完成（PROCESSING → COMPLETED，录实际件数；0 = 核销完成不产生换标计费事实）。 */
+  async completeRelabel(id: number, completedQty: number) {
+    return this.empPost(`/api/wms/relabel-work-records/${id}/complete`, { completedQty });
+  }
+
+  /** OMS 换标作业只读列表（account 定归属客户，仅本人记录）。 */
+  async omsRelabelRecords(account: string) {
+    const token = await omsToken(account);
+    return this.get(`/api/oms/relabel-work-records?account=${encodeURIComponent(account)}`, token);
+  }
+
+  /** OMS 换标作业只读详情（他人/不存在一律 404）。 */
+  async omsRelabelDetail(account: string, id: number) {
+    const token = await omsToken(account);
+    return this.get(
+      `/api/oms/relabel-work-records/${id}?account=${encodeURIComponent(account)}`,
+      token,
+    );
+  }
+
+  /** OMS 换标面写方法原文尝试（只读面 405 断言用：列表/详情路径写方法均回 405）。 */
+  async omsRelabelWrite(account: string, method: 'POST' | 'PUT' | 'DELETE', id?: number) {
+    const token = await omsToken(account);
+    const path =
+      id === undefined
+        ? `/api/oms/relabel-work-records?account=${encodeURIComponent(account)}`
+        : `/api/oms/relabel-work-records/${id}?account=${encodeURIComponent(account)}`;
+    return this.request(method, path, method === 'DELETE' ? undefined : {}, token);
+  }
+
+  // ----- 仓库隔离面（第 43 轮转化：backend/README §68 + frontend/README §47/§48/§49） -----
+
+  /** WMS 入库单列表（仓库维度；status 可选筛选，契约 WMS v1.0.20）。 */
+  async wmsInboundList(warehouseId: number, status?: string) {
+    return this.empGet(
+      `/api/wms/inbound-orders?warehouseId=${warehouseId}${status ? `&status=${status}` : ''}`,
+    );
+  }
+
+  /** WMS 出库处理队列（显式仓库版；行形状 { order, customerDisabled, disabledNotice, waveCode }）。 */
+  async processingQueueIn(warehouseId: number) {
+    return this.empGet(`/api/wms/outbound-orders/processing-queue?warehouseId=${warehouseId}`);
+  }
+
+  /** WMS 转运单列表（仓库维度台账；status 可选筛选，契约 WMS v1.0.20）。 */
+  async wmsTransshipmentList(warehouseId: number, status?: string) {
+    return this.empGet(
+      `/api/wms/transshipment-orders?warehouseId=${warehouseId}${status ? `&status=${status}` : ''}`,
+    );
+  }
+
+  /** WMS 转运单详情（显式仓库版：单据不属入参仓库回 404 NOT_FOUND「转运单不存在」）。 */
+  async wmsTransshipmentViewIn(orderId: number, warehouseId: number) {
+    return this.empGet(`/api/wms/transshipment-orders/${orderId}?warehouseId=${warehouseId}`);
+  }
+
+  /** OMS 当前账号菜单装配（凭令牌；管理员直通全量、子账号按角色菜单权限集过滤，契约 OMS v1.0.22）。 */
+  async omsMenusWithToken(token: string) {
+    return this.get('/api/oms/auth/menus', token);
+  }
+
   // ----- 次品弃置单（D0010 已入账弃置链，契约 WMS v1.0.15） -----
 
   /** 弃置申请（confirmed=false 回 DESTRUCTION_APPROVAL_REQUIRED；去向必填、仅次品行、量不超可用）。 */
@@ -1125,6 +1335,57 @@ export class FleexClient {
   /** WMS 盘点单详情（{ order, lines[] }：bookQty/countedQty/diffQty 留痕；不存在/跨租户 404）。 */
   async stocktakeDetail(stocktakeId: number) {
     return this.empGet(`/api/wms/inventory/stocktakes/${stocktakeId}`);
+  }
+
+  /** WMS 发起盘点（显式仓库版：隔离仓造景用；种子仓版见 startStocktake）。 */
+  async startStocktakeIn(
+    customerId: number,
+    warehouseId: number,
+    scopeType: 'PRODUCT' | 'LOCATION',
+    productId?: number,
+    locationId?: number,
+  ) {
+    return this.empPost('/api/wms/inventory/stocktakes', {
+      customerId,
+      warehouseId,
+      scopeType,
+      ...(productId !== undefined ? { productId } : {}),
+      ...(locationId !== undefined ? { locationId } : {}),
+    });
+  }
+
+  /**
+   * WMS 盘点单列表（契约 WMS v1.0.19；backend/README §59）：warehouseId 必填
+   * 维度（仓库隔离口径），status / scopeType / customerId / 创建时间窗
+   * from/to 可选筛选，page 0 起、size 1~200 服务端分页，id 降序回
+   * { items, total, page, size } 单头集（行明细走详情端点）。
+   */
+  async listStocktakes(
+    warehouseId: number,
+    opts: {
+      status?: string;
+      scopeType?: string;
+      customerId?: number;
+      from?: string;
+      to?: string;
+      page?: number;
+      size?: number;
+    } = {},
+  ) {
+    const q = new URLSearchParams({ warehouseId: String(warehouseId) });
+    if (opts.status !== undefined) q.set('status', opts.status);
+    if (opts.scopeType !== undefined) q.set('scopeType', opts.scopeType);
+    if (opts.customerId !== undefined) q.set('customerId', String(opts.customerId));
+    if (opts.from !== undefined) q.set('from', opts.from);
+    if (opts.to !== undefined) q.set('to', opts.to);
+    if (opts.page !== undefined) q.set('page', String(opts.page));
+    if (opts.size !== undefined) q.set('size', String(opts.size));
+    return this.empGet(`/api/wms/inventory/stocktakes?${q.toString()}`);
+  }
+
+  /** WMS 盘点单列表原文请求（守卫面回读：缺 warehouseId / 分页非法等，查询串原样下发）。 */
+  async listStocktakesRaw(queryString: string) {
+    return this.empGet(`/api/wms/inventory/stocktakes${queryString}`);
   }
 
   /** WMS 产品目录（按仓可见客户范围；warehouseId 必填，customerId 可选，范围外回空列）。 */
@@ -2099,6 +2360,61 @@ export class FleexClient {
     return this.empPost(`/api/wms/exception-parcels/${id}/confirm-disposition`, body);
   }
 
+  /** 异常件移入异常区（落点转本仓系统虚拟库位，状态仍为待处理；留痕 MOVE_TO_ABNORMAL_ZONE）。 */
+  async moveExceptionParcelToAbnormalZone(id: number, remark?: string) {
+    return this.empPost(
+      `/api/wms/exception-parcels/${id}/move-to-abnormal-zone`,
+      remark !== undefined ? { remark } : {},
+    );
+  }
+
+  /**
+   * OMS 异常件列表（客户维度只读面，契约 OMS v1.0.16；backend/README §60）：
+   * 客户范围由服务端按账号归属定死，不接受自报 customerId；status / type /
+   * warehouseId / 创建时间窗 createdFrom/createdTo 可选筛选，page 0 起、
+   * size 1~200 服务端分页，id 降序回队列行集（落点 locationId/locationCode
+   * 恒呈现）。
+   */
+  async omsExceptionParcels(
+    account: string,
+    params: {
+      status?: string;
+      type?: string;
+      warehouseId?: number;
+      createdFrom?: string;
+      createdTo?: string;
+      page?: number;
+      size?: number;
+    } = {},
+  ) {
+    const token = await omsToken(account);
+    const q = new URLSearchParams({ account });
+    for (const [k, v] of Object.entries(params)) {
+      if (v === undefined) continue;
+      q.set(k, String(v));
+    }
+    return this.get(`/api/oms/exception-parcels?${q.toString()}`, token);
+  }
+
+  /** OMS 异常件详情（客户维度）：单据本体 + 落点编码 + 处置留痕；他人/无主/不存在一律 404 不泄露存在性。 */
+  async omsExceptionParcelDetail(account: string, id: number) {
+    const token = await omsToken(account);
+    return this.get(
+      `/api/oms/exception-parcels/${id}?account=${encodeURIComponent(account)}`,
+      token,
+    );
+  }
+
+  /** OMS 异常件写方法原文尝试（只读面 405 断言用：控制器只有两个 GET，写方法应回 405）。 */
+  async omsExceptionParcelWrite(account: string, method: 'POST' | 'PUT' | 'DELETE', id?: number) {
+    const token = await omsToken(account);
+    const path =
+      id === undefined
+        ? `/api/oms/exception-parcels?account=${encodeURIComponent(account)}`
+        : `/api/oms/exception-parcels/${id}?account=${encodeURIComponent(account)}`;
+    return this.request(method, path, method === 'DELETE' ? undefined : {}, token);
+  }
+
   /** 异常件销毁申请（confirmed=false 回 DESTRUCTION_APPROVAL_REQUIRED）。 */
   async requestExceptionDestruction(id: number, confirmed: boolean) {
     return this.empPost(`/api/wms/exception-parcels/${id}/request-destruction`, { confirmed });
@@ -2116,5 +2432,84 @@ export class FleexClient {
     const locs = (res.body.data as any[]).filter((l) => !l.systemVirtual && l.enabled !== false);
     if (!locs.length) throw new Error('种子仓未找到可用库位');
     return locs[0].id as number;
+  }
+
+  // ---------- 汇率管理（TC-WP01-014 汇率腿，契约 OMP v1.0.20；backend/README §62；第 38 轮转化） ----------
+  // 服务层口径：同币对重复维护即原地更新（upsert），新增/编辑同走 POST；
+  // updatedAt 即上次更新时间留痕，与审计 EXCHANGE_RATE_UPDATED 双锚；
+  // 删除 = 物理删除 + 审计 EXCHANGE_RATE_DELETED，不存在（含他租户）回 404。
+
+  /** 汇率列表搜索：keyword 按币种代码不分大小写包含匹配，缺省全量。 */
+  listExchangeRates(keyword?: string) {
+    const qs = keyword !== undefined ? `?keyword=${encodeURIComponent(keyword)}` : '';
+    return this.empGet(`/api/omp/exchange-rates${qs}`);
+  }
+
+  /** 汇率维护（upsert 原文返回，校验 400 断言面）。 */
+  saveExchangeRate(body: { fromCurrency?: string; toCurrency?: string; rate?: number | null }) {
+    return this.empPost('/api/omp/exchange-rates', body);
+  }
+
+  /** 汇率删除（物理删除；不存在回 404「汇率不存在: {id}」）。 */
+  deleteExchangeRate(id: number) {
+    return this.empDelete(`/api/omp/exchange-rates/${id}`);
+  }
+
+  /** 汇率操作日志（固定 targetType=ExchangeRate 的审计回读面）→ { items, total, page, size }。 */
+  exchangeRateOperationLogs(params: Record<string, string | number> = {}) {
+    const qs = new URLSearchParams(
+      Object.entries(params).map(([k, v]) => [k, String(v)]),
+    ).toString();
+    return this.empGet(`/api/omp/exchange-rates/operation-logs${qs ? `?${qs}` : ''}`);
+  }
+
+  // ---------- 报表 F4（TC-WP10-005 ★，契约 OMP v1.0.21 / OMS v1.0.18；backend/README §63；第 38 轮转化） ----------
+  // 库存分析（期间统计）+ 库龄分析：明细行按 客户 × 仓 × 产品 × 质量 分行
+  // （次品单独列行），totals 由后端逐列相加生成（恒等于明细之和），负统计值
+  // 行带 anomaly + anomalyReasons 并汇入 anomalies 清单，数值照实呈现。
+
+  /** OMP 库存分析（期间统计）：from/to 必填（ISO DATE_TIME），其余筛选可选（缺省全租户）。 */
+  ompPeriodAnalysis(params: {
+    from: string;
+    to: string;
+    customerId?: number;
+    warehouseId?: number;
+    productId?: number;
+  }) {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) if (v !== undefined) q.set(k, String(v));
+    return this.empGet(`/api/omp/report/inventory-analysis?${q.toString()}`);
+  }
+
+  /** OMP 库龄分析：asOf 可选（缺省当日 UTC，YYYY-MM-DD），筛选可选。 */
+  ompAgeAnalysis(
+    params: { asOf?: string; customerId?: number; warehouseId?: number; productId?: number } = {},
+  ) {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) if (v !== undefined) q.set(k, String(v));
+    const qs = q.toString();
+    return this.empGet(`/api/omp/report/age-analysis${qs ? `?${qs}` : ''}`);
+  }
+
+  /** OMS 库存分析：客户范围由 account 归属定界，不接受自报 customerId。 */
+  async omsPeriodAnalysis(
+    account: string,
+    params: { from: string; to: string; warehouseId?: number; productId?: number },
+  ) {
+    const token = await omsToken(account);
+    const q = new URLSearchParams({ account });
+    for (const [k, v] of Object.entries(params)) if (v !== undefined) q.set(k, String(v));
+    return this.get(`/api/oms/report/inventory-analysis?${q.toString()}`, token);
+  }
+
+  /** OMS 库龄分析：客户范围由 account 归属定界。 */
+  async omsAgeAnalysis(
+    account: string,
+    params: { asOf?: string; warehouseId?: number; productId?: number } = {},
+  ) {
+    const token = await omsToken(account);
+    const q = new URLSearchParams({ account });
+    for (const [k, v] of Object.entries(params)) if (v !== undefined) q.set(k, String(v));
+    return this.get(`/api/oms/report/age-analysis?${q.toString()}`, token);
   }
 }

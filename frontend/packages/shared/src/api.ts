@@ -49,6 +49,13 @@ import type {
 } from './pricing'
 import type { DefectiveDisposalRecord } from './disposition'
 import type {
+  AnnouncementAttachmentMeta,
+  AnnouncementRecord,
+  AnnouncementSaveInput,
+  OmsAnnouncementRecord,
+} from './announcements'
+import type { MenuNode } from './permissions'
+import type {
   BoxFrameGuideRecord,
   BoxInventoryRecord,
   DiscrepancyRecord,
@@ -60,10 +67,12 @@ import type {
   InboundLine,
   InboundOrderRecord,
   LocationStockRecord,
+  ReturnOrderPageRecord,
   StockSummaryRecord,
   StockTransactionRecord,
   StocktakeDetailRecord,
   StocktakeLineRecord,
+  StocktakeSummaryRecord,
   TransshipmentLineRecord,
   TransshipmentOrderRecord,
 } from './inbound'
@@ -607,6 +616,69 @@ export async function getOmsMe(client: ApiClient): Promise<OmsMeDto> {
   return client.get<OmsMeDto>('/api/oms/auth/me')
 }
 
+// ---------------------------------------------------------------------------
+// 菜单装配（GET /api/{end}/auth/menus，后端 §58；与 SessionAssemblyService 的
+// MenuView / MenuNodeView / PageEntryView 逐字对齐）——菜单↔权限目录映射已收归
+// 后端权威：节点树/页内入口/锁定标记/同级排序均以下发为准，前端本地
+// menu-catalog.ts 自此只供 mock 模式装配与基线完备性断言（见 mock.ts）。
+// ---------------------------------------------------------------------------
+
+/** 菜单节点下发：path / placement / catalogCode 无值时为 null；children 恒为数组（叶子为空）。 */
+export interface MenuNodeDto {
+  code: string
+  title: string
+  path: string | null
+  placement: string | null
+  locked: boolean
+  catalogCode: string | null
+  sortOrder: number
+  children: MenuNodeDto[]
+}
+
+/** 页内入口键下发：非菜单节点，仅给对应目录节点与按当前账号判定的可见性。 */
+export interface PageEntryDto {
+  code: string
+  catalogCode: string | null
+  visible: boolean
+}
+
+/** 菜单装配下发：end（OMP/WMS/OMS 大写）+ 过滤后菜单树 + 页内入口键可见性。 */
+export interface AuthMenusDto {
+  end: string
+  menus: MenuNodeDto[]
+  pageEntries: PageEntryDto[]
+}
+
+/** 员工菜单装配：凭令牌回按请求端权限集过滤的权威菜单树（与 /me 同一权限集）。 */
+export async function getEmployeeMenus(
+  client: ApiClient,
+  end: 'omp' | 'wms',
+): Promise<AuthMenusDto> {
+  return client.get<AuthMenusDto>(`/api/${end}/auth/menus`)
+}
+
+/** OMS 菜单装配：管理员直通全量、子账号按客户内角色菜单权限集过滤（后端装配）。 */
+export async function getOmsMenus(client: ApiClient): Promise<AuthMenusDto> {
+  return client.get<AuthMenusDto>('/api/oms/auth/menus')
+}
+
+/**
+ * 菜单下发 → 前端 MenuNode 的规范化映射（本文件收口，页面不直接消费 DTO）：
+ * 与本地菜单树字面形状逐项对齐——path 空串/null 不落字段、placement 仅 'topbar'
+ * 落字段、locked 仅 true 落字段、children 空数组不落字段；同级顺序即下发序
+ * （后端已按 sortOrder 排定），不重排。
+ */
+export function menuNodesFromDto(nodes: MenuNodeDto[]): MenuNode[] {
+  return nodes.map((dto) => {
+    const node: MenuNode = { code: dto.code, title: dto.title }
+    if (dto.path !== null && dto.path !== '') node.path = dto.path
+    if (dto.placement === 'topbar') node.placement = 'topbar'
+    if (dto.locked) node.locked = true
+    if (dto.children.length > 0) node.children = menuNodesFromDto(dto.children)
+    return node
+  })
+}
+
 /**
  * 登出：尽力通知服务端吊销令牌（请求发出时令牌头已由客户端按当前存储拼好），
  * 无论服务端结果如何都清本地令牌——本地会话不得因服务端异常残留。
@@ -850,17 +922,36 @@ export interface SubmitResultDto {
   message: string
 }
 
+/** 与后端 OmsOrderListView 记录逐字对齐（OMS v1.0.20；waveCode 为列表行级回填） */
+export interface OmsOrderListViewDto {
+  order: OutboundOrderDto
+  /** 波次代码 = 波次单号 docNo；未入波次为 null（不回 waveId 数值） */
+  waveCode: string | null
+}
+
 /**
- * OMS 出库单列表（OMS v1.0.2 新增）：客户范围由账号归属在服务端定（不接受自报
- * customerId 扩权）；status 可选（OmsStatus 枚举名）；账号不存在回 404
- * ACCOUNT_NOT_FOUND，页面层明示。
+ * OMS 出库单列表（OMS v1.0.2 新增；v1.0.20 响应行改视图行 {order, waveCode}）：
+ * 客户范围由账号归属在服务端定（不接受自报 customerId 扩权）；status 可选
+ * （OmsStatus 枚举名）；账号不存在回 404 ACCOUNT_NOT_FOUND，页面层明示。
  */
 export function listOmsOutboundOrders(
   client: ApiClient,
   account: string,
   status?: string,
-): Promise<OutboundOrderDto[]> {
-  return client.get<OutboundOrderDto[]>('/api/oms/outbound-orders', { account, status })
+): Promise<OmsOrderListViewDto[]> {
+  return client.get<OmsOrderListViewDto[]>('/api/oms/outbound-orders', { account, status })
+}
+
+export function omsOrderListViewToRecord(
+  dto: OmsOrderListViewDto,
+  ctx: { customerCode: string; warehouseCode: string },
+): OutboundOrderRecord {
+  return outboundOrderFromDto(dto.order, {
+    customerCode: ctx.customerCode,
+    warehouseCode: ctx.warehouseCode,
+    lines: [],
+    waveCode: dto.waveCode ?? null,
+  })
 }
 
 export function createOutboundOrder(
@@ -948,10 +1039,10 @@ export interface OutboundOrderMapContext {
   lines?: OutboundLineRecord[]
   /**
    * 波次代码（视图级回填，后端 backend/README §37.3）：订单实体本身只有
-   * waveId 数值、无代码字段；WMS 队列/列表/详情与 OMS 详情视图在行级回
+   * waveId 数值、无代码字段；WMS 队列/列表/详情与 OMS 列表/详情视图在行级回
    * waveCode（波次单号 docNo，未入波次为 null），映射以本字段为准，不再以
-   * String(waveId) 冒充。无视图的调用方（OMS 列表 / 建单 / 提交响应只回
-   * 实体）不传 → null，页面呈现「未入波次」口径，不回落数值。
+   * String(waveId) 冒充。无视图的调用方（建单 / 提交响应只回实体）不传 →
+   * null，页面呈现「未入波次」口径，不回落数值。
    */
   waveCode?: string | null
 }
@@ -2505,6 +2596,92 @@ export function getWmsStocktakeDetail(client: ApiClient, id: number): Promise<St
   return client.get<StocktakeDetailDto>(`/api/wms/inventory/stocktakes/${id}`)
 }
 
+export interface StocktakeListQuery {
+  /** 仓库必填维度（沿 WMS 仓库隔离口径：他仓单不出现、跨租户空列） */
+  warehouseId: number
+  /** 状态枚举名（IN_PROGRESS / COMPLETED / CANCELLED） */
+  status?: string
+  /** 范围枚举名（PRODUCT / LOCATION） */
+  scopeType?: string
+  customerId?: number
+  /** 创建时间窗下界（ISO-8601 UTC，含界） */
+  from?: string
+  /** 创建时间窗上界（ISO-8601 UTC，含界） */
+  to?: string
+  /** 0 起页码 */
+  page?: number
+  /** 每页条数（1~200，非法回 400「分页参数非法」明示） */
+  size?: number
+}
+
+/**
+ * 盘点单列表（盘点单列表端点补面包新增，契约 WMS v1.0.19，后端 §59）：
+ * GET /api/wms/inventory/stocktakes——仓库必填维度 + status / scopeType /
+ * customerId / 创建时间窗 from/to 可选筛选，id 降序服务端分页回单头集
+ * {items, total, page, size}；行明细仍走详情端点。
+ */
+export function listWmsStocktakes(
+  client: ApiClient,
+  query: StocktakeListQuery,
+): Promise<PageDto<StocktakeOrderDto>> {
+  return client.get<PageDto<StocktakeOrderDto>>('/api/wms/inventory/stocktakes', { ...query })
+}
+
+// ---------------------------------------------------------------------------
+// 盘点发起 / 提交 / 取消（盘点链前端接线包 2026-12-09；契约 WMS v1.0.17，
+// 端点自 WP-10 契约轮次即在册，本包补前端接线）：
+// POST /api/wms/inventory/stocktakes {customerId*, warehouseId*, scopeType*,
+// productId?, locationId?} → StocktakeOrder（IN_PROGRESS，范围内行即时冻结、
+// 账面快照落盘点行）；守卫原文（均 400 VALIDATION_FAILED）：按产品盘点
+// 必须给 productId / 按库位盘点必须给 locationId / 盘点范围内无库存 /
+// 范围内已有进行中的盘点（inventory=<id>）；BV 缺必填回「客户不能为空」等。
+// POST /api/wms/inventory/stocktakes/{id}/submit {<inventoryId>: <实盘数>}
+// → StocktakeOrder（COMPLETED，差异即时落账：盘亏 STOCKTAKE_LOSS / 盘盈
+// STOCKTAKE_GAIN 流水、单据号 ST-<id>；提交即落账，无独立审核 / 过账环节）；
+// 全行实盘必填，缺 / 负回 400「缺合法实盘数（inventory=<id>）」；D0002 盘亏
+// 超可用量（被锁定占用）回 400「盘亏超过可用库存（部分被锁定占用），请先
+// 处理锁定单据（inventory=<id>）」；非进行中回 409 ILLEGAL_STATE_TRANSITION
+// 「只有进行中的盘点单可提交，当前状态: <status>」；不存在 404。
+// POST /api/wms/inventory/stocktakes/{id}/cancel → StocktakeOrder
+// （CANCELLED，解冻不落账）；非进行中回 409「只有进行中的盘点单可取消，
+// 当前状态: <status>」；不存在 404。盘点单列表端点后由盘点单列表端点
+// 补面包补齐（GET 同路径，契约 WMS v1.0.19，见上方 listWmsStocktakes）。
+// ---------------------------------------------------------------------------
+
+export interface StartStocktakePayload {
+  customerId: number
+  warehouseId: number
+  /** 后端 ScopeType 枚举名：PRODUCT 按产品 / LOCATION 按库位 */
+  scopeType: string
+  productId?: number | null
+  locationId?: number | null
+}
+
+/** 发起盘点 → 新盘点单（IN_PROGRESS） */
+export function startWmsStocktake(
+  client: ApiClient,
+  payload: StartStocktakePayload,
+): Promise<StocktakeOrderDto> {
+  return client.post<StocktakeOrderDto>('/api/wms/inventory/stocktakes', payload)
+}
+
+/** 提交盘点结果（入参为 inventoryId → 实盘数 映射，全行必填）→ 已完成盘点单 */
+export function submitWmsStocktake(
+  client: ApiClient,
+  id: number,
+  countedByInventoryId: Record<number, number>,
+): Promise<StocktakeOrderDto> {
+  return client.post<StocktakeOrderDto>(
+    `/api/wms/inventory/stocktakes/${id}/submit`,
+    countedByInventoryId,
+  )
+}
+
+/** 取消盘点（解冻不落账）→ 已取消盘点单 */
+export function cancelWmsStocktake(client: ApiClient, id: number): Promise<StocktakeOrderDto> {
+  return client.post<StocktakeOrderDto>(`/api/wms/inventory/stocktakes/${id}/cancel`)
+}
+
 export interface StocktakeDetailMapContext {
   customerCodeById?: ReadonlyMap<number, string>
   warehouseCode: string
@@ -2523,12 +2700,11 @@ export function stocktakeLineFromDto(dto: StocktakeLineDto): StocktakeLineRecord
   }
 }
 
-/** 盘点详情 DTO → 页面记录（客户 / 产品 / 库位经目录回填，未命中如实回落数值 ID） */
-export function stocktakeDetailFromDto(
-  dto: StocktakeDetailDto,
+/** 盘点单头 DTO → 页面单头记录（客户 / 产品 / 库位经目录回填，未命中如实回落数值 ID） */
+export function stocktakeSummaryFromDto(
+  order: StocktakeOrderDto,
   ctx: StocktakeDetailMapContext,
-): StocktakeDetailRecord {
-  const order = dto.order
+): StocktakeSummaryRecord {
   return {
     id: order.id,
     scopeType: order.scopeType,
@@ -2548,6 +2724,16 @@ export function stocktakeDetailFromDto(
         ? (ctx.locationCodeById?.get(order.locationId) ?? String(order.locationId))
         : null,
     createdAtIso: order.createdAt ?? '',
+  }
+}
+
+/** 盘点详情 DTO → 页面记录（单头映射与列表同源 + 行级留痕） */
+export function stocktakeDetailFromDto(
+  dto: StocktakeDetailDto,
+  ctx: StocktakeDetailMapContext,
+): StocktakeDetailRecord {
+  return {
+    ...stocktakeSummaryFromDto(dto.order, ctx),
     lines: dto.lines.map(stocktakeLineFromDto),
   }
 }
@@ -3033,6 +3219,328 @@ export function omsDiscrepancyFromDto(
 }
 
 // ---------------------------------------------------------------------------
+// OMS 异常件只读可见面（OMS 异常件只读页接线包 2026-12-10；契约 OMS v1.0.16，
+// 后端 backend/README §60）
+//
+// 规格 §10.1「异常件（破损/缺货）」行定队列 = WMS 异常件队列 + OMS 可见：
+// 现场登记异常件（ExceptionParcel）此前只有 WMS 面，本段补 OMS 客户只读腿：
+// - 列表 GET /api/oms/exception-parcels：客户维度服务端分页——范围由 account
+//   归属客户在服务端定死（**不接受自报 customerId 扩权**，与 OMS 入库列表
+//   同口径；账号不存在回 404 ACCOUNT_NOT_FOUND），只回 source=SITE_PARCEL
+//   行（认领/差异行走各自既有面、不在此重复汇集），无主件（customerId 为空）
+//   不对任何客户可见；status（来源实体状态原文 PENDING / DESTRUCTION_PENDING
+//   / CLOSED）/ type（DAMAGED / SHORTAGE）/ warehouseId / createdFrom /
+//   createdTo（双闭窗，from 晚于 to 回 400）筛选，page 0 起、size 1~200、
+//   id 降序，只回队列行（行形状与 WMS 队列行同 schema：落点 locationId +
+//   locationCode 恒呈现、不得为空——「异常必有落点」）；
+// - 详情 GET /api/oms/exception-parcels/{id}：单据本体 + 落点编码
+//   （locationCode / defectiveLocationCode）+ 全部处置留痕 actions（id 升序），
+//   不存在/他人客户/无主件一律 404 NOT_FOUND 不泄露存在性；
+// - 本面纯只读：控制器只有两个 GET、无任何写映射（处置确认/转认领/销毁
+//   审批仍走 WMS 既有链，写方法回 405），页面不落任何写动作。
+// ---------------------------------------------------------------------------
+
+/** OMS 异常件列表查询（契约 OMS v1.0.16；status/type 为后端枚举名原文） */
+export interface OmsExceptionParcelListQuery {
+  status?: string
+  type?: string
+  warehouseId?: number
+  /** 创建时间窗下界（含），ISO date-time */
+  createdFrom?: string
+  /** 创建时间窗上界（含），ISO date-time */
+  createdTo?: string
+  /** 0 起 */
+  page?: number
+  /** 1~200 */
+  size?: number
+}
+
+/**
+ * OMS 异常件列表（客户维度服务端分页）：范围由 account 归属客户决定，
+ * 筛选/分页参数与契约逐项对齐；只回队列行（单据本体与留痕走详情端点）。
+ */
+export function listOmsExceptionParcels(
+  client: ApiClient,
+  account: string,
+  query: OmsExceptionParcelListQuery = {},
+): Promise<PageDto<ExceptionParcelQueueItemDto>> {
+  return client.get<PageDto<ExceptionParcelQueueItemDto>>('/api/oms/exception-parcels', {
+    account,
+    ...query,
+  })
+}
+
+/** 与后端 ExceptionParcelCustomerDetail 记录逐字对齐（OMS v1.0.16 详情） */
+export interface OmsExceptionParcelDetailDto {
+  parcel: ExceptionParcelDto
+  /** 当前落点库位编码（恒呈现） */
+  locationCode: string | null
+  /** 转次品入账库位编码（未转次品为 null） */
+  defectiveLocationCode: string | null
+  actions: ExceptionParcelActionDto[]
+}
+
+/** OMS 异常件详情（客户维度；他人/无主/不存在 404 NOT_FOUND 不泄露存在性） */
+export function getOmsExceptionParcelDetail(
+  client: ApiClient,
+  account: string,
+  id: number,
+): Promise<OmsExceptionParcelDetailDto> {
+  return client.get<OmsExceptionParcelDetailDto>(`/api/oms/exception-parcels/${id}`, { account })
+}
+
+/**
+ * 客户详情 → 页面记录：单据映射复用 WMS 详情同源口径（exceptionParcelFromDto），
+ * 落点编码以详情回读直传为准（locationCode 优先于目录回填）；次品入账库位
+ * 编码同理由 defectiveLocationCode 直传覆盖（详情 DTO 已下发编码，不再经
+ * 库位目录反查）；actions 按端点顺序（id 升序）直挂为处置留痕时间线。
+ */
+export function omsExceptionDetailToRecord(
+  detail: OmsExceptionParcelDetailDto,
+  ctx: {
+    warehouseCode: string
+    customerCodeById?: ReadonlyMap<number, string>
+    skuByProductId?: ReadonlyMap<number, string>
+    locationCodeById?: ReadonlyMap<number, string>
+  },
+): ExceptionParcelRecord {
+  const record = exceptionParcelFromDto(detail.parcel, {
+    ...ctx,
+    locationCode: detail.locationCode,
+  })
+  record.defectiveLocationCode = detail.defectiveLocationCode
+  record.actions = detail.actions.map(exceptionParcelActionFromDto)
+  return record
+}
+
+// ---------------------------------------------------------------------------
+// OMS 处置状态配置只读面（OMS 异常件页状态名解析接线包 2026-12-10；契约 OMS
+// v1.0.17，后端 backend/README §61）
+//
+// 异常件关闭去向只回 dispositionCode，名称解析须查处置状态配置集——配置
+// 端点此前仅 WMS 端，OMS 页对自定义态只能回落代码原文（§36 登记限制）。
+// 本面包 OMS 只读腿：GET /api/oms/disposition-states 与 WMS 配置面同一服务
+// 出口，回当前租户配置集的**客户可见子集**（最小披露：仅 code / name /
+// scope / actionType / enabled / sortOrder 六字段；billingAction /
+// destinationRequired / builtIn / targetPart 等运营侧字段不出面）；scope
+// 可选筛选（缺省两面全回）；停用态照常回读（历史单据去向名称解析不断链）；
+// 处置状态为租户级配置目录、不按 account 分范围；本面纯只读（配置增改停
+// 仍走 WMS 面，集合路径写方法回 405、单条 /{id} 无映射回 404）。
+// ---------------------------------------------------------------------------
+
+/** 与后端 OmsDispositionStateView 逐字对齐（客户可见子集六字段，OMS v1.0.17） */
+export interface OmsDispositionStateDto {
+  code: string
+  name: string
+  scope: DispositionScope
+  actionType: DispositionActionType
+  enabled: boolean
+  sortOrder: number
+}
+
+/**
+ * OMS 处置状态配置只读回读：sortOrder 升序（同序 id 升序，与 WMS 面一致）；
+ * scope 给定时按适用面筛选（后端 ?scope= 同口径）。供 OMS 只读页按
+ * dispositionCode 解析名称——内置态与自定义态同一解析路径。
+ */
+export function listOmsDispositionStates(
+  client: ApiClient,
+  scope?: DispositionScope,
+): Promise<OmsDispositionStateDto[]> {
+  return scope
+    ? client.get<OmsDispositionStateDto[]>('/api/oms/disposition-states', { scope })
+    : client.get<OmsDispositionStateDto[]>('/api/oms/disposition-states')
+}
+
+// ---------------------------------------------------------------------------
+// OMS 退件单 · 退货出库（OMS 退货出库页接线包 2026-12-10；退货出库页 real
+// 列表接线小包同日续，契约 OMS v1.0.20 现行，后端 OmsReturnController /
+// ReturnService / ReturnQueryService）：
+// - 列表 GET /api/oms/return-orders：客户维度服务端分页——范围由 account
+//   归属客户在服务端定死（**不接受自报 customerId 扩权**，与 OMS 入库列表
+//   /异常件面同口径；账号不存在回 404 ACCOUNT_NOT_FOUND），status /
+//   requested（退货出库申请标记）/ warehouseId / keyword（单号或跟踪号、
+//   大小写不敏感子串）/ createdFrom / createdTo（双闭窗，from 晚于 to 回
+//   400）筛选，page 0 起、size 1~200、id 降序，只回单头（明细行走 lines
+//   端点）。本端点为后端退件列表补面包（backend/README §64）新增，§40
+//   登记的 real 列表缺口自此销项；
+// - 详情 GET /api/oms/return-orders/{id} + 明细行 GET /{id}/lines：v1.0.19
+//   定界收口——新增必填 account 参数，范围由账号归属客户决定，不存在或
+//   属他人客户一律 404 NOT_FOUND「退件单不存在: {id}」不泄露存在性
+//   （此前为租户维度、仅凭 id 可读同租户他人单据）；明细行含 D0010 次品
+//   处置留痕三字段；
+// - 申请退货出库 POST /api/oms/return-orders/{id}/request-return-outbound
+//   （account 下发；**定界先于守卫**——他人单据一律 404，本人非 FBA 仍回
+//   400 VALIDATION_FAILED「退货出库仅适用于 FBA 退件」原文；服务端无
+//   状态守卫、仅置 returnOutboundRequested 标记，TC-WP04-012）。
+// 建单面（POST 集合 / creatable-types）属退货入库页范围，不在本节。
+// ---------------------------------------------------------------------------
+
+/** 与后端 ReturnOrder 实体逐字对齐（BaseEntity 字段一并下发，OMS v1.0.20） */
+export interface OmsReturnOrderDto {
+  id: number
+  tenantId?: number
+  docNo: string
+  type: string
+  customerId: number
+  warehouseId: number
+  trackingNo: string | null
+  removalOrderNo: string | null
+  fba: boolean
+  status: string
+  arrivalStatus: string
+  returnOutboundRequested: boolean
+  createdAt?: string
+  updatedAt?: string
+  createdBy?: string | null
+  updatedBy?: string | null
+}
+
+/** 与后端 ReturnLine 实体逐字对齐（OMS v1.0.20） */
+export interface OmsReturnLineDto {
+  id: number
+  tenantId?: number
+  returnOrderId: number
+  productId: number
+  forecastQty: number
+  countedGoodQty: number
+  countedDefectiveQty: number
+  goodProcessed: boolean
+  defectiveProcessed: boolean
+  defectiveDispositionCode: string | null
+  dispositionDocNo: string | null
+  dispositionDestination: string | null
+}
+
+/** OMS 退件单列表查询（契约 OMS v1.0.20；status 为后端 Status 枚举名） */
+export interface OmsReturnOrderListQuery {
+  status?: string
+  /** 退货出库申请标记（true = 已申请 / false = 未申请；缺省全部） */
+  requested?: boolean
+  warehouseId?: number
+  /** 关键词：单号（docNo）或跟踪号（trackingNo）子串，大小写不敏感 */
+  keyword?: string
+  /** 创建时间窗下界（含），ISO date-time */
+  createdFrom?: string
+  /** 创建时间窗上界（含），ISO date-time */
+  createdTo?: string
+  /** 0 起 */
+  page?: number
+  /** 1~200 */
+  size?: number
+}
+
+/**
+ * OMS 退件单列表（客户维度服务端分页）：范围由 account 归属客户决定，
+ * 筛选/分页参数与契约逐项对齐；只回单头（明细行走 lines 端点）。
+ */
+export function listOmsReturnOrders(
+  client: ApiClient,
+  account: string,
+  query: OmsReturnOrderListQuery = {},
+): Promise<PageDto<OmsReturnOrderDto>> {
+  return client.get<PageDto<OmsReturnOrderDto>>('/api/oms/return-orders', { account, ...query })
+}
+
+/**
+ * 退件单详情回读（客户维度，account 必填）：不存在/他人客户回 404
+ * NOT_FOUND「退件单不存在: {id}」不泄露存在性；账号不存在回 404
+ * ACCOUNT_NOT_FOUND。
+ */
+export function getOmsReturnOrder(
+  client: ApiClient,
+  account: string,
+  id: number,
+): Promise<OmsReturnOrderDto> {
+  return client.get<OmsReturnOrderDto>(`/api/oms/return-orders/${id}`, { account })
+}
+
+/** 退件单明细行回读（客户维度，account 必填；行处置留痕以本回读为准） */
+export function listOmsReturnLines(
+  client: ApiClient,
+  account: string,
+  id: number,
+): Promise<OmsReturnLineDto[]> {
+  return client.get<OmsReturnLineDto[]>(`/api/oms/return-orders/${id}/lines`, { account })
+}
+
+/**
+ * 申请退货出库：account 下发（操作者留痕）；非 FBA 回 400 原文，成功回
+ * 置标记后的单头（returnOutboundRequested=true）。
+ */
+export function requestOmsReturnOutbound(
+  client: ApiClient,
+  id: number,
+  account: string,
+): Promise<OmsReturnOrderDto> {
+  return client.post<OmsReturnOrderDto>(
+    `/api/oms/return-orders/${id}/request-return-outbound`,
+    {},
+    { account },
+  )
+}
+
+/**
+ * 退件单头 DTO → 页面记录（明细行为空；列表行映射在 api.ts 收口）：
+ * 客户/仓库代码由页面以目录回填（ctx），未命中回落数值 ID 呈现；
+ * 状态/类型保留后端枚举名原文，页面层做标签映射。
+ */
+export function omsReturnOrderSummaryToRecord(
+  dto: OmsReturnOrderDto,
+  ctx: {
+    customerCode: string
+    warehouseCode: string
+  },
+): ReturnOrderPageRecord {
+  return {
+    id: dto.id,
+    docNo: dto.docNo,
+    type: dto.type as ReturnOrderPageRecord['type'],
+    customerCode: ctx.customerCode,
+    warehouseCode: ctx.warehouseCode,
+    trackingNo: dto.trackingNo,
+    removalOrderNo: dto.removalOrderNo,
+    fba: dto.fba,
+    status: dto.status as ReturnOrderPageRecord['status'],
+    arrivalStatus: dto.arrivalStatus as ReturnOrderPageRecord['arrivalStatus'],
+    returnOutboundRequested: dto.returnOutboundRequested,
+    createdAtIso: dto.createdAt ?? '',
+    lines: [],
+  }
+}
+
+/**
+ * 退件单 DTO + 明细行 → 页面记录：单头复用 omsReturnOrderSummaryToRecord，
+ * 行 SKU 由页面以产品目录回填，未命中回落数值 ID 呈现。
+ */
+export function omsReturnOrderToRecord(
+  dto: OmsReturnOrderDto,
+  lines: OmsReturnLineDto[],
+  ctx: {
+    customerCode: string
+    warehouseCode: string
+    skuByProductId?: Map<number, string>
+  },
+): ReturnOrderPageRecord {
+  return {
+    ...omsReturnOrderSummaryToRecord(dto, ctx),
+    lines: lines.map((l) => ({
+      id: l.id,
+      productId: l.productId,
+      sku: ctx.skuByProductId?.get(l.productId) ?? String(l.productId),
+      forecastQty: l.forecastQty,
+      countedGoodQty: l.countedGoodQty,
+      countedDefectiveQty: l.countedDefectiveQty,
+      goodProcessed: l.goodProcessed,
+      defectiveProcessed: l.defectiveProcessed,
+      defectiveDispositionCode: l.defectiveDispositionCode,
+      dispositionDocNo: l.dispositionDocNo,
+      dispositionDestination: l.dispositionDestination,
+    })),
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 账号簇（账号簇前端接线包 2026-12-08；契约 OMS v1.0.12 新增面 / OMP v1.0.12 新增面，
 // 现行 OMS v1.0.13 / OMP v1.0.14）：OMS 权限树枚举、OMS 角色管理、OMS 子账号管理、
 // OMP 员工详情/数据范围/启停、OMP 审计日志查询、OMP 客户软删与 SSO 发起、
@@ -3324,6 +3832,86 @@ export function listOmpAuditLogs(
   return client.get<AuditLogPageDto>('/api/omp/audit-logs', {
     targetType: filter.targetType,
     targetId: filter.targetId,
+    action: filter.action,
+    actorAccount: filter.actorAccount,
+    from: filter.from,
+    to: filter.to,
+    page: filter.page,
+    size: filter.size,
+  })
+}
+
+// ---------------------------------------------------------------------------
+// OMP 汇率管理（系统设置 · TC-WP01-014 汇率腿，契约 OMP v1.0.20 新增面；
+// backend/README §62）
+// - 列表搜索：GET /api/omp/exchange-rates（keyword 按币种代码包含匹配、
+//   不分大小写，缺省全量；回数组非分页）。
+// - 维护：POST 同路径——权限树「新增/编辑」在服务层同为 upsert 一条口径：
+//   同币对已存在即原地更新（id/createdAt 不变、updatedAt 刷新），回保存后视图。
+// - 删除：DELETE /{id}——物理删除 + 审计 EXCHANGE_RATE_DELETED 留痕；租户内
+//   不存在（含他租户 id）回 404「汇率不存在: {id}」不泄露。
+// - 操作日志：GET /operation-logs——固定 targetType=ExchangeRate 的审计分页
+//   （形状与 /api/omp/audit-logs 同，复用 AuditLogPageDto）。
+// - 定位：汇率仅为 OMP 自维护参考表，不接任何计费路径（计费无跨币种换算，
+//   规格 §2.3 / P0008 / D0006）；校验文案以后端原文为准（币种空/汇率空或
+//   ≤ 0/同币对均回 400 中文文案）。
+// ---------------------------------------------------------------------------
+
+/** 与后端 ExchangeRateController.ExchangeRateView 逐字对齐；updatedAt = 上次更新时间 */
+export interface ExchangeRateDto {
+  id: number
+  fromCurrency: string
+  toCurrency: string
+  /** BigDecimal（precision 19, scale 8），JSON 数字直传 */
+  rate: number
+  createdAt?: string
+  updatedAt?: string
+}
+
+export interface SaveExchangeRateInput {
+  fromCurrency: string
+  toCurrency: string
+  rate: number
+}
+
+/** 汇率列表搜索：keyword 缺省/空白即全量（空串由 client 层剔除不下发） */
+export function listOmpExchangeRates(
+  client: ApiClient,
+  keyword?: string,
+): Promise<ExchangeRateDto[]> {
+  return client.get<ExchangeRateDto[]>('/api/omp/exchange-rates', { keyword })
+}
+
+/** 汇率维护（新增/编辑同口径 upsert）：回保存后视图，同币对再维护为原地更新 */
+export function saveOmpExchangeRate(
+  client: ApiClient,
+  input: SaveExchangeRateInput,
+): Promise<ExchangeRateDto> {
+  return client.post<ExchangeRateDto>('/api/omp/exchange-rates', input)
+}
+
+/** 汇率删除：物理删除（审计留痕）；不存在回 404 原文 */
+export function deleteOmpExchangeRate(client: ApiClient, id: number): Promise<void> {
+  return client.del<void>(`/api/omp/exchange-rates/${id}`)
+}
+
+/** 操作日志筛选（targetType 由后端固定为 ExchangeRate，不在前端下发） */
+export interface ExchangeRateOperationLogFilter {
+  action?: string
+  actorAccount?: string
+  /** ISO date-time（含时区偏移） */
+  from?: string
+  to?: string
+  page?: number
+  /** 1~200，非法由后端 400 明示（不静默钳制） */
+  size?: number
+}
+
+export function listOmpExchangeRateOperationLogs(
+  client: ApiClient,
+  filter: ExchangeRateOperationLogFilter = {},
+): Promise<AuditLogPageDto> {
+  return client.get<AuditLogPageDto>('/api/omp/exchange-rates/operation-logs', {
     action: filter.action,
     actorAccount: filter.actorAccount,
     from: filter.from,
@@ -4444,6 +5032,189 @@ export function feeItemToSavePayload(item: FeeItem): FeeItemSavePayload {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 统计分析两报表（统计分析两页接线包 2026-12-10；契约 OMP v1.0.21 / OMS
+// v1.0.18，后端 backend/README §63，服务 InventoryReportService）
+//
+// 规格 §12 报表口径（复核 F4）三条的结构性落点：
+// - 明细行按 客户 × 仓 × 产品 × 质量 分行（次品单独列行，不得只计入合计）；
+// - totals 合计行由后端按明细行逐列相加生成（合计恒等于明细之和），页面
+//   只回读呈现、不前端自算；
+// - 统计值（期初/期末、库龄段量）为负的行带 anomaly=true + anomalyReasons
+//   并汇入 PeriodAnalysis.anomalies 清单（库龄面无 anomalies 清单、标记在
+//   行上），数值照实呈现不修正不隐藏。
+// OMS 两面客户范围由 account 归属客户在服务端定界（不接受自报 customerId）；
+// 子账号逐页服务端权限校验（库存分析须「统计分析/库存流水分析」、库龄分析
+// 须「统计分析/库龄分析」节点或子/祖先，否则 403），页面透传原文呈现。
+// OMP 两面运营侧可跨客户：customerId / warehouseId / productId 均可选。
+// 期间窗口 [from, to]（occurredAt UTC，含两端）必填，to 早于 from 回 400
+// 「统计窗口非法：from / to 必填且 to 不得早于 from」；库龄 asOf 缺省当日
+// （UTC），库龄 = asOf − 上架日期 + 1。统计与 WMS 流水同表同源，无 T+2 滞后。
+// ---------------------------------------------------------------------------
+
+/** 库存质量（后端 Inventory.Quality 枚举名原文，与契约 enum 逐字对齐） */
+export type ReportQuality = 'POSITIVE' | 'DEFECTIVE'
+
+/** 与后端 InventoryReportService.PeriodRow 记录逐字对齐（OMS/OMP 同名同形） */
+export interface PeriodRowDto {
+  customerId: number
+  warehouseId: number
+  productId: number
+  quality: ReportQuality
+  openingQty: number
+  /** 入库（上架，docType≠RETURN） */
+  inboundQty: number
+  /** 退件（退件上架，docType=RETURN） */
+  returnQty: number
+  /** 移库净额（移入 − 移出；跨质量区移库即属性转换） */
+  transferQty: number
+  /** 出库扣减（负值属正常流量） */
+  outboundQty: number
+  adjustQty: number
+  /** 盘点净额（盘盈 − 盘亏） */
+  stocktakeQty: number
+  /** 次品销毁/处置出仓（负值） */
+  disposalQty: number
+  /** 期末 = 期初 + 七类流水之和 */
+  closingQty: number
+  /** 期初/期末为负 = 数据异常，页面须标记 */
+  anomaly: boolean
+  anomalyReasons: string[]
+}
+
+/** 与后端 PeriodTotals 记录逐字对齐（由明细行逐列相加生成） */
+export interface PeriodTotalsDto {
+  openingQty: number
+  inboundQty: number
+  returnQty: number
+  transferQty: number
+  outboundQty: number
+  adjustQty: number
+  stocktakeQty: number
+  disposalQty: number
+  closingQty: number
+}
+
+/** 与后端 PeriodAnalysis 记录逐字对齐（anomalies 为 rows 的异常子集） */
+export interface PeriodAnalysisDto {
+  rows: PeriodRowDto[]
+  totals: PeriodTotalsDto
+  anomalies: PeriodRowDto[]
+  from: string
+  to: string
+}
+
+/** 与后端 InventoryReportService.AgeRow 记录逐字对齐（OMS/OMP 同名同形） */
+export interface AgeRowDto {
+  customerId: number
+  warehouseId: number
+  productId: number
+  quality: ReportQuality
+  bucket0To30: number
+  bucket31To60: number
+  bucket61To90: number
+  bucket91To180: number
+  bucketOver180: number
+  totalQty: number
+  /** Σ 件数 × 单件重 kg（实测优先，4 位小数） */
+  totalWeightKg: number
+  /** Σ 件数 × 单件体积 m³（实测尺寸优先，6 位小数） */
+  totalVolumeCbm: number
+  /** Σ 件数 × 申报价（4 位小数） */
+  totalDeclaredAmount: number
+  /** 件数加权平均库龄（2 位小数） */
+  averageAgeDays: number
+  anomaly: boolean
+  anomalyReasons: string[]
+}
+
+/** 与后端 AgeTotals 记录逐字对齐（平均库龄为合计口径件数加权值） */
+export interface AgeTotalsDto {
+  bucket0To30: number
+  bucket31To60: number
+  bucket61To90: number
+  bucket91To180: number
+  bucketOver180: number
+  totalQty: number
+  totalWeightKg: number
+  totalVolumeCbm: number
+  totalDeclaredAmount: number
+  averageAgeDays: number
+}
+
+/** 与后端 AgeAnalysis 记录逐字对齐 */
+export interface AgeAnalysisDto {
+  rows: AgeRowDto[]
+  totals: AgeTotalsDto
+  /** 统计日期（YYYY-MM-DD） */
+  asOf: string
+}
+
+/** OMS 库存分析查询（客户范围由 account 定界，不带 customerId） */
+export interface OmsPeriodAnalysisQuery {
+  /** 窗口下界（含），ISO date-time */
+  from: string
+  /** 窗口上界（含），ISO date-time；早于 from 回 400 */
+  to: string
+  warehouseId?: number
+  productId?: number
+}
+
+/** OMP 库存分析查询（运营侧跨客户，筛选均可选） */
+export interface OmpPeriodAnalysisQuery extends OmsPeriodAnalysisQuery {
+  customerId?: number
+}
+
+/** OMS 库龄分析查询（asOf 缺省不下发 = 当日 UTC） */
+export interface OmsAgeAnalysisQuery {
+  /** 统计日期（YYYY-MM-DD） */
+  asOf?: string
+  warehouseId?: number
+  productId?: number
+}
+
+/** OMP 库龄分析查询（运营侧跨客户，筛选均可选） */
+export interface OmpAgeAnalysisQuery extends OmsAgeAnalysisQuery {
+  customerId?: number
+}
+
+/** OMS 库存分析·期间统计（客户维度；无统计菜单的子账号回 403） */
+export function getOmsInventoryAnalysis(
+  client: ApiClient,
+  account: string,
+  query: OmsPeriodAnalysisQuery,
+): Promise<PeriodAnalysisDto> {
+  return client.get<PeriodAnalysisDto>('/api/oms/report/inventory-analysis', {
+    account,
+    ...query,
+  })
+}
+
+/** OMS 库龄分析（客户维度；无库龄分析菜单的子账号回 403） */
+export function getOmsAgeAnalysis(
+  client: ApiClient,
+  account: string,
+  query: OmsAgeAnalysisQuery = {},
+): Promise<AgeAnalysisDto> {
+  return client.get<AgeAnalysisDto>('/api/oms/report/age-analysis', { account, ...query })
+}
+
+/** OMP 库存分析·期间统计（运营侧跨客户，与 OMS 同名报表同服务同口径） */
+export function getOmpInventoryAnalysis(
+  client: ApiClient,
+  query: OmpPeriodAnalysisQuery,
+): Promise<PeriodAnalysisDto> {
+  return client.get<PeriodAnalysisDto>('/api/omp/report/inventory-analysis', { ...query })
+}
+
+/** OMP 库龄分析（运营侧跨客户，与 OMS 同名报表同服务同口径） */
+export function getOmpAgeAnalysis(
+  client: ApiClient,
+  query: OmpAgeAnalysisQuery = {},
+): Promise<AgeAnalysisDto> {
+  return client.get<AgeAnalysisDto>('/api/omp/report/age-analysis', { ...query })
+}
+
 export function listOmpFeeItems(client: ApiClient): Promise<FeeItemViewDto[]> {
   return client.get<FeeItemViewDto[]>('/api/omp/fee-items')
 }
@@ -4465,4 +5236,303 @@ export function updateOmpFeeItem(
   payload: FeeItemSavePayload,
 ): Promise<FeeItemDto> {
   return client.put<FeeItemDto>(`/api/omp/fee-items/${id}`, payload)
+}
+
+// ---------------------------------------------------------------------------
+// 换标作业记录（TC-WP07-013 落点；契约 WMS v1.0.20 / OMS v1.0.21）：
+// 退件二次换标费等条件费用的触发凭证——计费事实自已完成记录的实际换标
+// 件数合计回填（无记录/0 件核销完成不计费）。字段与后端 RelabelWorkRecord
+// 实体逐项对齐。
+// ---------------------------------------------------------------------------
+
+/** 换标作业状态（与 WMS 换标服务页签逐值对齐：待处理/待拣货/处理中/已处理） */
+export type RelabelWorkStatus = 'PENDING' | 'TO_PICK' | 'PROCESSING' | 'COMPLETED'
+
+export interface RelabelWorkRecordDto {
+  id: number
+  /** 任务号（FRST + 8 位流水） */
+  docNo: string
+  returnOrderId: number
+  returnLineId: number
+  customerId: number
+  warehouseId: number
+  productId: number
+  /** 换标目标 FNSKU（可空） */
+  newFnsku: string | null
+  /** 换标目标 FNSKU 条码（可空） */
+  newFnskuBarcode: string | null
+  /** 计划换标件数 */
+  plannedQty: number
+  /** 实际换标件数（完成时录入；计费触发量） */
+  completedQty: number
+  status: RelabelWorkStatus
+  createdBy: string | null
+  updatedBy: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface CreateRelabelWorkPayload {
+  returnOrderId: number
+  returnLineId: number
+  plannedQty: number
+  newFnsku?: string | null
+  newFnskuBarcode?: string | null
+}
+
+/** WMS 换标作业队列（warehouseId 必填；status 省略 = 全部页签） */
+export function listWmsRelabelWorkRecords(
+  client: ApiClient,
+  query: { warehouseId: number; status?: RelabelWorkStatus },
+): Promise<RelabelWorkRecordDto[]> {
+  return client.get<RelabelWorkRecordDto[]>('/api/wms/relabel-work-records', { ...query })
+}
+
+export function getWmsRelabelWorkRecord(
+  client: ApiClient,
+  id: number,
+): Promise<RelabelWorkRecordDto> {
+  return client.get<RelabelWorkRecordDto>(`/api/wms/relabel-work-records/${id}`)
+}
+
+/** 按退件单回查换标作业记录 */
+export function listWmsRelabelWorkRecordsByReturnOrder(
+  client: ApiClient,
+  returnOrderId: number,
+): Promise<RelabelWorkRecordDto[]> {
+  return client.get<RelabelWorkRecordDto[]>(
+    `/api/wms/relabel-work-records/by-return-order/${returnOrderId}`,
+  )
+}
+
+export function createWmsRelabelWorkRecord(
+  client: ApiClient,
+  payload: CreateRelabelWorkPayload,
+): Promise<RelabelWorkRecordDto> {
+  return client.post<RelabelWorkRecordDto>('/api/wms/relabel-work-records', payload)
+}
+
+/** 确认并开始处理（待处理 → 待拣货） */
+export function startWmsRelabelWork(client: ApiClient, id: number): Promise<RelabelWorkRecordDto> {
+  return client.post<RelabelWorkRecordDto>(`/api/wms/relabel-work-records/${id}/start`)
+}
+
+/** 拣货确认（待拣货 → 处理中） */
+export function pickWmsRelabelWork(client: ApiClient, id: number): Promise<RelabelWorkRecordDto> {
+  return client.post<RelabelWorkRecordDto>(`/api/wms/relabel-work-records/${id}/pick`)
+}
+
+/** 完成换标作业（处理中 → 已处理，录实际换标件数；0 = 核销完成、不构成计费凭证） */
+export function completeWmsRelabelWork(
+  client: ApiClient,
+  id: number,
+  completedQty: number,
+): Promise<RelabelWorkRecordDto> {
+  return client.post<RelabelWorkRecordDto>(`/api/wms/relabel-work-records/${id}/complete`, {
+    completedQty,
+  })
+}
+
+/** OMS 换标作业记录列表（客户维度只读：account 定归属客户） */
+export function listOmsRelabelWorkRecords(
+  client: ApiClient,
+  account: string,
+): Promise<RelabelWorkRecordDto[]> {
+  return client.get<RelabelWorkRecordDto[]>('/api/oms/relabel-work-records', { account })
+}
+
+/** OMS 换标作业记录详情（客户维度只读；他人/不存在回 404） */
+export function getOmsRelabelWorkRecord(
+  client: ApiClient,
+  account: string,
+  id: number,
+): Promise<RelabelWorkRecordDto> {
+  return client.get<RelabelWorkRecordDto>(`/api/oms/relabel-work-records/${id}`, { account })
+}
+
+// ---------------------------------------------------------------------------
+// 公告模块（P0010 / 规格 §10.4，契约 OMP v1.0.22 发布面 / OMS v1.0.22 展示面；
+// backend/README §67）
+// - OMP 发布面 6 操作与权限树六节点（详情/搜索/编辑/发布/废弃/新建）一一
+//   对应；**无删除操作**（公告不设物理删除、废弃即终态）。编辑仅草稿：
+//   已发布回 409「已发布公告不可直接编辑，请废弃后新建: {id}」、已废弃回
+//   409 终态原文；发布仅草稿、发布时间 = 发布动作时刻（仅立即发布）。
+// - 指定客户目标集在控制器逐个校验存在（不存在回 404「客户不存在: {id}」）；
+//   附件只收元数据（扩展名白名单 / 单个 ≤10MB / 每条 ≤10 个，超限 400 原文）。
+// - OMS 展示面 3 操作：公告区列表 / 弹窗待确认集 / 确认回写（account 定
+//   归属客户，ack 按账号维度落痕、幂等）；回读视图只出展示字段。
+// ---------------------------------------------------------------------------
+
+/** 与后端 AnnouncementController.AttachmentDto 逐字对齐 */
+export interface AnnouncementAttachmentDto {
+  fileName: string
+  extension: string
+  sizeBytes: number
+}
+
+/** 与后端 AnnouncementController.AnnouncementView 逐字对齐 */
+export interface AnnouncementDto {
+  id: number
+  title: string
+  contentHtml: string
+  pushSystem: string
+  audience: string
+  targetCustomerIds: number[]
+  permanent: boolean
+  attachments: AnnouncementAttachmentDto[]
+  status: string
+  publishedAt: string | null
+  createdBy: string
+  createdAt: string
+  updatedAt: string
+}
+
+/** 与后端 AnnouncementController.SaveAnnouncementRequest 逐字对齐 */
+export interface SaveAnnouncementPayload {
+  title: string
+  contentHtml: string
+  audience: string
+  targetCustomerIds: number[]
+  permanent: boolean
+  attachments: AnnouncementAttachmentDto[]
+}
+
+/** 公告搜索筛选（状态/名称/创建时间窗，与契约参数逐项对齐；时间窗双闭） */
+export interface OmpAnnouncementListQuery {
+  status?: string
+  keyword?: string
+  /** ISO date-time */
+  createdFrom?: string
+  /** ISO date-time */
+  createdTo?: string
+}
+
+export function listOmpAnnouncements(
+  client: ApiClient,
+  query: OmpAnnouncementListQuery = {},
+): Promise<AnnouncementDto[]> {
+  return client.get<AnnouncementDto[]>('/api/omp/announcements', { ...query })
+}
+
+export function getOmpAnnouncement(client: ApiClient, id: number): Promise<AnnouncementDto> {
+  return client.get<AnnouncementDto>(`/api/omp/announcements/${id}`)
+}
+
+export function createOmpAnnouncement(
+  client: ApiClient,
+  payload: SaveAnnouncementPayload,
+): Promise<AnnouncementDto> {
+  return client.post<AnnouncementDto>('/api/omp/announcements', payload)
+}
+
+export function updateOmpAnnouncement(
+  client: ApiClient,
+  id: number,
+  payload: SaveAnnouncementPayload,
+): Promise<AnnouncementDto> {
+  return client.put<AnnouncementDto>(`/api/omp/announcements/${id}`, payload)
+}
+
+export function publishOmpAnnouncement(client: ApiClient, id: number): Promise<AnnouncementDto> {
+  return client.post<AnnouncementDto>(`/api/omp/announcements/${id}/publish`)
+}
+
+export function discardOmpAnnouncement(client: ApiClient, id: number): Promise<AnnouncementDto> {
+  return client.post<AnnouncementDto>(`/api/omp/announcements/${id}/discard`)
+}
+
+/** 与后端 OmsAnnouncementController.OmsAnnouncementView 逐字对齐（只出展示字段） */
+export interface OmsAnnouncementDto {
+  id: number
+  title: string
+  contentHtml: string
+  permanent: boolean
+  attachments: AnnouncementAttachmentDto[]
+  publishedAt: string
+}
+
+/** 与后端 OmsAnnouncementController.AckView 逐字对齐 */
+export interface AnnouncementAckDto {
+  announcementId: number
+  account: string
+  confirmedAt: string
+}
+
+/** OMS 公告区列表（account 定归属客户；可见已发布公告，发布时间倒序） */
+export function listOmsAnnouncements(
+  client: ApiClient,
+  account: string,
+): Promise<OmsAnnouncementDto[]> {
+  return client.get<OmsAnnouncementDto[]>('/api/oms/announcements', { account })
+}
+
+/** OMS 弹窗待确认集（可见且本账号尚未确认；确认后不再出现） */
+export function listOmsAnnouncementPopupPending(
+  client: ApiClient,
+  account: string,
+): Promise<OmsAnnouncementDto[]> {
+  return client.get<OmsAnnouncementDto[]>('/api/oms/announcements/popup-pending', { account })
+}
+
+/** OMS 弹窗确认回写（账号维度落痕，重复确认幂等；不可见回 404 不泄露存在性） */
+export function ackOmsAnnouncement(
+  client: ApiClient,
+  account: string,
+  id: number,
+): Promise<AnnouncementAckDto> {
+  return client.post<AnnouncementAckDto>(`/api/oms/announcements/${id}/ack`, undefined, { account })
+}
+
+// ---------- DTO → 页面记录映射（映射动作在本层收口，页面不直接消费 DTO） ----------
+
+function announcementAttachmentFromDto(dto: AnnouncementAttachmentDto): AnnouncementAttachmentMeta {
+  return { fileName: dto.fileName, extension: dto.extension, sizeBytes: dto.sizeBytes }
+}
+
+/** OMP 公告 DTO → 页面记录（状态/受众枚举在本层收口为页面联合类型） */
+export function announcementFromDto(dto: AnnouncementDto): AnnouncementRecord {
+  return {
+    id: dto.id,
+    title: dto.title,
+    contentHtml: dto.contentHtml,
+    pushSystem: dto.pushSystem,
+    audience: dto.audience === 'SPECIFIC' ? 'SPECIFIC' : 'ALL',
+    targetCustomerIds: [...(dto.targetCustomerIds ?? [])],
+    permanent: dto.permanent,
+    attachments: (dto.attachments ?? []).map(announcementAttachmentFromDto),
+    status:
+      dto.status === 'PUBLISHED' ? 'PUBLISHED' : dto.status === 'DISCARDED' ? 'DISCARDED' : 'DRAFT',
+    publishedAtIso: dto.publishedAt ?? null,
+    createdBy: dto.createdBy,
+    createdAtIso: dto.createdAt,
+    updatedAtIso: dto.updatedAt,
+  }
+}
+
+/** OMS 公告 DTO → 展示记录（只出展示字段，与 OmsAnnouncementView 同形） */
+export function omsAnnouncementFromDto(dto: OmsAnnouncementDto): OmsAnnouncementRecord {
+  return {
+    id: dto.id,
+    title: dto.title,
+    contentHtml: dto.contentHtml,
+    permanent: dto.permanent,
+    attachments: (dto.attachments ?? []).map(announcementAttachmentFromDto),
+    publishedAtIso: dto.publishedAt,
+  }
+}
+
+/** 页面保存入参 → 契约载荷（字段逐项直传，校验以后端回执原文为最终判定） */
+export function announcementSavePayload(input: AnnouncementSaveInput): SaveAnnouncementPayload {
+  return {
+    title: input.title,
+    contentHtml: input.contentHtml,
+    audience: input.audience,
+    targetCustomerIds: [...input.targetCustomerIds],
+    permanent: input.permanent,
+    attachments: input.attachments.map((att) => ({
+      fileName: att.fileName,
+      extension: att.extension,
+      sizeBytes: att.sizeBytes,
+    })),
+  }
 }
