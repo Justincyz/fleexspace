@@ -1,11 +1,37 @@
 package com.fleexspace.inventory.repo;
 
 import com.fleexspace.inventory.domain.StocktakeOrder;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
+import java.time.Instant;
 import java.util.Optional;
 
 public interface StocktakeOrderRepository extends JpaRepository<StocktakeOrder, Long> {
 
     Optional<StocktakeOrder> findByTenantIdAndId(Long tenantId, Long id);
+
+    /**
+     * 盘点单列表（盘点单列表端点补面包新增）：仓库为必填维度（沿 WMS 仓库隔离口径），
+     * status / scopeType / customerId 可选筛选（null = 不过滤），createdAt 时间窗
+     * [from, to] 由服务层以哨兵收口后传入（不走 null 占位，同流水分页口径）；
+     * 按 id 降序（最新在前）服务端分页。
+     */
+    @Query("select o from StocktakeOrder o where o.tenantId = :tenantId and o.warehouseId = :warehouseId"
+            + " and (:status is null or o.status = :status)"
+            + " and (:scopeType is null or o.scopeType = :scopeType)"
+            + " and (:customerId is null or o.customerId = :customerId)"
+            + " and o.createdAt >= :from and o.createdAt <= :to"
+            + " order by o.id desc")
+    Page<StocktakeOrder> pageStocktakes(@Param("tenantId") Long tenantId,
+                                        @Param("warehouseId") Long warehouseId,
+                                        @Param("status") StocktakeOrder.Status status,
+                                        @Param("scopeType") StocktakeOrder.ScopeType scopeType,
+                                        @Param("customerId") Long customerId,
+                                        @Param("from") Instant from,
+                                        @Param("to") Instant to,
+                                        Pageable pageable);
 }

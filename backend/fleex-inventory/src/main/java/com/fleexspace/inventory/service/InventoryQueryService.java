@@ -143,6 +143,31 @@ public class InventoryQueryService {
                 InventoryTransaction.TxType.ADJUST, null, null, page, size);
     }
 
+    /** 盘点单分页响应：同 InventoryPage 之形，行型为盘点单单头。 */
+    public record StocktakePage(List<StocktakeOrder> items, long total, int page, int size) {
+    }
+
+    /**
+     * 盘点单列表（盘点单列表端点补面包新增）：仓库为必填维度（沿 WMS 仓库隔离口径，
+     * 与库位库存/流水列表同形），status / scopeType / customerId 与 createdAt 时间窗
+     * [from, to]（UTC）可选筛选，按 id 降序服务端分页。只回单头集——行明细
+     * （账面/实盘/差异）仍走盘点单详情，不塞进列表。此前盘点只有发起/详情/提交/取消
+     * 四端点，前端 real 模式无列表面（frontend/README §33 登记缺口）。
+     */
+    @Transactional(readOnly = true)
+    public StocktakePage stocktakes(Long tenantId, Long warehouseId, StocktakeOrder.Status status,
+                                    StocktakeOrder.ScopeType scopeType, Long customerId,
+                                    Instant from, Instant to, int page, int size) {
+        checkPage(page, size);
+        // 时间窗未给的一端以哨兵收口：created_at 非空列，[EPOCH, 9999-12-31] 与不过滤等价（同流水列表口径）
+        Instant fromBound = from == null ? Instant.EPOCH : from;
+        Instant toBound = to == null ? Instant.parse("9999-12-31T23:59:59Z") : to;
+        Page<StocktakeOrder> result = stocktakeOrderRepository.pageStocktakes(
+                tenantId, warehouseId, status, scopeType, customerId, fromBound, toBound,
+                PageRequest.of(page, size));
+        return new StocktakePage(result.getContent(), result.getTotalElements(), page, size);
+    }
+
     /** 盘点单详情视图：单头 + 全部盘点行（账面/实盘/差异留痕）。 */
     public record StocktakeDetail(StocktakeOrder order, List<StocktakeLine> lines) {
     }

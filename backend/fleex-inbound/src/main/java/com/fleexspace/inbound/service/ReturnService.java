@@ -12,6 +12,8 @@ import com.fleexspace.inventory.domain.Inventory;
 import com.fleexspace.inventory.service.InventoryService;
 import com.fleexspace.masterdata.domain.Warehouse;
 import com.fleexspace.masterdata.repo.WarehouseRepository;
+import com.fleexspace.platform.domain.OmsAccount;
+import com.fleexspace.platform.service.OmsAccountService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -43,11 +45,14 @@ public class ReturnService {
     private final WarehouseRepository warehouseRepository;
     private final InboundDocNoGenerator docNoGenerator;
     private final DispositionStateService dispositionStateService;
+    private final OmsAccountService omsAccountService;
+    private final RelabelWorkService relabelWorkService;
 
     public ReturnService(ReturnOrderRepository orderRepository, ReturnLineRepository lineRepository,
                          DestructionAuditRepository auditRepository, InventoryService inventoryService,
                          FeeDocumentService feeDocumentService, WarehouseRepository warehouseRepository,
-                         InboundDocNoGenerator docNoGenerator, DispositionStateService dispositionStateService) {
+                         InboundDocNoGenerator docNoGenerator, DispositionStateService dispositionStateService,
+                         OmsAccountService omsAccountService, RelabelWorkService relabelWorkService) {
         this.orderRepository = orderRepository;
         this.lineRepository = lineRepository;
         this.auditRepository = auditRepository;
@@ -56,6 +61,8 @@ public class ReturnService {
         this.warehouseRepository = warehouseRepository;
         this.docNoGenerator = docNoGenerator;
         this.dispositionStateService = dispositionStateService;
+        this.omsAccountService = omsAccountService;
+        this.relabelWorkService = relabelWorkService;
     }
 
     // ---------------------------------------------------------------- 建单
@@ -226,6 +233,12 @@ public class ReturnService {
         if (line.isGoodProcessed()) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "正品部分已处置");
         }
+        // 换标作业未出清前不得先行上架（TC-WP07-013 落点守卫）：该行有未完成的换标
+        // 作业记录时，货物尚在换标环节，先行按原标上架会使作业对象与入账实物错位；
+        // 作业完成（含 0 件核销）后守卫自动解除。
+        if (relabelWorkService.hasOpenRecordForLine(tenantId, lineId)) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "该行有未完成的换标作业，请先完成换标作业再上架");
+        }
         if (line.getCountedGoodQty() > 0) {
             inventoryService.putaway(tenantId, new InventoryService.PutawayCommand(
                     order.getCustomerId(), order.getWarehouseId(), line.getProductId(), locationId,
@@ -382,7 +395,28 @@ public class ReturnService {
     /** 退货出库入口仅 FBA 退件适用（TC-WP04-012）。 */
     @Transactional
     public ReturnOrder requestReturnOutbound(Long tenantId, Long returnId, String operator) {
-        ReturnOrder order = get(tenantId, returnId);
+        return applyReturnOutbound(get(tenantId, returnId), operator);
+    }
+
+    /**
+     * OMS 申请退货出库（客户定界，契约 OMS v1.0.19 收口）：客户范围由登录账号
+     * 归属决定（OmsAccountService.getAccount，与 ReturnQueryService 读面同口径）；
+     * 单据不存在或属他人客户一律按不存在处理（NOT_FOUND「退件单不存在」，
+     * 不泄露存在性）。**定界先于业务守卫**：定界未命中直接 404，不进入 FBA
+     * 守卫（他人非 FBA 单回 404 而非 400）；定界命中后守卫口径与租户维度入口
+     * 完全一致（非 FBA 回 VALIDATION_FAILED「退货出库仅适用于 FBA 退件」）。
+     */
+    @Transactional
+    public ReturnOrder requestReturnOutboundForCustomer(Long tenantId, String account, Long returnId,
+                                                        String operator) {
+        OmsAccount acc = omsAccountService.getAccount(tenantId, account);
+        ReturnOrder order = orderRepository.findByTenantIdAndId(tenantId, returnId)
+                .filter(o -> o.getCustomerId().equals(acc.getCustomerId()))
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "退件单不存在: " + returnId));
+        return applyReturnOutbound(order, operator);
+    }
+
+    private ReturnOrder applyReturnOutbound(ReturnOrder order, String operator) {
         if (!order.isFba()) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "退货出库仅适用于 FBA 退件");
         }

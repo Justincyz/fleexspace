@@ -8,6 +8,7 @@ import com.fleexspace.inbound.domain.ReturnLine;
 import com.fleexspace.inbound.domain.ReturnOrder;
 import com.fleexspace.inbound.repo.DispositionStateRepository;
 import com.fleexspace.inbound.repo.InboundBoxRepository;
+import com.fleexspace.inbound.repo.RelabelWorkRecordRepository;
 import com.fleexspace.inbound.service.DispositionStateService;
 import com.fleexspace.inbound.service.InboundFeeCalculator;
 import com.fleexspace.masterdata.domain.Product;
@@ -39,15 +40,18 @@ public class BillingFactsFactory {
     private final WarehouseRepository warehouseRepository;
     private final InboundBoxRepository inboundBoxRepository;
     private final DispositionStateRepository dispositionStateRepository;
+    private final RelabelWorkRecordRepository relabelWorkRecordRepository;
 
     public BillingFactsFactory(ProductRepository productRepository,
                                WarehouseRepository warehouseRepository,
                                InboundBoxRepository inboundBoxRepository,
-                               DispositionStateRepository dispositionStateRepository) {
+                               DispositionStateRepository dispositionStateRepository,
+                               RelabelWorkRecordRepository relabelWorkRecordRepository) {
         this.productRepository = productRepository;
         this.warehouseRepository = warehouseRepository;
         this.inboundBoxRepository = inboundBoxRepository;
         this.dispositionStateRepository = dispositionStateRepository;
+        this.relabelWorkRecordRepository = relabelWorkRecordRepository;
     }
 
     public LocalDate businessDate(Long tenantId, Long warehouseId) {
@@ -216,8 +220,10 @@ public class BillingFactsFactory {
      * 专用别名（DISPOSED_QTY 计费变量读此字段）。状态无计费标识（如全新入库）不发处置事实，
      * 入库路径沿既有上架/清点事实计价。
      * 换标口径（TC-WP07-012/013）：实际换标件数与换标作业记录是条件费用的触发凭证——
-     * 当前单据模型尚无换标作业记录落点，事实层如实给 0 / false（无凭证不计费），
-     * 待作业记录落点（WP-10 工作站）接入后由此处回填，引擎口径不变。
+     * 自换标工作记录落点包起由此处回填：relabelQty = 该单已完成作业记录的实际
+     * 换标件数合计（RelabelWorkRecord，COMPLETED），hasRelabelWork = 合计 &gt; 0
+     * （0 件核销完成等同无实际换标，不构成凭证）；无记录时如实给 0 / false
+     * （无凭证不计费），引擎口径不变。
      */
     public FeeFacts forReturn(Long tenantId, ReturnOrder order, List<ReturnLine> lines) {
         int counted = 0;
@@ -233,6 +239,11 @@ public class BillingFactsFactory {
                                 action, line.getCountedDefectiveQty(), Integer::sum));
             }
         }
+        int relabelQty = relabelWorkRecordRepository
+                .findByTenantIdAndReturnOrderIdOrderByIdAsc(tenantId, order.getId()).stream()
+                .filter(r -> r.getStatus() == com.fleexspace.inbound.domain.RelabelWorkRecord.Status.COMPLETED)
+                .mapToInt(com.fleexspace.inbound.domain.RelabelWorkRecord::getCompletedQty)
+                .sum();
         return FeeFacts.builder()
                 .customerId(order.getCustomerId())
                 .warehouseId(order.getWarehouseId())
@@ -241,8 +252,8 @@ public class BillingFactsFactory {
                 .countedQty(counted)
                 .disposedQty(dispositionQuantities.getOrDefault(DispositionStateService.ACTION_DISPOSED_QTY, 0))
                 .dispositionQuantities(dispositionQuantities)
-                .relabelQty(0)
-                .hasRelabelWork(false)
+                .relabelQty(relabelQty)
+                .hasRelabelWork(relabelQty > 0)
                 .build();
     }
 

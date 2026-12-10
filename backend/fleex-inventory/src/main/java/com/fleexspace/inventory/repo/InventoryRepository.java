@@ -30,6 +30,20 @@ public interface InventoryRepository extends JpaRepository<Inventory, Long> {
     List<Inventory> findByTenantIdAndCustomerIdAndWarehouseIdAndProductId(
             Long tenantId, Long customerId, Long warehouseId, Long productId);
 
+    /**
+     * 库龄分析（报表 F4 口径补全）取数：在库行（qty_total > 0），客户 / 仓 / 产品为可选维度
+     * （null = 不过滤）；库龄按 batch_no（上架日期）逐行计算，质量分行呈现。
+     */
+    @Query("select i from Inventory i where i.tenantId = :tenantId and i.qtyTotal > 0"
+            + " and (:customerId is null or i.customerId = :customerId)"
+            + " and (:warehouseId is null or i.warehouseId = :warehouseId)"
+            + " and (:productId is null or i.productId = :productId)"
+            + " order by i.customerId asc, i.warehouseId asc, i.productId asc, i.quality asc, i.batchNo asc")
+    List<Inventory> findForAgeAnalysis(@Param("tenantId") Long tenantId,
+                                       @Param("customerId") Long customerId,
+                                       @Param("warehouseId") Long warehouseId,
+                                       @Param("productId") Long productId);
+
     /** 产品是否已有库存账本行（产品删除引用判定，TC-WP02-003） */
     boolean existsByTenantIdAndProductId(Long tenantId, Long productId);
 

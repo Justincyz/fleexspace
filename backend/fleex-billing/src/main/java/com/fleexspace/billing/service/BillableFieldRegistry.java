@@ -32,7 +32,8 @@ public final class BillableFieldRegistry {
         META.put(FeeItemCondition.Field.MAX_SKU_WEIGHT_LB,
                 new FieldMeta(true, "Product.weightKg / measuredWeightKg", "产品重量主数据（lb 换算）"));
         META.put(FeeItemCondition.Field.HAS_RELABEL_WORK,
-                new FieldMeta(true, "换标作业记录", "条件费用须有触发凭证才计（TC-WP07-013）"));
+                new FieldMeta(true, "RelabelWorkRecord（换标作业记录，WMS 换标服务落点）",
+                        "条件费用须有触发凭证才计：已完成作业的实际换标件数合计 > 0 才为真（TC-WP07-013）"));
         META.put(FeeItemCondition.Field.CONTAINER_NO,
                 new FieldMeta(false, "（无）", "单据无柜号录入字段，引用此字段的条件永假"));
     }

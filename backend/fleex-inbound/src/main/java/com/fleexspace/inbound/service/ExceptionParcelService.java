@@ -86,6 +86,20 @@ public class ExceptionParcelService {
     public record ParcelDetail(ExceptionParcel parcel, List<ExceptionParcelAction> actions) {
     }
 
+    /**
+     * 现场登记异常件 → 队列行归一映射（WMS 队列汇集与 OMS 客户维度列表共用同一行形状，
+     * 呈现口径不漂移）：类型归一（DAMAGED/SHORTAGE）、责任队列恒 WMS_EXCEPTION、
+     * 落点带库位 id + 编码（locationCode 由调用方按租户回读，落点不得为空）。
+     */
+    static QueueItem queueItemOf(ExceptionParcel p, String locationCode) {
+        return new QueueItem(Source.SITE_PARCEL, p.getId(), p.getDocNo(),
+                p.getType() == ExceptionParcel.Type.DAMAGED ? QueueType.DAMAGED : QueueType.SHORTAGE,
+                p.getStatus().name(), QUEUE_EXCEPTION, p.getWarehouseId(), p.getCustomerId(),
+                p.getTrackingNo(), p.getProductId(), p.getQty(), p.getLocationId(),
+                locationCode, p.getSourceDocNo(), p.getCreatedAt(),
+                p.getDispositionCode());
+    }
+
     private static final String QUEUE_EXCEPTION = "WMS_EXCEPTION";
     private static final String QUEUE_CLAIM = "CLAIM";
     private static final String QUEUE_DISCREPANCY = "DISCREPANCY_CONFIRM";
@@ -198,12 +212,7 @@ public class ExceptionParcelService {
         };
         for (ExceptionParcel p : parcelRepository.findByTenantIdAndWarehouseIdAndStatusIn(
                 tenantId, warehouseId, parcelStatuses)) {
-            items.add(new QueueItem(Source.SITE_PARCEL, p.getId(), p.getDocNo(),
-                    p.getType() == ExceptionParcel.Type.DAMAGED ? QueueType.DAMAGED : QueueType.SHORTAGE,
-                    p.getStatus().name(), QUEUE_EXCEPTION, p.getWarehouseId(), p.getCustomerId(),
-                    p.getTrackingNo(), p.getProductId(), p.getQty(), p.getLocationId(),
-                    locationCode(tenantId, p.getLocationId()), p.getSourceDocNo(), p.getCreatedAt(),
-                    p.getDispositionCode()));
+            items.add(queueItemOf(p, locationCode(tenantId, p.getLocationId())));
         }
 
         List<ClaimOrder.Status> claimStatuses = switch (effective) {

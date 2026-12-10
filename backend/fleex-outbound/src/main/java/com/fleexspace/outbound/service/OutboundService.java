@@ -96,6 +96,15 @@ public class OutboundService {
     }
 
     /**
+     * OMS 出库单列表行：单头 + 波次代码回填（口径同 OmsOrderView，= WaveOrder.docNo，
+     * 未入波次为 null；禁止以 waveId 数值冒充）。列表只回单头、不载行级明细，与
+     * WMS 列表行 WmsOrderView 同构（契约 OMS v1.0.19；此前列表回裸 OutboundOrder
+     * 实体、无 waveCode，前端列表无从呈现波次号——frontend/README §41 缺口）。
+     */
+    public record OmsOrderListView(OutboundOrder order, String waveCode) {
+    }
+
+    /**
      * WMS 作业视图（TC-WP06-010）：在订单之外显式携带「客户已停用」标记——
      * 规格 §8.3 定论停用不冻结在途作业（照常拣货/出库），但复刻禁止领星的「无声照常」：
      * 标记在 WMS 处理队列与单据视图全程可见，停用/恢复随客户状态实时变化。
@@ -791,14 +800,20 @@ public class OutboundService {
      * 客户范围由登录账号归属决定（accessGuard.resolveAccount），不接受自报 customerId——
      * 客户只能见自己的单；status 非空时按 OMS 状态筛选。只读列表不要求下单权限
      * （下单权限是写路径口径，D0004），子账号可见范围与既有 OMS 读端点一致（客户维度）。
+     * v1.0.19 起回视图行 OmsOrderListView（单头 + waveCode 批量回填，复用 waveCodesOf，
+     * 与 listWmsOrders 同构）：响应行形状由裸实体改为 {order, waveCode}——形状变更
+     * 消费方影响见 backend/README §64（前端 DTO 映射与 QA 自动化各有一处待同步）。
      */
     @Transactional(readOnly = true)
-    public List<OutboundOrder> listOmsOrders(Long tenantId, String account, OutboundOrder.OmsStatus status) {
+    public List<OmsOrderListView> listOmsOrders(Long tenantId, String account, OutboundOrder.OmsStatus status) {
         var acc = accessGuard.resolveAccount(tenantId, account);
-        if (status == null) {
-            return orderRepository.findByTenantIdAndCustomerId(tenantId, acc.getCustomerId());
-        }
-        return orderRepository.findByTenantIdAndCustomerIdAndOmsStatus(tenantId, acc.getCustomerId(), status);
+        List<OutboundOrder> orders = status == null
+                ? orderRepository.findByTenantIdAndCustomerId(tenantId, acc.getCustomerId())
+                : orderRepository.findByTenantIdAndCustomerIdAndOmsStatus(tenantId, acc.getCustomerId(), status);
+        Map<Long, String> waveCodes = waveCodesOf(tenantId, orders);
+        return orders.stream()
+                .map(o -> new OmsOrderListView(o, o.getWaveId() == null ? null : waveCodes.get(o.getWaveId())))
+                .toList();
     }
 
     /**

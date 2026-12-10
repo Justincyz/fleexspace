@@ -42,4 +42,20 @@ public interface InventoryTransactionRepository extends JpaRepository<InventoryT
                                                 @Param("from") Instant from,
                                                 @Param("to") Instant to,
                                                 Pageable pageable);
+
+    /**
+     * 库存分析（期间统计，报表 F4 口径补全）取数：窗口结束时点（含）之前的全部流水，
+     * 客户 / 仓 / 产品为可选维度（null = 不过滤）；期初由服务层按窗口下界切分，
+     * 统计与 WMS 流水列表同表同源（TC-WP10-005「同窗同口径对照 WMS 流水」）。
+     */
+    @Query("select t from InventoryTransaction t where t.tenantId = :tenantId and t.occurredAt <= :to"
+            + " and (:customerId is null or t.customerId = :customerId)"
+            + " and (:warehouseId is null or t.warehouseId = :warehouseId)"
+            + " and (:productId is null or t.productId = :productId)"
+            + " order by t.id asc")
+    List<InventoryTransaction> findForPeriodAnalysis(@Param("tenantId") Long tenantId,
+                                                     @Param("customerId") Long customerId,
+                                                     @Param("warehouseId") Long warehouseId,
+                                                     @Param("productId") Long productId,
+                                                     @Param("to") Instant to);
 }
