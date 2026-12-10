@@ -20,6 +20,9 @@ import org.springframework.web.bind.annotation.RestController;
  *
  * <p>安全轮·鉴权缺口补齐（frontend/README §16.9 缺口①②）：
  * GET /me 凭令牌回会话装配（账号/客户/角色菜单权限/仓库范围，见 SessionAssemblyService）；
+ * GET /menus（后端菜单↔权限目录权威映射包）：凭令牌回按当前账号过滤的权威菜单树
+ * （管理员直通全量、子账号按角色菜单权限集过滤，MenuCatalog 权威目录），前端本地
+ * menu-catalog.ts 对应表自此退役为消费方；
  * /login/begin、/login/change-password、/login/verify 三个公开端点把服务层多阶段链
  * （OmsSessionService：强制改密/二次验证/设备信任）暴露为 REST（见 OmsStagedLoginService），
  * 响应 StageView 以 stage 区分阶段，前端可页内续走。
@@ -76,6 +79,12 @@ public class OmsAuthController {
     public ApiResponse<SessionAssemblyService.OmsMeView> me(
             @RequestHeader(value = "Authorization", required = false) String authorization) {
         return ApiResponse.ok(sessionAssemblyService.omsMe(bearerToken(authorization)));
+    }
+
+    @GetMapping("/menus")
+    public ApiResponse<SessionAssemblyService.MenuView> menus(
+            @RequestHeader(value = "Authorization", required = false) String authorization) {
+        return ApiResponse.ok(sessionAssemblyService.omsMenus(bearerToken(authorization)));
     }
 
     /** 多阶段登录·第一步：密码校验后回阶段（MUST_CHANGE_PASSWORD / VERIFICATION_REQUIRED / SUCCESS）。 */

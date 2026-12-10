@@ -38,6 +38,8 @@ import java.util.Map;
  * TC-WP03-008 REST 不可达）+ 盘点单详情（盘点行留痕此前无 REST 查询面）。
  * 次品弃置端点（契约 WMS v1.0.15，D0010）：弃置申请/审批/驳回/详情/列表——已入次品区库存
  * 经核查判定不可入库后的出仓路径（disposeDefective 此前无生产调用方，TC-WP03-011 末腿不可达）。
+ * 盘点单列表端点（契约 WMS v1.0.18）：盘点此前只有发起/详情/提交/取消四端点，
+ * 前端盘点链接线包登记 real 模式无列表面，本轮补 GET /stocktakes 仓库维度分页列表。
  */
 @RestController
 @RequestMapping("/api/wms/inventory")
@@ -165,6 +167,28 @@ public class WmsInventoryController {
                                                       @Valid @RequestBody StartStocktakeRequest req) {
         return ApiResponse.ok(inventoryService.startStocktake(tenantId, req.customerId(), req.warehouseId(),
                 req.scopeType(), req.productId(), req.locationId(), "wms-operator"));
+    }
+
+    /**
+     * 盘点单列表（盘点单列表端点补面包新增）：仓库必填维度（沿 WMS 仓库隔离口径，
+     * 与库位库存/流水列表同形），status / scopeType / customerId 与创建时间窗 from/to
+     * （ISO-8601 UTC）可选筛选，page 0 起、size 1~200 服务端分页（非法回 400 明示），
+     * 按 id 降序回单头集；行明细仍走详情端点。此前盘点只有发起/详情/提交/取消四端点，
+     * 前端 real 模式无列表面（frontend/README §33 登记缺口）。
+     */
+    @GetMapping("/stocktakes")
+    public ApiResponse<InventoryQueryService.StocktakePage> listStocktakes(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestParam Long warehouseId,
+            @RequestParam(required = false) StocktakeOrder.Status status,
+            @RequestParam(required = false) StocktakeOrder.ScopeType scopeType,
+            @RequestParam(required = false) Long customerId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant to,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
+        return ApiResponse.ok(queryService.stocktakes(
+                tenantId, warehouseId, status, scopeType, customerId, from, to, page, size));
     }
 
     /** 盘点单详情（单头 + 全部盘点行留痕：bookQty / countedQty / diffQty）；不存在/跨租户回 404。 */

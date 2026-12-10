@@ -21,6 +21,8 @@ import java.time.Instant;
  * 员工令牌在 OMP/WMS 两端通用（领星顶左切换同会话口径），签发端记录在会话上。
  * GET /me（安全轮·鉴权缺口补齐）：凭令牌回 WMS 端会话装配（身份/角色与 WMS 权限集/
  * WMS 可见仓/可见客户，口径见 SessionAssemblyService）。
+ * GET /menus（后端菜单↔权限目录权威映射包）：凭令牌回按当前账号 WMS 权限集过滤的
+ * 权威菜单树（MenuCatalog 权威目录），前端本地 menu-catalog.ts 对应表自此退役为消费方。
  */
 @RestController
 @RequestMapping("/api/wms/auth")
@@ -56,6 +58,13 @@ public class WmsAuthController {
     public ApiResponse<SessionAssemblyService.EmployeeMeView> me(
             @RequestHeader(value = "Authorization", required = false) String authorization) {
         return ApiResponse.ok(sessionAssemblyService.employeeMe(
+                bearerToken(authorization), AuthSession.ClientEnd.WMS));
+    }
+
+    @GetMapping("/menus")
+    public ApiResponse<SessionAssemblyService.MenuView> menus(
+            @RequestHeader(value = "Authorization", required = false) String authorization) {
+        return ApiResponse.ok(sessionAssemblyService.employeeMenus(
                 bearerToken(authorization), AuthSession.ClientEnd.WMS));
     }
 

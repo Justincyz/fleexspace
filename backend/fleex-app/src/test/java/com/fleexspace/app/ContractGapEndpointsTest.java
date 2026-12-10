@@ -27,7 +27,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * 联调轮契约缺口补齐·REST 级（frontend/README §16.3 缺口 2/3 + OMP 客户列表分页）：
- * ① GET /api/oms/outbound-orders（契约 OMS v1.0.2）：客户维度由账号归属定，状态可筛选；
+ * ① GET /api/oms/outbound-orders（契约 OMS v1.0.2；v1.0.19 起行为视图行
+ *    {order, waveCode}）：客户维度由账号归属定，状态可筛选；
  * ② GET /api/wms/outbound-orders（契约 WMS v1.0.3）：按仓台账，已出库取 status=SHIPPED；
  * ③ GET /api/omp/customers 分页变体（契约 OMP v1.0.4）：page/size 成对才分页，
  *    不带参数仍回全量数组（前端现行接法不破）。
@@ -119,24 +120,25 @@ class ContractGapEndpointsTest extends AbstractIntegrationTest {
         long orderId = createOutboundViaRest(fx);
 
         // 无筛选：本客户列表含刚建的单，且全部行 customerId = 本客户
+        // （v1.0.19 起行为视图行 {order, waveCode}，路径随形状走 order.*，断言口径不变）
         mockMvc.perform(get("/api/oms/outbound-orders").header("X-Tenant-Id", fx.tenantId())
                         .param("account", fx.customer().getAdminAccount()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value("0"))
-                .andExpect(jsonPath("$.data[?(@.id==" + orderId + ")]").exists())
-                .andExpect(jsonPath("$.data[*].customerId", everyItem(is(fx.customer().getId().intValue()))));
+                .andExpect(jsonPath("$.data[?(@.order.id==" + orderId + ")]").exists())
+                .andExpect(jsonPath("$.data[*].order.customerId", everyItem(is(fx.customer().getId().intValue()))));
 
         // 状态筛选命中 / 不命中
         mockMvc.perform(get("/api/oms/outbound-orders").header("X-Tenant-Id", fx.tenantId())
                         .param("account", fx.customer().getAdminAccount())
                         .param("status", "PENDING_SUBMIT"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data[?(@.id==" + orderId + ")]").exists());
+                .andExpect(jsonPath("$.data[?(@.order.id==" + orderId + ")]").exists());
         mockMvc.perform(get("/api/oms/outbound-orders").header("X-Tenant-Id", fx.tenantId())
                         .param("account", fx.customer().getAdminAccount())
                         .param("status", "SHIPPED"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data[?(@.id==" + orderId + ")]").doesNotExist());
+                .andExpect(jsonPath("$.data[?(@.order.id==" + orderId + ")]").doesNotExist());
 
         // 他租户账号在本租户视角不存在：404 + ACCOUNT_NOT_FOUND
         mockMvc.perform(get("/api/oms/outbound-orders").header("X-Tenant-Id", fx.tenantId())

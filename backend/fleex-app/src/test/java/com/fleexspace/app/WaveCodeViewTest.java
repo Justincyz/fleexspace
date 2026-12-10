@@ -31,6 +31,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 本轮 WmsOrderView / WmsOrderDetailView / OmsOrderView 补 waveCode 只读回填字段：
  * 值 = 所属波次单号 WaveOrder.docNo（WAV + 8 位流水，波次实体无独立 code 字段，单号即
  * 其实物代码）；未入波次回 null。契约 WMS v1.0.13 / OMS v1.0.9。
+ * 后续（OMS 出库列表 waveCode 回填包，契约 OMS v1.0.19）：OMS 列表由裸实体改回
+ * OmsOrderListView{order, waveCode} 视图行，本类 omsList_rowsCarryWaveCode 钉之。
  * 夹具为直写造景（沿 LineDetailEndpointsTest 先例）：本类只验视图组装与回填口径，
  * 波次生成/消散状态机由 fleex-outbound 的 WaveTest 钉死。
  */
@@ -192,5 +194,27 @@ class WaveCodeViewTest extends AbstractIntegrationTest {
                         .param("account", fx.customer().getAdminAccount()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.waveCode").value(fx.wave().getDocNo()));
+    }
+
+    /**
+     * OMS 列表行波次回填（契约 OMS v1.0.19）：listOmsOrders 改回视图行
+     * OmsOrderListView{order, waveCode}（批量回填 waveCodesOf，与 WMS 列表同构）——
+     * 已入波次两单 waveCode 与波次 docNo 逐字一致（同波次同值 = 批量回填路径），
+     * 未入波次为 null（不回 waveId 数值冒充）；列表客户定界不变（三单均为本客户）。
+     */
+    @Test
+    void omsList_rowsCarryWaveCode() throws Exception {
+        Fx fx = scenario();
+
+        String body = mockMvc.perform(get("/api/oms/outbound-orders")
+                        .header("X-Tenant-Id", fx.tenantId())
+                        .param("account", fx.customer().getAdminAccount()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value("0"))
+                .andReturn().getResponse().getContentAsString();
+
+        assertEquals(fx.wave().getDocNo(), waveCodeOfRow(body, fx.inWaveA().getId()));
+        assertEquals(fx.wave().getDocNo(), waveCodeOfRow(body, fx.inWaveB().getId()));
+        assertEquals(null, waveCodeOfRow(body, fx.noWave().getId()));
     }
 }

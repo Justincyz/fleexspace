@@ -3,17 +3,22 @@ package com.fleexspace.api.oms;
 import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.inventory.service.InventoryReportService;
 import com.fleexspace.platform.domain.OmsAccount;
 import com.fleexspace.platform.domain.OmsRole;
 import com.fleexspace.platform.permission.PermissionCatalog;
 import com.fleexspace.platform.service.OmsAccountService;
 import com.fleexspace.platform.service.OmsRoleService;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.Map;
 
 /**
@@ -33,48 +38,88 @@ public class OmsReportController {
     private final OmsAccountService accountService;
     private final OmsRoleService roleService;
     private final PermissionCatalog permissionCatalog;
+    private final InventoryReportService reportService;
 
     public OmsReportController(OmsAccountService accountService,
                                OmsRoleService roleService,
-                               PermissionCatalog permissionCatalog) {
+                               PermissionCatalog permissionCatalog,
+                               InventoryReportService reportService) {
         this.accountService = accountService;
         this.roleService = roleService;
         this.permissionCatalog = permissionCatalog;
+        this.reportService = reportService;
     }
 
     @GetMapping("/stock")
     public ApiResponse<Map<String, Object>> stock(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                   @RequestParam String account) {
         OmsAccount acc = accountService.getAccount(tenantId, account);
-        assertHasStockMenu(tenantId, acc);
+        assertHasMenu(tenantId, acc, "产品库存", "仓储服务", "产品库存");
         return ApiResponse.ok(Map.of(
                 "account", acc.getAccount(),
                 "customerId", acc.getCustomerId(),
                 "report", "stock"));
     }
 
-    /** 服务端权限校验：管理员直通；子账号查其角色菜单权限是否含产品库存节点/子节点。 */
-    private void assertHasStockMenu(Long tenantId, OmsAccount acc) {
+    /**
+     * 库存分析（期间统计，报表 F4 口径补全）：客户范围由账号定界（不接受自报 customerId），
+     * 窗口 [from, to] 必填。响应含明细行（正品/次品分行）、合计行（= 明细逐列之和）
+     * 与 anomalies 异常清单（负统计值行，页面标记的后端落点）。
+     * 服务端权限校验同 /stock 口径：无「库存流水分析」菜单的子账号直链访问回 403。
+     */
+    @GetMapping("/inventory-analysis")
+    public ApiResponse<InventoryReportService.PeriodAnalysis> inventoryAnalysis(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestParam String account,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant from,
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant to,
+            @RequestParam(required = false) Long warehouseId,
+            @RequestParam(required = false) Long productId) {
+        OmsAccount acc = accountService.getAccount(tenantId, account);
+        assertHasMenu(tenantId, acc, "库存流水分析", "统计分析", "库存流水分析");
+        return ApiResponse.ok(reportService.periodAnalysis(
+                tenantId, acc.getCustomerId(), warehouseId, productId, from, to));
+    }
+
+    /**
+     * 库龄分析（报表 F4 口径补全）：客户范围由账号定界；asOf 缺省为当日（UTC）。
+     * 明细行按 客户 × 仓 × 产品 × 质量 分行（次品单独列行），合计行 = 明细逐列之和。
+     */
+    @GetMapping("/age-analysis")
+    public ApiResponse<InventoryReportService.AgeAnalysis> ageAnalysis(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestParam String account,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate asOf,
+            @RequestParam(required = false) Long warehouseId,
+            @RequestParam(required = false) Long productId) {
+        OmsAccount acc = accountService.getAccount(tenantId, account);
+        assertHasMenu(tenantId, acc, "库龄分析", "统计分析", "库龄分析");
+        return ApiResponse.ok(reportService.ageAnalysis(
+                tenantId, acc.getCustomerId(), warehouseId, productId,
+                asOf == null ? LocalDate.now(ZoneOffset.UTC) : asOf));
+    }
+
+    /** 服务端权限校验：管理员直通；子账号查其角色菜单权限是否含目标节点/子节点/祖先节点。 */
+    private void assertHasMenu(Long tenantId, OmsAccount acc, String label, String... nodePath) {
         if (acc.getType() == OmsAccount.Type.ADMIN) {
             return;
         }
-        PermissionCatalog.Node stockNode = permissionCatalog.findByPath(
-                PermissionCatalog.Tree.OMS, "仓储服务", "产品库存");
+        PermissionCatalog.Node node = permissionCatalog.findByPath(PermissionCatalog.Tree.OMS, nodePath);
         boolean allowed = false;
-        if (acc.getOmsRoleId() != null && stockNode != null) {
+        if (acc.getOmsRoleId() != null && node != null) {
             OmsRole role = roleService.getRole(tenantId, acc.getOmsRoleId());
             for (String granted : role.getMenuPermissions()) {
-                if (granted.equals(stockNode.code())
-                        || permissionCatalog.descendants(stockNode.code()).stream()
+                if (granted.equals(node.code())
+                        || permissionCatalog.descendants(node.code()).stream()
                                 .anyMatch(d -> d.code().equals(granted))
-                        || isAncestorOf(granted, stockNode.code())) {
+                        || isAncestorOf(granted, node.code())) {
                     allowed = true;
                     break;
                 }
             }
         }
         if (!allowed) {
-            throw new BizException(ErrorCode.FORBIDDEN, "无权限：当前账号无产品库存菜单");
+            throw new BizException(ErrorCode.FORBIDDEN, "无权限：当前账号无" + label + "菜单");
         }
     }
 

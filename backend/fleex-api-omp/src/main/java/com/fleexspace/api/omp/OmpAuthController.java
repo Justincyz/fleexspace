@@ -21,6 +21,9 @@ import java.time.Instant;
  * 成功签发不透明服务端会话令牌，后续业务请求以 Authorization: Bearer 携带，身份以令牌为准。
  * GET /me（安全轮·鉴权缺口补齐）：凭令牌回 OMP 端会话装配（身份/角色与 OMP 权限集/
  * OMP 可见仓/可见客户，口径见 SessionAssemblyService），供前端以服务端下发替换过渡装配。
+ * GET /menus（后端菜单↔权限目录权威映射包）：凭令牌回按当前账号 OMP 权限集过滤的
+ * 权威菜单树 + 页内入口键可见性（MenuCatalog 权威目录），前端本地 menu-catalog.ts
+ * 对应表自此退役为消费方。
  */
 @RestController
 @RequestMapping("/api/omp/auth")
@@ -56,6 +59,13 @@ public class OmpAuthController {
     public ApiResponse<SessionAssemblyService.EmployeeMeView> me(
             @RequestHeader(value = "Authorization", required = false) String authorization) {
         return ApiResponse.ok(sessionAssemblyService.employeeMe(
+                bearerToken(authorization), AuthSession.ClientEnd.OMP));
+    }
+
+    @GetMapping("/menus")
+    public ApiResponse<SessionAssemblyService.MenuView> menus(
+            @RequestHeader(value = "Authorization", required = false) String authorization) {
+        return ApiResponse.ok(sessionAssemblyService.employeeMenus(
                 bearerToken(authorization), AuthSession.ClientEnd.OMP));
     }
 
