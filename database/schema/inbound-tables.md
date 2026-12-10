@@ -266,3 +266,60 @@
 
 注：建表时（V20261206142422）实体与 §7.4 设计均未声明粒度唯一约束，未擅自追加（Infra 评审异议②）。Backend 随后确认粒度语义（同粒度至多一行）并在应用层实现同粒度并入，QA 第 7 轮销项；DB 层兜底已由追加迁移 `V20261206150951__add_box_inventory_grain_unique.sql` 落唯一约束 `uq_in_box_inventory_grain`（tenant_id, customer_id, warehouse_id, product_id, location_id, batch_no, box_barcode），异议② 全闭环。
 索引：`idx_in_box_inventory_scope`（粒度维度查询）、`idx_in_box_inventory_barcode`（按箱条码定位）、`idx_in_box_inventory_wh_status`；唯一约束 `uq_in_box_inventory_grain` 自带背书索引。
+
+## in_exception_parcel — 现场异常件登记（第十三支 V20261207223000；处置列第十六支 V20261209090000 数据化）
+
+规格 §10.1：仓库现场发现的包裹级异常件（破损/缺货），落点 = 异常区库位、队列 = WMS 异常件队列 + OMS 可见、出清路径 = 确认异常处置 / 转认领 / 移除异常恢复。唯一约束 `uq_in_exception_parcel_doc_no`（tenant_id + doc_no）。关闭去向二选一：`disposition_code`（确认处置关闭）与 `converted_claim_doc_no`（转认领关闭）必居其一——属状态条件语义，由**应用层**在关闭事务内维护，DB 不落条件 CHECK（全仓既定约定，口径同 WP-05/WP-06）。
+
+| 字段 | 类型 | 口径 |
+|---|---|---|
+| doc_no | varchar(32) 非空 | 异常件单号，租户内唯一 |
+| warehouse_id | bigint 非空 | 登记仓库 |
+| customer_id | bigint | 归属客户（现场件未定客户时可空，认领/确认处置时回填） |
+| tracking_no | varchar(64) | 包裹跟踪号（反查命中键） |
+| product_id | bigint | 关联产品（可识别时） |
+| qty | integer 非空 | 异常件数；非负 CHECK（服务层另校验 > 0） |
+| type | varchar(16) 非空 | 异常类型（CHECK）：`DAMAGED` 破损 / `SHORTAGE` 缺货（少件） |
+| source_doc_no | varchar(32) | 来源单据号（如收货差异行所属入库单） |
+| location_id | bigint 非空 | 当前物理落点（登记必填，异常必有落点） |
+| status | varchar(20) 非空 | 状态（CHECK）：`PENDING` 待处理 / `DESTRUCTION_PENDING` 销毁审批中 / `CLOSED` 已关闭 |
+| disposition_code | varchar(32) | 处置状态代码（第十六支 V20261209090000 数据化）：存 `in_disposition_state.code` 的**异常件面**（scope = `EXCEPTION_PARCEL`）状态（如 `EXC_TO_DEFECTIVE` / `EXC_RETURNED` / `EXC_DISPOSE` / `EXC_RESTORED` 或运营自定义态），未关闭为 null、无 CHECK（取值由处置状态配置集治理）。第十三支原枚举列 `disposition`（varchar(16) + CHECK）存量映射：`TO_DEFECTIVE` → `EXC_TO_DEFECTIVE`、`DESTRUCTION` → `EXC_DISPOSE`、`RETURNED` → `EXC_RETURNED`、`RESTORED` → `EXC_RESTORED`，null 保持 |
+| disposition_destination | varchar(128) | 处置去向留痕（第十六支新增；状态 `destination_required` 时应用层强制必填） |
+| defective_location_id | bigint | 转次品处置的入账库位（落点动作 `PUTAWAY_DEFECTIVE` 时写入） |
+| converted_claim_doc_no | varchar(32) | 转认领关闭时的认领单号 |
+| remark | varchar(255) | 备注 |
+| closed_at | timestamptz | 关闭时间（UTC） |
+
+索引：`idx_in_exception_parcel_queue`（tenant_id, warehouse_id, status, created_at；按仓队列与登记时间倒序）、`idx_in_exception_parcel_tracking`（tenant_id, tracking_no；按跟踪号反查）。
+
+## in_exception_parcel_action — 异常件处理留痕（第十三支 V20261207223000）
+
+异常件的每一次动作一行（登记 / 移入异常区 / 转认领 / 确认处置 / 销毁申请·审批·驳回），谁/何时由 BaseEntity 公共列承载。关闭后只读，无删除入口（应用层口径）；销毁走二次确认 + 审批（规格 §10.2 #10），其申请与审批动作在本表留痕。
+
+| 字段 | 类型 | 口径 |
+|---|---|---|
+| parcel_id | bigint 非空 | 所属异常件（`in_exception_parcel.id`，无外键） |
+| action | varchar(24) 非空 | 动作（CHECK）：`REGISTER` 登记 / `MOVE_TO_ABNORMAL_ZONE` 移入异常区 / `CONVERT_TO_CLAIM` 转认领 / `CONFIRM_DISPOSITION` 确认处置 / `REQUEST_DESTRUCTION` 申请销毁 / `APPROVE_DESTRUCTION` 审批通过 / `REJECT_DESTRUCTION` 审批驳回 |
+| from_status / to_status | varchar(20) | 本次动作前 / 后状态（取值同 `in_exception_parcel.status`） |
+| detail | varchar(512) | 动作细节留痕（如确认处置的 `dispositionCode=…; destination=…`） |
+| remark | varchar(255) | 备注 |
+
+索引：`idx_in_exception_parcel_action_parcel`（tenant_id, parcel_id, id；按件取动作流水，id 升序即时间序）。
+
+## in_relabel_work_record — 换标作业记录（第十七支 V20261210120000，2026-12-10 Infra 审核落定）
+
+退件换标作业的单据本体（TC-WP07-013 触发凭证落点）：WMS 换标服务队列（待处理/待拣货/处理中/已处理页签）即本表的状态视图；退件二次换标费等条件费用以已完成记录的实际换标件数合计为触发事实（无记录/0 件核销完成 → 不计费，规格 §10.2 #9）。迁移由 Backend 提出、Infra 落定（落定修正两项：doc_no 租户内唯一约束 + 件数 CHECK 两条，理由见迁移头注）。
+
+| 字段 | 类型 | 口径 |
+|---|---|---|
+| doc_no | varchar(32) 非空 | 任务号（FRST + 8 位流水，InboundDocNoGenerator 序列表生成） |
+| return_order_id / return_line_id | bigint 非空 | 来源退件单 / 退件行（无外键） |
+| customer_id / warehouse_id / product_id | bigint 非空 | 自退件单冗余（队列、客户读面与计费事实组装免回查） |
+| new_fnsku / new_fnsku_barcode | varchar(64) | 换标目标 FNSKU 与条码（OMS FBA 退货表单录入项，建单时录入） |
+| planned_qty | integer 非空 | 计划换标件数（建单守卫：≥1 且 ≤ 该行清点正品数） |
+| completed_qty | integer 非空 | 实际换标件数（完成时录入，0 ~ planned_qty；计费触发量） |
+| status | varchar(16) 非空 | 状态（CHECK）：`PENDING` 待处理 / `TO_PICK` 待拣货 / `PROCESSING` 处理中 / `COMPLETED` 已处理 |
+
+约束：`uq_in_relabel_work_record_doc_no`（tenant_id, doc_no）唯一；`ck_in_relabel_work_record_planned_qty`（planned_qty ≥ 1）；`ck_in_relabel_work_record_completed_qty`（0 ≤ completed_qty ≤ planned_qty）；`ck_in_relabel_work_record_status`（status 四值，见上）。
+
+索引：`idx_in_relabel_work_record_queue`（tenant_id, warehouse_id, status）、`idx_in_relabel_work_record_order`（tenant_id, return_order_id）、`idx_in_relabel_work_record_line`（tenant_id, return_line_id, status）、`idx_in_relabel_work_record_customer`（tenant_id, customer_id）。

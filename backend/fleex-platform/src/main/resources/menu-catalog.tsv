@@ -1,0 +1,177 @@
+# 菜单目录种子：三端菜单树 + 菜单↔权限目录对应（权威源，前端本地 menu-catalog.ts 自此退役为消费方）。
+# 基线 = 2026-12-09 自前端 packages/shared/src/mock.ts（OMP_MENUS/OMS_MENUS/WMS_MENUS）与
+# menu-catalog.ts（MENU_CATALOG_CODES）机械提取逐项对齐：菜单节点 OMP 62 / WMS 55 / OMS 45 = 162，
+# 页内入口键 3（均属 OMP），合计 165 条；与前端基线的逐项比对由 fleex-app 测试
+# MenuCatalogBaselineTest 以夹具 menu-catalog-frontend-baseline.tsv 固化（任一侧变更须同步另一侧）。
+# 格式：end<TAB>kind<TAB>menuCode<TAB>parentMenuCode<TAB>title<TAB>path<TAB>placement<TAB>locked<TAB>catalogCode
+#   kind：MENU = 菜单节点（parentMenuCode 空 = 一级）；PAGE_ENTRY = 页内入口型页面键（非菜单节点，无 title/path）。
+#   placement：空 = 左侧菜单（缺省）；topbar = 顶栏入口（WMS 设置）。
+#   locked：true = 套餐锁定呈现（菜单可见 + 锁定标记）；空 = 否。
+#   catalogCode：对应权限目录节点码（PermissionCatalog 一级/二级码）；空 = 目录中无对应节点，
+#     呈现层不设门（叶子恒显示），授权边界仍在服务端各业务端点（规格 §8.2）。
+#   行序即同级排序（sortOrder 按同级出现序生成），父行恒先于子行。
+OMP	MENU	omp.dashboard		首页	/home			OMP-15
+OMP	MENU	omp.customer		客户管理				OMP-1
+OMP	MENU	omp.customer.list	omp.customer	客户列表	/customer/list			OMP-1.1
+OMP	MENU	omp.customer.recharge-audit	omp.customer	充值审核	/customer/recharge-audit			OMP-1.2
+OMP	MENU	omp.global-orders		全局订单				OMP-13
+OMP	MENU	omp.global-orders.arrival	omp.global-orders	到货通知单	/orders/arrival			OMP-13.2
+OMP	MENU	omp.global-orders.outbound	omp.global-orders	一件代发出库	/orders/outbound			OMP-13.1
+OMP	MENU	omp.global-orders.stocking	omp.global-orders	备货中转出库	/orders/stocking			OMP-13.3
+OMP	MENU	omp.global-orders.returns	omp.global-orders	退件	/orders/returns			OMP-13.6
+OMP	MENU	omp.global-orders.claims	omp.global-orders	入库认领	/orders/claims			OMP-13.5
+OMP	MENU	omp.global-orders.workorders	omp.global-orders	工单	/orders/workorders			OMP-13.4
+OMP	MENU	omp.global-inventory		全局库存				OMP-12
+OMP	MENU	omp.global-inventory.products	omp.global-inventory	产品库存	/inventory/products			OMP-12.1
+OMP	MENU	omp.global-inventory.boxes	omp.global-inventory	箱库存	/inventory/boxes			OMP-12.2
+OMP	MENU	omp.global-inventory.returns	omp.global-inventory	退货库存	/inventory/returns			OMP-12.3
+OMP	MENU	omp.product		产品管理				OMP-2
+OMP	MENU	omp.product.review	omp.product	产品审核	/product/review			OMP-2.1
+OMP	MENU	omp.product.categories	omp.product	分类管理	/product/categories			OMP-2.2
+OMP	MENU	omp.product.serial-numbers	omp.product	序列号管理	/product/serial-numbers		true	
+OMP	MENU	omp.logistics		物流管理				OMP-6
+OMP	MENU	omp.logistics.carriers	omp.logistics	物流商账号	/logistics/carriers			OMP-6.1
+OMP	MENU	omp.logistics.channels	omp.logistics	物流渠道列表	/logistics/channels			OMP-6.2
+OMP	MENU	omp.logistics.routing	omp.logistics	物流优选	/logistics/routing			OMP-6.4
+OMP	MENU	omp.warehouse		仓库列表	/warehouse/list			OMP-3.1
+OMP	MENU	omp.freight-setup		运费设置				OMP-8
+OMP	MENU	omp.freight-setup.fuel	omp.freight-setup	燃油规则	/freight/fuel			OMP-8.1
+OMP	MENU	omp.freight-setup.zones	omp.freight-setup	分区规则	/freight/zones			OMP-8.2
+OMP	MENU	omp.freight-setup.surcharges	omp.freight-setup	附加费规则	/freight/surcharges			OMP-6.3
+OMP	MENU	omp.freight-setup.templates	omp.freight-setup	物流费模板	/freight/templates			OMP-8.3
+OMP	MENU	omp.pricing		报价设置				OMP-9
+OMP	MENU	omp.pricing.freight	omp.pricing	物流费	/pricing/freight			OMP-8.4
+OMP	MENU	omp.pricing.fees	omp.pricing	操作费	/pricing/fees			OMP-9.1
+OMP	MENU	omp.pricing.rent	omp.pricing	仓租费	/pricing/rent			OMP-9.2
+OMP	MENU	omp.pricing.plans	omp.pricing	总报价方案	/pricing/plans			OMP-9.3
+OMP	MENU	omp.finance		财务结算				OMP-10
+OMP	MENU	omp.finance.fee-documents	omp.finance	业务费用	/finance/fee-documents			OMP-10.1
+OMP	MENU	omp.finance.bills	omp.finance	应收账单	/finance/bills			OMP-10.2
+OMP	MENU	omp.finance.cost	omp.finance	成本对账	/finance/cost			OMP-10.3
+OMP	MENU	omp.finance.bill-templates	omp.finance	账单模版	/finance/bill-templates			OMP-10.4
+OMP	MENU	omp.statistics		统计分析				OMP-14
+OMP	MENU	omp.statistics.inventory	omp.statistics	库存分析	/statistics/inventory			OMP-14.1
+OMP	MENU	omp.statistics.aging	omp.statistics	库龄分析	/statistics/aging			OMP-14.2
+OMP	MENU	omp.statistics.logistics	omp.statistics	物流分析	/statistics/logistics			OMP-14.3
+OMP	MENU	omp.accounts		账号权限				OMP-4
+OMP	MENU	omp.accounts.employees	omp.accounts	账号列表	/accounts/employees			OMP-4.1
+OMP	MENU	omp.accounts.roles	omp.accounts	角色管理	/accounts/roles			OMP-4.2
+OMP	MENU	omp.system		系统设置				OMP-7
+OMP	MENU	omp.system.global	omp.system	全局设置	/system/global			OMP-7.7
+OMP	MENU	omp.system.print-templates	omp.system	打印模板	/system/print-templates			OMP-7.9
+OMP	MENU	omp.system.announcements	omp.system	公告设置	/system/announcements			OMP-7.2
+OMP	MENU	omp.system.branding	omp.system	品牌设置	/system/branding		true	OMP-7.3
+OMP	MENU	omp.system.agents	omp.system	代理设置	/system/agents			OMP-7.5
+OMP	MENU	omp.system.erp-auth	omp.system	ERP授权	/system/erp-auth			OMP-7.6
+OMP	MENU	omp.system.alert-settings	omp.system	预警设置	/system/alert-settings			OMP-7.4
+OMP	MENU	omp.system.alert-messages	omp.system	预警消息	/system/alert-messages			OMP-7.8
+OMP	MENU	omp.system.payment-accounts	omp.system	收款账号	/system/payment-accounts			OMP-7.10
+OMP	MENU	omp.system.exchange-rates	omp.system	汇率管理	/system/exchange-rates			OMP-7.11
+OMP	MENU	omp.tools		工具模块				OMP-11
+OMP	MENU	omp.tools.trial	omp.tools	费用试算	/tools/trial			OMP-11.2
+OMP	MENU	omp.tools.push-records	omp.tools	接口推送记录	/tools/push-records			OMP-11.7
+OMP	MENU	omp.tools.zone-test	omp.tools	测试物流费分区	/tools/zone-test			OMP-11.4
+OMP	MENU	omp.tools.tasks	omp.tools	任务中心	/tools/tasks			OMP-11.1
+OMP	PAGE_ENTRY	omp.tools.audit-logs						OMP-11.1
+OMP	PAGE_ENTRY	omp.system.warning-messages						OMP-7.8
+OMP	PAGE_ENTRY	omp.tools.source-platforms						OMP-7.6
+WMS	MENU	wms.home		首页	/home			WMS-13
+WMS	MENU	wms.master-data		基础数据				WMS-2
+WMS	MENU	wms.master-data.zones	wms.master-data	库区	/master/zones			WMS-2.3
+WMS	MENU	wms.master-data.locations	wms.master-data	库位	/master/locations			WMS-2.4
+WMS	MENU	wms.master-data.products	wms.master-data	产品主数据	/master/products			WMS-2.2
+WMS	MENU	wms.master-data.packaging	wms.master-data	包材	/master/packaging			WMS-2.5
+WMS	MENU	wms.master-data.walls	wms.master-data	播种墙	/master/walls			WMS-2.7
+WMS	MENU	wms.master-data.carts	wms.master-data	拣货车	/master/carts			WMS-2.9
+WMS	MENU	wms.inbound		入库				WMS-1
+WMS	MENU	wms.inbound.arrival-scan	wms.inbound	到仓扫描	/inbound/arrival-scan			WMS-1.5
+WMS	MENU	wms.inbound.receiving	wms.inbound	收货	/inbound/receiving			WMS-1.1
+WMS	MENU	wms.inbound.new-product	wms.inbound	新品维护	/inbound/new-product			WMS-1.3
+WMS	MENU	wms.inbound.putaway	wms.inbound	上架	/inbound/putaway			WMS-1.2
+WMS	MENU	wms.outbound		出库				WMS-3
+WMS	MENU	wms.outbound.pending	wms.outbound	一件代发待处理	/outbound/pending			WMS-3.1
+WMS	MENU	wms.outbound.stocking	wms.outbound	备货中转	/outbound/stocking			WMS-3.5
+WMS	MENU	wms.outbound.waves	wms.outbound	波次管理	/outbound/waves			WMS-3.2
+WMS	MENU	wms.outbound.picking	wms.outbound	拣货	/outbound/picking			WMS-3
+WMS	MENU	wms.outbound.sorting	wms.outbound	二次分拣	/outbound/sorting			WMS-3.6
+WMS	MENU	wms.outbound.review	wms.outbound	复核/验货	/outbound/review			WMS-3.3
+WMS	MENU	wms.outbound.package-review	wms.outbound	包裹复核	/outbound/package-review			WMS-3.10
+WMS	MENU	wms.outbound.weighing	wms.outbound	称重	/outbound/weighing			WMS-3.4
+WMS	MENU	wms.outbound.quick	wms.outbound	快捷出库	/outbound/quick			WMS-3
+WMS	MENU	wms.outbound.split	wms.outbound	拆单	/outbound/split			WMS-3.9
+WMS	MENU	wms.outbound.interception	wms.outbound	截单处理	/outbound/interception			WMS-3.7
+WMS	MENU	wms.outbound.exceptions	wms.outbound	异常件处理	/outbound/exceptions			WMS-3.8
+WMS	MENU	wms.outbound.label-swap	wms.outbound	换单工作台	/outbound/label-swap			WMS-3.12
+WMS	MENU	wms.outbound.relabel	wms.outbound	换标	/outbound/relabel			WMS-3.13
+WMS	MENU	wms.returns		退件				WMS-8
+WMS	MENU	wms.returns.receiving	wms.returns	收货	/returns/receiving			WMS-8.1
+WMS	MENU	wms.returns.counting	wms.returns	清点	/returns/counting			WMS-8.1
+WMS	MENU	wms.returns.putaway	wms.returns	上架	/returns/putaway			WMS-8.1
+WMS	MENU	wms.returns.defective	wms.returns	次品处置	/returns/defective			WMS-8.1
+WMS	MENU	wms.transshipment		转运				WMS-5
+WMS	MENU	wms.transshipment.receiving	wms.transshipment	收货	/transshipment/receiving			WMS-5.1
+WMS	MENU	wms.transshipment.picking	wms.transshipment	拣货	/transshipment/picking			WMS-5.1
+WMS	MENU	wms.transshipment.outbound	wms.transshipment	出库	/transshipment/outbound			WMS-5.1
+WMS	MENU	wms.workorders		工单	/workorders			WMS-7.1
+WMS	MENU	wms.fba		FBA 退货换标				WMS-6
+WMS	MENU	wms.fba.inbound	wms.fba	退货入库	/fba/inbound			WMS-6.1
+WMS	MENU	wms.fba.relabel	wms.fba	换标服务	/fba/relabel			WMS-6.2
+WMS	MENU	wms.fba.outbound	wms.fba	退货出库	/fba/outbound			WMS-6.3
+WMS	MENU	wms.internal		库内				WMS-4
+WMS	MENU	wms.internal.stock	wms.internal	库存查询	/internal/stock			WMS-4
+WMS	MENU	wms.internal.transfer	wms.internal	移库	/internal/transfer			WMS-4
+WMS	MENU	wms.internal.counting	wms.internal	盘点	/internal/counting			WMS-4.11
+WMS	MENU	wms.internal.adjustment	wms.internal	库存调整	/internal/adjustment			WMS-4
+WMS	MENU	wms.internal.destroy	wms.internal	销毁	/internal/destroy			WMS-4
+WMS	MENU	wms.internal.disposition	wms.internal	次品处理	/internal/disposition			WMS-4.10
+WMS	MENU	wms.internal.disposition-states	wms.internal	处置状态配置	/internal/disposition-states			WMS-4.10
+WMS	MENU	wms.reports		报表				WMS-9
+WMS	MENU	wms.reports.efficiency	wms.reports	人效看板	/reports/efficiency			WMS-9.1
+WMS	MENU	wms.reports.inbound-efficiency	wms.reports	入库效率	/reports/inbound			WMS-9.3
+WMS	MENU	wms.reports.outbound-efficiency	wms.reports	出库效率	/reports/outbound			WMS-9.2
+WMS	MENU	wms.settings		设置	/system	topbar		WMS-12
+OMS	MENU	oms.home		首页	/home			
+OMS	MENU	oms.platform-orders		平台订单				OMS-10
+OMS	MENU	oms.platform-orders.stores	oms.platform-orders	店铺授权	/platform/stores			OMS-10.1
+OMS	MENU	oms.platform-orders.orders	oms.platform-orders	平台订单	/platform/orders			OMS-10.3
+OMS	MENU	oms.platform-orders.rules	oms.platform-orders	订单规则	/platform/rules			OMS-12
+OMS	MENU	oms.online-products		在线商品	/online-products			OMS-16.1
+OMS	MENU	oms.warehouse-service		仓储服务				OMS-2
+OMS	MENU	oms.warehouse-service.inbound	oms.warehouse-service	入库预报	/service/inbound			OMS-2.1
+OMS	MENU	oms.warehouse-service.outbound	oms.warehouse-service	一件代发出库	/service/outbound			OMS-2.3
+OMS	MENU	oms.warehouse-service.stocking	oms.warehouse-service	备货中转	/service/stocking			OMS-2.2
+OMS	MENU	oms.warehouse-service.defective	oms.warehouse-service	次品处理	/service/defective			OMS-2.7
+OMS	MENU	oms.warehouse-service.claims	oms.warehouse-service	入库认领	/service/claims			OMS-2.6
+OMS	MENU	oms.warehouse-service.workorders	oms.warehouse-service	工单	/service/workorders			OMS-2.8
+OMS	MENU	oms.returns		退件	/returns			OMS-11.1
+OMS	MENU	oms.transshipment		转运	/transshipment			OMS-3.1
+OMS	MENU	oms.fba-returns		FBA 退货				OMS-4
+OMS	MENU	oms.fba-returns.inbound	oms.fba-returns	退货入库	/fba/inbound			OMS-4.1
+OMS	MENU	oms.fba-returns.relabel	oms.fba-returns	换标服务	/fba/relabel			OMS-4.3
+OMS	MENU	oms.fba-returns.outbound	oms.fba-returns	退货出库	/fba/outbound			OMS-4.4
+OMS	MENU	oms.inventory		库存				
+OMS	MENU	oms.inventory.products	oms.inventory	产品库存	/inventory/products			OMS-2.4
+OMS	MENU	oms.inventory.boxes	oms.inventory	箱库存	/inventory/boxes			OMS-2.5
+OMS	MENU	oms.inventory.returns	oms.inventory	退货库存	/inventory/returns			OMS-4.2
+OMS	MENU	oms.inventory.combined	oms.inventory	综合库存	/inventory/combined			OMS-9.1
+OMS	MENU	oms.inventory.product-aging	oms.inventory	产品库龄	/inventory/product-aging			OMS-9.2
+OMS	MENU	oms.inventory.box-aging	oms.inventory	箱库龄	/inventory/box-aging			OMS-9.3
+OMS	MENU	oms.inventory.return-aging	oms.inventory	退货库龄	/inventory/return-aging			OMS-9.4
+OMS	MENU	oms.products		产品管理	/products			OMS-1.1
+OMS	MENU	oms.statistics		统计分析				OMS-13
+OMS	MENU	oms.statistics.inventory	oms.statistics	库存分析	/statistics/inventory			OMS-13.1
+OMS	MENU	oms.statistics.aging	oms.statistics	库龄分析	/statistics/aging			OMS-13.2
+OMS	MENU	oms.account		我的账户				OMS-7
+OMS	MENU	oms.account.assets	oms.account	账户资产	/account/assets			OMS-7.1
+OMS	MENU	oms.account.bills	oms.account	账单	/account/bills			OMS-7.3
+OMS	MENU	oms.account.recharge	oms.account	充值	/account/recharge			OMS-7.1
+OMS	MENU	oms.system		系统设置				OMS-5
+OMS	MENU	oms.system.platform-auth	oms.system	平台授权	/system/platform-auth			OMS-10.1
+OMS	MENU	oms.system.order-rules	oms.system	平台订单规则	/system/order-rules			OMS-12
+OMS	MENU	oms.system.inventory-sync	oms.system	库存同步规则	/system/inventory-sync			OMS-17.1
+OMS	MENU	oms.system.product-pairing	oms.system	产品配对	/system/product-pairing			OMS-10.2
+OMS	MENU	oms.system.accounts	oms.system	账号管理	/system/accounts			OMS-8.1
+OMS	MENU	oms.system.roles	oms.system	角色管理	/system/roles			OMS-8.2
+OMS	MENU	oms.system.address-book	oms.system	地址簿	/system/address-book			OMS-5.1
+OMS	MENU	oms.system.login-log	oms.system	登录日志	/system/login-log			OMS-5.2
+OMS	MENU	oms.system.units	oms.system	计量单位	/system/units			OMS-5

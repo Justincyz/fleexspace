@@ -1,9 +1,133 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMS 客户端 API
-  version: 1.0.14
+  version: 1.0.22
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.22（2026-12-10，公告模块后端包）新增 3 个操作，OMS 操作数
+    82 → 85：公告展示面（P0010 已批准并入规格 §10.4）。客户范围由 account
+    归属客户决定（不接受自报 customerId，与 OMS 既有客户面同口径）；客户内
+    全账号同见、不做角色过滤；草稿/已废弃/受众外公告一律不可见：
+    ① GET /api/oms/announcements 公告区列表（本客户可见的已发布公告，发布
+    时间倒序；永久展示者常驻于此）；② GET /api/oms/announcements/popup-pending
+    弹窗待确认集（可见且本账号未确认者，登录弹窗一次；确认后不再出现）；
+    ③ POST /api/oms/announcements/{id}/ack 弹窗确认回写（账号维度落痕、
+    幂等保留首次确认时刻；不可见/不存在回 404「公告不存在」不泄露存在性；
+    本留痕仅支撑弹窗去重、非已读回执——一期不做已读回执）。回读视图
+    OmsAnnouncementView 只出展示字段（标题/正文/永久标记/附件元数据/发布
+    时间），运营侧字段不出客户面（最小披露）。新增 schema
+    OmsAnnouncementView / OmsAnnouncementAttachment / AnnouncementAckView。
+    Backend 按 AGENTS.md §6 升版，需知会 Frontend（OMS 公告区/弹窗接线
+    另包）与 QA（受众定界/弹窗确认转化候选；实现与测试见
+    backend/README §67）。
+    变更记录：1.0.21（2026-12-10，换标工作记录落点包）新增 2 个操作，OMS 操作数
+    80 → 82：换标作业记录 OMS 只读可见面——① GET /api/oms/relabel-work-records
+    列表（account 定归属客户，只回本客户退件的换标作业进度）；② GET
+    /api/oms/relabel-work-records/{id} 详情（他人/不存在回 404 不泄露存在性）。
+    本面无写端点（建单与作业推进走 WMS 换标服务面，契约 WMS v1.0.20），写方法
+    回 405；新增 schema RelabelWorkRecord（与 WMS 契约同名同形）。需知会
+    Frontend（OMS 换标服务只读页接线为同包前端面）与 QA（客户定界转化候选；
+    实现与测试见 backend/README §66）。
+    变更记录：1.0.20（2026-12-10，合并时顺延）同日两包各升 1.0.19，合并后统一为
+    1.0.20，OMS 操作数 79 → 80，含两项变更：
+    ① OMS 退件列表端点 + 客户定界收口包（+1 操作）：
+    并收口 3 个既有操作，补齐 frontend/README §40 登记的两项后端缺口（退件列表
+    端点缺失、详情面租户维度未按客户定界）：① GET /api/oms/return-orders 客户
+    维度列表——范围由 account 归属客户决定（与 OMS 入库列表同口径，不接受自报
+    customerId 扩权；账号不存在回 404 ACCOUNT_NOT_FOUND），status / requested
+    （退货出库申请标记）/ warehouseId / keyword（单号 docNo 或跟踪号 trackingNo
+    子串、大小写不敏感）/ createdFrom / createdTo（创建时间窗 [from, to] 双闭，
+    from 晚于 to 回 400 明示）筛选 + 服务端分页（page 0 起、size 1~200、非法
+    回 400），只回单头（明细行仍走 lines 端点）；② GET
+    /api/oms/return-orders/{id} 与 GET /api/oms/return-orders/{id}/lines 行为
+    变更（定界收口）：新增必填参数 account，范围由账号归属客户决定，单据不存
+    在或属他人客户一律回 404 NOT_FOUND「退件单不存在」不泄露存在性（此前为
+    租户维度、仅凭 id 可读同租户他人单据）；③ POST
+    /api/oms/return-orders/{id}/request-return-outbound 行为变更（定界收口）：
+    定界先于业务守卫——他人单据一律回 404，本人非 FBA 单仍回 400
+    VALIDATION_FAILED「退货出库仅适用于 FBA 退件」（守卫口径不变）。
+    Backend 按 AGENTS.md §6 升版，需知会 Frontend（退货
+    出库页 real 列表接线 + 详情/lines 调用补下发 account 为接续小包）与 QA
+    （列表定界/筛选分页、详情三腿 404、申请定界先行转化候选；实现与测试见
+    backend/README §64）。
+    ② OMS 出库列表 waveCode 回填包（无操作增减）：1 处既有操作响应形状变更：GET /api/oms/outbound-orders
+    出库单列表响应行由裸 OutboundOrder 实体改为视图行
+    OmsOrderListView{order, waveCode}——order 为单头实体（字段不变），waveCode
+    为波次代码回填（= 所属波次单号 WaveOrder.docNo，WAV + 8 位流水；未入波次
+    为 null；禁止以 waveId 数值冒充，口径同 v1.0.9 详情回填），列表侧批量回填
+    与 WMS 列表 WmsOrderView 同构。补齐 frontend/README §41 登记缺口（详情面
+    v1.0.9 已回填、列表面此前无 waveCode，前端列表无从呈现波次号）。
+    **形状变更知会**：行内单头字段路径由 data[].<字段> 变为 data[].order.<字段>，
+    Frontend（OutboundOrderDto / mapListDto 待接续包适配）与 QA（自动化
+    oms-submit-gate 列表隔离断言按 o.id 取值、待按行形状同步）需知悉；实现与
+    测试见 backend/README §65。Backend 按 AGENTS.md §6 升版。
+    变更记录：1.0.18（2026-12-10，报表 F4 口径补全包）新增 2 个操作，补齐统计分析
+    两张报表此前只有菜单、无后端落点的缺口（TC-WP10-005 ★，规格 §12 报表口径）：
+    ① GET /api/oms/report/inventory-analysis 库存分析（期间统计）——窗口
+    [from, to]（occurredAt UTC，含两端）必填、to 早于 from 回 400；客户范围由
+    account 归属客户决定（不接受自报 customerId）；回 PeriodAnalysis：明细行
+    按 客户 × 仓 × 产品 × 质量 分行（次品单独列行），列 = 期初 + 七类分类流水
+    （入库/退件/移库/出库/调整/盘点/处置，映射见实现注释）+ 期末；totals 合计行
+    由明细行逐列相加生成（合计恒等于明细之和）；统计值（期初/期末）为负的行带
+    anomaly=true + anomalyReasons 并汇入 anomalies 清单（页面标记的后端落点，
+    数值照实呈现不修正）。② GET /api/oms/report/age-analysis 库龄分析——asOf
+    缺省当日（UTC）；明细行同维度分行，五段库龄（0~30/31~60/61~90/91~180/>180，
+    库龄 = asOf − 上架日期 + 1）件数 + 合计件数/重量/体积/申报价值/平均库龄；
+    totals 同为明细逐列之和。两面服务端逐页权限校验（规格 §8.2）：子账号角色
+    须含「统计分析 / 库存流水分析」 resp.「统计分析 / 库龄分析」节点（或子/祖先），
+    否则 403；管理员直通。统计与 WMS 流水同表同源，无 T+2 滞后（领星缺陷 #19
+    不复刻）。OMS 操作数 77 → 79。Backend 按 AGENTS.md §6 升版，需知会 Frontend
+    （统计分析两页接线为接续包）与 QA（TC-WP10-005 转化候选；实现与测试见
+    backend/README §62）。
+    变更记录：1.0.17（2026-12-10，OMS 处置状态配置只读面包）新增 1 个操作，补齐
+    OMS 异常件只读页（frontend/README §36）登记的限制——异常件关闭去向只回
+    dispositionCode、名称解析此前无 OMS 读取面（处置状态配置端点仅 WMS 端），
+    自定义态在 OMS 侧只能回落代码原文：GET /api/oms/disposition-states 回当前
+    租户处置状态配置集（D0010，与 WMS 配置面同一服务出口、含首访懒种子）的
+    客户可见子集 OmsDispositionStateView——仅 code / name / scope / actionType
+    （落点动作）/ enabled / sortOrder 六字段，sortOrder 升序（同序 id 升序，
+    与 WMS 面一致）；scope（RETURN_LINE / EXCEPTION_PARCEL）可选筛选，缺省
+    两面全回；停用态照常回读（enabled=false），历史单据去向名称解析不断链。
+    最小披露：运营侧字段不出客户面——billingAction（计费动作标识，属运营计费
+    配置）、destinationRequired（处置执行约束，仓库处置时把守）、builtIn
+    （配置治理标记）、targetPart（仓库清点分流维度）均不回。本面纯只读：
+    配置增改停仍走 WMS 面，集合路径写方法请求回 405（单条 /{id} 路径无映射
+    回 404）；处置状态为租户级配置目录（非
+    客户自有数据），不按 account 分范围，鉴权由统一令牌过滤器把守（无令牌
+    401）。OMS 操作数 76 → 77。Backend 按 AGENTS.md §6 升版，需知会 Frontend
+    （OMS 异常件页改以本面解析状态名小包）与 QA（同源一致/最小披露/只读面
+    转化候选；实现与测试见 backend/README §61）。
+    变更记录：1.0.16（2026-12-10，OMS 异常件只读可见面包）新增 2 个操作，补齐规格
+    §10.1「异常件（破损/缺货）」行「WMS 异常件队列 + OMS 可见」缺失的 OMS 腿
+    （服务层 ExceptionParcel 队列/处置链均有实装，此前只有 WMS 面；认领与收货
+    差异在 OMS 已有各自双端面，不在本面重复）：① GET /api/oms/exception-parcels
+    客户维度列表——范围由 account 归属客户决定（与 OMS 入库列表同口径，不接受
+    自报 customerId 扩权；账号不存在回 404 ACCOUNT_NOT_FOUND；无主件不对任何
+    客户可见），status（来源实体状态原文 PENDING/DESTRUCTION_PENDING/CLOSED）/
+    type（DAMAGED/SHORTAGE，与 WMS 队列归一类型同值）/ warehouseId / createdFrom /
+    createdTo（创建时间窗 [from, to] 双闭，from 晚于 to 回 400 明示）筛选 + 服务端
+    分页（page 0 起、size 1~200、非法回 400），只回队列行（ExceptionParcelPage，
+    行 = ExceptionParcelQueueItem，与 WMS 队列行同 schema：落点 locationId +
+    locationCode 恒呈现、不得为空）；② GET /api/oms/exception-parcels/{id} 详情
+    ——单据本体 + 落点编码（locationCode / defectiveLocationCode）+ 全部处置留痕
+    actions（ExceptionParcelCustomerDetail），异常件不存在或属他人客户或为无主件
+    一律回 404 NOT_FOUND 不泄露存在性。本面纯只读：无任何写操作（处置确认/转
+    认领/销毁审批仍走 WMS/OMP 既有链，写方法请求回 405）。OMS 操作数 74 → 76。
+    Backend 按 AGENTS.md §6 升版，需知会 Frontend（OMS 异常件只读页接线包）与
+    QA（客户定界/筛选分页/落点非空/只读面转化候选；实现与测试见 backend/README
+    §60）。
+    变更记录：1.0.15（2026-12-09，后端菜单↔权限目录权威映射包·后端）新增 1 个操作，
+    菜单↔权限目录映射收归后端权威：GET /api/oms/auth/menus 凭令牌回按当前账号
+    过滤的权威菜单树（节点 = 菜单码/标题/路由/呈现位置/套餐锁定标记/同级排序/
+    对应权限目录节点码 catalogCode，空 = 目录中无对应节点、呈现层不设门）；
+    管理员账号无角色、按「管理员直通」口径下发全量菜单（OMS 45 节点），子账号
+    按其客户内角色的菜单权限集过滤。过滤口径与前端现行
+    filterMenusByCatalogGrants 逐条同源（同链覆盖：相等/子孙/祖先；无对应节点
+    叶子恒显示；分组仅在自身被授予或任一子项可见时显形——库存分组 catalogCode
+    为空亦不恒显）。菜单目录全集与前端基线逐项比对已由后端测试固化。前端本地
+    menu-catalog.ts 对应表自此退役为消费方。OMS 操作数 73 → 74。Backend 按
+    AGENTS.md §6 升版，需知会 Frontend（接续包改消费本端点、完备性断言改对
+    后端目录）与 QA（角色目录节点集转化候选；实现与测试见 backend/README §58）。
     变更记录：1.0.14（2026-12-09，OMS 入库三缺口补面包）新增 3 个操作，补齐前端
     OMS 入库列表/详情接真包（frontend/README §29）登记的后端三缺口（服务层均有
     实装或同源口径，此前无客户维度 REST 面）：① GET /api/oms/inbound-orders
@@ -220,6 +344,7 @@ tags:
   - name: returns
   - name: outbound
   - name: billing
+  - name: exceptions
 paths:
   /api/oms/profile:
     get:
@@ -263,6 +388,14 @@ paths:
     get:
       tags: [auth]
       summary: 当前会话装配（凭令牌回账号本人信息/所属客户/角色菜单权限/有效仓库范围）
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+  /api/oms/auth/menus:
+    get:
+      tags: [auth]
+      summary: 当前账号菜单装配（凭令牌回按当前账号过滤的权威菜单树；管理员直通全量、子账号按角色菜单权限集过滤；v1.0.15 新增）
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '401': {$ref: '#/components/responses/Error'}
@@ -530,6 +663,36 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '403': {$ref: '#/components/responses/Error'}
+  /api/oms/report/inventory-analysis:
+    get:
+      tags: [product]
+      summary: 库存分析·期间统计（F4 口径：质量分行、合计 = 明细之和、负统计值行带 anomaly 标记并入 anomalies 清单；客户范围由账号定界；无统计菜单的子账号回 403）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+        - {name: from, in: query, required: true, schema: {type: string, format: date-time}, description: 统计窗口下界（含，occurredAt UTC）}
+        - {name: to, in: query, required: true, schema: {type: string, format: date-time}, description: 统计窗口上界（含）；早于 from 回 400}
+        - {name: warehouseId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: productId, in: query, required: false, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/report/age-analysis:
+    get:
+      tags: [product]
+      summary: 库龄分析（F4 口径：质量分行、五段库龄件数 + 重量/体积/申报价值/平均库龄、合计 = 明细之和；客户范围由账号定界；无库龄分析菜单的子账号回 403）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+        - {name: asOf, in: query, required: false, schema: {type: string, format: date}, description: 统计日期（缺省当日 UTC）；库龄 = asOf − 上架日期 + 1}
+        - {name: warehouseId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: productId, in: query, required: false, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/oms/inbound-orders:
     get:
       tags: [inbound]
@@ -632,6 +795,111 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+  /api/oms/exception-parcels:
+    get:
+      tags: [exceptions]
+      summary: 异常件列表（客户维度只读：账号定归属客户，status/type/仓库/创建时间窗筛选 + 分页，只回队列行；行形状与 WMS 异常件队列行对齐、落点恒呈现）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+        - {name: status, in: query, required: false, schema: {type: string, enum: [PENDING, DESTRUCTION_PENDING, CLOSED]}, description: 来源实体状态原文}
+        - {name: type, in: query, required: false, schema: {type: string, enum: [DAMAGED, SHORTAGE]}, description: 异常类型（与 WMS 队列归一类型同值）}
+        - {name: warehouseId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: createdFrom, in: query, required: false, schema: {type: string, format: date-time}, description: 创建时间窗下界（含）}
+        - {name: createdTo, in: query, required: false, schema: {type: string, format: date-time}, description: 创建时间窗上界（含）；早于 createdFrom 回 400}
+        - {name: page, in: query, required: false, schema: {type: integer, default: 0}}
+        - {name: size, in: query, required: false, schema: {type: integer, default: 20}, description: 1~200，越界回 400}
+      responses:
+        '200':
+          description: 成功（data 为 ExceptionParcelPage：items 为 ExceptionParcelQueueItem 数组，按 id 降序）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/ExceptionParcelPage'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/exception-parcels/{id}:
+    get:
+      tags: [exceptions]
+      summary: 异常件详情（客户维度只读：单据本体 + 落点编码 + 全部处置留痕；他人/无主/不存在回 404 不泄露存在性）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id', $ref: '#/components/parameters/Account']
+      responses:
+        '200':
+          description: 成功（data 为 ExceptionParcelCustomerDetail）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: {$ref: '#/components/schemas/ExceptionParcelCustomerDetail'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/relabel-work-records:
+    get:
+      tags: [returns]
+      summary: 换标作业记录列表（客户维度只读：账号定归属客户，只回本客户退件的换标作业进度——状态/计划件数/实际件数；建单与作业推进走 WMS 换标服务面，本面无写端点、写方法回 405；v1.0.21 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Account']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/relabel-work-records/{id}:
+    get:
+      tags: [returns]
+      summary: 换标作业记录详情（客户维度只读：他人/不存在回 404 不泄露存在性；v1.0.21 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id', $ref: '#/components/parameters/Account']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/announcements:
+    get:
+      tags: [platform]
+      summary: 公告区列表（account 定归属客户；本客户可见的已发布公告，发布时间倒序；v1.0.22 新增，P0010）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Account']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/announcements/popup-pending:
+    get:
+      tags: [platform]
+      summary: 弹窗待确认集（可见且本账号尚未确认的已发布公告；确认后不再出现；v1.0.22 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Account']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/announcements/{id}/ack:
+    post:
+      tags: [platform]
+      summary: 弹窗确认回写（账号维度落痕，重复确认幂等；不可见/不存在回 404 不泄露存在性；v1.0.22 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id', $ref: '#/components/parameters/Account']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/disposition-states:
+    get:
+      tags: [returns]
+      summary: 处置状态配置列表（客户只读：当前租户配置集的客户可见子集，供 OMS 只读页按 dispositionCode 解析名称；与 WMS 配置面同源，运营侧字段不出面，见 OmsDispositionStateView）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: scope, in: query, required: false, schema: {type: string, enum: [RETURN_LINE, EXCEPTION_PARCEL]}, description: 按适用面筛选（缺省两面全回）}
+      responses:
+        '200':
+          description: 成功（data 为 OmsDispositionStateView 数组，sortOrder 升序、同序 id 升序；停用态照常回读）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: {$ref: '#/components/schemas/OmsDispositionStateView'}
+        '401': {$ref: '#/components/responses/Error'}
   /api/oms/return-orders/creatable-types:
     get:
       tags: [returns]
@@ -639,6 +907,24 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
   /api/oms/return-orders:
+    get:
+      tags: [returns]
+      summary: 退件单列表（客户维度：账号定归属客户，status/申请状态/仓库/关键字/创建时间窗筛选 + 分页，只回单头；v1.0.19 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+        - {name: status, in: query, required: false, schema: {type: string, enum: [FORECAST, RECEIVED, COUNTING, COUNTED, PROCESSED]}}
+        - {name: requested, in: query, required: false, schema: {type: boolean}, description: 退货出库申请标记（returnOutboundRequested）}
+        - {name: warehouseId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: keyword, in: query, required: false, schema: {type: string}, description: 单号（docNo）或跟踪号（trackingNo）子串，大小写不敏感}
+        - {name: createdFrom, in: query, required: false, schema: {type: string, format: date-time}, description: 创建时间窗下界（含）}
+        - {name: createdTo, in: query, required: false, schema: {type: string, format: date-time}, description: 创建时间窗上界（含）；早于 createdFrom 回 400}
+        - {name: page, in: query, required: false, schema: {type: integer, default: 0}}
+        - {name: size, in: query, required: false, schema: {type: integer, default: 20}, description: 1~200，越界回 400}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
     post:
       tags: [returns]
       summary: 新建退件单
@@ -654,36 +940,42 @@ paths:
   /api/oms/return-orders/{id}:
     get:
       tags: [returns]
-      summary: 退件单详情
-      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      summary: 退件单详情（客户维度：账号定归属客户，他人单据 404；v1.0.19 定界收口，此前为租户维度）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id', $ref: '#/components/parameters/Account']
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '404': {$ref: '#/components/responses/Error'}
   /api/oms/return-orders/{id}/lines:
     get:
       tags: [returns]
-      summary: 退件单明细行
-      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      summary: 退件单明细行（客户维度：账号定归属客户，他人单据 404；v1.0.19 定界收口）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id', $ref: '#/components/parameters/Account']
       responses:
         '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/oms/return-orders/{id}/request-return-outbound:
     post:
       tags: [returns]
-      summary: 申请退件出库
+      summary: 申请退件出库（客户维度：定界先于 FBA 守卫，他人单据 404；v1.0.19 定界收口）
       parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id', $ref: '#/components/parameters/Account']
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/oms/outbound-orders:
     get:
       tags: [outbound]
-      summary: 出库单列表（客户维度由账号归属定，可按 OMS 状态筛选；v1.0.2 新增）
+      summary: 出库单列表（客户维度由账号归属定，可按 OMS 状态筛选；v1.0.2 新增；v1.0.19 起行为视图行 OmsOrderListView{order, waveCode}）
       parameters:
         - $ref: '#/components/parameters/TenantId'
         - $ref: '#/components/parameters/Account'
         - {name: status, in: query, required: false, schema: {type: string, enum: [DRAFT, PENDING_SUBMIT, WAREHOUSE_PROCESSING, SHIPPED, ABNORMAL, CANCELLED]}}
       responses:
-        '200': {$ref: '#/components/responses/Ok'}
+        '200':
+          description: OmsOrderListView 数组{order, waveCode}；order 为出库单单头实体；waveCode 为波次代码回填（= 所属波次单号 WaveOrder.docNo，未入波次为 null，v1.0.19 新增）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
         '404': {$ref: '#/components/responses/Error'}
     post:
       tags: [outbound]
@@ -1137,6 +1429,86 @@ components:
         code: {type: string, description: '"0"=成功；否则为错误码，如 ORDERABLE_INSUFFICIENT / ORDER_LIMIT_EXCEEDED / FORBIDDEN / ACCOUNT_DISABLED'}
         message: {type: string}
         data: {nullable: true}
+    PeriodRow:
+      type: object
+      description: 库存分析明细行（客户 × 仓 × 产品 × 质量一行；分类流水为带符号流量，出库等为负属正常；期初/期末为负即 anomaly）
+      properties:
+        customerId: {type: integer, format: int64}
+        warehouseId: {type: integer, format: int64}
+        productId: {type: integer, format: int64}
+        quality: {type: string, enum: [POSITIVE, DEFECTIVE]}
+        openingQty: {type: integer, format: int64}
+        inboundQty: {type: integer, format: int64, description: 入库（上架，docType≠RETURN）}
+        returnQty: {type: integer, format: int64, description: 退件（退件上架，docType=RETURN）}
+        transferQty: {type: integer, format: int64, description: 移库净额（移入 − 移出；跨质量区移库即属性转换）}
+        outboundQty: {type: integer, format: int64, description: 出库扣减（负值）}
+        adjustQty: {type: integer, format: int64}
+        stocktakeQty: {type: integer, format: int64, description: 盘点净额（盘盈 − 盘亏）}
+        disposalQty: {type: integer, format: int64, description: 次品销毁/处置出仓（负值）}
+        closingQty: {type: integer, format: int64, description: 期末 = 期初 + 七类流水之和}
+        anomaly: {type: boolean, description: 期初/期末为负 = 数据异常，页面须标记}
+        anomalyReasons: {type: array, items: {type: string}}
+    PeriodTotals:
+      type: object
+      description: 库存分析合计行（由明细行逐列相加生成，恒等于明细之和；异常行照常计入）
+      properties:
+        openingQty: {type: integer, format: int64}
+        inboundQty: {type: integer, format: int64}
+        returnQty: {type: integer, format: int64}
+        transferQty: {type: integer, format: int64}
+        outboundQty: {type: integer, format: int64}
+        adjustQty: {type: integer, format: int64}
+        stocktakeQty: {type: integer, format: int64}
+        disposalQty: {type: integer, format: int64}
+        closingQty: {type: integer, format: int64}
+    PeriodAnalysis:
+      type: object
+      properties:
+        rows: {type: array, items: {$ref: '#/components/schemas/PeriodRow'}}
+        totals: {$ref: '#/components/schemas/PeriodTotals'}
+        anomalies: {type: array, items: {$ref: '#/components/schemas/PeriodRow'}, description: 负统计值异常行清单（rows 的子集，页面标记用）}
+        from: {type: string, format: date-time}
+        to: {type: string, format: date-time}
+    AgeRow:
+      type: object
+      description: 库龄分析明细行（客户 × 仓 × 产品 × 质量一行；库龄 = asOf − 上架日期 + 1）
+      properties:
+        customerId: {type: integer, format: int64}
+        warehouseId: {type: integer, format: int64}
+        productId: {type: integer, format: int64}
+        quality: {type: string, enum: [POSITIVE, DEFECTIVE]}
+        bucket0To30: {type: integer, format: int64}
+        bucket31To60: {type: integer, format: int64}
+        bucket61To90: {type: integer, format: int64}
+        bucket91To180: {type: integer, format: int64}
+        bucketOver180: {type: integer, format: int64}
+        totalQty: {type: integer, format: int64}
+        totalWeightKg: {type: number, description: Σ 件数 × 单件重（实测优先）}
+        totalVolumeCbm: {type: number, description: Σ 件数 × 单件体积 m³（实测尺寸优先）}
+        totalDeclaredAmount: {type: number, description: Σ 件数 × 申报价}
+        averageAgeDays: {type: number, description: 件数加权平均库龄（2 位）}
+        anomaly: {type: boolean}
+        anomalyReasons: {type: array, items: {type: string}}
+    AgeTotals:
+      type: object
+      description: 库龄分析合计行（由明细行逐列相加生成；平均库龄为合计口径件数加权值）
+      properties:
+        bucket0To30: {type: integer, format: int64}
+        bucket31To60: {type: integer, format: int64}
+        bucket61To90: {type: integer, format: int64}
+        bucket91To180: {type: integer, format: int64}
+        bucketOver180: {type: integer, format: int64}
+        totalQty: {type: integer, format: int64}
+        totalWeightKg: {type: number}
+        totalVolumeCbm: {type: number}
+        totalDeclaredAmount: {type: number}
+        averageAgeDays: {type: number}
+    AgeAnalysis:
+      type: object
+      properties:
+        rows: {type: array, items: {$ref: '#/components/schemas/AgeRow'}}
+        totals: {$ref: '#/components/schemas/AgeTotals'}
+        asOf: {type: string, format: date}
     OmsRoleCreate:
       type: object
       required: [name]
@@ -1257,3 +1629,134 @@ components:
             properties:
               productId: {type: integer, format: int64}
               boxWeightsKg: {type: array, items: {type: number}, description: 逐箱重量（kg），数组长度即本行箱数}
+    ExceptionParcelQueueItem:
+      type: object
+      description: 异常件队列行（与 WMS 契约 ExceptionParcelQueueItem 同 schema；OMS 只读面只回 source=SITE_PARCEL 行——认领/差异行在 OMS 走各自既有面）
+      required: [source, sourceId, type, status, queue, warehouseId, qty, registeredAt]
+      properties:
+        source: {type: string, enum: [SITE_PARCEL], description: OMS 面恒为 SITE_PARCEL（现场登记异常件）}
+        sourceId: {type: integer, format: int64, description: 异常件 id（详情端点路径参数）}
+        docNo: {type: string, nullable: true}
+        type: {type: string, enum: [DAMAGED, SHORTAGE]}
+        status: {type: string, enum: [PENDING, DESTRUCTION_PENDING, CLOSED], description: 来源实体状态原文}
+        queue: {type: string, enum: [WMS_EXCEPTION], description: 责任队列}
+        warehouseId: {type: integer, format: int64}
+        customerId: {type: integer, format: int64, description: 归属客户（恒为账号归属客户）}
+        trackingNo: {type: string, nullable: true}
+        productId: {type: integer, format: int64, nullable: true}
+        qty: {type: integer}
+        locationId: {type: integer, format: int64, description: 当前物理落点库位（异常必有落点：登记必填、移入异常区后为系统虚拟库位，恒非空）}
+        locationCode: {type: string, description: 落点库位编码（恒非空）}
+        refDocNo: {type: string, nullable: true, description: 关联单据号（登记时录入的来源单号）}
+        registeredAt: {type: string, format: date-time, description: 登记时间（来源实体 createdAt，UTC）}
+        dispositionCode: {type: string, nullable: true, description: 关闭去向 = 处置状态配置集代码（EXCEPTION_PARCEL 面；未关闭或转认领关闭时为 null）}
+    ExceptionParcel:
+      type: object
+      description: 现场登记异常件（in_exception_parcel，与 WMS 契约同名 schema 同形）
+      properties:
+        id: {type: integer, format: int64}
+        docNo: {type: string}
+        warehouseId: {type: integer, format: int64}
+        customerId: {type: integer, format: int64, nullable: true}
+        trackingNo: {type: string, nullable: true}
+        productId: {type: integer, format: int64, nullable: true}
+        qty: {type: integer}
+        type: {type: string, enum: [DAMAGED, SHORTAGE]}
+        sourceDocNo: {type: string, nullable: true}
+        locationId: {type: integer, format: int64, description: 当前物理落点库位}
+        status: {type: string, enum: [PENDING, DESTRUCTION_PENDING, CLOSED]}
+        dispositionCode: {type: string, nullable: true, description: 关闭去向 = 处置状态配置集代码（取值由配置集治理）}
+        dispositionDestination: {type: string, nullable: true, description: 处置去向留痕（如退回目的地）}
+        defectiveLocationId: {type: integer, format: int64, nullable: true, description: 转次品入账库位}
+        convertedClaimDocNo: {type: string, nullable: true, description: 转认领关闭的去向凭证（认领单号）}
+        remark: {type: string, nullable: true}
+        closedAt: {type: string, format: date-time, nullable: true}
+    ExceptionParcelAction:
+      type: object
+      description: 异常件处理留痕（in_exception_parcel_action；createdBy/createdAt 即谁/何时）
+      properties:
+        id: {type: integer, format: int64}
+        parcelId: {type: integer, format: int64}
+        action: {type: string, enum: [REGISTER, MOVE_TO_ABNORMAL_ZONE, CONVERT_TO_CLAIM, CONFIRM_DISPOSITION, REQUEST_DESTRUCTION, APPROVE_DESTRUCTION, REJECT_DESTRUCTION]}
+        fromStatus: {type: string, nullable: true}
+        toStatus: {type: string, nullable: true}
+        detail: {type: string, nullable: true}
+        remark: {type: string, nullable: true}
+        createdBy: {type: string, nullable: true}
+        createdAt: {type: string, format: date-time}
+    ExceptionParcelPage:
+      type: object
+      description: 异常件客户维度分页（与 InboundOrderPage 同形）
+      required: [items, total, page, size]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/ExceptionParcelQueueItem'}
+        total: {type: integer, format: int64}
+        page: {type: integer}
+        size: {type: integer}
+    ExceptionParcelCustomerDetail:
+      type: object
+      description: 异常件客户维度详情：单据本体 + 落点编码 + 全部处置留痕（id 升序）
+      required: [parcel, actions]
+      properties:
+        parcel: {$ref: '#/components/schemas/ExceptionParcel'}
+        locationCode: {type: string, nullable: true, description: 当前落点库位编码}
+        defectiveLocationCode: {type: string, nullable: true, description: 转次品入账库位编码（未转次品为 null）}
+        actions:
+          type: array
+          items: {$ref: '#/components/schemas/ExceptionParcelAction'}
+    RelabelWorkRecord:
+      type: object
+      description: 换标作业记录（in_relabel_work_record；形状与 WMS 契约同名 schema 一致——同一实体两面回读）
+      properties:
+        id: {type: integer, format: int64}
+        docNo: {type: string, description: 任务号（FRST + 8 位流水）}
+        returnOrderId: {type: integer, format: int64}
+        returnLineId: {type: integer, format: int64}
+        customerId: {type: integer, format: int64}
+        warehouseId: {type: integer, format: int64}
+        productId: {type: integer, format: int64}
+        newFnsku: {type: string, nullable: true}
+        newFnskuBarcode: {type: string, nullable: true}
+        plannedQty: {type: integer}
+        completedQty: {type: integer, description: 实际换标件数（完成时录入）}
+        status: {type: string, enum: [PENDING, TO_PICK, PROCESSING, COMPLETED]}
+        createdBy: {type: string, nullable: true}
+        updatedBy: {type: string, nullable: true}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    OmsAnnouncementAttachment:
+      type: object
+      description: 公告附件元数据（客户展示子集，与 OMP 面 AnnouncementAttachment 同形）
+      properties:
+        fileName: {type: string}
+        extension: {type: string}
+        sizeBytes: {type: integer, format: int64}
+    OmsAnnouncementView:
+      type: object
+      description: OMS 公告回读视图（只出展示字段，运营侧字段不出客户面）
+      properties:
+        id: {type: integer, format: int64}
+        title: {type: string}
+        contentHtml: {type: string}
+        permanent: {type: boolean, description: 是否永久展示（常驻公告区）}
+        attachments: {type: array, items: {$ref: '#/components/schemas/OmsAnnouncementAttachment'}}
+        publishedAt: {type: string, format: date-time}
+    AnnouncementAckView:
+      type: object
+      properties:
+        announcementId: {type: integer, format: int64}
+        account: {type: string}
+        confirmedAt: {type: string, format: date-time}
+    OmsDispositionStateView:
+      type: object
+      description: 处置状态客户可见子集（D0010 配置集的 OMS 只读回读形状；运营侧字段 billingAction / destinationRequired / builtIn / targetPart 按最小披露不出本面）
+      required: [code, name, scope, actionType, enabled, sortOrder]
+      properties:
+        code: {type: string, description: 处置状态代码（租户内唯一、大写蛇形；异常件关闭去向 dispositionCode 即此代码）}
+        name: {type: string, description: 处置状态名称（客户呈现用）}
+        scope: {type: string, enum: [RETURN_LINE, EXCEPTION_PARCEL], description: 适用面}
+        actionType: {type: string, enum: [PUTAWAY_POSITIVE, PUTAWAY_DEFECTIVE, RETURN_TO_MERCHANT, DISPOSE, RESTORE], description: 落点动作}
+        enabled: {type: boolean, description: 启用态（停用态照常回读，历史单据去向名称解析不断链）}
+        sortOrder: {type: integer, description: 呈现排序（列表按此升序、同序 id 升序）}

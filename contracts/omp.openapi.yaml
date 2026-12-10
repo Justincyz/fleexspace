@@ -1,9 +1,74 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMP 管理后台 API
-  version: 1.0.18
+  version: 1.0.22
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.22（2026-12-10，公告模块后端包）新增 6 个操作，OMP 操作数
+    135 → 141：公告设置面（P0010 已批准并入规格 §10.4，权限树六节点一一对应）：
+    ① GET /api/omp/announcements 公告搜索（状态/名称/创建时间窗筛选，创建时间
+    倒序）；② GET /api/omp/announcements/{id} 公告详情；③ POST
+    /api/omp/announcements 新建公告（落草稿；名称/正文必填 BV 中文文案）；
+    ④ PUT /api/omp/announcements/{id} 编辑（仅草稿；已发布回 409
+    ILLEGAL_STATE_TRANSITION「已发布公告不可直接编辑，请废弃后新建」、已废弃
+    回 409 终态原文）；⑤ POST /api/omp/announcements/{id}/publish 发布（仅
+    草稿，发布时间 = 发布动作时刻，仅立即发布不做定时）；⑥ POST
+    /api/omp/announcements/{id}/discard 废弃（草稿/已发布可废弃，已废弃为
+    终态）。**本面无 DELETE 操作**：公告不设物理删除、废弃即终态（P0010 拍板
+    项 4）。公告模型 AnnouncementView：推送系统固定 OMS（入参不设）、受众
+    audience（ALL 全部客户 / SPECIFIC 指定客户，指定时 targetCustomerIds 必
+    填非空且逐个校验客户存在、不存在回 404「客户不存在」）、permanent 永久
+    展示、attachments 附件元数据（扩展名白名单 zip/rar/xlsx/docx/pdf/png/
+    jpeg/jpg/mp4、单个 ≤10MB、每条 ≤10 个，超限回 400 中文原文；只存元
+    数据，文件本体存储不在本包范围）。新增 schema AnnouncementView /
+    AnnouncementAttachment。Backend 按 AGENTS.md §6 升版，需知会 Frontend
+    （OMP 公告设置页接线另包）与 QA（公告状态机/受众/附件规格转化候选；
+    实现与测试见 backend/README §67）。
+    变更记录：1.0.21（2026-12-10，合并时顺延）同日两包各升 1.0.20，合并后统一为
+    1.0.21，OMP 操作数 129 → 135，含两组新增操作：
+    ① 系统设置面补齐包·后端（汇率管理，+4 操作）：
+    TC-WP01-014 汇率腿的 REST 缺口——SystemSettingService 汇率自维护此前仅服务层
+    （SystemSettingTest 数据口径），前端/QA 无面可接（FEATURE-MAP 缺口④）：
+    ① GET /api/omp/exchange-rates 汇率列表搜索（keyword 按币种代码包含匹配、
+    不分大小写，缺省全量；回 ExchangeRateView{id, fromCurrency, toCurrency,
+    rate, createdAt, updatedAt}，updatedAt 即上次更新时间留痕）；
+    ② POST /api/omp/exchange-rates 汇率维护（权限树「新增/编辑」同口径：同币对
+    已存在即原地更新，与服务层 upsert 语义一致；币种空回 400「币种不能为空」、
+    汇率空回 400「汇率不能为空」、汇率 ≤ 0 回 400「汇率必须大于 0」、同币对
+    回 400「源币种与目标币种不能相同」，均为 VALIDATION_FAILED 中文文案）；
+    ③ DELETE /api/omp/exchange-rates/{id} 汇率删除（物理删除 + 审计
+    EXCHANGE_RATE_DELETED；租户内不存在含他租户 id 回 404「汇率不存在」）；
+    ④ GET /api/omp/exchange-rates/operation-logs 汇率操作日志（固定
+    targetType=ExchangeRate 复用审计查询面，分页非法回 400 明示）。
+    范围注记：品牌设置按 D0011 关闭、公告按 P0010 待批，本版不设两者任何操作；
+    汇率仅为自维护参考表，不接计费路径（计费无跨币种换算，规格 §2.3 / P0008）。
+    Backend 按 AGENTS.md §6 升版，需知会 Frontend
+    （汇率管理页接线另包）与 QA（TC-WP01-014 汇率腿转化候选；实现与测试见
+    backend/README §62）。
+    ② 报表 F4 口径补全包（统计分析，+2 操作）：统计分析
+    两张报表此前只有菜单、无后端落点的缺口（TC-WP10-005 ★，规格 §12 报表口径）：
+    ① GET /api/omp/report/inventory-analysis 库存分析（期间统计）；② GET
+    /api/omp/report/age-analysis 库龄分析。与 OMS 同名报表同一服务、同一口径
+    （契约 OMS v1.0.18 同步新增）：明细行按 客户 × 仓 × 产品 × 质量 分行（次品
+    单独列行）、totals 合计行由明细行逐列相加生成（合计恒等于明细之和）、统计值
+    为负的行带 anomaly 标记并汇入 anomalies 清单照实呈现。运营侧可跨客户查看：
+    customerId / warehouseId / productId 均可选筛选（缺省 = 全租户范围）；期间
+    窗口 [from, to] 必填、to 早于 from 回 400；库龄 asOf 缺省当日（UTC）。响应
+    形状见 PeriodAnalysis / AgeAnalysis 等 schema（与 OMS 契约同名同形）。Backend 按 AGENTS.md §6 升版，需知会 Frontend（统计分析
+    两页接线为接续包）与 QA（TC-WP10-005 转化候选；实现与测试见 backend/README
+    §63）。
+    变更记录：1.0.19（2026-12-09，后端菜单↔权限目录权威映射包·后端）新增 1 个操作，
+    菜单↔权限目录映射收归后端权威：GET /api/omp/auth/menus 凭令牌回按当前账号
+    OMP 权限集过滤的权威菜单树（节点 = 菜单码/标题/路由/呈现位置/套餐锁定标记/
+    同级排序/对应权限目录节点码 catalogCode，空 = 目录中无对应节点、呈现层不
+    设门）+ 页内入口键（审计日志/预警消息队列/来源平台维护 3 个非菜单键）的
+    可见性判定。过滤口径与前端现行 filterMenusByCatalogGrants 逐条同源（同链
+    覆盖：相等/子孙/祖先；无对应节点叶子恒显示；分组仅在自身被授予或任一子
+    项可见时显形）。菜单目录全集（OMP 62 菜单节点 + 3 页内入口键）与前端基线
+    逐项比对已由后端测试固化。前端本地 menu-catalog.ts 对应表自此退役为消费
+    方。OMP 操作数 128 → 129。Backend 按 AGENTS.md §6 升版，需知会 Frontend
+    （接续包改消费本端点、完备性断言改对后端目录）与 QA（角色目录节点集转化
+    候选；实现与测试见 backend/README §58）。
     变更记录：1.0.18（2026-12-09，费用项回读面补规则/分档包·后端）无操作增减，
     补齐前端主数据簇包实证的回读缺口：费用项 GET 此前只回实体、无 rules 字段，
     前端 real 模式编辑回读时分档只能置空、保存走整体替换。① GET
@@ -310,6 +375,14 @@ paths:
         '200': {$ref: '#/components/responses/Ok'}
         '401': {$ref: '#/components/responses/Error'}
         '403': {$ref: '#/components/responses/Error'}
+  /api/omp/auth/menus:
+    get:
+      tags: [auth]
+      summary: 当前账号菜单装配（凭令牌回按 OMP 权限集过滤的权威菜单树 + 页内入口键可见性；v1.0.19 新增）
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
   /api/omp/warehouses:
     post:
       tags: [masterdata]
@@ -606,6 +679,70 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ApiResponse'}
         '400': {$ref: '#/components/responses/Error'}
+  /api/omp/exchange-rates:
+    get:
+      tags: [platform]
+      summary: 汇率列表搜索（TC-WP01-014：keyword 按币种代码包含匹配、不分大小写，缺省全量；v1.0.20 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: keyword, in: query, required: false, schema: {type: string}}
+      responses:
+        '200':
+          description: 'ExchangeRateView[]；ExchangeRateView{id, fromCurrency, toCurrency, rate, createdAt, updatedAt}'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+    post:
+      tags: [platform]
+      summary: 汇率维护（新增/编辑同口径：同币对已存在即原地更新；币种空/汇率空或 ≤ 0/同币对回 400 中文文案；v1.0.20 新增）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fromCurrency, toCurrency, rate]
+              properties:
+                fromCurrency: {type: string, description: 源币种代码}
+                toCurrency: {type: string, description: 目标币种代码}
+                rate: {type: number, description: 汇率，须大于 0}
+      responses:
+        '200':
+          description: '保存后 ExchangeRateView'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/exchange-rates/{id}:
+    delete:
+      tags: [platform]
+      summary: 汇率删除（物理删除 + 审计留痕；租户内不存在含他租户 id 回 404「汇率不存在」；v1.0.20 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/exchange-rates/operation-logs:
+    get:
+      tags: [platform]
+      summary: 汇率操作日志（固定 targetType=ExchangeRate 的审计记录，id 降序分页；v1.0.20 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: action, in: query, required: false, schema: {type: string}}
+        - {name: actorAccount, in: query, required: false, schema: {type: string}}
+        - {name: from, in: query, required: false, schema: {type: string, format: date-time}}
+        - {name: to, in: query, required: false, schema: {type: string, format: date-time}}
+        - {name: page, in: query, required: false, schema: {type: integer, default: 0}}
+        - {name: size, in: query, required: false, schema: {type: integer, default: 50, description: 1~200，非法回 400 明示}}
+      responses:
+        '200':
+          description: '{items: AuditLog[], total, page, size}'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
   /api/omp/roles:
     post:
       tags: [masterdata]
@@ -676,6 +813,32 @@ paths:
       parameters:
         - $ref: '#/components/parameters/TenantId'
         - {name: sourceType, in: query, required: true, schema: {type: string, enum: [PLATFORM, ERP]}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/report/inventory-analysis:
+    get:
+      tags: [inventory]
+      summary: 库存分析·期间统计（F4 口径：质量分行、合计 = 明细之和、负统计值行带 anomaly 标记并入 anomalies 清单；与 OMS 同名报表同服务同口径，运营侧可跨客户）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: warehouseId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: productId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: from, in: query, required: true, schema: {type: string, format: date-time}, description: 统计窗口下界（含，occurredAt UTC）}
+        - {name: to, in: query, required: true, schema: {type: string, format: date-time}, description: 统计窗口上界（含）；早于 from 回 400}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/report/age-analysis:
+    get:
+      tags: [inventory]
+      summary: 库龄分析（F4 口径：质量分行、五段库龄件数 + 重量/体积/申报价值/平均库龄、合计 = 明细之和；与 OMS 同名报表同服务同口径）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: warehouseId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: productId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: asOf, in: query, required: false, schema: {type: string, format: date}, description: 统计日期（缺省当日 UTC）；库龄 = asOf − 上架日期 + 1}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
   /api/omp/inventory/stock:
@@ -1551,6 +1714,93 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '404': {$ref: '#/components/responses/Error'}
+  /api/omp/announcements:
+    get:
+      tags: [platform]
+      summary: 公告搜索（状态/名称/创建时间窗筛选，创建时间倒序；v1.0.22 新增，P0010）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: status, in: query, required: false, schema: {type: string, enum: [DRAFT, PUBLISHED, DISCARDED]}}
+        - {name: keyword, in: query, required: false, schema: {type: string}, description: 公告名称包含匹配（实测筛选项名「模板名称」，同一字段）}
+        - {name: createdFrom, in: query, required: false, schema: {type: string, format: date-time}}
+        - {name: createdTo, in: query, required: false, schema: {type: string, format: date-time}, description: '创建时间窗 [from, to] 双闭；from 晚于 to 回 400'}
+      responses:
+        '200':
+          description: 'AnnouncementView[]'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+    post:
+      tags: [platform]
+      summary: 新建公告（落草稿；名称/正文必填；指定客户目标集逐个校验存在；附件规格校验；v1.0.22 新增）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SaveAnnouncementRequest'}
+      responses:
+        '200':
+          description: '新建后 AnnouncementView（status=DRAFT，pushSystem=OMS）'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+  /api/omp/announcements/{id}:
+    get:
+      tags: [platform]
+      summary: 公告详情（v1.0.22 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200':
+          description: 'AnnouncementView；不存在回 404「公告不存在」'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+    put:
+      tags: [platform]
+      summary: 编辑公告（仅草稿；已发布回 409「已发布公告不可直接编辑，请废弃后新建」、已废弃回 409 终态原文；v1.0.22 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SaveAnnouncementRequest'}
+      responses:
+        '200':
+          description: '编辑后 AnnouncementView'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+  /api/omp/announcements/{id}/publish:
+    post:
+      tags: [platform]
+      summary: 发布公告（仅草稿；发布时间 = 发布动作时刻，仅立即发布；v1.0.22 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200':
+          description: '发布后 AnnouncementView（status=PUBLISHED，publishedAt 落值）；非草稿回 409「只有草稿公告可发布，当前: X」'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+  /api/omp/announcements/{id}/discard:
+    post:
+      tags: [platform]
+      summary: 废弃公告（草稿/已发布可废弃；已废弃为终态、重复废弃回 409；公告无删除操作，废弃即终态；v1.0.22 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200':
+          description: '废弃后 AnnouncementView（status=DISCARDED）'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
   /api/omp/warning-rules:
     get:
       tags: [system]
@@ -1767,6 +2017,86 @@ components:
         code: {type: string, description: '"0"=成功；否则为错误码枚举名，如 ORDERABLE_INSUFFICIENT'}
         message: {type: string}
         data: {description: 业务数据（成功时）, nullable: true}
+    PeriodRow:
+      type: object
+      description: 库存分析明细行（客户 × 仓 × 产品 × 质量一行；分类流水为带符号流量，出库等为负属正常；期初/期末为负即 anomaly。与 OMS 契约同名同形）
+      properties:
+        customerId: {type: integer, format: int64}
+        warehouseId: {type: integer, format: int64}
+        productId: {type: integer, format: int64}
+        quality: {type: string, enum: [POSITIVE, DEFECTIVE]}
+        openingQty: {type: integer, format: int64}
+        inboundQty: {type: integer, format: int64, description: 入库（上架，docType≠RETURN）}
+        returnQty: {type: integer, format: int64, description: 退件（退件上架，docType=RETURN）}
+        transferQty: {type: integer, format: int64, description: 移库净额（移入 − 移出；跨质量区移库即属性转换）}
+        outboundQty: {type: integer, format: int64, description: 出库扣减（负值）}
+        adjustQty: {type: integer, format: int64}
+        stocktakeQty: {type: integer, format: int64, description: 盘点净额（盘盈 − 盘亏）}
+        disposalQty: {type: integer, format: int64, description: 次品销毁/处置出仓（负值）}
+        closingQty: {type: integer, format: int64, description: 期末 = 期初 + 七类流水之和}
+        anomaly: {type: boolean, description: 期初/期末为负 = 数据异常，页面须标记}
+        anomalyReasons: {type: array, items: {type: string}}
+    PeriodTotals:
+      type: object
+      description: 库存分析合计行（由明细行逐列相加生成，恒等于明细之和；异常行照常计入）
+      properties:
+        openingQty: {type: integer, format: int64}
+        inboundQty: {type: integer, format: int64}
+        returnQty: {type: integer, format: int64}
+        transferQty: {type: integer, format: int64}
+        outboundQty: {type: integer, format: int64}
+        adjustQty: {type: integer, format: int64}
+        stocktakeQty: {type: integer, format: int64}
+        disposalQty: {type: integer, format: int64}
+        closingQty: {type: integer, format: int64}
+    PeriodAnalysis:
+      type: object
+      properties:
+        rows: {type: array, items: {$ref: '#/components/schemas/PeriodRow'}}
+        totals: {$ref: '#/components/schemas/PeriodTotals'}
+        anomalies: {type: array, items: {$ref: '#/components/schemas/PeriodRow'}, description: 负统计值异常行清单（rows 的子集，页面标记用）}
+        from: {type: string, format: date-time}
+        to: {type: string, format: date-time}
+    AgeRow:
+      type: object
+      description: 库龄分析明细行（客户 × 仓 × 产品 × 质量一行；库龄 = asOf − 上架日期 + 1。与 OMS 契约同名同形）
+      properties:
+        customerId: {type: integer, format: int64}
+        warehouseId: {type: integer, format: int64}
+        productId: {type: integer, format: int64}
+        quality: {type: string, enum: [POSITIVE, DEFECTIVE]}
+        bucket0To30: {type: integer, format: int64}
+        bucket31To60: {type: integer, format: int64}
+        bucket61To90: {type: integer, format: int64}
+        bucket91To180: {type: integer, format: int64}
+        bucketOver180: {type: integer, format: int64}
+        totalQty: {type: integer, format: int64}
+        totalWeightKg: {type: number, description: Σ 件数 × 单件重（实测优先）}
+        totalVolumeCbm: {type: number, description: Σ 件数 × 单件体积 m³（实测尺寸优先）}
+        totalDeclaredAmount: {type: number, description: Σ 件数 × 申报价}
+        averageAgeDays: {type: number, description: 件数加权平均库龄（2 位）}
+        anomaly: {type: boolean}
+        anomalyReasons: {type: array, items: {type: string}}
+    AgeTotals:
+      type: object
+      description: 库龄分析合计行（由明细行逐列相加生成；平均库龄为合计口径件数加权值）
+      properties:
+        bucket0To30: {type: integer, format: int64}
+        bucket31To60: {type: integer, format: int64}
+        bucket61To90: {type: integer, format: int64}
+        bucket91To180: {type: integer, format: int64}
+        bucketOver180: {type: integer, format: int64}
+        totalQty: {type: integer, format: int64}
+        totalWeightKg: {type: number}
+        totalVolumeCbm: {type: number}
+        totalDeclaredAmount: {type: number}
+        averageAgeDays: {type: number}
+    AgeAnalysis:
+      type: object
+      properties:
+        rows: {type: array, items: {$ref: '#/components/schemas/AgeRow'}}
+        totals: {$ref: '#/components/schemas/AgeTotals'}
+        asOf: {type: string, format: date}
     WarningConditionSpec:
       type: object
       required: [code]
@@ -1782,6 +2112,39 @@ components:
         remindTarget: {type: string, maxLength: 512, nullable: true, description: 'webhook 地址（密钥规格，永不回显明文）：新建时 WECOM_WEBHOOK 必填；更新时 null = 保留原值、空串 = 清空、非空 = 换新'}
         conditions: {type: array, items: {$ref: '#/components/schemas/WarningConditionSpec'}, description: '条件集：非空、代码不重复'}
         enabled: {type: boolean, nullable: true, description: '新建默认 true；更新时 null = 不改'}
+    AnnouncementAttachment:
+      type: object
+      description: 公告附件元数据（只存元数据，文件本体存储不在本包范围）
+      properties:
+        fileName: {type: string}
+        extension: {type: string, description: '扩展名（小写比对），白名单 zip/rar/xlsx/docx/pdf/png/jpeg/jpg/mp4'}
+        sizeBytes: {type: integer, format: int64, description: '单个 ≤ 10485760（10MB）'}
+    SaveAnnouncementRequest:
+      type: object
+      required: [title, contentHtml]
+      properties:
+        title: {type: string, description: 公告名称（必填，空回 400「公告名称不能为空」）}
+        contentHtml: {type: string, description: 富文本正文 HTML（必填）}
+        audience: {type: string, enum: [ALL, SPECIFIC], description: '受众：ALL 全部客户（缺省）/ SPECIFIC 指定客户'}
+        targetCustomerIds: {type: array, items: {type: integer, format: int64}, description: '指定客户目标集（SPECIFIC 时必填非空，逐个校验客户存在）'}
+        permanent: {type: boolean, description: 是否永久展示（常驻 OMS 首页公告区）}
+        attachments: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/AnnouncementAttachment'}}
+    AnnouncementView:
+      type: object
+      properties:
+        id: {type: integer, format: int64}
+        title: {type: string}
+        contentHtml: {type: string}
+        pushSystem: {type: string, description: 推送系统，固定 OMS（不可改）}
+        audience: {type: string, enum: [ALL, SPECIFIC]}
+        targetCustomerIds: {type: array, items: {type: integer, format: int64}}
+        permanent: {type: boolean}
+        attachments: {type: array, items: {$ref: '#/components/schemas/AnnouncementAttachment'}}
+        status: {type: string, enum: [DRAFT, PUBLISHED, DISCARDED]}
+        publishedAt: {type: string, format: date-time, nullable: true}
+        createdBy: {type: string}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
     WarningRuleView:
       type: object
       properties:

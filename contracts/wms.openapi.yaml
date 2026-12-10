@@ -1,9 +1,41 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · WMS 仓库作业端 API
-  version: 1.0.17
+  version: 1.0.20
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.20（2026-12-10，换标工作记录落点包）新增 7 个操作，WMS 操作数
+    96 → 103：换标作业记录（RelabelWorkRecord）落点——① GET /api/wms/relabel-work-records
+    换标服务队列（warehouseId 必填 + status 页签筛选）；② POST /api/wms/relabel-work-records
+    建单（退件单须已结束清点、计划件数 ≤ 清点正品数、同行唯一未完成作业、FRST 任务号）；
+    ③ GET /api/wms/relabel-work-records/{id} 详情；④ GET /api/wms/relabel-work-records/by-return-order/{returnOrderId}
+    按退件单回查；⑤ POST …/{id}/start 确认并开始处理（→ 待拣货）；⑥ POST …/{id}/pick
+    拣货确认（→ 处理中）；⑦ POST …/{id}/complete 完成录实际换标件数（→ 已处理）。
+    作业记录是 TC-WP07-013 条件费用的触发凭证：计费事实层自已完成记录回填实际
+    换标件数（无记录/0 件核销 → 不计费），同时新增 schema RelabelWorkRecord。
+    另有一处既有操作行为变更：POST /api/wms/return-orders/{id}/process-good 在该行
+    有未完成换标作业时回 ILLEGAL_STATE_TRANSITION（先完成换标作业再上架）。
+    需知会 Frontend（WMS 换标服务页接线为同包前端面）与 QA（TC-WP07-013 作业链
+    转化候选；实现与测试见 backend/README §66）。
+    变更记录：1.0.19（2026-12-09，合并时顺延）同日两包各升 1.0.18，合并后统一为
+    1.0.19，含两项新增操作、WMS 操作数 94 → 96：
+    ① 后端菜单↔权限目录权威映射包·后端：GET /api/wms/auth/menus 凭令牌回按当前账号
+    WMS 权限集过滤的权威菜单树（节点 = 菜单码/标题/路由/呈现位置——设置节点
+    为 topbar 顶栏入口/套餐锁定标记/同级排序/对应权限目录节点码 catalogCode）。
+    过滤口径与前端现行 filterMenusByCatalogGrants 逐条同源（同链覆盖：相等/
+    子孙/祖先；分组仅在自身被授予或任一子项可见时显形）。菜单目录全集（WMS
+    55 节点）与前端基线逐项比对已由后端测试固化。前端本地 menu-catalog.ts
+    对应表自此退役为消费方。需知会 Frontend（接续包改消费本端点、完备性断言改对后端目录）与 QA（角色
+    目录节点集转化候选；实现与测试见 backend/README §58）。
+    ② 盘点单列表端点补面包：GET /api/wms/inventory/stocktakes 盘点单列表——warehouseId 必填维度
+    （沿 WMS 仓库隔离口径，与库位库存/流水列表同形），status（IN_PROGRESS /
+    COMPLETED / CANCELLED）/ scopeType（PRODUCT / LOCATION）/ customerId 与
+    createdAt 时间窗 from/to（ISO-8601 UTC）可选筛选，page（0 起）/ size
+    （1~200）服务端分页（非法回 400 明示），按 id 降序回 {items, total, page,
+    size}，items 为盘点单单头（行明细仍走 GET /api/wms/inventory/stocktakes/{id}
+    详情端点）。本项只加只读查询面，盘点发起/提交/取消口径不变。
+    需知会 Frontend（StockView real 列表接线小包为接续）与 QA（盘点列表筛选/分页/仓库隔离
+    转化候选；实现与测试见 backend/README §59）。
     变更记录：1.0.17（2026-12-09，异常件处置数据驱动化包）无操作增减（94 个不变），
     3 处既有操作口径变更 + 2 处回读 schema 变更。背景：D0010 落地时异常件
     （ExceptionParcel）处置仍为写死枚举，本版与退货面统一到同一处置状态配置集——
@@ -295,6 +327,14 @@ paths:
     get:
       tags: [auth]
       summary: 当前会话装配（凭令牌回身份/角色与 WMS 权限节点集/WMS 可见仓/可见客户清单）
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+  /api/wms/auth/menus:
+    get:
+      tags: [auth]
+      summary: 当前账号菜单装配（凭令牌回按 WMS 权限集过滤的权威菜单树；v1.0.18 新增）
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '401': {$ref: '#/components/responses/Error'}
@@ -1494,6 +1534,22 @@ paths:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
   /api/wms/inventory/stocktakes:
+    get:
+      tags: [inventory]
+      summary: 盘点单列表（仓库必填维度，status/scopeType/customerId/创建时间窗 from/to 可选筛选，page 0 起、size 1~200 服务端分页、非法 400 明示，id 降序回单头集 {items,total,page,size}；行明细走详情端点；v1.0.18 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: status, in: query, required: false, schema: {type: string, enum: [IN_PROGRESS, COMPLETED, CANCELLED]}}
+        - {name: scopeType, in: query, required: false, schema: {type: string, enum: [PRODUCT, LOCATION]}}
+        - {name: customerId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: from, in: query, required: false, schema: {type: string, format: date-time}}
+        - {name: to, in: query, required: false, schema: {type: string, format: date-time}}
+        - {name: page, in: query, required: false, schema: {type: integer, default: 0}}
+        - {name: size, in: query, required: false, schema: {type: integer, default: 50}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
     post:
       tags: [inventory]
       summary: 发起盘点
@@ -1595,6 +1651,92 @@ paths:
         '200': {$ref: '#/components/responses/Ok'}
         '404': {$ref: '#/components/responses/Error'}
         '409': {$ref: '#/components/responses/Error'}
+  /api/wms/relabel-work-records:
+    get:
+      tags: [returns]
+      summary: 换标作业队列（按仓库列，status 省略 = 全部页签；状态 = 待处理 PENDING / 待拣货 TO_PICK / 处理中 PROCESSING / 已处理 COMPLETED；v1.0.20 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: status, in: query, schema: {type: string, enum: [PENDING, TO_PICK, PROCESSING, COMPLETED]}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+    post:
+      tags: [returns]
+      summary: 建立换标作业记录（退件单须已结束清点；计划件数 ≤ 该行清点正品数；同行同时只许一张未完成作业；任务号 FRST + 8 位流水；v1.0.20 新增）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [returnOrderId, returnLineId, plannedQty]
+              properties:
+                returnOrderId: {type: integer, format: int64}
+                returnLineId: {type: integer, format: int64}
+                plannedQty: {type: integer, description: 计划换标件数（≥1 且 ≤ 清点正品数）}
+                newFnsku: {type: string, nullable: true, description: 换标目标 FNSKU}
+                newFnskuBarcode: {type: string, nullable: true, description: 换标目标 FNSKU 条码}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/wms/relabel-work-records/{id}:
+    get:
+      tags: [returns]
+      summary: 换标作业记录详情（v1.0.20 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/wms/relabel-work-records/by-return-order/{returnOrderId}:
+    get:
+      tags: [returns]
+      summary: 按退件单列换标作业记录（v1.0.20 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: returnOrderId, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/wms/relabel-work-records/{id}/start:
+    post:
+      tags: [returns]
+      summary: 确认并开始处理（待处理 → 待拣货；v1.0.20 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/wms/relabel-work-records/{id}/pick:
+    post:
+      tags: [returns]
+      summary: 拣货确认（待拣货 → 处理中；v1.0.20 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/wms/relabel-work-records/{id}/complete:
+    post:
+      tags: [returns]
+      summary: 完成换标作业（处理中 → 已处理，录实际换标件数；实际件数是退件换标类费用项的计费触发量，0 = 核销完成、不构成计费凭证；v1.0.20 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [completedQty]
+              properties:
+                completedQty: {type: integer, description: 实际换标件数（0 ~ 计划件数）}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/wms/transshipment/box-frame:
     get:
       tags: [transshipment]
@@ -1652,6 +1794,26 @@ components:
       properties:
         lineId: {type: integer, format: int64}
         locationId: {type: integer, format: int64}
+    RelabelWorkRecord:
+      type: object
+      description: 换标作业记录（in_relabel_work_record；TC-WP07-013 触发凭证落点——退件二次换标费等条件费用以已完成记录的实际换标件数合计为触发事实，无记录/0 件核销不计费）
+      properties:
+        id: {type: integer, format: int64}
+        docNo: {type: string, description: 任务号（FRST + 8 位流水）}
+        returnOrderId: {type: integer, format: int64}
+        returnLineId: {type: integer, format: int64}
+        customerId: {type: integer, format: int64}
+        warehouseId: {type: integer, format: int64}
+        productId: {type: integer, format: int64}
+        newFnsku: {type: string, nullable: true, description: 换标目标 FNSKU}
+        newFnskuBarcode: {type: string, nullable: true, description: 换标目标 FNSKU 条码}
+        plannedQty: {type: integer, description: 计划换标件数}
+        completedQty: {type: integer, description: 实际换标件数（完成时录入；计费触发量）}
+        status: {type: string, enum: [PENDING, TO_PICK, PROCESSING, COMPLETED], description: 待处理/待拣货/处理中/已处理（与 WMS 换标服务页签逐值对齐）}
+        createdBy: {type: string, nullable: true}
+        updatedBy: {type: string, nullable: true}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
     ExceptionParcelQueueItem:
       type: object
       description: 异常件队列行（三来源归一视图；处置动作仅对 source=SITE_PARCEL 的 sourceId 有效，CLAIM_ORDER/INBOUND_DISCREPANCY 走各自既有流程）

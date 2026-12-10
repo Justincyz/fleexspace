@@ -1,0 +1,96 @@
+# 平台扩展表结构与字段口径（会话 / 预警 / 公告）
+
+> 对应迁移：第十二支 `database/migrations/V20261207210000__add_auth_session_table.sql`（安全轮会话表）、第十五支 `database/migrations/V20261208214500__add_warning_module_tables.sql`（P0009 预警模块，决策 D0011）、第十八支 `database/migrations/V20261210130000__announcement_module_fields.sql`（P0010 公告模块目标集与确认留痕两表），均经 Infra 审核落定。
+> 结构来源：fleex-platform 模块 `AuthSession` / `WarningRule` / `WarningMessage` / `Announcement` / `AnnouncementAck` 实体。
+> 本文件为 2026-12-09 schema 补节包所建：三表自各自迁移落定起仅有 Infra 审核条目留痕、未在本目录建节，本次按既有体例补齐（核对过程见 `database/README-Infra进度.md` 2026-12-09 条目）。
+
+## 全表通用约定
+
+| 项 | 口径 |
+|---|---|
+| 公共列 | 每表含 `id`（bigint identity 主键）、`tenant_id`（bigint，非空）、`created_at` / `updated_at`（timestamptz）、`created_by` / `updated_by`（varchar(64)），来自 BaseEntity |
+| 时间存储 | 一律 UTC 存储（timestamptz），按查看端时区渲染 |
+| 跨表引用 | 一律 id 列、**无数据库外键**（全仓既定约定，引用完整性由应用层维护） |
+| 默认值 | 状态字段的 Java 初始化默认值不落 DB DEFAULT，由应用层写入 |
+
+## platform_auth_session — 服务端会话令牌（第十二支 V20261207210000）
+
+不透明服务端会话令牌底座：只存令牌的 SHA-256 哈希、不存明文；三端共用（员工 OMP/WMS + OMS 账号），`active` 失效位 + `expires_at` 过期，支撑停用即时失效与登出吊销。唯一约束 `uq_platform_auth_session_token_hash`（token_hash）。
+
+| 字段 | 类型 | 口径 |
+|---|---|---|
+| active | boolean 非空 | 会话有效位（停用/登出吊销即时置否；Java 初始化默认值不落 DB DEFAULT） |
+| account | varchar(64) 非空 | 登录账号名 |
+| client_end | varchar(8) 非空 | 客户端（CHECK）：`OMP` / `WMS` / `OMS` |
+| customer_id | bigint | OMS 账号所属客户（员工会话为空） |
+| device_id | varchar(128) | 设备标识（设备信任与会话互斥口径） |
+| expires_at | timestamptz 非空 | 过期时间（UTC） |
+| principal_id | bigint 非空 | 主体 ID（员工或 OMS 账号） |
+| principal_type | varchar(16) 非空 | 主体类型（CHECK）：`EMPLOYEE` 员工 / `OMS_ACCOUNT` OMS 账号 |
+| token_hash | varchar(64) 非空 | 令牌 SHA-256 哈希，全表唯一（每请求按哈希查会话为热路径） |
+
+索引：`idx_platform_auth_session_tenant_id`（tenant_id, principal_type, principal_id；按主体查活跃会话，支撑吊销/互斥处置）。按 `expires_at` 的过期清理暂无仓储查询路径，不预建索引（第十二支审核口径）。
+
+## platform_warning_rule — 预警规则（第十五支 V20261208214500，P0009 / D0011）
+
+预警规则配置：条件集命中后按提醒方式向系统提示队列或企业微信群机器人推送。规则无自然唯一键，不设唯一约束（第十五支审核口径）。
+
+| 字段 | 类型 | 口径 |
+|---|---|---|
+| name | varchar(128) 非空 | 规则名称 |
+| remind_type | varchar(24) 非空 | 提醒方式：`SYSTEM_NOTICE` 系统提示 / `WECOM_WEBHOOK` 企业微信群机器人推送。取值由应用层 `WarningRule.RemindType` 枚举封闭，本表不落 CHECK（第十五支落定原样） |
+| remind_target | varchar(512) | 提醒对象：`WECOM_WEBHOOK` 时为群机器人 webhook 地址——**密钥规格**，应用层永不回显明文（只回掩码 + 长度）、不得写入日志；`SYSTEM_NOTICE` 时恒为 null |
+| conditions | text 非空 | 条件集 JSON `[{code, thresholdHours}]`；条件全集（24 项：阈值型 + 事件型）由应用层 `WarningCondition` 枚举封闭，阈值型带小时数、事件型无阈值 |
+| enabled | boolean 非空 | 启停标记（评估扫描只取启用规则） |
+| last_push_at | timestamptz | 最近一次群推送时间（同规则聚合与推送间隔口径） |
+
+索引：`idx_platform_warning_rule_tenant`（tenant_id, enabled；规则列表按租户 + 启停筛选、评估扫描取启用规则）。
+
+## platform_warning_message — 预警消息队列（第十五支 V20261208214500，P0009 / D0011）
+
+预警消息落点队列：每条消息绑单据 + 仓库（+ 客户）落点，处理闭环在本表留痕；群推送成败只落本表的推送留痕列，webhook 地址与 key 不入本表。消息去重键（规则 × 单据 × 条件）仅对 `PENDING` 状态成立，属**应用层口径**，以非唯一索引支撑、不落 DB 唯一约束（第十五支审核口径）。
+
+| 字段 | 类型 | 口径 |
+|---|---|---|
+| rule_id | bigint 非空 | 命中规则（`platform_warning_rule.id`，无外键） |
+| warning_type | varchar(48) 非空 | 预警类型 = 条件代码（`WarningCondition` 枚举值） |
+| doc_no / doc_type | varchar(64) / varchar(32) 非空 | 落点单据号与单据类型（如 `WAVE_ORDER` 波次单） |
+| warehouse_id | bigint | 落点仓库 |
+| customer_id | bigint | 落点客户（波次类消息跨客户，可空） |
+| summary | varchar(1024) 非空 | 预警摘要 |
+| warned_at | timestamptz 非空 | 预警生成时间（UTC） |
+| status | varchar(12) 非空 | 处理状态：`PENDING` 待处理 / `HANDLED` 已处理（应用层枚举封闭，本表不落 CHECK） |
+| handler_id / handler_name | bigint / varchar(64) | 处理人（标记已处理时写入，回退处理时清痕） |
+| handled_at | timestamptz | 处理时间（UTC） |
+| wave_at / picked_at / outbound_at / online_at / delivered_at / received_at / counted_at | timestamptz | 作业时间戳组：波次 / 拣货 / 出库 / 上网 / 签收 / 收货 / 清点各节点时间（按消息类型取相关项，超时起算与呈现依据） |
+| push_status | varchar(12) 非空 | 群推送状态：`NOT_REQUIRED`（系统提示渠道）/ `PENDING` 待推送 / `SENT` 已推送 / `FAILED` 推送失败（应用层枚举封闭，本表不落 CHECK；成败以企微返回 `errcode` 判定，D0011） |
+| push_error | varchar(512) | 推送失败原文（errcode/errmsg 回填，失败终态留痕、不重试） |
+| pushed_at | timestamptz | 实际推送时间（UTC） |
+
+索引：`idx_platform_warning_message_queue`（tenant_id, status, warned_at；队列主筛选面）、`idx_platform_warning_message_dedupe`（tenant_id, rule_id, doc_no, warning_type, status；生成前去重查）、`idx_platform_warning_message_push`（tenant_id, rule_id, push_status；推送聚合按规则汇集待推送消息）。
+
+## platform_announcement_target — 公告指定客户目标集（第十八支 V20261210130000，P0010）
+
+Announcement.targetCustomerIds 的集合表（JPA @ElementCollection）：公告受众为 SPECIFIC 时的目标客户集，客户 id 取自客户主数据；audience=ALL 时恒为空集（服务层落库口径）。
+
+| 列 | 类型 | 口径 |
+|---|---|---|
+| announcement_id | bigint 非空 | 公告 id（逻辑关联 platform_announcement.id，无 FK，同仓集合表先例） |
+| customer_id | bigint 非空 | 目标客户 id（客户主数据） |
+
+主键：(announcement_id, customer_id)。索引：`idx_platform_announcement_target_customer`（customer_id；OMS 可见性反查）。
+
+## platform_announcement_ack — 公告弹窗确认留痕（第十八支 V20261210130000，P0010）
+
+OMS 登录弹窗「一次确认」的账号维度留痕：待确认集 = 客户可见已发布公告 − 本表已确认集。仅支撑弹窗去重，**非已读回执**（P0010 开放项 3：一期不做已读回执，OMP 不呈现已读数）。
+
+| 列 | 类型 | 口径 |
+|---|---|---|
+| id | bigint identity | 主键 |
+| tenant_id / created_at / updated_at / created_by / updated_by | 同 BaseEntity 通用约定 | — |
+| announcement_id | bigint 非空 | 公告 id |
+| account | varchar(64) 非空 | 确认账号（OMS 登录账号；主/子账号各自一条、互不代偿） |
+| customer_id | bigint 非空 | 账号归属客户（落痕时由账号定界回填） |
+| confirmed_at | timestamptz 非空 | 确认时刻（UTC）；重复确认幂等、保留首次值 |
+
+约束：`uq_platform_announcement_ack` unique (tenant_id, announcement_id, account)。索引：`idx_platform_announcement_ack_account`（tenant_id, account；待确认集计算）。

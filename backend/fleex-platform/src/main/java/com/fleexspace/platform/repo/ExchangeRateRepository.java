@@ -10,5 +10,7 @@ public interface ExchangeRateRepository extends JpaRepository<ExchangeRate, Long
 
     Optional<ExchangeRate> findByTenantIdAndFromCurrencyAndToCurrency(Long tenantId, String from, String to);
 
+    Optional<ExchangeRate> findByTenantIdAndId(Long tenantId, Long id);
+
     List<ExchangeRate> findByTenantId(Long tenantId);
 }

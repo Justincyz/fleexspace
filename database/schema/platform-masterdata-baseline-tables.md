@@ -46,7 +46,7 @@
 | platform_employee_omp_warehouses | 集合 | Employee | 数据范围：OMP 可见仓（规格 §8.2） |
 | platform_employee_wms_warehouses | 集合 | Employee | 数据范围：WMS 可见仓（规格 §8.2） |
 | platform_employee_visible_customers | 集合 | Employee | 数据范围：可见客户（规格 §8.2） |
-| platform_announcement | 实体 | Announcement | 公告；content_html 为 text；status 枚举 DRAFT/PUBLISHED/DISCARDED |
+| platform_announcement | 实体 | Announcement | 公告（P0010 / 规格 §10.4）；content_html 为 text；status 枚举 DRAFT/PUBLISHED/DISCARDED；第十八支（已落定）补 push_system（固定 OMS，CHECK 唯一档）/ audience（ALL/SPECIFIC，CHECK）/ permanent / attachments（附件元数据 JSON），扩展两表见 platform-extension-tables.md 公告节 |
 | platform_audit_log | 实体 | AuditLog | 审计留痕；detail varchar(1024) |
 | platform_brand_setting | 实体 | BrandSetting | 品牌设置；tenant_id 唯一（租户级一行） |
 | platform_exchange_rate | 实体 | ExchangeRate | 自维护汇率；(tenant_id, from_currency, to_currency) 唯一；rate numeric(19,8) |

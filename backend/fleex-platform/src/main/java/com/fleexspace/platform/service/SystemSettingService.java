@@ -43,6 +43,9 @@ public class SystemSettingService {
     @Transactional
     public ExchangeRate upsertRate(Long tenantId, String fromCurrency, String toCurrency,
                                    BigDecimal rate, String operator) {
+        if (fromCurrency != null && fromCurrency.equals(toCurrency)) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "源币种与目标币种不能相同");
+        }
         ExchangeRate er = rateRepository
                 .findByTenantIdAndFromCurrencyAndToCurrency(tenantId, fromCurrency, toCurrency)
                 .orElseGet(() -> {
@@ -63,6 +66,31 @@ public class SystemSettingService {
     @Transactional(readOnly = true)
     public List<ExchangeRate> listRates(Long tenantId) {
         return rateRepository.findByTenantId(tenantId);
+    }
+
+    /** 汇率列表搜索（权限树「汇率列表搜索」）：关键字按币种代码不分大小写包含匹配源/目标币种，空关键字 = 全量。 */
+    @Transactional(readOnly = true)
+    public List<ExchangeRate> searchRates(Long tenantId, String keyword) {
+        List<ExchangeRate> all = rateRepository.findByTenantId(tenantId);
+        if (keyword == null || keyword.isBlank()) {
+            return all;
+        }
+        String kw = keyword.trim().toUpperCase();
+        return all.stream()
+                .filter(r -> r.getFromCurrency().toUpperCase().contains(kw)
+                        || r.getToCurrency().toUpperCase().contains(kw))
+                .toList();
+    }
+
+    /** 汇率删除（权限树「汇率删除」）：租户内不存在回 404 不泄露他租户存在性，删除落审计 EXCHANGE_RATE_DELETED。 */
+    @Transactional
+    public void deleteRate(Long tenantId, Long rateId, String operator) {
+        ExchangeRate er = rateRepository.findByTenantIdAndId(tenantId, rateId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "汇率不存在: " + rateId));
+        String detail = er.getFromCurrency() + "->" + er.getToCurrency() + "=" + er.getRate();
+        rateRepository.delete(er);
+        auditService.record(tenantId, "EMPLOYEE", operator, "EXCHANGE_RATE_DELETED",
+                "ExchangeRate", String.valueOf(rateId), detail);
     }
 
     // ---------- 品牌 ----------

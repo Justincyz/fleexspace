@@ -17,8 +17,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 联调轮契约缺口补齐·服务层：OMS 出库单列表（客户维度，契约 OMS v1.0.2）与
- * WMS 出库单列表（按仓台账，契约 WMS v1.0.3）的范围与筛选口径。
+ * 联调轮契约缺口补齐·服务层：OMS 出库单列表（客户维度，契约 OMS v1.0.2；v1.0.19 起
+ * 回视图行 OmsOrderListView{order, waveCode}，波次回填的 REST 级钉在 fleex-app
+ * WaveCodeViewTest）与 WMS 出库单列表（按仓台账，契约 WMS v1.0.3）的范围与筛选口径。
  * 对应 frontend/README §16.3 缺口 2 / 缺口 3。
  * 状态为直写状态位造景：本类验的是列表的范围/筛选语义，状态机流转由主链测试钉死。
  */
@@ -60,25 +61,27 @@ class OutboundListQueryTest extends AbstractOutboundTest {
                 OutboundOrder.OmsStatus.SHIPPED, OutboundOrder.WmsStatus.SHIPPED);
         newDraft(custB, fx, prodB);
 
-        // 无筛选：只见本客户 2 单，他客户单不串入
-        List<OutboundOrder> all = outboundService.listOmsOrders(TENANT, custA.getAdminAccount(), null);
+        // 无筛选：只见本客户 2 单，他客户单不串入（v1.0.19 起回视图行：单头在 order 内，
+        // 未入波次 waveCode 恒 null）
+        List<OutboundService.OmsOrderListView> all = outboundService.listOmsOrders(TENANT, custA.getAdminAccount(), null);
         assertEquals(2, all.size());
-        assertTrue(all.stream().allMatch(o -> o.getCustomerId().equals(custA.getId())));
+        assertTrue(all.stream().allMatch(v -> v.order().getCustomerId().equals(custA.getId())));
+        assertTrue(all.stream().allMatch(v -> v.waveCode() == null));
 
         // 状态筛选：SHIPPED 只回 a2，PENDING_SUBMIT 只回 a1
-        List<OutboundOrder> shipped = outboundService.listOmsOrders(
+        List<OutboundService.OmsOrderListView> shipped = outboundService.listOmsOrders(
                 TENANT, custA.getAdminAccount(), OutboundOrder.OmsStatus.SHIPPED);
         assertEquals(1, shipped.size());
-        assertEquals(a2.getId(), shipped.get(0).getId());
-        List<OutboundOrder> pending = outboundService.listOmsOrders(
+        assertEquals(a2.getId(), shipped.get(0).order().getId());
+        List<OutboundService.OmsOrderListView> pending = outboundService.listOmsOrders(
                 TENANT, custA.getAdminAccount(), OutboundOrder.OmsStatus.PENDING_SUBMIT);
         assertEquals(1, pending.size());
-        assertEquals(a1.getId(), pending.get(0).getId());
+        assertEquals(a1.getId(), pending.get(0).order().getId());
 
         // 另一客户账号：只见自己的 1 单
-        List<OutboundOrder> bAll = outboundService.listOmsOrders(TENANT, custB.getAdminAccount(), null);
+        List<OutboundService.OmsOrderListView> bAll = outboundService.listOmsOrders(TENANT, custB.getAdminAccount(), null);
         assertEquals(1, bAll.size());
-        assertEquals(custB.getId(), bAll.get(0).getCustomerId());
+        assertEquals(custB.getId(), bAll.get(0).order().getCustomerId());
     }
 
     @Test

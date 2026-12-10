@@ -638,3 +638,78 @@ Backend 在分支 `feat/backend-p0005-billing-weights` @ 63697ae 交付 P0005 �
 
 - **schema 文档既有缺口（第十三支遗留，非本支引入）**：`in_exception_parcel` / `in_exception_parcel_action` 两表自第十三支落定起未在 `database/schema/` 建节（inbound-tables.md 无对应章节），本包仅同步本支涉及的已建节条目；两表补节建议总控另行排期。
 - 既有待办（条件必填 DB 兜底、bl_freight_band 段界唯一兜底、counted_qty 非负口径）不变。
+
+## 2026-12-09 · 脚本竞态根治 + schema 文档补节（Infra Owner，分支 feat/infra-scripts-schema）
+
+### 事项一：dev 自举竞态根治（QA 第 34 轮登记）
+
+- **竞态机理**：`DevSeedRunner` 是 `ApplicationRunner`，在上下文刷新、Web 容器对外服务之后才执行，种子坐标文件（`${FLEEX_SEED_ENV_FILE:/tmp/fleex-dev-seed.env}`）在其 `run()` 末尾才写出；`scripts/dev-up.sh` 旧口径只等 actuator health UP 即返回成功，health 先于种子就绪。QA run-all 在 dev-up 返回后立即跑员工自举（bootstrap-employee），冷启动下两度止于该步。
+- **修复前冷启动复现（本 worktree 实测）**：`dev-db.sh reset` + 删除坐标文件后跑旧版 `dev-up.sh --seed`，高频轮询（0.2s）实测 health 首翻 UP 在启动后 108.59s、坐标文件 112.00s 才出现（差约 3.4s）；应用日志同轮实证：`Started FleexApplication` 14:17:22.767 → Runner 开始装载 14:17:23.767 → 装载完成写坐标 14:17:26.165；而 dev-up 已于 14:17:23 以 rc=0 返回（其输出无「种子坐标：」段——返回时文件尚不存在）。
+- **修复口径（仅改 `scripts/dev-up.sh`）**：`--seed` 时 health UP 后追加有界「种子就绪等待」（新增 `wait_seed_ready`）：就绪条件二者居一——① 坐标文件被本轮进程写出（mtime ≥ 本轮启动时刻，排除上一轮残留文件的假就绪）；② 租户已存在、Runner 整包跳过（应用日志含「种子整包跳过」）且坐标文件存在（该文件由建租户的那轮启动写出、坐标对现库仍有效）。等待以条件成立为退出依据（1s 轮询），上限 `SEED_WAIT_TIMEOUT`（默认 120s，可覆盖）；进程死亡立即失败、超时明示失败，均打印日志尾，不静默返回。坐标文件路径改与 Runner 同口径读 `FLEEX_SEED_ENV_FILE`。非 `--seed` 路径与 dev-db.sh 时序（pg_ctl -w + createdb 同步执行）实读无竞态，未动。
+- **修复后复验（本 worktree 实测）**：冷启动（reset + 删坐标文件）连跑两次——两次 dev-up 均打印「种子就绪（本轮装载写出坐标文件）」后才返回、返回瞬间坐标文件已在（18 个坐标键），随后 `scripts/dev-smoke.sh` 两次均尾行 `SMOKE ALL PASS`；另验整包跳过路径（不 reset、租户已存在重启）：dev-up 打印「种子就绪（租户已存在、Runner 整包跳过，沿用既有坐标文件）」rc=0，应用日志同轮为整包跳过行。复验毕服务已停，dev 库保留种子态。
+
+### 事项二：schema 文档补节（迁移第 16 支落定包遗留登记）
+
+- **补节 5 表**：`in_exception_parcel` / `in_exception_parcel_action`（第十三支）补入 `database/schema/inbound-tables.md` 文末两节，列/约束/索引与第十三支落定 DDL + 第十六支处置列数据化（disposition_code varchar(32) 无 CHECK、disposition_destination 留痕列、四值映射）逐项一致。
+- **全量核对结论**：以 dev 库实建表清单（public BASE TABLE 107 = 106 实体/集合表 + flyway_schema_history）与 schema 目录已建节表名机械 diff——除上述两表外另有 3 表同样自落定起未建节：`platform_auth_session`（第十二支）、`platform_warning_rule` / `platform_warning_message`（第十五支），已一并补节于新建 `database/schema/platform-extension-tables.md`（列/约束/索引与落定迁移逐项一致，含预警两表「枚举由应用层封闭、不落 CHECK」与去重应用层口径的如实登记）。补节后 schema 目录覆盖 106/106 实体/集合表；文档侧有而实建无的表为零。`flyway_schema_history` 为 Flyway 记账表、不属实体/集合表口径，不建节。
+- `database/schema/README.md` 当前状态已同步上述补节与覆盖结论；`scripts/README.md` dev-up.sh 登记行已同步种子就绪语义。
+
+## 2026-12-10 · 换标工作记录迁移草案 Infra 审核与落定（Infra Owner，分支 feat/infra-migration-17）
+
+### 审核结论：通过，落定（含两项 DDL 修正，逐项登记于下）
+
+- **衔接与版本**：`V20261210120000__add_relabel_work_record_table.sql` 时间戳版本全目录唯一，衔接第十六支 `V20261209090000` 之后；新表 `in_relabel_work_record` 一张、无存量表变更，回滚口径（drop table）成立。
+- **逐列对齐**：DDL 17 列与 `RelabelWorkRecord` 实体（含 `BaseEntity` 六列）逐项核对——id identity 主键、tenant_id/created_at/updated_at 非空、created_by/updated_by varchar(64)、doc_no varchar(32) 非空、五 id 列 bigint 非空、new_fnsku/new_fnsku_barcode varchar(64) 可空、planned_qty/completed_qty integer 非空、status varchar(16) 非空且 CHECK 四值（PENDING/TO_PICK/PROCESSING/COMPLETED）与枚举逐字相符；4 条索引（队列/来源回查/行守卫/客户读面）与查询面对应，保留。实体侧零改动。
+- **落定修正①（补 doc_no 唯一约束）**：草案缺 `(tenant_id, doc_no)` 唯一约束。全部既有单据表均有此约束落 DB 兜底（`uq_in_inbound_order_doc_no`、`uq_in_putaway_order_doc_no`、`uq_in_fee_document_doc_no`、`uq_in_claim_order_doc_no`、`uq_in_return_order_doc_no`、`uq_out_outbound_order_doc_no`、`uq_out_wave_order_doc_no`、`uq_in_exception_parcel_doc_no`、`uq_in_defective_disposal_doc_no` 等），第十三支落定时 Infra 亦将「doc_no 唯一约束落 DB」列为采纳项；FRST 号由序列表生成、应用层不重号，但 DB 兜底不得独缺。补 `uq_in_relabel_work_record_doc_no unique (tenant_id, doc_no)`。
+- **落定修正②（补件数 CHECK）**：实体口径明载守卫——plannedQty ≥ 1（建单守卫，schema 文档同载）、completedQty ∈ [0, plannedQty]（完成录入区间）——草案无 DB 兜底。按第十三支 qty 非负 CHECK 同例补两条：`ck_in_relabel_work_record_planned_qty (planned_qty >= 1)`、`ck_in_relabel_work_record_completed_qty (completed_qty >= 0 and completed_qty <= planned_qty)`。除此两项外 DDL 与草案一字未动（机械 diff 核对：非注释行仅约束区新增 4 行——唯一约束 1 行 + 件数 CHECK 3 行——及 status CHECK 行尾逗号，其余为头注/字段注修订）。
+
+### 独立复验（一次性 PG 16.4 实例，端口 15489，与 QA39 后端回归错峰）
+
+- **空库全链（库 fleex_mig17）**：dev+devseed profile、`SPRING_JPA_HIBERNATE_DDL_AUTO=validate`、应用端口 18089。Flyway 日志原文：`Successfully applied 17 migrations to schema "public", now at version v20261210120000`。DbTool 巡检原文：`flyway_schema_history WHERE success` 计数 = **17**；public BASE TABLE 计数 = **108**（107 实体/集合表 + 历史表）。validate 启动：`Started FleexApplication`、健康检查 UP、日志无 SchemaManagementException。种子装载日志原文：`[devseed] 装载完成：tenant=1 customer=5PAE001(1) customer2=5PAE002(2) customer3=5PAE003(3) warehouse=1 plan=DEV-QS-001 inbound=1 defect=3`。`scripts/dev-smoke.sh`（BASE 指向 18089）：尾行原文 `SMOKE ALL PASS`。
+- **pg_catalog 实建核对**：`in_relabel_work_record` 17 列（名/类型/列宽/可空）与落定文件逐项相符；约束 5 条回读原文——PK、`uq_in_relabel_work_record_doc_no :: UNIQUE (tenant_id, doc_no)`、`ck_in_relabel_work_record_status`（四值）、`ck_in_relabel_work_record_planned_qty :: CHECK ((planned_qty >= 1))`、`ck_in_relabel_work_record_completed_qty :: CHECK (((completed_qty >= 0) AND (completed_qty <= planned_qty)))`；索引 6 条（4 条命名索引 + pkey + 唯一索引）全数在册。
+- **约束探针（直插实测）**：正向行写入成功；同租户同 doc_no 重插被 `uq_in_relabel_work_record_doc_no` 以 23505 按名拦截；异租户同 doc_no 写入成功（租户内唯一口径正确）；status='BOGUS' 被 `ck_in_relabel_work_record_status` 按名拦截；planned_qty=0 被 `ck_in_relabel_work_record_planned_qty` 按名拦截；completed_qty(6) > planned_qty(5) 被 `ck_in_relabel_work_record_completed_qty` 按名拦截。
+- **存量升级路径（库 fleex_mig17_stock）**：先以 `SPRING_FLYWAY_TARGET=20261209090000` 仅应用 16 支（ddl-auto=none）+ devseed 装载，回读基线 `16 flyway, 107 tables, 3 customers, 1 inbound`；再全链启动（validate 口径），日志原文：`Migrating schema "public" to version "20261210120000 - add relabel work record table"`、`Successfully applied 1 migration`，validate 通过、应用启动 UP、种子整包跳过；回读 `17 flyway, 108 tables, 3 customers, 1 inbound, 0 relabel rows`——存量数据完好、新表就位。
+- 复验后已停应用、停隔离实例，数据目录待删；共享 dev 环境（15457）与共享种子坐标文件未动（本轮种子坐标走独立文件）；未动 ~/.m2 的 zonky PG 16.4.0。
+
+### 落定处置（本批同批完成）
+
+- 迁移文件头改为落定版并注明审核结论、两项落定修正与复验摘要；字段注同步补约束兜底一行、回滚注措辞同步。
+- `database/migrations/README.md` 第十七支状态行改为已落定：「17 支覆盖全部 107 实体/集合表」。
+- `database/schema/inbound-tables.md` 本表节去草案注、补约束行；`database/schema/README.md` 状态行同步覆盖口径 107 表。
+- `backend/fleex-app/src/main/resources/application-dev.yml` 头注迁移口径同步为「17 支，107 表」（仅头注文字，未动任何配置项）。
+
+### 遗留（转总控）
+
+- 本机共享 dev 库（fleex_dev）如曾以草案形态应用过第十七支，落定后校验和变化，须 `scripts/dev-db.sh reset` 后重跑全链（QA run-all 自带 reset，不受影响）。
+- 既有待办（条件必填 DB 兜底、bl_freight_band 段界唯一兜底、counted_qty 非负口径）不变。
+
+## 2026-12-10 · 公告模块迁移草案 Infra 审核与落定（Infra Owner，分支 infra/migration-18-finalize）
+
+### 审核结论：通过，落定（含一项 DDL 修正，逐项登记于下）
+
+- **衔接与版本**：`V20261210130000__announcement_module_fields.sql` 时间戳版本全目录唯一，衔接第十七支 `V20261210120000` 之后；存量表 `platform_announcement` 补四列 + 新表两张（`platform_announcement_target` / `platform_announcement_ack`），无既有列变更，回滚口径（drop 两新表 + drop 四列与两 CHECK）成立。
+- **逐列对齐（补列）**：push_system varchar(16) 非空 DEFAULT 'OMS'、audience varchar(16) 非空 DEFAULT 'ALL' + CHECK 两值（ALL / SPECIFIC 与 `Announcement.Audience` 枚举逐字相符）、permanent boolean 非空 DEFAULT false、attachments text 可空——与 `Announcement` 实体逐项一致（pushSystem length 16 非空固定 OMS、audience 枚举 STRING length 16 非空默认 ALL、permanent boolean 非空默认 false、attachmentsJson 列名 `attachments` + columnDefinition text 可空）。存量回填口径认可：push_system 恒 OMS（旧口径唯一档）、audience 恒 ALL（旧服务层无受众概念、发布即全员可见，与旧行为等价）、permanent 恒 false、attachments 恒 null（读面按空集解析）。
+- **逐列对齐（target 表）**：announcement_id / customer_id 两列均 bigint 非空，主键 (announcement_id, customer_id)——与 `Announcement.targetCustomerIds` 的 `@ElementCollection` + `@CollectionTable(platform_announcement_target)` 形态一致；集合表无 tenant_id 列（同基线集合表 `platform_employee_visible_customers` 先例，租户定界经公告主表）；主键即集合语义的唯一兜底（集合内同一客户不重复落行），保留。索引 `idx_platform_announcement_target_customer`（customer_id）与 OMS 可见性反查路径对应，保留。
+- **逐列对齐（ack 表）**：10 列（BaseEntity 六列 + announcement_id bigint 非空 / account varchar(64) 非空 / customer_id bigint 非空 / confirmed_at timestamptz 非空）与 `AnnouncementAck` 实体逐项一致；唯一约束 `uq_platform_announcement_ack (tenant_id, announcement_id, account)` 名称与列集同实体 `@UniqueConstraint` 逐字相符（账号维度防重复落痕的 DB 兜底，认可）；索引 `idx_platform_announcement_ack_account`（tenant_id, account）与待确认集计算路径对应，保留。实体侧零改动。
+- **附件元数据列形态**：attachments 为 text 文本列存 JSON 元数据（`[{fileName, extension, sizeBytes}]`，编解码 `AnnouncementAttachmentsCodec`）；扩展名白名单 / 单个 ≤10MB / 每条 ≤10 个的规格校验在服务层（批次 Y §五实测口径），DB 层不落 CHECK（JSON 内容校验非 DB 兜底范围，与第十五支 conditions JSON 文本列同口径）；文件本体存储不在本模块范围，认可。
+- **落定修正①（补 push_system 值域 CHECK）**：草案缺 push_system 的 DB 兜底。P0010 定案推送系统唯一档（OMS）、实体固定落值不可改且 `SaveCommand` 无此入参、服务层永不写他值——属业务不变量，按第十七支「实体口径明载的不变量落 DB 兜底」同例补 `ck_platform_announcement_push_system check (push_system = 'OMS')`（同表 status / audience 两 CHECK 亦为此口径）。除此一项外 DDL 与草案一字未动（机械 diff 核对：非注释行仅 ALTER 区新增 CHECK 1 行及前行行尾逗号，其余为头注修订）。
+
+### 独立复验（一次性 PG 16.4 实例，端口 15491，与共享 dev 15457 及其他在跑工作错峰隔离）
+
+- **空库全链（库 fleex_mig18）**：dev+devseed profile、`SPRING_JPA_HIBERNATE_DDL_AUTO=validate`、应用端口 18091。Flyway 日志原文：`Successfully applied 18 migrations to schema "public", now at version v20261210130000`。DbTool 巡检原文：`flyway_schema_history WHERE success` 计数 = **18**；public BASE TABLE 计数 = **110**（109 实体/集合表 + 历史表）。validate 启动健康检查 UP、日志无 SchemaManagementException。种子装载日志原文：`[devseed] 装载完成：tenant=1 customer=5PAE001(1) customer2=5PAE002(2) customer3=5PAE003(3) warehouse=1 plan=DEV-QS-001 inbound=1 defect=3`。`scripts/dev-smoke.sh`（BASE 指向 18091、种子坐标走独立文件）：尾行原文 `SMOKE ALL PASS`。
+- **pg_catalog 实建核对**：`platform_announcement` 14 列（基线 10 + 新 4；新列类型/可空/默认值逐项回读：push_system varchar(16) 非空 DEFAULT 'OMS'、audience varchar(16) 非空 DEFAULT 'ALL'、permanent boolean 非空 DEFAULT false、attachments text 可空）；`platform_announcement_target` 2 列均非空；`platform_announcement_ack` 10 列逐项相符。约束回读原文——announcement：`ck_platform_announcement_status`（三值，基线）、`ck_platform_announcement_audience :: CHECK (((audience)::text = ANY ((ARRAY['ALL','SPECIFIC'])::text[])))`、`ck_platform_announcement_push_system :: CHECK (((push_system)::text = 'OMS'::text))`、PK；target：`platform_announcement_target_pkey :: PRIMARY KEY (announcement_id, customer_id)`；ack：PK + `uq_platform_announcement_ack :: UNIQUE (tenant_id, announcement_id, account)`。索引 6 条（announcement PK、target PK + `idx_platform_announcement_target_customer`、ack PK + 唯一索引 + `idx_platform_announcement_ack_account`）全数在册。
+- **约束探针（直插实测）**：正向公告行写入成功且四列默认值回读 `OMS | ALL | f | null`；audience='BOGUS' 被 `ck_platform_announcement_audience` 按名拦截；push_system='WMS' 被 `ck_platform_announcement_push_system` 按名拦截；target 同 (announcement_id, customer_id) 重插被 `platform_announcement_target_pkey` 按名拦截；ack 同 (tenant_id, announcement_id, account) 重插被 `uq_platform_announcement_ack` 按名拦截、异账号同公告写入成功（账号维度口径正确）。
+- **存量升级路径（库 fleex_mig18_stock）**：先以 `SPRING_FLYWAY_TARGET=20261210120000` 仅应用 17 支（ddl-auto=none）+ devseed 装载，回读基线 `17 flyway, 108 tables`，并以旧口径列集直插一行已发布公告（legacy-stock-ann）；再全链启动（validate 口径），日志原文：`Migrating schema "public" to version "20261210130000 - announcement module fields"`、`Successfully applied 1 migration`，validate 冷启通过、应用启动 UP、种子整包跳过；回读 `18 flyway, 110 tables, 3 customers`，存量公告行四列回填回读原文 `1 | legacy-stock-ann | PUBLISHED | OMS | ALL | f | null`——存量数据完好、回填形态正确。
+- 复验后已停应用、停隔离实例并删除其数据目录；共享 dev 环境（15457）与共享种子坐标文件未动（本轮种子坐标走独立文件）；未动 ~/.m2 的 zonky PG 16.4.0。落定当日另只读实查共享 dev 库 flyway_schema_history：仅至第十七支（V20261210120000），第十八支未曾以草案形态应用，无校验和冲突、无需 reset。
+
+### 落定处置（本批同批完成）
+
+- 迁移文件头改为落定版并注明审核结论、一项落定修正与复验摘要；第 1 节字段注同步补值域兜底一行。
+- `database/migrations/README.md` 第十八支状态行改为已落定：「18 支覆盖全部 109 实体/集合表」。
+- `database/schema/platform-extension-tables.md` 公告两节去草案注、文件头对应迁移行补第十八支（标题口径同步为会话 / 预警 / 公告）；`database/schema/platform-masterdata-baseline-tables.md` 公告行注记改「第十八支（已落定）」并补两 CHECK 口径；`database/schema/README.md` 状态行同步覆盖口径 109 表。
+- `backend/fleex-app/src/main/resources/application-dev.yml` 头注迁移口径同步为「18 支，109 表」（仅头注文字，未动任何配置项）。
+
+### 遗留（转总控）
+
+- 任一环境（非本机共享 dev 库，已实查未应用）如曾以草案形态应用过第十八支，落定后校验和变化，须 `scripts/dev-db.sh reset` 后重跑全链（QA run-all 自带 reset，不受影响）。
+- 既有待办（条件必填 DB 兜底、bl_freight_band 段界唯一兜底、counted_qty 非负口径）不变。
