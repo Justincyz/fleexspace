@@ -10,6 +10,7 @@ import ReceivingView from './views/ReceivingView.vue'
 import NewProductView from './views/NewProductView.vue'
 import PutawayView from './views/PutawayView.vue'
 import ReturnsView from './views/ReturnsView.vue'
+import RelabelView from './views/RelabelView.vue'
 import DefectiveDisposalView from './views/DefectiveDisposalView.vue'
 import TransshipmentView from './views/TransshipmentView.vue'
 import StockView from './views/StockView.vue'
@@ -89,6 +90,8 @@ export const router = createRouter({
           component: ReturnsView,
           props: { tab: 'defective' },
         },
+        // 换标服务（菜单 wms.fba.relabel 既有节点落真页，换标工作记录落点包 2026-12-10）
+        { path: '/fba/relabel', name: 'fba-relabel', component: RelabelView },
         {
           path: '/transshipment/receiving',
           name: 'transshipment-receiving',

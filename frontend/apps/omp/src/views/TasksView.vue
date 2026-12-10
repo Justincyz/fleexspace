@@ -2,9 +2,28 @@
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { MOCK_TASKS, TASK_TYPE_LABELS, tasksByStatus, type AsyncTaskRecord } from '@fleex/shared'
+import {
+  MOCK_TASKS,
+  pageEntryVisible,
+  TASK_TYPE_LABELS,
+  tasksByStatus,
+  type AsyncTaskRecord,
+} from '@fleex/shared'
+import { session } from '../session'
 
 const router = useRouter()
+
+/**
+ * 页内入口键可见性（后端 §58 起随 /auth/menus 下发，mock 模式本地同语义装配）：
+ * 审计日志/来源平台不是菜单节点，其入口显隐以装配下发的逐键判定为准，页面不再
+ * 无条件呈现（装配缺条目时回落可见，见 shared pageEntryVisible 注释）。
+ */
+const auditLogsVisible = computed(() =>
+  pageEntryVisible(session.result?.pageEntries, 'omp.tools.audit-logs'),
+)
+const sourcePlatformsVisible = computed(() =>
+  pageEntryVisible(session.result?.pageEntries, 'omp.tools.source-platforms'),
+)
 
 /**
  * 任务中心（共用口径组件形态）：异步任务（账单导出/费用单重新计费）提交 → 结果下载。
@@ -36,7 +55,7 @@ function download(task: AsyncTaskRecord) {
         >进入运维处置</el-button
       >
     </p>
-    <p class="ops-entry">
+    <p v-if="auditLogsVisible" class="ops-entry">
       审计日志（登录与关键操作留痕）在独立查询页进行：
       <el-button
         type="primary"
@@ -46,7 +65,7 @@ function download(task: AsyncTaskRecord) {
         >进入审计日志</el-button
       >
     </p>
-    <p class="ops-entry">
+    <p v-if="sourcePlatformsVisible" class="ops-entry">
       来源平台（平台/ERP 全局维度，店铺建店引用其代码）在独立维护页进行：
       <el-button
         type="primary"

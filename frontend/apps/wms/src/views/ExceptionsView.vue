@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
@@ -76,6 +76,18 @@ import { session } from '../session'
  */
 const router = useRouter()
 const realMode = isRealApiMode()
+/**
+ * 当前仓数字 ID（仓库上下文统一包，§48 换标页同口径推广）：会话装配下发的
+ * WarehouseOption.id 为真源，装配缺失时回落联调静态上下文（既有壳层口径），
+ * 皆无则 undefined（real 落既有「联调上下文缺失」错误区、不回落本地表）；
+ * 壳层切仓即以新仓 ID 重载队列。mock 语义不变。
+ */
+const currentWarehouse = computed(() =>
+  session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode),
+)
+const currentWarehouseId = computed<number | undefined>(
+  () => currentWarehouse.value?.id ?? resolveApiConfig().context.warehouseId,
+)
 const operator = session.result?.profile.displayName ?? '仓库操作员A'
 const warehouseTz =
   session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode)?.timeZone ?? 'UTC'
@@ -159,7 +171,7 @@ function showError(prefix: string, error: unknown) {
 }
 
 async function loadQueue() {
-  const warehouseId = resolveApiConfig().context.warehouseId
+  const warehouseId = currentWarehouseId.value
   if (warehouseId === undefined) {
     pageError.value = '联调上下文缺失：未配置 warehouseId（VITE_WAREHOUSE_ID），无法加载异常件队列'
     return
@@ -200,6 +212,14 @@ async function loadQueue() {
 onMounted(() => {
   if (realMode) void loadQueue()
 })
+
+/** 壳层切仓 → 以新仓装配 ID 重载队列（real；mock 队列由计算属性随仓呈现，语义不变） */
+watch(
+  () => session.currentWarehouseCode,
+  () => {
+    if (realMode) void loadQueue()
+  },
+)
 
 function onFilterChange() {
   if (realMode) void loadQueue()
@@ -309,7 +329,7 @@ async function submitRegister() {
   }
   registerDialog.error = ''
   if (realMode) {
-    const warehouseId = resolveApiConfig().context.warehouseId
+    const warehouseId = currentWarehouseId.value
     if (warehouseId === undefined) {
       registerDialog.error = '联调上下文缺失：未配置 warehouseId（VITE_WAREHOUSE_ID）'
       return

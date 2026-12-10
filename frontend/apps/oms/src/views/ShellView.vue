@@ -1,13 +1,32 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { getApiClient, isRealApiMode, logoutFromServer, type MenuNode } from '@fleex/shared'
+import { ElMessage } from 'element-plus'
+import {
+  ackOmsAnnouncement,
+  ackOmsAnnouncementLocal,
+  ApiError,
+  formatAttachmentSize,
+  getApiClient,
+  isRealApiMode,
+  listOmsAnnouncementPopupPending,
+  listOmsAnnouncementPopupPendingLocal,
+  mockAnnouncementCustomerId,
+  MOCK_ANNOUNCEMENTS,
+  omsAnnouncementFromDto,
+  logoutFromServer,
+  type MenuNode,
+  type OmsAnnouncementRecord,
+} from '@fleex/shared'
 import { clearSession, session, updateContext } from '../session'
 
 const router = useRouter()
 const route = useRoute()
 
 const menus = computed<MenuNode[]>(() => session.result?.menus ?? [])
+/** 菜单重装配失败原文（刷新时 /auth/menus 回读失败落 session.menuError）：壳层明示、
+ * 不静默——当前呈现的是上次服务端已装配的菜单，绝不回落本地全量菜单 */
+const menuError = computed(() => session.menuError)
 const warehouses = computed(() => session.result?.warehouses ?? [])
 const profile = computed(() => session.result?.profile)
 const activePath = computed(() => route.path)
@@ -15,6 +34,77 @@ const activePath = computed(() => route.path)
 function onMenuSelect(path: string) {
   if (path && path !== route.path) void router.push(path)
 }
+
+// ---------------------------------------------------------------------------
+// 公告登录弹窗（P0010 / 规格 §10.4，契约 OMS v1.0.22；后端 §67）：
+// 进应用（壳层挂载）拉弹窗待确认集——本客户可见且本账号尚未确认的已发布
+// 公告；有待确认则弹窗聚合呈现（一条弹窗列全部待确认公告，逐条确认），
+// 逐条点「我知道了」回写 ack 后该条移出待确认集、全部确认完弹窗自动关闭；
+// 未确认的公告下次进应用仍会弹窗（点「稍后」仅关闭本次弹窗、不落确认）。
+// ack 按账号维度落痕：客户内主/子账号各自确认一次、互不代偿（后端同口径）。
+// 拉取失败不静默：错误原文落在弹窗内呈现。
+// ---------------------------------------------------------------------------
+
+const announcementRealMode = isRealApiMode()
+const popupPending = ref<OmsAnnouncementRecord[]>([])
+const popupVisible = ref(false)
+const popupError = ref('')
+const mockAckedIds = ref<Set<number>>(new Set())
+
+async function loadPopupPending() {
+  popupError.value = ''
+  try {
+    if (announcementRealMode) {
+      const account = session.result?.profile.account ?? ''
+      const list = await listOmsAnnouncementPopupPending(getApiClient(), account)
+      popupPending.value = list.map(omsAnnouncementFromDto)
+    } else {
+      const customerId = mockAnnouncementCustomerId(session.result?.profile.customerCode ?? '')
+      popupPending.value =
+        customerId == null
+          ? []
+          : listOmsAnnouncementPopupPendingLocal(MOCK_ANNOUNCEMENTS, customerId, mockAckedIds.value)
+    }
+    if (popupPending.value.length) popupVisible.value = true
+  } catch (error) {
+    popupError.value =
+      error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    popupVisible.value = true
+  }
+}
+
+async function ackAnnouncement(item: OmsAnnouncementRecord) {
+  popupError.value = ''
+  try {
+    if (announcementRealMode) {
+      const account = session.result?.profile.account ?? ''
+      await ackOmsAnnouncement(getApiClient(), account, item.id)
+    } else {
+      const customerId = mockAnnouncementCustomerId(session.result?.profile.customerCode ?? '')
+      const result =
+        customerId == null
+          ? { ok: false, code: 'NOT_FOUND', message: `公告不存在: ${item.id}` }
+          : ackOmsAnnouncementLocal(MOCK_ANNOUNCEMENTS, customerId, mockAckedIds.value, item.id)
+      if (!result.ok || !result.value) {
+        popupError.value = `[${result.code}] ${result.message}`
+        return
+      }
+      mockAckedIds.value = result.value.ackedIds
+    }
+    popupPending.value = popupPending.value.filter((row) => row.id !== item.id)
+    if (!popupPending.value.length) {
+      popupVisible.value = false
+      ElMessage.success('公告已全部确认')
+    }
+  } catch (error) {
+    popupError.value =
+      error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  }
+}
+
+onMounted(() => {
+  void loadPopupPending()
+})
 
 function onCommand(command: string) {
   if (command === 'profile') void router.push('/profile')
@@ -106,10 +196,69 @@ function onCommand(command: string) {
         </el-dropdown>
       </el-header>
       <el-main class="main">
+        <el-alert
+          v-if="menuError"
+          type="error"
+          :closable="false"
+          show-icon
+          :title="`菜单装配失败，当前显示上次装配的菜单：${menuError}`"
+          data-testid="oms-shell-menu-error"
+          style="margin-bottom: 12px"
+        />
         <router-view />
       </el-main>
     </el-container>
   </el-container>
+
+  <el-dialog
+    v-model="popupVisible"
+    title="新公告"
+    width="640px"
+    :close-on-click-modal="false"
+    data-testid="oms-announcement-popup"
+  >
+    <el-alert
+      v-if="popupError"
+      :title="popupError"
+      type="error"
+      show-icon
+      class="popup-error"
+      data-testid="oms-announcement-popup-error"
+    />
+    <div
+      v-for="item in popupPending"
+      :key="item.id"
+      class="popup-item"
+      :data-testid="`oms-announcement-popup-item-${item.id}`"
+    >
+      <div class="popup-item-head">
+        <span class="popup-item-title">{{ item.title }}</span>
+        <el-tag v-if="item.permanent" size="small" type="success">常驻公告区</el-tag>
+      </div>
+      <!-- 公告正文为运营录入的富文本 HTML，按原文呈现（OmsAnnouncementView 展示字段） -->
+      <div class="popup-item-content" v-html="item.contentHtml" />
+      <ul v-if="item.attachments.length" class="popup-item-attachments">
+        <li v-for="att in item.attachments" :key="att.fileName">
+          附件：{{ att.fileName }}（{{ formatAttachmentSize(att.sizeBytes) }}）
+        </li>
+      </ul>
+      <div class="popup-item-actions">
+        <el-button
+          type="primary"
+          size="small"
+          :data-testid="`oms-announcement-popup-ack-${item.id}`"
+          @click="ackAnnouncement(item)"
+        >
+          我知道了
+        </el-button>
+      </div>
+    </div>
+    <template #footer>
+      <el-button data-testid="oms-announcement-popup-close" @click="popupVisible = false">
+        稍后
+      </el-button>
+    </template>
+  </el-dialog>
 </template>
 
 <style scoped>
@@ -160,5 +309,37 @@ function onCommand(command: string) {
 }
 .main {
   background: #f2f4f7;
+}
+.popup-error {
+  margin-bottom: 12px;
+}
+.popup-item {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+.popup-item:last-of-type {
+  border-bottom: none;
+}
+.popup-item-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.popup-item-title {
+  font-weight: 600;
+}
+.popup-item-content {
+  line-height: 1.7;
+  margin-top: 6px;
+}
+.popup-item-attachments {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: #606266;
+  font-size: 13px;
+}
+.popup-item-actions {
+  margin-top: 8px;
+  text-align: right;
 }
 </style>

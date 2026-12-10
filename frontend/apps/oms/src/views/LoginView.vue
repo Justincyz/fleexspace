@@ -12,6 +12,7 @@ import {
   getAuthToken,
   getDeviceId,
   getOmsMe,
+  getOmsMenus,
   isRealApiMode,
   loginOmsAccount,
   mockLogin,
@@ -83,12 +84,15 @@ async function dispatchStage(view: OmsStageDto) {
 }
 
 async function finishRealLogin(account: string) {
-  // SUCCESS 已由 API 层落令牌；以服务端 /auth/me 装配会话（客户/角色权限/仓库范围
-  // 均以下发为准）。装配失败不留半截会话：清令牌、回凭据阶段并明示错误。
+  // SUCCESS 已由 API 层落令牌；以服务端 /auth/me + /auth/menus 双下发装配会话
+  // （客户/角色权限/仓库范围用 /me、菜单树与入口键用 /menus）。装配任一回读失败
+  // 不留半截会话、不回落本地菜单：清令牌、回凭据阶段并明示错误。
   try {
-    const me = await getOmsMe(getApiClient())
+    const client = getApiClient()
+    const me = await getOmsMe(client)
+    const menus = await getOmsMenus(client)
     const token = getAuthToken()?.token ?? ''
-    saveSession(buildLoginResultFromOmsMe(me, token))
+    saveSession(buildLoginResultFromOmsMe(me, menus, token))
   } catch (error) {
     clearAuthToken()
     stage.value = 'credentials'

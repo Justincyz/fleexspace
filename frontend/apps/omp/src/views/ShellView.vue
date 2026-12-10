@@ -9,6 +9,9 @@ const router = useRouter()
 const route = useRoute()
 
 const menus = computed<MenuNode[]>(() => session.result?.menus ?? [])
+/** 菜单重装配失败原文（刷新时 /auth/menus 回读失败落 session.menuError）：壳层明示、
+ * 不静默——当前呈现的是上次服务端已装配的菜单，绝不回落本地全量菜单 */
+const menuError = computed(() => session.menuError)
 const warehouses = computed(() => session.result?.warehouses ?? [])
 const customers = computed(() => session.result?.customers ?? [])
 const profile = computed(() => session.result?.profile)
@@ -134,6 +137,15 @@ function onCommand(command: string) {
         </el-dropdown>
       </el-header>
       <el-main class="main">
+        <el-alert
+          v-if="menuError"
+          type="error"
+          :closable="false"
+          show-icon
+          :title="`菜单装配失败，当前显示上次装配的菜单：${menuError}`"
+          data-testid="omp-shell-menu-error"
+          style="margin-bottom: 12px"
+        />
         <router-view />
       </el-main>
     </el-container>

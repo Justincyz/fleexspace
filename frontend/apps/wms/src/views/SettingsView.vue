@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   ApiError,
@@ -26,8 +26,21 @@ const allowOverReceipt = ref(false)
 const pageError = ref('')
 const saving = ref(false)
 
+/**
+ * 当前仓数字 ID（仓库上下文统一包，§48 换标页同口径推广）：会话装配下发的
+ * WarehouseOption.id 为真源，装配缺失时回落联调静态上下文（既有壳层口径），
+ * 皆无则 undefined（real 落既有「联调上下文缺失」错误区、不回落本地表）；
+ * 壳层切仓即以新仓 ID 重载本仓设置。mock 语义不变。
+ */
+const currentWarehouse = computed(() =>
+  session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode),
+)
+const currentWarehouseId = computed<number | undefined>(
+  () => currentWarehouse.value?.id ?? resolveApiConfig().context.warehouseId,
+)
+
 async function loadSettings() {
-  const warehouseId = resolveApiConfig().context.warehouseId
+  const warehouseId = currentWarehouseId.value
   if (warehouseId === undefined) {
     pageError.value = '联调上下文缺失：未配置 warehouseId（VITE_WAREHOUSE_ID），无法加载入库设置'
     return
@@ -48,7 +61,7 @@ async function onToggleOverReceipt(next: boolean) {
     ElMessage.success(`超收开关已${next ? '开启' : '关闭'}（本地演示状态）`)
     return
   }
-  const warehouseId = resolveApiConfig().context.warehouseId
+  const warehouseId = currentWarehouseId.value
   if (warehouseId === undefined) {
     pageError.value = '联调上下文缺失：未配置 warehouseId（VITE_WAREHOUSE_ID），无法保存入库设置'
     return
@@ -70,6 +83,14 @@ async function onToggleOverReceipt(next: boolean) {
 onMounted(() => {
   if (realMode) void loadSettings()
 })
+
+/** 壳层切仓 → 以新仓装配 ID 重载本仓设置（real；mock 语义不变） */
+watch(
+  () => session.currentWarehouseCode,
+  () => {
+    if (realMode) void loadSettings()
+  },
+)
 </script>
 
 <template>

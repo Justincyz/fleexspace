@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
@@ -14,6 +14,7 @@ import {
   isRealApiMode,
   listWarningRules,
   MOCK_WARNING_RULES,
+  pageEntryVisible,
   MOCK_WARNING_WEBHOOK_TARGET,
   setWarningRuleEnabled,
   setWarningRuleEnabledLocal,
@@ -45,6 +46,15 @@ import { session } from '../session'
  */
 const realMode = isRealApiMode()
 const router = useRouter()
+
+/**
+ * 预警消息队列入口可见性（页内入口键 omp.system.warning-messages，后端 §58 起
+ * 随 /auth/menus 逐键下发、mock 模式本地同语义装配）：队列页不是菜单节点，其
+ * 入口显隐以装配判定为准（装配缺条目时回落可见，见 shared pageEntryVisible）。
+ */
+const warningMessagesVisible = computed(() =>
+  pageEntryVisible(session.result?.pageEntries, 'omp.system.warning-messages'),
+)
 
 const warehouseTz =
   session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode)?.timeZone || 'UTC'
@@ -318,6 +328,7 @@ function targetCellText(row: WarningRuleViewDto): string {
       </div>
       <div class="head-actions">
         <el-button
+          v-if="warningMessagesVisible"
           data-testid="omp-warning-rules-queue-link"
           @click="router.push('/system/warning-messages')"
         >

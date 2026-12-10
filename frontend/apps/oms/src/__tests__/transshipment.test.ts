@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { nextTick } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 import TransshipmentView from '../views/TransshipmentView.vue'
+import { session } from '../session'
 import { mountPage, seedSession } from './helpers'
 
 /**
@@ -86,5 +87,29 @@ describe('OMS 转运单页 · mock 模式', () => {
     byTestId('oms-transshipment-create-confirm').click()
     await settle()
     expect(wrapper.find('[data-testid="oms-transshipment-table"]').text()).toContain('待收货')
+  })
+
+  it('建单门（mock）：本地口径不变——子账号无授权收起；目录子孙覆盖 / 菜单码直命中后出现', async () => {
+    // mock 腿仍按 /me 权限集 + 本地对应表判定（real 改读装配菜单集不影响本腿）
+    seedSession({ account: 'submock01' })
+    session.result!.profile.accountType = 'customer_sub'
+    session.result!.permissions = []
+    const denied = await mountPage(TransshipmentView)
+    expect(denied.find('[data-testid="oms-transshipment-create"]').exists()).toBe(false)
+    expect(denied.text()).toContain('建单入口已收起')
+    denied.unmount()
+
+    seedSession({ account: 'submock02' })
+    session.result!.profile.accountType = 'customer_sub'
+    session.result!.permissions = ['OMS-3.1.5']
+    const granted = await mountPage(TransshipmentView)
+    expect(granted.find('[data-testid="oms-transshipment-create"]').exists()).toBe(true)
+    granted.unmount()
+
+    seedSession({ account: 'submock03' })
+    session.result!.profile.accountType = 'customer_sub'
+    session.result!.permissions = ['oms.transshipment']
+    const direct = await mountPage(TransshipmentView)
+    expect(direct.find('[data-testid="oms-transshipment-create"]').exists()).toBe(true)
   })
 })

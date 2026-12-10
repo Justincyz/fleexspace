@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   ApiError,
@@ -121,6 +121,20 @@ const destroyForm = reactive({
 })
 const destroyResult = ref('')
 
+/**
+ * 当前仓数字 ID（仓库上下文统一包，§48 换标页同口径推广）：会话装配下发的
+ * WarehouseOption.id 为真源，装配缺失时回落联调静态上下文（既有壳层口径），
+ * 皆无则 undefined（库位目录不加载、与既有静默口径一致）；壳层切仓即以新仓
+ * ID 重载库位目录。mock 语义不变（本页 real 面为 ID 直达，仓库维度仅库位
+ * 目录一处）。
+ */
+const currentWarehouse = computed(() =>
+  session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode),
+)
+const currentWarehouseId = computed<number | undefined>(
+  () => currentWarehouse.value?.id ?? resolveApiConfig().context.warehouseId,
+)
+
 async function loadDispositionSupport() {
   const client = getApiClient()
   try {
@@ -128,7 +142,7 @@ async function loadDispositionSupport() {
   } catch (error) {
     dispError.value = `处置状态加载失败：${errorText(error)}`
   }
-  const warehouseId = resolveApiConfig().context.warehouseId
+  const warehouseId = currentWarehouseId.value
   if (warehouseId !== undefined) {
     locationEntries.value = await listWmsLocations(client, warehouseId).catch(() => [])
   }
@@ -276,6 +290,14 @@ function submitMockDestruction() {
 onMounted(() => {
   if (realMode) void loadDispositionSupport()
 })
+
+/** 壳层切仓 → 以新仓装配 ID 重载库位目录（real；mock 语义不变） */
+watch(
+  () => session.currentWarehouseCode,
+  () => {
+    if (realMode) void loadDispositionSupport()
+  },
+)
 </script>
 
 <template>

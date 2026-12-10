@@ -26,6 +26,10 @@ import InventoryProductsView from './views/InventoryProductsView.vue'
 import OpsView from './views/OpsView.vue'
 import AuditLogsView from './views/AuditLogsView.vue'
 import SourcePlatformsView from './views/SourcePlatformsView.vue'
+import ExchangeRatesView from './views/ExchangeRatesView.vue'
+import AnnouncementsView from './views/AnnouncementsView.vue'
+import InventoryAnalysisView from './views/InventoryAnalysisView.vue'
+import AgeAnalysisView from './views/AgeAnalysisView.vue'
 import { isRealApiMode, setSessionInvalidHandler } from '@fleex/shared'
 import { clearSession, isLoggedIn, refreshSessionFromServer, restoreSession } from './session'
 
@@ -117,14 +121,25 @@ export const router = createRouter({
           props: { tab: 'freight' },
         },
         { path: '/tools/trial', name: 'tools-trial', component: TrialView },
+        // 统计分析（菜单节点 omp.statistics.inventory / omp.statistics.aging 既有挂载落真页，后端 §63）
+        {
+          path: '/statistics/inventory',
+          name: 'statistics-inventory',
+          component: InventoryAnalysisView,
+        },
+        { path: '/statistics/aging', name: 'statistics-aging', component: AgeAnalysisView },
         // 第 5 波 · 费用与监管
         { path: '/finance/fee-documents', name: 'fee-documents', component: FeeDocumentsView },
         { path: '/finance/bills', name: 'bills', component: BillsView },
         { path: '/finance/cost', name: 'cost-reconcile', component: CostReconcileView },
         { path: '/customer/recharge-audit', name: 'recharge-audit', component: RechargeAuditView },
         { path: '/system/alert-messages', name: 'alert-messages', component: WarningMessagesView },
+        // 汇率管理（系统设置 · TC-WP01-014 汇率腿）：菜单节点 omp.system.exchange-rates 既有挂载落真页
+        { path: '/system/exchange-rates', name: 'exchange-rates', component: ExchangeRatesView },
         // 预警设置（规则面，P0009/§10.3）：菜单节点 omp.system.alert-settings 既有挂载落真页
         { path: '/system/alert-settings', name: 'alert-settings', component: WarningRulesView },
+        // 公告设置（P0010/§10.4）：菜单节点 omp.system.announcements 由套餐锁定占位转真页
+        { path: '/system/announcements', name: 'announcements', component: AnnouncementsView },
         // 预警消息队列（处理面）：无新增菜单节点，经预警设置页内入口进入（menu-catalog 登记）
         {
           path: '/system/warning-messages',

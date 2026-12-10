@@ -19,9 +19,13 @@ import { mountPage, seedSession } from './helpers'
 
 /**
  * 安全轮 · OMP real 模式登录与令牌接线（客户端边界打桩契约形状响应）：
- * - 登录成功：令牌落存储、随后调 /auth/me 以服务端下发装配会话（菜单按权限集收口、
- *   profile/仓库/客户清单用 /me 字段）、跳首页；登录请求仍带 X-Tenant-Id 定位；
- * - 刷新恢复会话：restore 后调 /me 重装配，菜单与清单以最新下发为准；
+ * - 登录成功：令牌落存储、随后调 /auth/me + /auth/menus 双下发装配会话（菜单树与
+ *   页内入口键以 /menus 下发为准、profile/仓库/客户清单用 /me 字段）、跳首页；
+ *   登录请求仍带 X-Tenant-Id 定位；
+ * - 刷新恢复会话：restore 后双回读重装配，菜单与清单以最新下发为准；
+ * - 菜单装配失败降级：登录时 /menus 失败 → 清令牌 + 错误原文落登录页错误区、
+ *   不回落本地菜单；刷新时 /menus 失败 → 保留恢复会话 + 失败原文落
+ *   session.menuError（壳层错误提示）、不静默；
  * - 登录失败：AUTH_FAILED / ACCOUNT_DISABLED 的错误码 + 后端文案原文落页内错误区，不落令牌；
  * - 业务请求 401 SESSION_INVALID：API 层清令牌 + 回调处置钩子 + 置提示标记，
  *   登录页据标记呈现「会话已失效，请重新登录」。
@@ -38,6 +42,59 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 function ok<T>(data: T) {
   return { code: '0', message: 'ok', data }
+}
+
+/** /auth/menus 下发节点（契约 MenuNodeView 形状，缺省字段与后端序列化口径一致） */
+function menuNode(partial: Record<string, unknown> & { code: string; title: string }) {
+  return {
+    path: null,
+    placement: null,
+    locked: false,
+    catalogCode: null,
+    sortOrder: 0,
+    children: [],
+    ...partial,
+  }
+}
+
+/** 权限集 ['OMP-1.1'] 的后端过滤下发（后端 §58/AuthMenusTest 钉口径）：客户列表 + 无目录对应节点的序列号管理 */
+function menusForCustomerList() {
+  return {
+    end: 'OMP',
+    menus: [
+      menuNode({
+        code: 'omp.customer',
+        title: '客户管理',
+        catalogCode: 'OMP-1',
+        children: [
+          menuNode({
+            code: 'omp.customer.list',
+            title: '客户列表',
+            path: '/customer/list',
+            catalogCode: 'OMP-1.1',
+          }),
+        ],
+      }),
+      menuNode({
+        code: 'omp.product',
+        title: '产品管理',
+        catalogCode: 'OMP-2',
+        children: [
+          menuNode({
+            code: 'omp.product.serial-numbers',
+            title: '序列号管理',
+            path: '/product/serial-numbers',
+            locked: true,
+          }),
+        ],
+      }),
+    ],
+    pageEntries: [
+      { code: 'omp.tools.audit-logs', catalogCode: 'OMP-11.1', visible: false },
+      { code: 'omp.system.warning-messages', catalogCode: 'OMP-7.8', visible: false },
+      { code: 'omp.tools.source-platforms', catalogCode: 'OMP-7.6', visible: false },
+    ],
+  }
 }
 
 type Handler = (url: string, init?: RequestInit) => Response
@@ -111,7 +168,7 @@ afterEach(() => {
 })
 
 describe('OMP 安全轮 · real 模式登录', { timeout: 30000 }, () => {
-  it('登录成功：令牌落存储、/me 装配（菜单按权限集收口、清单用下发）、跳首页', async () => {
+  it('登录成功：令牌落存储、/me + /menus 双下发装配（菜单与入口键以下发为准）、跳首页', async () => {
     const fetchMock = stubFetch((url) => {
       if (url === 'http://api.test/api/omp/auth/login')
         return jsonResponse(
@@ -135,6 +192,8 @@ describe('OMP 安全轮 · real 模式登录', { timeout: 30000 }, () => {
             customers: [{ id: 11, code: '5PAE001', name: '客户一' }],
           }),
         )
+      if (url === 'http://api.test/api/omp/auth/menus')
+        return jsonResponse(ok(menusForCustomerList()))
       throw new Error(`未预期的请求: ${url}`)
     })
     const { wrapper, router } = await mountLogin()
@@ -146,7 +205,7 @@ describe('OMP 安全轮 · real 模式登录', { timeout: 30000 }, () => {
     expect(session.result?.token).toBe('tok-omp-login')
     expect(session.result?.warehouses.map((w) => w.code)).toEqual(['WH01'])
     expect(session.result?.customers.map((c) => c.code)).toEqual(['5PAE001'])
-    // 菜单按 /me 权限集收口：只授予客户列表（OMP-1.1），财务/首页等不出现
+    // 菜单以 /menus 下发为准：只授予客户列表（OMP-1.1）的过滤结果，财务/首页等不出现
     const menuCodes = session.result?.menus.map((m) => m.code) ?? []
     expect(menuCodes).toContain('omp.customer')
     expect(menuCodes).not.toContain('omp.dashboard')
@@ -154,6 +213,12 @@ describe('OMP 安全轮 · real 模式登录', { timeout: 30000 }, () => {
     expect(
       session.result?.menus.find((m) => m.code === 'omp.customer')?.children?.map((c) => c.code),
     ).toEqual(['omp.customer.list'])
+    // 页内入口键可见性随下发携带（OMP-1.1 口径下 3 键均不可见，与后端 AuthMenusTest 钉口径一致）
+    expect(session.result?.pageEntries).toEqual([
+      { code: 'omp.tools.audit-logs', catalogCode: 'OMP-11.1', visible: false },
+      { code: 'omp.system.warning-messages', catalogCode: 'OMP-7.8', visible: false },
+      { code: 'omp.tools.source-platforms', catalogCode: 'OMP-7.6', visible: false },
+    ])
     expect(router.currentRoute.value.path).toBe('/home')
     const loginCall = fetchMock.mock.calls[0]!
     const headers = loginCall[1]?.headers as Record<string, string>
@@ -168,9 +233,53 @@ describe('OMP 安全轮 · real 模式登录', { timeout: 30000 }, () => {
     const meHeaders = meCall[1]?.headers as Record<string, string>
     expect(meHeaders['Authorization']).toBe('Bearer tok-omp-login')
     expect(meHeaders['X-Tenant-Id']).toBeUndefined()
+    // /menus 请求同样以令牌为身份
+    const menusCall = fetchMock.mock.calls.find(([url]) => url.endsWith('/auth/menus'))!
+    expect((menusCall[1]?.headers as Record<string, string>)['Authorization']).toBe(
+      'Bearer tok-omp-login',
+    )
   })
 
-  it('刷新恢复会话：restore 后调 /me 重装配，菜单与清单以最新下发为准、当前仓保留', async () => {
+  it('登录装配失败：/menus 回 500 → 清令牌、错误原文落登录页错误区、不装配会话、不回落本地菜单', async () => {
+    stubFetch((url) => {
+      if (url === 'http://api.test/api/omp/auth/login')
+        return jsonResponse(
+          ok({
+            token: 'tok-omp-login',
+            expiresAt: '2026-12-08T00:00:00Z',
+            account: 'admin',
+            end: 'OMP',
+          }),
+        )
+      if (url === 'http://api.test/api/omp/auth/me')
+        return jsonResponse(
+          ok({
+            end: 'OMP',
+            account: 'admin',
+            name: '平台管理员',
+            roleId: 1,
+            roleName: '运营角色',
+            permissions: ['OMP-1.1'],
+            warehouses: [{ id: 1, code: 'WH01', name: '一仓' }],
+            customers: [{ id: 11, code: '5PAE001', name: '客户一' }],
+          }),
+        )
+      if (url === 'http://api.test/api/omp/auth/menus')
+        return jsonResponse({ code: 'INTERNAL', message: '菜单服务不可用', data: null }, 500)
+      throw new Error(`未预期的请求: ${url}`)
+    })
+    const { wrapper, router } = await mountLogin()
+    await fillAndSubmit(wrapper, 'admin', 'secret')
+    const errorBox = wrapper.find('[data-testid="omp-login-error"]')
+    expect(errorBox.exists()).toBe(true)
+    expect(errorBox.text()).toContain('菜单服务不可用')
+    expect(errorBox.text()).toContain('INTERNAL')
+    expect(getAuthToken()).toBeNull()
+    expect(session.result).toBeNull()
+    expect(router.currentRoute.value.path).toBe('/login')
+  })
+
+  it('刷新恢复会话：restore 后双回读重装配，菜单与清单以最新下发为准、当前仓保留', async () => {
     const { refreshSessionFromServer, restoreSession, saveSession } = await import('../session')
     // 模拟刷新前已落盘的会话（菜单为旧装配全量、当前仓 WH01）
     saveSession({
@@ -185,6 +294,7 @@ describe('OMP 安全轮 · real 模式登录', { timeout: 30000 }, () => {
       },
       permissions: [],
       menus: [],
+      pageEntries: [],
       warehouses: [
         { code: 'WH01', name: '一仓', timeZone: '', currency: '' },
         { code: 'WH02', name: '二仓', timeZone: '', currency: '' },
@@ -209,6 +319,25 @@ describe('OMP 安全轮 · real 模式登录', { timeout: 30000 }, () => {
             customers: [{ id: 11, code: '5PAE001', name: '客户一' }],
           }),
         )
+      if (url === 'http://api.test/api/omp/auth/menus')
+        return jsonResponse(
+          ok({
+            end: 'OMP',
+            menus: [
+              menuNode({
+                code: 'omp.dashboard',
+                title: '首页',
+                path: '/home',
+                catalogCode: 'OMP-15',
+              }),
+            ],
+            pageEntries: [
+              { code: 'omp.tools.audit-logs', catalogCode: 'OMP-11.1', visible: false },
+              { code: 'omp.system.warning-messages', catalogCode: 'OMP-7.8', visible: false },
+              { code: 'omp.tools.source-platforms', catalogCode: 'OMP-7.6', visible: false },
+            ],
+          }),
+        )
       throw new Error(`未预期的请求: ${url}`)
     })
     restoreSession()
@@ -218,9 +347,57 @@ describe('OMP 安全轮 · real 模式登录', { timeout: 30000 }, () => {
     const menuCodes = session.result?.menus.map((m) => m.code) ?? []
     expect(menuCodes).toContain('omp.dashboard')
     expect(menuCodes).not.toContain('omp.customer')
-    // 当前仓 WH01 仍在下发清单内 → 保留；客户清单以下发为准
+    // 当前仓 WH01 仍在下发清单内 → 保留；客户清单以下发为准；重装配成功清错误提示
     expect(session.currentWarehouseCode).toBe('WH01')
     expect(session.result?.customers.map((c) => c.code)).toEqual(['5PAE001'])
+    expect(session.menuError).toBe('')
+  })
+
+  it('刷新装配失败：/menus 回 500 → 保留恢复会话（菜单不变、不回落本地全量）、失败原文落 menuError', async () => {
+    const { refreshSessionFromServer, restoreSession, saveSession } = await import('../session')
+    saveSession({
+      token: 'tok-omp-login',
+      profile: {
+        account: 'admin',
+        displayName: '旧装配',
+        email: '',
+        phone: '',
+        roleName: '',
+        accountType: 'employee',
+      },
+      permissions: ['OMP-1.1'],
+      menus: [{ code: 'omp.customer', title: '客户管理' }],
+      pageEntries: [],
+      warehouses: [{ code: 'WH01', name: '一仓', timeZone: '', currency: '' }],
+      customers: [],
+    })
+    setAuthToken({ token: 'tok-omp-login', expiresAt: null, account: 'admin', end: 'omp' })
+    stubFetch((url) => {
+      if (url === 'http://api.test/api/omp/auth/me')
+        return jsonResponse(
+          ok({
+            end: 'OMP',
+            account: 'admin',
+            name: '平台管理员',
+            roleId: 1,
+            roleName: '运营角色',
+            permissions: ['OMP-15'],
+            warehouses: [{ id: 1, code: 'WH01', name: '一仓' }],
+            customers: [],
+          }),
+        )
+      if (url === 'http://api.test/api/omp/auth/menus')
+        return jsonResponse({ code: 'INTERNAL', message: '菜单服务不可用', data: null }, 500)
+      throw new Error(`未预期的请求: ${url}`)
+    })
+    restoreSession()
+    await refreshSessionFromServer()
+    // 恢复会话原样保留：profile 仍为旧装配、菜单仍为旧装配的一棵（非本地全量树）
+    expect(session.result?.profile.displayName).toBe('旧装配')
+    expect(session.result?.menus.map((m) => m.code)).toEqual(['omp.customer'])
+    // 失败原文（含错误码）落壳层错误状态，不静默
+    expect(session.menuError).toContain('菜单服务不可用')
+    expect(session.menuError).toContain('INTERNAL')
   })
 
   it('AUTH_FAILED：错误码与后端文案落页内错误区，不落令牌、不跳页', async () => {

@@ -594,6 +594,11 @@ async function submitCreate() {
     <el-button type="primary" data-testid="oms-inbound-create" @click="openCreate"
       >新建入库预报</el-button
     >
+    <el-button
+      data-testid="oms-inbound-exception-parcels-entry"
+      @click="router.push('/service/exception-parcels')"
+      >异常件（只读）</el-button
+    >
     <el-alert
       v-if="listError"
       class="scope-note"

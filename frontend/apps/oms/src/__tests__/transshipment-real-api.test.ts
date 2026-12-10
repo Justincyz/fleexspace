@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { flushPromises } from '@vue/test-utils'
-import { configureApi, resetApiConfig } from '@fleex/shared'
+import { configureApi, resetApiConfig, type MenuNode } from '@fleex/shared'
 import TransshipmentView from '../views/TransshipmentView.vue'
 import { session } from '../session'
 import { mountPage, seedSession } from './helpers'
@@ -225,6 +225,29 @@ async function pickSelectOption(selectTestId: string, optionText: string) {
   await settle()
 }
 
+/**
+ * 会话菜单集夹具（形状 = 后端 /auth/menus 装配下发经 menuNodesFromDto 规范化后的
+ * MenuNode 字面）：oms.home 的目录对应为 null（后端 MenuCatalog 叶子规则恒显示），
+ * oms.transshipment 为根级叶子、目录码 OMS-3.1。管理员由后端全量直通
+ * （SessionAssemblyService.omsMenus → fullMenus），集内恒含转运节点；
+ * 子账号集由后端按角色菜单权限集以同一叶子规则过滤（见门测试各景注记）。
+ */
+const HOME_NODE: MenuNode = { code: 'oms.home', title: '首页', path: '/' }
+const TRANSSHIPMENT_NODE: MenuNode = {
+  code: 'oms.transshipment',
+  title: '转运',
+  path: '/transshipment',
+}
+const ADMIN_MENUS: MenuNode[] = [
+  HOME_NODE,
+  {
+    code: 'oms.inventory',
+    title: '库存',
+    children: [{ code: 'oms.inventory.products', title: '产品', path: '/inventory/products' }],
+  },
+  TRANSSHIPMENT_NODE,
+]
+
 beforeEach(() => {
   createdPosted = false
   configureApi({
@@ -234,6 +257,8 @@ beforeEach(() => {
     context: { customerId: 11, warehouseId: 21 },
   })
   seedSession({ account: 'musetest' })
+  // 管理员会话：后端菜单装配全量直通，菜单集含转运节点（建单门开）
+  session.result!.menus = ADMIN_MENUS
 })
 
 afterEach(() => {
@@ -393,20 +418,48 @@ describe('OMS 转运单页 · real 模式（契约 v1.0.8）', () => {
     expect(body.warehouseId).toBe(21)
   })
 
-  it('子账号无转运节点：建单入口收起；授予目录节点（含子孙）后出现', async () => {
+  it('建单门（real）：只读会话装配菜单集——后端按授权集过滤下发的节点在/不在集内决定门开/门关', async () => {
     stubFetch()
-    seedSession({ account: 'sub01' })
-    session.result!.profile.accountType = 'customer_sub'
-    session.result!.permissions = []
-    const denied = await mountPage(TransshipmentView)
-    expect(denied.find('[data-testid="oms-transshipment-create"]').exists()).toBe(false)
-    expect(denied.text()).toContain('建单入口已收起')
-    denied.unmount()
+    const createExists = async () => {
+      const wrapper = await mountPage(TransshipmentView)
+      const exists = wrapper.find('[data-testid="oms-transshipment-create"]').exists()
+      const text = wrapper.text()
+      wrapper.unmount()
+      return { exists, text }
+    }
+    const seedSub = (account: string, permissions: string[], menus: MenuNode[]) => {
+      seedSession({ account })
+      session.result!.profile.accountType = 'customer_sub'
+      session.result!.permissions = permissions
+      session.result!.menus = menus
+    }
 
-    seedSession({ account: 'sub02' })
-    session.result!.profile.accountType = 'customer_sub'
-    session.result!.permissions = ['OMS-3.1.5']
-    const granted = await mountPage(TransshipmentView)
-    expect(granted.find('[data-testid="oms-transshipment-create"]').exists()).toBe(true)
+    // 景 1 · 空授权集：后端下发仅恒显示的 oms.home（目录对应 null），转运不在集内 → 门关
+    seedSub('sub01', [], [HOME_NODE])
+    const denied = await createExists()
+    expect(denied.exists).toBe(false)
+    expect(denied.text).toContain('建单入口已收起')
+
+    // 景 2 · 授予目录子孙 OMS-3.1.5：后端叶子同链覆盖命中，转运节点下发在集内 → 门开
+    seedSub('sub02', ['OMS-3.1.5'], [HOME_NODE, TRANSSHIPMENT_NODE])
+    expect((await createExists()).exists).toBe(true)
+
+    // 景 3 · 授予目录祖先 OMS-3：同链覆盖命中，转运节点下发在集内 → 门开
+    seedSub('sub03', ['OMS-3'], [HOME_NODE, TRANSSHIPMENT_NODE])
+    expect((await createExists()).exists).toBe(true)
+
+    // 景 4 · 授予菜单码本身（骨架期自由字符串兼容，后端 leafGranted 直命中腿）：
+    // 转运节点下发在集内 → 门开
+    seedSub('sub04', ['oms.transshipment'], [HOME_NODE, TRANSSHIPMENT_NODE])
+    expect((await createExists()).exists).toBe(true)
+
+    // 景 5 · 反钉：/me 权限集含 OMS-3.1.5 但装配菜单集不含转运节点 → 仍门关。
+    // real 门只认装配结果，不回落 /me 权限集 + 本地对应表推导（本包收口核心）。
+    seedSub('sub05', ['OMS-3.1.5'], [HOME_NODE])
+    expect((await createExists()).exists).toBe(false)
+
+    // 景 6 · 装配缺失（menus 为空集，如装配失败无菜单）→ 门关，不回落本地表
+    seedSub('sub06', ['OMS-3.1.5'], [])
+    expect((await createExists()).exists).toBe(false)
   })
 })

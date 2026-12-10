@@ -221,6 +221,100 @@ describe('OMP 费用项 · 条件编辑面（条件编辑面对齐包 2026-12-09
   })
 })
 
+describe('OMP 费用项 · 五标量编辑面（标量字段编辑面补齐包 2026-12-10）', () => {
+  function scalarInput(testid: string): HTMLInputElement {
+    const input = document.body.querySelector<HTMLInputElement>(`[data-testid="${testid}"] input`)
+    if (!input) throw new Error(`未找到标量输入 ${testid}`)
+    return input
+  }
+
+  function setScalar(testid: string, value: string) {
+    const input = scalarInput(testid)
+    input.value = value
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  }
+
+  async function openEditForRow(wrapper: Awaited<ReturnType<typeof mountPage>>, name: string) {
+    const row = wrapper.findAll('tr').find((tr) => tr.text().includes(name))
+    if (!row) throw new Error(`未找到费用项行：${name}`)
+    await row.find('button').trigger('click')
+    await settle()
+  }
+
+  it('新建面五控件齐备：可空四字段空态占位明示可空语义、freeQty 默认 0', async () => {
+    await mountPage(PricingView, { tab: 'fees' })
+    bodyButton('新建费用项').click()
+    await settle()
+    expect(scalarInput('omp-pricing-fee-free-qty-input').value).toBe('0')
+    expect(scalarInput('omp-pricing-fee-dim-divisor-input').value).toBe('')
+    expect(scalarInput('omp-pricing-fee-dim-divisor-input').placeholder).toContain('5000')
+    expect(scalarInput('omp-pricing-fee-box-weight-limit-input').value).toBe('')
+    expect(scalarInput('omp-pricing-fee-box-weight-limit-input').placeholder).toContain('未设置')
+    expect(scalarInput('omp-pricing-fee-min-charge-input').value).toBe('')
+    expect(scalarInput('omp-pricing-fee-min-charge-input').placeholder).toContain('不设下限')
+    expect(scalarInput('omp-pricing-fee-max-charge-input').value).toBe('')
+    expect(scalarInput('omp-pricing-fee-max-charge-input').placeholder).toContain('不设上限')
+  })
+
+  it('UI 编辑路径往返保真：新建填五值保存 → 再编辑逐项回读一致', async () => {
+    const wrapper = await mountPage(PricingView, { tab: 'fees' })
+    bodyButton('新建费用项').click()
+    await settle()
+    const nameInput = document.body.querySelector<HTMLInputElement>(
+      '.el-dialog .el-form-item input',
+    )
+    if (!nameInput) throw new Error('未找到名称输入框')
+    nameInput.value = '标量往返费'
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    setScalar('omp-pricing-fee-free-qty-input', '2')
+    setScalar('omp-pricing-fee-dim-divisor-input', '6000')
+    setScalar('omp-pricing-fee-box-weight-limit-input', '50')
+    setScalar('omp-pricing-fee-min-charge-input', '1.5')
+    setScalar('omp-pricing-fee-max-charge-input', '99')
+    await settle()
+    bodyButton('保存').click()
+    await settle()
+    expect(wrapper.text()).toContain('标量往返费')
+    await openEditForRow(wrapper, '标量往返费')
+    expect(scalarInput('omp-pricing-fee-free-qty-input').value).toBe('2')
+    expect(scalarInput('omp-pricing-fee-dim-divisor-input').value).toBe('6000')
+    expect(scalarInput('omp-pricing-fee-box-weight-limit-input').value).toBe('50')
+    expect(scalarInput('omp-pricing-fee-min-charge-input').value).toBe('1.5')
+    expect(scalarInput('omp-pricing-fee-max-charge-input').value).toBe('99')
+  })
+
+  it('清空语义：可空字段清空保存后回读为空（null）；freeQty 清空归 0（后端缺省口径）', async () => {
+    const wrapper = await mountPage(PricingView, { tab: 'fees' })
+    bodyButton('新建费用项').click()
+    await settle()
+    const nameInput = document.body.querySelector<HTMLInputElement>(
+      '.el-dialog .el-form-item input',
+    )
+    if (!nameInput) throw new Error('未找到名称输入框')
+    nameInput.value = '标量清空费'
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    setScalar('omp-pricing-fee-free-qty-input', '3')
+    setScalar('omp-pricing-fee-min-charge-input', '1.5')
+    setScalar('omp-pricing-fee-dim-divisor-input', '6000')
+    await settle()
+    bodyButton('保存').click()
+    await settle()
+    expect(wrapper.text()).toContain('标量清空费')
+    await openEditForRow(wrapper, '标量清空费')
+    setScalar('omp-pricing-fee-free-qty-input', '')
+    setScalar('omp-pricing-fee-min-charge-input', '')
+    setScalar('omp-pricing-fee-dim-divisor-input', '')
+    await settle()
+    bodyButton('保存').click()
+    await settle()
+    await openEditForRow(wrapper, '标量清空费')
+    expect(scalarInput('omp-pricing-fee-free-qty-input').value).toBe('0')
+    expect(scalarInput('omp-pricing-fee-min-charge-input').value).toBe('')
+    expect(scalarInput('omp-pricing-fee-dim-divisor-input').value).toBe('')
+  })
+})
+
 describe('OMP 物流管理（第 2 波 #13）', () => {
   it('渠道列表渲染 8 个渠道与绑仓/绑物流费', async () => {
     const wrapper = await mountPage(LogisticsView, { tab: 'channels' })

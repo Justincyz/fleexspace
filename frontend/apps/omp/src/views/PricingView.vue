@@ -111,6 +111,12 @@ function saveFreightPipeline() {
 // 呈现、顺序即回读序；保存以表单全部规则整体替换（后端整体替换口径），
 // 条件真实下发。同源 validateFeeItem 为前端预检（与后端校验原文逐项对齐），
 // 后端校验原文为最终判定。mock 模式同模型同校验（种子标签条件已保形映射）。
+// 五标量编辑面（标量字段编辑面补齐包 2026-12-10）：freeQty / dimDivisor /
+// boxWeightLimitLb / minCharge / maxCharge 由「回读原样回环」升级为表单可编辑
+// 控件，语义以后端实体/引擎为准（见 pricing.ts FeeItem 五字段注）：freeQty
+// 不可空（缺省 0）、其余四字段可空（清空回写 null = 清除），后端对五字段无
+// 取值范围校验、前端不另立口径，仅 ELIGIBLE_BOX_QTY 须 boxWeightLimitLb
+// 非空一条由 validateFeeItem 同源镜像。
 const cloneFeeRules = (rules: FeeItemRule[]): FeeItemRule[] =>
   rules.map((r) => ({
     conditions: r.conditions.map((c) => ({ ...c })),
@@ -252,6 +258,14 @@ async function saveFeeItem() {
   feeForm.dispositionAction = feeForm.dispositionAction?.trim()
     ? feeForm.dispositionAction.trim()
     : null
+  // 五标量归一（与后端落库口径一致）：freeQty 不可空——后端控制器仅在非空时
+  // 赋值、实体缺省 0，清空/未填一律按 0 保存；其余四字段可空，输入框清空
+  // 产生的 undefined 归一为 null（回写即清除已设值，后端整体覆盖口径）
+  feeForm.freeQty = feeForm.freeQty ?? 0
+  feeForm.dimDivisor = feeForm.dimDivisor ?? null
+  feeForm.boxWeightLimitLb = feeForm.boxWeightLimitLb ?? null
+  feeForm.minCharge = feeForm.minCharge ?? null
+  feeForm.maxCharge = feeForm.maxCharge ?? null
   const { errors, warnings } = validateFeeItem({ ...feeForm })
   feeWarnings.value = warnings
   if (errors.length) return ElMessage.error(errors[0])
@@ -1096,7 +1110,7 @@ onMounted(() => {
         v-if="realMode"
         type="warning"
         :closable="false"
-        title="real 模式口径（契约 OMP v1.0.18）：表单按服务端 FeeItemView 回读的规则/条件/分档逐字段呈现（顺序即回读序）；保存时以表单全部规则整体替换该费用项的规则集（后端整体替换口径）。"
+        title="real 模式口径（契约 OMP v1.0.18）：表单按服务端 FeeItemView 回读的标量/规则/条件/分档逐字段呈现（顺序即回读序）；保存时以表单全部规则整体替换该费用项的规则集（后端整体替换口径）。"
         data-testid="omp-pricing-fee-real-rules-note"
         class="dialog-note"
       />
@@ -1159,6 +1173,55 @@ onMounted(() => {
             <el-option label="实重" value="实重" />
             <el-option label="实重与体积重取大" value="实重与体积重取大" />
           </el-select>
+        </el-form-item>
+        <el-form-item label="免计数量">
+          <el-input-number
+            v-model="feeForm.freeQty"
+            data-testid="omp-pricing-fee-free-qty-input"
+            placeholder="0 = 不减免"
+          />
+          <span class="hint"
+            >计费量先扣减免量再计价（仅按量计价 PER_UNIT 生效，扣后 ≤ 0 不计费）；不可空，清空按 0
+            保存</span
+          >
+        </el-form-item>
+        <el-form-item label="体积重除数">
+          <el-input-number
+            v-model="feeForm.dimDivisor"
+            data-testid="omp-pricing-fee-dim-divisor-input"
+            placeholder="留空 = 后端默认 5000"
+          />
+          <span class="hint"
+            >体积重 = 总体积（cm³）÷ 除数（kg 口径）；仅计费变量 = 票总重且重量口径 =
+            实重与体积重取大时生效</span
+          >
+        </el-form-item>
+        <el-form-item label="单箱上限">
+          <el-input-number
+            v-model="feeForm.boxWeightLimitLb"
+            data-testid="omp-pricing-fee-box-weight-limit-input"
+            placeholder="留空 = 未设置"
+          />
+          <span class="hint"
+            >单位 lb（含等于）；计费变量 = 合格箱数（ELIGIBLE_BOX_QTY）时必填，统计单箱重量 ≤
+            上限的箱数</span
+          >
+        </el-form-item>
+        <el-form-item label="最低收费">
+          <el-input-number
+            v-model="feeForm.minCharge"
+            data-testid="omp-pricing-fee-min-charge-input"
+            placeholder="留空 = 不设下限"
+          />
+          <span class="hint">命中金额 &gt; 0 且低于下限时按下限收取；留空 = 不设下限</span>
+        </el-form-item>
+        <el-form-item label="最高收费">
+          <el-input-number
+            v-model="feeForm.maxCharge"
+            data-testid="omp-pricing-fee-max-charge-input"
+            placeholder="留空 = 不设上限"
+          />
+          <span class="hint">命中金额高于上限时按上限封顶；留空 = 不设上限</span>
         </el-form-item>
         <el-form-item label="规则/分档">
           <div v-for="(rule, r) in feeForm.rules" :key="r" class="fee-rule-block">

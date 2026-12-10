@@ -11,6 +11,8 @@ import { mountPage, seedSession } from './helpers'
  * 不再只含本页经 API 建出的单；页签即状态筛选：切换页签按 OMS 状态枚举名作为
  * status 参数重新拉取，页签计数另取不带 status 的全量；账号不存在
  * （404 ACCOUNT_NOT_FOUND）落页内错误区明示。真后端联合实跑由 QA 下一轮做。
+ * v1.0.20 起列表响应行改视图行 {order, waveCode}：本文件桩数据按新形状供数，
+ * 并钉波次列呈现（已入波次呈波次单号、未入波次呈「—」不回落 waveId 数值）。
  */
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -71,9 +73,17 @@ function stubListFetch() {
       return jsonResponse(ok([]))
     }
     if (url.includes('/api/oms/outbound-orders')) {
-      if (url.includes('status=SHIPPED')) return jsonResponse(ok([SHIPPED]))
-      if (url.includes('status=PENDING_SUBMIT')) return jsonResponse(ok([PENDING]))
-      return jsonResponse(ok([PENDING, SHIPPED]))
+      // v1.0.20 列表行形状：视图行 {order, waveCode}（SHIPPED 已入波次、PENDING 未入）
+      if (url.includes('status=SHIPPED'))
+        return jsonResponse(ok([{ order: SHIPPED, waveCode: 'WAV00000002' }]))
+      if (url.includes('status=PENDING_SUBMIT'))
+        return jsonResponse(ok([{ order: PENDING, waveCode: null }]))
+      return jsonResponse(
+        ok([
+          { order: PENDING, waveCode: null },
+          { order: SHIPPED, waveCode: 'WAV00000002' },
+        ]),
+      )
     }
     throw new Error(`未预期的请求: ${url}`)
   })
@@ -130,6 +140,9 @@ describe('OMS 出库单列表联调 real 模式', { timeout: 30000 }, () => {
     expect(text).toContain('OBS2612070002')
     expect(text).toContain('待提交')
     expect(text).toContain('已出库')
+    // 波次列：已入波次单呈波次单号（行级回填 waveCode），未入波次呈「—」
+    expect(text).toContain('WAV00000002')
+    expect(text).toContain('—')
     // 页签计数来自不带 status 的全量
     expect(text).toContain('全部（2）')
     expect(text).toContain('待提交（1）')
@@ -195,7 +208,12 @@ describe('OMS 出库单列表联调 real 模式', { timeout: 30000 }, () => {
         )
       }
       if (url.includes('/api/oms/outbound-orders')) {
-        return jsonResponse(ok([PENDING, SHIPPED]))
+        return jsonResponse(
+          ok([
+            { order: PENDING, waveCode: null },
+            { order: SHIPPED, waveCode: 'WAV00000002' },
+          ]),
+        )
       }
       throw new Error(`未预期的请求: ${url}`)
     })
@@ -242,7 +260,12 @@ describe('OMS 出库单列表联调 real 模式', { timeout: 30000 }, () => {
         )
       }
       if (url.includes('/api/oms/outbound-orders')) {
-        return jsonResponse(ok([PENDING, SHIPPED]))
+        return jsonResponse(
+          ok([
+            { order: PENDING, waveCode: null },
+            { order: SHIPPED, waveCode: 'WAV00000002' },
+          ]),
+        )
       }
       throw new Error(`未预期的请求: ${url}`)
     })
@@ -269,7 +292,12 @@ describe('OMS 出库单列表联调 real 模式', { timeout: 30000 }, () => {
         )
       }
       if (url.includes('/api/oms/outbound-orders')) {
-        return jsonResponse(ok([PENDING, SHIPPED]))
+        return jsonResponse(
+          ok([
+            { order: PENDING, waveCode: null },
+            { order: SHIPPED, waveCode: 'WAV00000002' },
+          ]),
+        )
       }
       throw new Error(`未预期的请求: ${url}`)
     })
@@ -283,6 +311,35 @@ describe('OMS 出库单列表联调 real 模式', { timeout: 30000 }, () => {
     expect(alert.exists()).toBe(true)
     expect(alert.text()).toContain('FORBIDDEN')
     expect(alert.text()).toContain('账号与单据客户不一致，不可查看他人单据')
+  })
+
+  it('列表波次列：已入波次呈波次单号、未入波次呈「—」且不回落 waveId 数值', async () => {
+    const fetchMock = vi.fn(async (input: string, _init?: RequestInit) => {
+      void _init
+      const url = input
+      if (url.includes('/api/oms/outbound-orders/selectable-products')) {
+        return jsonResponse(ok([]))
+      }
+      if (url.includes('/api/oms/outbound-orders')) {
+        return jsonResponse(
+          ok([
+            // 未入波次：实体带 waveId 数值、视图行 waveCode 为 null → 列呈「—」不冒充
+            { order: { ...PENDING, waveId: 3 }, waveCode: null },
+            { order: SHIPPED, waveCode: 'WAV00000002' },
+          ]),
+        )
+      }
+      throw new Error(`未预期的请求: ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = await mountPage(OutboundView)
+    await settle()
+    const rows = wrapper.findAll('.el-table__row')
+    const pendingRow = rows.find((r) => r.text().includes('OBS2612070001'))
+    const shippedRow = rows.find((r) => r.text().includes('OBS2612070002'))
+    expect(pendingRow?.text()).toContain('—')
+    expect(pendingRow?.text()).not.toContain('WAV')
+    expect(shippedRow?.text()).toContain('WAV00000002')
   })
 
   it('账号不存在：404 ACCOUNT_NOT_FOUND 落页内错误区明示（错误码 + 后端文案）', async () => {

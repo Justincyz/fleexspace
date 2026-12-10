@@ -433,6 +433,76 @@ describe('OMP 费用项 · real 模式', () => {
     ])
   })
 
+  it('五标量编辑面：回读 DTO 五值逐项呈现于表单，改值/清空后 PUT 载荷逐项保真（清空回 null）', async () => {
+    const SCALAR_DTO = {
+      ...FEE_DTO,
+      id: 12,
+      name: '标量真实费',
+      dimDivisor: 6000,
+      boxWeightLimitLb: 50,
+      freeQty: 2,
+      minCharge: 1.5,
+      maxCharge: 99,
+    }
+    stubReal(async (url, init) => {
+      if (url.includes('/api/omp/fee-items')) {
+        if (init?.method === 'PUT') return jsonResponse(ok(SCALAR_DTO))
+        if (init?.method === 'POST') return jsonResponse(ok(SCALAR_DTO))
+        return jsonResponse(ok([SCALAR_DTO]))
+      }
+      if (url.includes('/api/omp/billing-settings')) return jsonResponse(ok(null))
+      if (url.includes('/api/omp/pricing-plans')) return jsonResponse(ok([]))
+      if (url.includes('/api/omp/customers')) {
+        return jsonResponse(ok({ items: [], total: 0, page: 0, size: 200 }))
+      }
+      return jsonResponse(ok([]))
+    })
+    const wrapper = await mountPage(PricingView, { tab: 'fees' })
+    await vi.waitFor(() => {
+      expect(wrapper.text()).toContain('标量真实费')
+    })
+    await wrapper.find('[data-testid="omp-pricing-fee-row-edit-12"]').trigger('click')
+    const scalarInput = (testid: string) => {
+      const input = document.body.querySelector<HTMLInputElement>(`[data-testid="${testid}"] input`)
+      if (!input) throw new Error(`未找到标量输入 ${testid}`)
+      return input
+    }
+    await vi.waitFor(() => {
+      expect(scalarInput('omp-pricing-fee-free-qty-input').value).toBe('2')
+    })
+    // 回读五值逐项呈现
+    expect(scalarInput('omp-pricing-fee-dim-divisor-input').value).toBe('6000')
+    expect(scalarInput('omp-pricing-fee-box-weight-limit-input').value).toBe('50')
+    expect(scalarInput('omp-pricing-fee-min-charge-input').value).toBe('1.5')
+    expect(scalarInput('omp-pricing-fee-max-charge-input').value).toBe('99')
+    // 改 minCharge 为 2.5、清空 maxCharge（→ null），其余不动
+    const minInput = scalarInput('omp-pricing-fee-min-charge-input')
+    minInput.value = '2.5'
+    minInput.dispatchEvent(new Event('input', { bubbles: true }))
+    minInput.dispatchEvent(new Event('change', { bubbles: true }))
+    const maxInput = scalarInput('omp-pricing-fee-max-charge-input')
+    maxInput.value = ''
+    maxInput.dispatchEvent(new Event('input', { bubbles: true }))
+    maxInput.dispatchEvent(new Event('change', { bubbles: true }))
+    await wrapper.find('[data-testid="omp-pricing-fee-dialog-confirm"]').trigger('click')
+    await vi.waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some(
+          ([url, init]) => String(url).includes('/api/omp/fee-items/12') && init?.method === 'PUT',
+        ),
+      ).toBe(true)
+    })
+    const put = fetchMock.mock.calls.find(
+      ([url, init]) => String(url).includes('/api/omp/fee-items/12') && init?.method === 'PUT',
+    )
+    const body = JSON.parse(put![1]?.body as string) as Record<string, unknown>
+    expect(body.dimDivisor).toBe(6000)
+    expect(body.boxWeightLimitLb).toBe(50)
+    expect(body.freeQty).toBe(2)
+    expect(body.minCharge).toBe(2.5)
+    expect(body.maxCharge).toBeNull()
+  })
+
   it('新建：POST 载荷含规则行（默认一规则一档无条件）；后端 400 原文为最终判定呈现', async () => {
     stubPricing(true)
     const wrapper = await mountPage(PricingView, { tab: 'fees' })

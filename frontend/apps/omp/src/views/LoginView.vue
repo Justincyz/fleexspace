@@ -9,6 +9,7 @@ import {
   consumeSessionInvalidNotice,
   getApiClient,
   getEmployeeMe,
+  getEmployeeMenus,
   isRealApiMode,
   loginEmployee,
   mockLogin,
@@ -41,11 +42,13 @@ async function onSubmit() {
     if (realMode) {
       const client = getApiClient()
       const dto = await loginEmployee(client, 'omp', form.username, form.password)
-      // 登录成功后以服务端 /auth/me 装配会话（菜单权限集/仓库/客户清单均以下发为准，
-      // 安全轮·会话装配接线）；装配失败不留半截会话：清令牌并按错误明示。
+      // 登录成功后以服务端 /auth/me + /auth/menus 双下发装配会话（身份/清单用 /me、
+      // 菜单树与入口键用 /menus，后端 §22.1/§58）；装配任一回读失败不留半截会话、
+      // 不回落本地菜单：清令牌并按错误明示。
       try {
         const me = await getEmployeeMe(client, 'omp')
-        saveSession(buildLoginResultFromEmployeeMe('omp', me, dto.token))
+        const menus = await getEmployeeMenus(client, 'omp')
+        saveSession(buildLoginResultFromEmployeeMe(me, menus, dto.token))
       } catch (assemblyError) {
         clearAuthToken()
         throw assemblyError

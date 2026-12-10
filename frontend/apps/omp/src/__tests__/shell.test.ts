@@ -5,6 +5,7 @@ import { defineComponent } from 'vue'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { mockLogin } from '@fleex/shared'
 import ShellView from '../views/ShellView.vue'
+import { session } from '../session'
 import { seedSession } from './helpers'
 
 const Blank = defineComponent({ template: '<div>页面占位</div>' })
@@ -63,10 +64,12 @@ describe('OMP 应用壳 · 菜单权威枚举对齐（QA 第 4 轮 S3-4）', () 
     expect(orders?.text()).not.toContain('转运')
   })
 
-  it('套餐锁节点带「套餐锁定」标记，恰 3 项（序列号管理/公告/品牌）', async () => {
+  it('套餐锁节点带「套餐锁定」标记，恰 2 项（序列号管理/品牌）', async () => {
     // 前端预警包（2026-12-08）口径变更：预警设置随预警规则模块落地
     // （P0009 / 契约 OMP v1.0.16）解除套餐锁，锁集合由 4 项收为 3 项；
-    // 预警设置菜单项仍渲染、仅不再带锁定标记（下方断言）。
+    // 公告前端接线包（2026-12-10）口径变更：公告设置随公告模块落地
+    // （P0010 / 契约 OMP v1.0.22）解除套餐锁，锁集合由 3 项收为 2 项；
+    // 两菜单项仍渲染、仅不再带锁定标记（下方断言）。
     const wrapper = await mountShell('admin')
     const tags = wrapper.findAll('.locked-tag')
     expect(tags.length).toBeGreaterThan(0)
@@ -76,12 +79,17 @@ describe('OMP 应用壳 · 菜单权威枚举对齐（QA 第 4 轮 S3-4）', () 
       .findAll('.el-menu-item')
       .filter((item) => item.find('.locked-tag').exists())
       .map((item) => item.text().replace('套餐锁定', '').trim())
-    expect([...new Set(lockedItems)].sort()).toEqual(['公告设置', '品牌设置', '序列号管理'])
+    expect([...new Set(lockedItems)].sort()).toEqual(['品牌设置', '序列号管理'])
     const alertItem = wrapper
       .findAll('.el-menu-item')
       .find((item) => item.text().replace('套餐锁定', '').trim() === '预警设置')
     expect(alertItem).toBeTruthy()
     expect(alertItem?.find('.locked-tag').exists()).toBe(false)
+    const announcementItem = wrapper
+      .findAll('.el-menu-item')
+      .find((item) => item.text().replace('套餐锁定', '').trim() === '公告设置')
+    expect(announcementItem).toBeTruthy()
+    expect(announcementItem?.find('.locked-tag').exists()).toBe(false)
   })
 
   it('子集账号（运营专员）：未授予的补齐节点与锁定标记均不渲染', async () => {
@@ -91,5 +99,19 @@ describe('OMP 应用壳 · 菜单权威枚举对齐（QA 第 4 轮 S3-4）', () 
     expect(text).not.toContain('分类管理')
     expect(text).not.toContain('ERP授权')
     expect(wrapper.findAll('.locked-tag')).toHaveLength(0)
+  })
+
+  it('菜单重装配失败：壳层错误提示呈现失败原文（无失败时不呈现）', async () => {
+    const clean = await mountShell('admin')
+    expect(clean.find('[data-testid="omp-shell-menu-error"]').exists()).toBe(false)
+    clean.unmount()
+    const wrapper = await mountShell('admin')
+    session.menuError = '菜单服务不可用（INTERNAL）'
+    await flushPromises()
+    const banner = wrapper.find('[data-testid="omp-shell-menu-error"]')
+    expect(banner.exists()).toBe(true)
+    expect(banner.text()).toContain('菜单服务不可用（INTERNAL）')
+    expect(banner.text()).toContain('上次装配的菜单')
+    session.menuError = ''
   })
 })

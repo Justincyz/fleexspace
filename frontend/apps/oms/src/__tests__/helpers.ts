@@ -22,6 +22,7 @@ export function seedSession(partial: { account?: string; customerCode?: string }
     },
     permissions: [],
     menus: [],
+    pageEntries: [],
     warehouses: [
       {
         code: 'MUSEZIYING',

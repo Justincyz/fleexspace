@@ -64,4 +64,18 @@ describe('WMS 应用壳 · 设置顶栏入口（规格 §3.3，总控裁定）',
     expect(wrapper.find('.header').text()).not.toContain('设置')
     expect(wrapper.find('.aside').text()).not.toContain('设置')
   })
+
+  it('菜单重装配失败：壳层错误提示呈现失败原文（无失败时不呈现）', async () => {
+    const clean = await mountShell('musetestwms')
+    expect(clean.find('[data-testid="wms-shell-menu-error"]').exists()).toBe(false)
+    clean.unmount()
+    const wrapper = await mountShell('musetestwms')
+    session.menuError = '菜单服务不可用（INTERNAL）'
+    await flushPromises()
+    const banner = wrapper.find('[data-testid="wms-shell-menu-error"]')
+    expect(banner.exists()).toBe(true)
+    expect(banner.text()).toContain('菜单服务不可用（INTERNAL）')
+    expect(banner.text()).toContain('上次装配的菜单')
+    session.menuError = ''
+  })
 })

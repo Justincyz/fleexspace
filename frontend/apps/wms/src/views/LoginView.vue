@@ -9,6 +9,7 @@ import {
   consumeSessionInvalidNotice,
   getApiClient,
   getEmployeeMe,
+  getEmployeeMenus,
   isRealApiMode,
   loginEmployee,
   mockLogin,
@@ -41,11 +42,13 @@ async function onSubmit() {
     if (realMode) {
       const client = getApiClient()
       const dto = await loginEmployee(client, 'wms', form.username, form.password)
-      // 登录成功后以服务端 /auth/me 装配会话（WMS 端权限集与可见仓按 WMS 维下发，
-      // 与 OMP 维不串；安全轮·会话装配接线）；装配失败清令牌、不留半截会话。
+      // 登录成功后以服务端 /auth/me + /auth/menus 双下发装配会话（WMS 端权限集与
+      // 可见仓按 WMS 维下发，与 OMP 维不串）；装配任一回读失败清令牌、不留半截
+      // 会话、不回落本地菜单。
       try {
         const me = await getEmployeeMe(client, 'wms')
-        saveSession(buildLoginResultFromEmployeeMe('wms', me, dto.token))
+        const menus = await getEmployeeMenus(client, 'wms')
+        saveSession(buildLoginResultFromEmployeeMe(me, menus, dto.token))
       } catch (assemblyError) {
         clearAuthToken()
         throw assemblyError

@@ -46,6 +46,17 @@ describe('OMS 出库链（第 4 波）', { timeout: 30000 }, () => {
     expect(wrapper.text()).toContain('Z2')
   })
 
+  it('#25 列表波次列（mock 同语义）：已入波次呈波次号、未入波次呈「—」', async () => {
+    seedSession()
+    const wrapper = await mountPage(OutboundView)
+    await settle()
+    const inWaveRow = wrapper.findAll('tr').find((r) => r.text().includes('OBS2612060004'))
+    expect(inWaveRow?.text()).toContain('W2612060001')
+    const noWaveRow = wrapper.findAll('tr').find((r) => r.text().includes('OBS2612060001'))
+    expect(noWaveRow?.text()).toContain('—')
+    expect(noWaveRow?.text()).not.toContain('W2612')
+  })
+
   it('#24 新建：产品选择器只列有可用库存 SKU（HEAVY 可用 0 不出现）+ 试算区无包材行', async () => {
     seedSession()
     const wrapper = await mountPage(OutboundView)

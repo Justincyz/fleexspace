@@ -108,7 +108,10 @@ function stubFetch(behavior: SubmitBehavior) {
       url.endsWith('/api/oms/outbound-orders?account=musetest') ||
       url.includes('/api/oms/outbound-orders?')
     ) {
-      return jsonResponse(ok(ORDER_DTO))
+      // 建单 POST 回订单实体；列表 GET（v1.0.20 行形状为视图行 {order, waveCode}）
+      // 本文件聚焦建单/提交，列表回空集（建单走本地 unshift 呈现，不依赖列表重拉）
+      if (init?.method === 'POST') return jsonResponse(ok(ORDER_DTO))
+      return jsonResponse(ok([]))
     }
     throw new Error(`未预期的请求: ${url} ${init?.method}`)
   })

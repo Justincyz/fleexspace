@@ -17,8 +17,10 @@ import { clearSession, session } from '../session'
 
 /**
  * 安全轮 · WMS real 模式登录与令牌接线（客户端边界打桩契约形状响应）：
- * - 登录成功：令牌以 end=wms 落存储、随后调 /auth/me 以 WMS 维下发装配会话
- *   （权限集与可见仓按 WMS 维、与 OMP 维不串）、跳首页；其后业务请求带 Authorization、停发 X-Tenant-Id；
+ * - 登录成功：令牌以 end=wms 落存储、随后调 /auth/me + /auth/menus 双下发以 WMS 维
+ *   装配会话（权限集与可见仓按 WMS 维、菜单树以 /menus 下发为准、与 OMP 维不串）、
+ *   跳首页；其后业务请求带 Authorization、停发 X-Tenant-Id；
+ * - 菜单装配失败降级：/menus 回 500 → 清令牌 + 错误原文落登录页错误区、不回落本地菜单；
  * - 无该端角色权限 FORBIDDEN：错误码 + 后端文案原文落页内错误区，不落令牌。
  */
 
@@ -33,6 +35,48 @@ function jsonResponse(body: unknown, status = 200): Response {
 
 function ok<T>(data: T) {
   return { code: '0', message: 'ok', data }
+}
+
+/** /auth/menus 下发节点（契约 MenuNodeView 形状） */
+function menuNode(partial: Record<string, unknown> & { code: string; title: string }) {
+  return {
+    path: null,
+    placement: null,
+    locked: false,
+    catalogCode: null,
+    sortOrder: 0,
+    children: [],
+    ...partial,
+  }
+}
+
+/** 权限集 ['WMS-1.1','WMS-1.2'] 的后端过滤下发：入库组仅剩收货/上架 */
+function menusForReceivingPutaway() {
+  return {
+    end: 'WMS',
+    menus: [
+      menuNode({
+        code: 'wms.inbound',
+        title: '入库',
+        catalogCode: 'WMS-1',
+        children: [
+          menuNode({
+            code: 'wms.inbound.receiving',
+            title: '预到货通知单',
+            path: '/inbound/receiving',
+            catalogCode: 'WMS-1.1',
+          }),
+          menuNode({
+            code: 'wms.inbound.putaway',
+            title: '上架',
+            path: '/inbound/putaway',
+            catalogCode: 'WMS-1.2',
+          }),
+        ],
+      }),
+    ],
+    pageEntries: [],
+  }
 }
 
 type Handler = (url: string, init?: RequestInit) => Response
@@ -93,7 +137,7 @@ afterEach(() => {
 })
 
 describe('WMS 安全轮 · real 模式登录', { timeout: 30000 }, () => {
-  it('登录成功：令牌落存储、/me 按 WMS 维装配（菜单收口）、跳首页；其后业务请求带 Authorization 且停发 X-Tenant-Id', async () => {
+  it('登录成功：令牌落存储、/me + /menus 按 WMS 维双下发装配、跳首页；其后业务请求带 Authorization 且停发 X-Tenant-Id', async () => {
     const fetchMock = stubFetch((url) => {
       if (url === 'http://api.test/api/wms/auth/login')
         return jsonResponse(
@@ -117,6 +161,8 @@ describe('WMS 安全轮 · real 模式登录', { timeout: 30000 }, () => {
             customers: [{ id: 11, code: '5PAE001', name: '客户一' }],
           }),
         )
+      if (url === 'http://api.test/api/wms/auth/menus')
+        return jsonResponse(ok(menusForReceivingPutaway()))
       if (url.startsWith('http://api.test/api/wms/inbound-orders')) return jsonResponse(ok([]))
       throw new Error(`未预期的请求: ${url}`)
     })
@@ -130,7 +176,7 @@ describe('WMS 安全轮 · real 模式登录', { timeout: 30000 }, () => {
     expect(session.result?.profile.account).toBe('musetestwms')
     expect(session.result?.profile.displayName).toBe('仓库员工')
     expect(session.result?.warehouses.map((w) => w.code)).toEqual(['MUSEZIYING'])
-    // WMS 维权限集只授予预到货通知单/上架：入库组仅剩收货/上架，出库组收口
+    // 菜单以 /menus 的 WMS 维下发为准：只授予预到货通知单/上架时入库组仅剩收货/上架
     const menuCodes = session.result?.menus.map((m) => m.code) ?? []
     expect(menuCodes).toEqual(['wms.inbound'])
     expect(session.result?.menus[0]?.children?.map((c) => c.code)).toEqual([
@@ -143,6 +189,45 @@ describe('WMS 安全轮 · real 模式登录', { timeout: 30000 }, () => {
     const headers = listCall[1]?.headers as Record<string, string>
     expect(headers['Authorization']).toBe('Bearer tok-wms-login')
     expect(headers['X-Tenant-Id']).toBeUndefined()
+  })
+
+  it('登录装配失败：/menus 回 500 → 清令牌、错误原文落登录页错误区、不装配会话、不回落本地菜单', async () => {
+    stubFetch((url) => {
+      if (url === 'http://api.test/api/wms/auth/login')
+        return jsonResponse(
+          ok({
+            token: 'tok-wms-login',
+            expiresAt: '2026-12-08T00:00:00Z',
+            account: 'musetestwms',
+            end: 'WMS',
+          }),
+        )
+      if (url === 'http://api.test/api/wms/auth/me')
+        return jsonResponse(
+          ok({
+            end: 'WMS',
+            account: 'musetestwms',
+            name: '仓库员工',
+            roleId: 2,
+            roleName: '仓库角色',
+            permissions: ['WMS-1.1'],
+            warehouses: [{ id: 1, code: 'MUSEZIYING', name: '自营仓' }],
+            customers: [],
+          }),
+        )
+      if (url === 'http://api.test/api/wms/auth/menus')
+        return jsonResponse({ code: 'INTERNAL', message: '菜单服务不可用', data: null }, 500)
+      throw new Error(`未预期的请求: ${url}`)
+    })
+    const { wrapper, router } = await mountLogin()
+    await fillAndSubmit(wrapper, 'musetestwms', 'secret')
+    const errorBox = wrapper.find('[data-testid="wms-login-error"]')
+    expect(errorBox.exists()).toBe(true)
+    expect(errorBox.text()).toContain('菜单服务不可用')
+    expect(errorBox.text()).toContain('INTERNAL')
+    expect(getAuthToken()).toBeNull()
+    expect(session.result).toBeNull()
+    expect(router.currentRoute.value.path).toBe('/login')
   })
 
   it('FORBIDDEN（无 WMS 端角色权限）：错误码与后端文案落页内错误区，不落令牌', async () => {

@@ -1,0 +1,444 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import { session } from '../session'
+import {
+  ApiError,
+  completeWmsRelabelWork,
+  createRelabelWorkRecordLocal,
+  createWmsRelabelWorkRecord,
+  getApiClient,
+  isRealApiMode,
+  listWmsRelabelWorkRecords,
+  listWmsRelabelWorkRecordsLocal,
+  MOCK_OMS_RETURN_ORDERS,
+  MOCK_RELABEL_WORK_RECORDS,
+  pickRelabelWorkLocal,
+  pickWmsRelabelWork,
+  relabelWorkStatusLabel,
+  resolveApiConfig,
+  startRelabelWorkLocal,
+  startWmsRelabelWork,
+  completeRelabelWorkLocal,
+  type RelabelWorkRecordDto,
+  type RelabelWorkStatus,
+} from '@fleex/shared'
+
+/**
+ * 换标服务（换标工作记录落点包 2026-12-10，契约 WMS v1.0.20，后端 §66）：
+ * 退件换标作业队列——待处理 / 待拣货 / 处理中 / 已处理四页签与后端作业
+ * 状态逐值对齐（UI 记录 WMS 换标服务实测页签）。建单守卫与状态机由后端
+ * RelabelWorkService 定死：退件单须已结束清点、计划件数 ≤ 清点正品数、
+ * 同行唯一未完成作业；完成时录实际换标件数——该件数是退件二次换标费等
+ * 条件费用的计费触发量（TC-WP07-013：无作业记录不计费；0 件核销完成
+ * 同样不构成计费凭证）。real 模式接 relabel-work-records 全面；mock 模式
+ * 以 shared 本地规则同文案运行（建单基底 = OMS 退件页演示单集，页内种子）。
+ * 装箱明细（fillBoxing 箱级记录）不在本包范围（见后端 §66 不臆造清单）。
+ *
+ * 仓库切换面（补齐包）：队列恒按壳层当前仓呈现——当前仓真源与壳层顶栏
+ * 仓库切换器同状态（session.currentWarehouseCode，同异常件/盘点等队列页
+ * 先例），切换即重载本仓队列、四状态页签计数随仓刷新（计数形态同
+ * OutboundPendingView 的「标签（n）」）。当前仓数字 ID：real 以会话装配
+ * 下发的 WarehouseOption.id 定仓，mock 以演示单集口径映射定仓，两者皆无
+ * 时回落联调静态上下文（VITE_WAREHOUSE_ID，既有口径）。
+ */
+const realMode = isRealApiMode()
+
+const STATUS_TABS: { key: RelabelWorkStatus | 'ALL'; label: string }[] = [
+  { key: 'ALL', label: '全部' },
+  { key: 'PENDING', label: '待处理' },
+  { key: 'TO_PICK', label: '待拣货' },
+  { key: 'PROCESSING', label: '处理中' },
+  { key: 'COMPLETED', label: '已处理' },
+]
+const activeTab = ref<RelabelWorkStatus | 'ALL'>('ALL')
+
+/** mock 模式全仓工作集（页内种子起步、建单/推进就地演进；切仓只换呈现仓不清集） */
+const allRecords = ref<RelabelWorkRecordDto[]>(
+  realMode ? [] : MOCK_RELABEL_WORK_RECORDS.map((r) => ({ ...r })),
+)
+/** 当前仓队列行集（real 由服务端按仓回读、mock 由全仓工作集按仓过滤） */
+const records = ref<RelabelWorkRecordDto[]>(realMode ? [] : [...allRecords.value])
+const pageError = ref('')
+
+/** 壳层当前仓（与顶栏仓库切换器同状态；标题/队列/计数均随此仓） */
+const warehouseCode = computed(() => session.currentWarehouseCode)
+const currentWarehouse = computed(() =>
+  session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode),
+)
+
+/** mock 演示仓库代码 → 数字 ID（演示单集口径：MUSEZIYING = 1、MUSEEU01 = 2；仅 mock 用） */
+const MOCK_WAREHOUSE_ID_BY_CODE: Record<string, number> = { MUSEZIYING: 1, MUSEEU01: 2 }
+
+/**
+ * 当前仓数字 ID：装配下发 id（real 真源）→ mock 演示映射 → 联调静态上下文，
+ * 皆无则 undefined（real 报错明示、mock 回落演示仓 1，与既有口径一致）。
+ */
+const currentWarehouseId = computed<number | undefined>(() => {
+  const fromSession = currentWarehouse.value?.id
+  if (fromSession !== undefined) return fromSession
+  if (!realMode && warehouseCode.value) {
+    const mapped = MOCK_WAREHOUSE_ID_BY_CODE[warehouseCode.value]
+    if (mapped !== undefined) return mapped
+  }
+  return resolveApiConfig().context.warehouseId
+})
+
+const visibleRecords = computed(() =>
+  activeTab.value === 'ALL'
+    ? records.value
+    : records.value.filter((r) => r.status === activeTab.value),
+)
+
+/** 页签计数（当前仓全量按状态计，形态同 OutboundPendingView 的「标签（n）」） */
+const tabCounts = computed<Record<string, number>>(() => {
+  const counts: Record<string, number> = { ALL: records.value.length }
+  for (const tab of STATUS_TABS.slice(1)) {
+    counts[tab.key] = records.value.filter((r) => r.status === tab.key).length
+  }
+  return counts
+})
+
+function errorText(error: unknown): string {
+  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+}
+
+function replaceRecord(next: RelabelWorkRecordDto) {
+  const idx = records.value.findIndex((r) => r.id === next.id)
+  if (idx >= 0) records.value.splice(idx, 1, next)
+  else if (next.warehouseId === currentWarehouseId.value) records.value.push(next)
+  if (!realMode) {
+    const allIdx = allRecords.value.findIndex((r) => r.id === next.id)
+    if (allIdx >= 0) allRecords.value.splice(allIdx, 1, next)
+    else allRecords.value.push(next)
+  }
+}
+
+async function load() {
+  pageError.value = ''
+  if (!realMode) {
+    const wid = currentWarehouseId.value ?? 1
+    records.value = listWmsRelabelWorkRecordsLocal(allRecords.value, wid)
+    return
+  }
+  const wid = currentWarehouseId.value
+  if (wid === undefined) {
+    pageError.value =
+      '联调上下文缺失：未配置 warehouseId（VITE_WAREHOUSE_ID），无法加载换标作业队列'
+    return
+  }
+  try {
+    records.value = await listWmsRelabelWorkRecords(getApiClient(), { warehouseId: wid })
+  } catch (error) {
+    pageError.value = errorText(error)
+  }
+}
+
+onMounted(load)
+
+/** 壳层切仓 → 本仓队列与页签计数随仓重载（mock/real 同语义） */
+watch(warehouseCode, () => {
+  void load()
+})
+
+// --- 建单 -------------------------------------------------------------------
+
+const createForm = reactive({
+  returnOrderId: undefined as number | undefined,
+  returnLineId: undefined as number | undefined,
+  plannedQty: undefined as number | undefined,
+  newFnsku: '',
+  newFnskuBarcode: '',
+})
+const createError = ref('')
+
+/** mock 建单基底客户/仓库映射（演示单集口径：5PAE001 = 客户 7、仓 MUSEZIYING = 1） */
+const MOCK_CUSTOMER_ID_BY_CODE: Record<string, number> = { '5PAE001': 7, '5PAE002': 8 }
+
+async function submitCreate() {
+  createError.value = ''
+  if (
+    createForm.returnOrderId === undefined ||
+    createForm.returnLineId === undefined ||
+    createForm.plannedQty === undefined
+  ) {
+    createError.value = '退件单、退件行与计划换标件数必填'
+    return
+  }
+  const payload = {
+    returnOrderId: createForm.returnOrderId,
+    returnLineId: createForm.returnLineId,
+    plannedQty: createForm.plannedQty,
+    newFnsku: createForm.newFnsku.trim() || null,
+    newFnskuBarcode: createForm.newFnskuBarcode.trim() || null,
+  }
+  if (realMode) {
+    try {
+      const created = await createWmsRelabelWorkRecord(getApiClient(), payload)
+      replaceRecord(created)
+      ElMessage.success(`换标作业 ${created.docNo} 已建立`)
+    } catch (error) {
+      createError.value = errorText(error)
+    }
+    return
+  }
+  const order = MOCK_OMS_RETURN_ORDERS.find((o) => o.id === payload.returnOrderId)
+  if (!order) {
+    createError.value = `[NOT_FOUND] 退件单不存在: ${payload.returnOrderId}`
+    return
+  }
+  const nextId = Math.max(0, ...allRecords.value.map((r) => r.id)) + 1
+  const result = createRelabelWorkRecordLocal(allRecords.value, {
+    order,
+    lineId: payload.returnLineId,
+    customerId: MOCK_CUSTOMER_ID_BY_CODE[order.customerCode] ?? 7,
+    warehouseId: currentWarehouseId.value ?? 1,
+    plannedQty: payload.plannedQty,
+    newFnsku: payload.newFnsku,
+    newFnskuBarcode: payload.newFnskuBarcode,
+    nextId,
+    docNo: `FRST${String(nextId).padStart(8, '0')}`,
+    nowIso: new Date().toISOString(),
+  })
+  if (!result.ok || !result.record) {
+    createError.value = `[${result.code}] ${result.message}`
+    return
+  }
+  replaceRecord(result.record)
+  ElMessage.success(`换标作业 ${result.record.docNo} 已建立`)
+}
+
+// --- 作业推进 ---------------------------------------------------------------
+
+async function runTransition(id: number, action: 'start' | 'pick') {
+  if (realMode) {
+    try {
+      const next =
+        action === 'start'
+          ? await startWmsRelabelWork(getApiClient(), id)
+          : await pickWmsRelabelWork(getApiClient(), id)
+      replaceRecord(next)
+      ElMessage.success(`换标作业 ${next.docNo} 已更新`)
+    } catch (error) {
+      ElMessage.error(errorText(error))
+    }
+    return
+  }
+  const result =
+    action === 'start'
+      ? startRelabelWorkLocal(records.value, id, new Date().toISOString())
+      : pickRelabelWorkLocal(records.value, id, new Date().toISOString())
+  if (!result.ok || !result.record) {
+    ElMessage.error(`[${result.code}] ${result.message}`)
+    return
+  }
+  replaceRecord(result.record)
+  ElMessage.success(`换标作业 ${result.record.docNo} 已更新`)
+}
+
+const completeDialog = reactive({
+  visible: false,
+  recordId: 0,
+  qty: undefined as number | undefined,
+})
+const completeError = ref('')
+
+function openComplete(row: RelabelWorkRecordDto) {
+  completeDialog.visible = true
+  completeDialog.recordId = row.id
+  completeDialog.qty = row.plannedQty
+  completeError.value = ''
+}
+
+async function submitComplete() {
+  completeError.value = ''
+  if (completeDialog.qty === undefined) {
+    completeError.value = '实际换标件数必填'
+    return
+  }
+  const id = completeDialog.recordId
+  if (realMode) {
+    try {
+      const next = await completeWmsRelabelWork(getApiClient(), id, completeDialog.qty)
+      replaceRecord(next)
+      completeDialog.visible = false
+      ElMessage.success(`换标作业 ${next.docNo} 已完成`)
+    } catch (error) {
+      completeError.value = errorText(error)
+    }
+    return
+  }
+  const result = completeRelabelWorkLocal(
+    records.value,
+    id,
+    completeDialog.qty,
+    new Date().toISOString(),
+  )
+  if (!result.ok || !result.record) {
+    completeError.value = `[${result.code}] ${result.message}`
+    return
+  }
+  replaceRecord(result.record)
+  completeDialog.visible = false
+  ElMessage.success(`换标作业 ${result.record.docNo} 已完成`)
+}
+</script>
+
+<template>
+  <section class="relabel-page">
+    <header class="page-head">
+      <h2>
+        换标服务<template v-if="warehouseCode">（{{ warehouseCode }}）</template>
+      </h2>
+      <p class="hint">
+        换标作业以作业记录为计费触发凭证：无已完成记录不计退件二次换标费，
+        实际换标件数按完成录入计（TC-WP07-013）。
+      </p>
+    </header>
+
+    <p v-if="pageError" class="error" data-testid="wms-relabel-page-error">{{ pageError }}</p>
+
+    <el-tabs v-model="activeTab" data-testid="wms-relabel-tabs">
+      <el-tab-pane
+        v-for="tab in STATUS_TABS"
+        :key="tab.key"
+        :name="tab.key"
+        :label="`${tab.label}（${tabCounts[tab.key] ?? 0}）`"
+        :data-testid="`wms-relabel-tab-${tab.key.toLowerCase()}`"
+      />
+    </el-tabs>
+
+    <el-table :data="visibleRecords" data-testid="wms-relabel-table">
+      <el-table-column prop="docNo" label="任务号" min-width="130" />
+      <el-table-column prop="returnOrderId" label="退件单 ID" width="100" />
+      <el-table-column prop="returnLineId" label="退件行 ID" width="100" />
+      <el-table-column prop="productId" label="产品 ID" width="90" />
+      <el-table-column label="新 FNSKU" min-width="120">
+        <template #default="{ row }">{{ row.newFnsku ?? '—' }}</template>
+      </el-table-column>
+      <el-table-column prop="plannedQty" label="计划件数" width="90" />
+      <el-table-column prop="completedQty" label="实际件数" width="90" />
+      <el-table-column label="状态" width="90">
+        <template #default="{ row }">{{ relabelWorkStatusLabel(row.status) }}</template>
+      </el-table-column>
+      <el-table-column label="操作" min-width="220">
+        <template #default="{ row }">
+          <el-button
+            v-if="row.status === 'PENDING'"
+            size="small"
+            type="primary"
+            :data-testid="`wms-relabel-start-btn-${row.id}`"
+            @click="runTransition(row.id, 'start')"
+          >
+            确认并开始处理
+          </el-button>
+          <el-button
+            v-else-if="row.status === 'TO_PICK'"
+            size="small"
+            type="primary"
+            :data-testid="`wms-relabel-pick-btn-${row.id}`"
+            @click="runTransition(row.id, 'pick')"
+          >
+            拣货确认
+          </el-button>
+          <el-button
+            v-else-if="row.status === 'PROCESSING'"
+            size="small"
+            type="primary"
+            :data-testid="`wms-relabel-complete-btn-${row.id}`"
+            @click="openComplete(row)"
+          >
+            完成换标
+          </el-button>
+          <span v-else>—</span>
+        </template>
+      </el-table-column>
+    </el-table>
+
+    <el-card class="create-card">
+      <template #header>新建换标作业</template>
+      <el-form label-width="110px">
+        <el-form-item label="退件单 ID">
+          <el-input-number
+            v-model="createForm.returnOrderId"
+            :min="1"
+            data-testid="wms-relabel-create-order-input"
+          />
+        </el-form-item>
+        <el-form-item label="退件行 ID">
+          <el-input-number
+            v-model="createForm.returnLineId"
+            :min="1"
+            data-testid="wms-relabel-create-line-input"
+          />
+        </el-form-item>
+        <el-form-item label="计划换标件数">
+          <el-input-number
+            v-model="createForm.plannedQty"
+            :min="1"
+            data-testid="wms-relabel-create-qty-input"
+          />
+        </el-form-item>
+        <el-form-item label="新 FNSKU">
+          <el-input v-model="createForm.newFnsku" data-testid="wms-relabel-create-fnsku-input" />
+        </el-form-item>
+        <el-form-item label="新 FNSKU 条码">
+          <el-input
+            v-model="createForm.newFnskuBarcode"
+            data-testid="wms-relabel-create-barcode-input"
+          />
+        </el-form-item>
+        <p v-if="createError" class="error" data-testid="wms-relabel-create-error">
+          {{ createError }}
+        </p>
+        <el-button type="primary" data-testid="wms-relabel-create-btn" @click="submitCreate">
+          建立作业
+        </el-button>
+      </el-form>
+    </el-card>
+
+    <el-dialog v-model="completeDialog.visible" title="完成换标作业" width="420px">
+      <el-form label-width="110px">
+        <el-form-item label="实际换标件数">
+          <el-input-number
+            v-model="completeDialog.qty"
+            :min="0"
+            data-testid="wms-relabel-complete-qty-input"
+          />
+        </el-form-item>
+        <p class="hint">填 0 = 核销完成：作业关闭但不构成计费凭证，换标类费用不计。</p>
+        <p v-if="completeError" class="error" data-testid="wms-relabel-complete-error">
+          {{ completeError }}
+        </p>
+      </el-form>
+      <template #footer>
+        <el-button
+          data-testid="wms-relabel-complete-confirm-btn"
+          type="primary"
+          @click="submitComplete"
+        >
+          确认完成
+        </el-button>
+      </template>
+    </el-dialog>
+  </section>
+</template>
+
+<style scoped>
+.relabel-page {
+  padding: 16px;
+}
+.page-head h2 {
+  margin: 0 0 4px;
+}
+.hint {
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+.error {
+  color: var(--el-color-danger);
+}
+.create-card {
+  margin-top: 16px;
+}
+</style>

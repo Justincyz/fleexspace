@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   ApiError,
@@ -30,7 +30,7 @@ import { session } from '../session'
  * 已出库：分区在出库完成时定格呈现。
  *
  * 联调轮（real 模式）：处理队列走真实端点 GET /api/wms/outbound-orders/processing-queue
- * （warehouseId 数值上下文来自 API 配置），客户代码经 GET /api/wms/customers 目录回填，
+ * （warehouseId 当前仓数字 ID 口径见下方仓库上下文统一注），客户代码经 GET /api/wms/customers 目录回填，
  * 停用标记与提示原文由服务端 WmsOrderView 透传。已出库页签走 GET /api/wms/outbound-orders
  * ?status=SHIPPED（WMS 契约 v1.0.3，联调缺口③销项）：响应与队列同构、共用同一映射，
  * 停用标记透传口径与队列页一致。列表加载失败落页内错误区（wms-outbound-pending-error）
@@ -44,6 +44,18 @@ import { session } from '../session'
 const props = defineProps<{ initialTab?: 'processing' | 'shipped' }>()
 const realMode = isRealApiMode()
 const warehouseCode = computed(() => session.currentWarehouseCode)
+/**
+ * 当前仓数字 ID（仓库上下文统一包，§48 换标页同口径推广）：会话装配下发的
+ * WarehouseOption.id 为真源，装配缺失时回落联调静态上下文（既有壳层口径），
+ * 皆无则 undefined（real 落既有「联调上下文缺失」口径、不回落本地表）；
+ * 壳层切仓即以新仓 ID 重载队列与已出库列表。mock 语义不变。
+ */
+const currentWarehouse = computed(() =>
+  session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode),
+)
+const currentWarehouseId = computed<number | undefined>(
+  () => currentWarehouse.value?.id ?? resolveApiConfig().context.warehouseId,
+)
 const orders = ref<OutboundOrderRecord[]>(
   realMode
     ? []
@@ -75,7 +87,7 @@ async function onExpandChange(row: WmsQueueRow, expandedRows: WmsQueueRow[]) {
   if (!realMode) return
   if (!expandedRows.some((r) => r.code === row.code)) return
   if (detailRows.value[row.code] || detailFailed.value[row.code]) return
-  const warehouseId = resolveApiConfig().context.warehouseId
+  const warehouseId = currentWarehouseId.value
   if (warehouseId === undefined) return
   try {
     const dto = await getWmsOutboundOrderDetail(getApiClient(), row.id, warehouseId)
@@ -93,9 +105,12 @@ async function onExpandChange(row: WmsQueueRow, expandedRows: WmsQueueRow[]) {
   }
 }
 
-onMounted(async () => {
+/** real 模式队列 + 已出库双列表回读（挂载与壳层切仓共用；切仓先清行级详情缓存防跨仓串面） */
+async function loadLists() {
   if (!realMode) return
-  const warehouseId = resolveApiConfig().context.warehouseId
+  detailRows.value = {}
+  detailFailed.value = {}
+  const warehouseId = currentWarehouseId.value
   if (warehouseId === undefined) {
     ElMessage.error('联调上下文缺失：未配置 warehouseId（VITE_WAREHOUSE_ID），无法加载处理队列')
     return
@@ -124,6 +139,15 @@ onMounted(async () => {
     loadError.value = `已出库列表加载失败：${text}`
     ElMessage.error(loadError.value)
   }
+}
+
+onMounted(() => {
+  void loadLists()
+})
+
+/** 壳层切仓 → 以新仓装配 ID 重载双列表（real；mock 语义不变） */
+watch(warehouseCode, () => {
+  void loadLists()
 })
 
 const tab = ref(props.initialTab === 'shipped' ? 'shipped' : 'all')

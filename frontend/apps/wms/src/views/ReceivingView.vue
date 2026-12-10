@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   ApiError,
@@ -49,8 +49,22 @@ import { session } from '../session'
  * productId、无 SKU：目录端点接线包（2026-12-08，契约 WMS v1.0.12，后端
  * §35）起 SKU 列经产品目录 GET /api/wms/products 回填呈现，目录未命中时
  * 才如实回落数值 ID。
+ *
+ * 仓库上下文统一（WMS 各页 real 模式仓库上下文统一包）：当前仓数字 ID 以
+ * 会话装配下发的 WarehouseOption.id 为真源（§48 换标页同口径推广），装配
+ * 缺失时回落联调静态上下文（既有壳层口径），皆无则落既有「联调上下文
+ * 缺失」错误区、不回落本地表；壳层切仓即以新仓 ID 重载列表。mock 语义不变。
  */
 const realMode = isRealApiMode()
+
+/** 壳层当前仓（与顶栏仓库切换器同状态） */
+const currentWarehouse = computed(() =>
+  session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode),
+)
+/** 当前仓数字 ID：装配下发 id → 联调静态上下文（既有口径），皆无则 undefined */
+const currentWarehouseId = computed<number | undefined>(
+  () => currentWarehouse.value?.id ?? resolveApiConfig().context.warehouseId,
+)
 const orders = ref<InboundOrderRecord[]>(
   realMode ? [] : MOCK_INBOUND_ORDERS.map((o) => ({ ...o, lines: o.lines.map((l) => ({ ...l })) })),
 )
@@ -85,7 +99,7 @@ function inboundStatusText(status: string): string {
 
 const loadError = ref('')
 async function loadOrders() {
-  const warehouseId = resolveApiConfig().context.warehouseId
+  const warehouseId = currentWarehouseId.value
   if (warehouseId === undefined) {
     loadError.value = '联调上下文缺失：未配置 warehouseId（VITE_WAREHOUSE_ID），无法加载入库单列表'
     return
@@ -122,6 +136,14 @@ onMounted(() => {
   if (realMode) void loadOrders()
 })
 
+/** 壳层切仓 → 以新仓装配 ID 重载列表（real；mock 语义不变） */
+watch(
+  () => session.currentWarehouseCode,
+  () => {
+    if (realMode) void loadOrders()
+  },
+)
+
 function onStatusFilterChange() {
   if (realMode) void loadOrders()
 }
@@ -154,7 +176,7 @@ function pick(code: string) {
 /** real 模式详情加载失败明示区（404 NOT_FOUND 等错误码 + 后端文案原文） */
 const detailError = ref('')
 async function loadDetail(code: string) {
-  const warehouseId = resolveApiConfig().context.warehouseId
+  const warehouseId = currentWarehouseId.value
   const id = idByCode.value.get(code)
   if (warehouseId === undefined || id === undefined) return
   try {

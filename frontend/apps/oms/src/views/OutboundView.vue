@@ -20,6 +20,7 @@ import {
   MOCK_OUTBOUND_EXCEPTIONS,
   MOCK_OUTBOUND_ORDERS,
   OMS_STATUS_TO_API,
+  omsOrderListViewToRecord,
   omsOutboundDetailToRecord,
   outboundOrderFromDto,
   outboundSelectableProducts,
@@ -31,8 +32,8 @@ import {
   trialForDraft,
   type AddressType,
   type ChannelTypeCode,
+  type OmsOrderListViewDto,
   type OutboundExceptionRecord,
-  type OutboundOrderDto,
   type OutboundOrderRecord,
   type SelectableProductDto,
 } from '@fleex/shared'
@@ -54,6 +55,10 @@ import { session } from '../session'
  * 账号归属在服务端定；页签即状态筛选——切页签按 OMS 状态枚举名作为 status 参数重新
  * 拉取，页签计数另取不带 status 的全量；账号不存在（404 ACCOUNT_NOT_FOUND）等加载
  * 失败落页内错误区（oms-outbound-list-error）明示。mock 模式行为不变。
+ * 波次列（OMS v1.0.20）：列表响应行改视图行 {order, waveCode}（OmsOrderListView），
+ * waveCode（波次单号 docNo）经 omsOrderListViewToRecord 透传到记录，列表呈波次列——
+ * 未入波次（waveCode 为 null）呈「—」，不以 waveId 数值冒充；mock 记录同带 waveCode
+ * 语义、同列呈现。
  *
  * 行级数据接线（§16.8 前端侧销项）：选中单据时改取详情端点
  * GET /api/oms/outbound-orders/{id}?account=（OMS v1.0.3，account 必填范围守卫）——
@@ -110,11 +115,10 @@ const tabCounts = computed(() => {
 
 /** real 模式列表加载失败明示区（404 ACCOUNT_NOT_FOUND 等错误码 + 后端文案原文） */
 const listError = ref('')
-function mapListDto(dto: OutboundOrderDto): OutboundOrderRecord {
-  return outboundOrderFromDto(dto, {
+function mapListDto(dto: OmsOrderListViewDto): OutboundOrderRecord {
+  return omsOrderListViewToRecord(dto, {
     customerCode: customerCode.value,
     warehouseCode: warehouseCode.value,
-    lines: [],
   })
 }
 
@@ -523,6 +527,9 @@ function submitCreate() {
       </el-table-column>
       <el-table-column label="状态" width="120">
         <template #default="{ row }">{{ statusLabel('outboundOms', row.omsStatus) }}</template>
+      </el-table-column>
+      <el-table-column label="波次" width="150">
+        <template #default="{ row }">{{ row.waveCode ?? '—' }}</template>
       </el-table-column>
       <el-table-column label="截单" width="100">
         <template #default="{ row }">

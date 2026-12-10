@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus'
 import {
   ApiError,
   catalogCodeCovers,
+  collectMenuCodes,
   createOmsTransshipmentOrder,
   createTransshipmentLocal,
   formatDateTimeInTimeZone,
@@ -34,7 +35,9 @@ import { session } from '../session'
  * 建单守卫口径：目的地 FBA 须先有附件、无附件 400；destinationType 缺失 400
  * 明示——两者的后端文案经 ApiError 原文落弹窗错误区，不在前端预拦截改写；
  * 子账号建单另有 D0004 服务端角色断言（无「转运管理/转运单」节点 403），
- * 前端按 /me 权限同口径收起建单入口（呈现层收口，授权边界仍在服务端）。
+ * 前端建单入口门同口径收起：real 模式读会话装配菜单集（后端 /auth/menus
+ * 下发、与壳层同源），mock 模式按 /me 权限集 + 本地对应表判定（详见
+ * canCreate 注记；呈现层收口，授权边界仍在服务端）。
  * 转运全程不生成费用单，计费基数只经详情 feeTraceNote 呈现（规格 §5.5）。
  * mock 模式由 shared 种子 + 与服务层逐条对齐的本地规则函数供数。
  */
@@ -46,10 +49,22 @@ const warehouseTz =
   session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode)?.timeZone || 'UTC'
 const fmtTime = (iso: string) => (iso ? formatDateTimeInTimeZone(iso, warehouseTz) : '—')
 
-/** 建单入口门（/me 权限同口径）：管理员直通；子账号须授予转运节点（菜单码或目录码同链） */
+/**
+ * 建单入口门（呈现层收口，授权边界仍在服务端 D0004 断言）：
+ * - real 模式：只读登录会话装配出的菜单集（后端 /auth/menus 权威下发，与壳层
+ *   同源）——`oms.transshipment` 节点在集内即门开。等价性：后端装配对管理员
+ *   全量直通（SessionAssemblyService.omsMenus → MenuCatalog.fullMenus），对子
+ *   账号以同一角色菜单权限集过滤菜单树，其叶子判定（MenuCatalog.leafGranted）
+ *   与下方 mock 腿逐字同构（菜单码直命中，或目录码 OMS-3.1 同链覆盖——相等/
+ *   子孙/祖先），且 oms.transshipment 为叶子、目录码非空，故「节点在集内」
+ *   与原 /me 权限集判定恒等价。装配缺失（menus 为空）即门关，不回落本地目录表。
+ * - mock 模式：本地口径不变——管理员直通；子账号按 /me 权限集 + 本地对应表
+ *   （MENU_CATALOG_CODES）同链覆盖判定。
+ */
 const canCreate = computed(() => {
   const result = session.result
   if (!result) return false
+  if (realMode) return collectMenuCodes(result.menus).includes('oms.transshipment')
   if (result.profile.accountType !== 'customer_sub') return true
   const granted = new Set(result.permissions)
   if (granted.has('oms.transshipment')) return true
