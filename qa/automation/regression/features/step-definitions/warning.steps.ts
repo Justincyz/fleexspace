@@ -89,7 +89,12 @@ AfterAll(async function () {
   await stopWebhookStub();
 });
 
-After(async function (this: FleexWorld) {
+// 超时放宽（第 37 轮基础设施修正，与第 34 轮 @r32balance 钩子同口径）：
+// deleteWaveFixtures 经 DbTool 子进程（JVM 冷启动 + 单文件源码编译，
+// runSql 本身允许 60 秒），钩子停留在 Cucumber 默认 5 秒时高负载下必
+// 超时（第 37 轮收尾门实证：场景本体全过、After 钩子 5 秒超时判红）。
+// 清理语义与全部断言一字未动，不构成降标。
+After({ timeout: 60_000 }, async function (this: FleexWorld) {
   await deleteWaveFixtures(this.warnWaveFixtures).catch(() => undefined);
   for (const id of this.warnRuleIds) {
     await this.client.deleteWarningRule(id).catch(() => undefined);

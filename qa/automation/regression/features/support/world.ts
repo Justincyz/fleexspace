@@ -96,6 +96,110 @@ export class FleexWorld extends World {
     trackingB: string;
   };
 
+  // ---- 第 37 轮盘点列表 + OMS 异常件场景状态（stocktake-list.steps.ts / oms-exception.steps.ts） ----
+  /** 本场景盘点单 id 批（按创建序；列表降序断言与 After 清理钩子共用）。 */
+  r37StkIds: number[] = [];
+  /** 本场景隔离仓盘点单 id（仓库隔离场景；断言后取消，After 钩子兜底）。 */
+  r37StkIsoId?: number;
+  /** 场景时间窗起点 ISO（列表断言以 [from, to] 窗口 + 客户筛选隔离本场景单据）。 */
+  r37WindowFrom?: string;
+  /** 最近一次盘点列表守卫尝试结果（400 原文断言面）。 */
+  r37StkAttempt?: ApiResult;
+  /** 本场景登记的异常件 id 批（按登记序分段：客户一 / 客户二 / 无主，索引见 steps 内约定）。 */
+  r37ExcIds: number[] = [];
+  /** 本场景异常件跟踪号前缀（RUN 时间戳隔离，列表无关键字筛选、仅作造数注记）。 */
+  r37ExcPrefix?: string;
+  /** 最近一次 OMS 异常件详情回读 data（{ parcel, locationCode, defectiveLocationCode, actions }）。 */
+  r37ExcDetail?: any;
+  /** 最近一次 OMS 异常件越权/只读尝试结果（404 / 405 原文断言面）。 */
+  r37ExcAttempt?: ApiResult;
+
+  // ---- 第 38 轮汇率腿 + 报表 F4 场景状态（exchange-rates.steps.ts / report-f4.steps.ts） ----
+  /** 本场景维护的汇率 id 批（After 钩子逐条删除清理，回租户汇率表基线）。 */
+  r38FxIds: number[] = [];
+  /** 本场景主币对的汇率 id 与最近一次维护回读（原地更新断言面）。 */
+  r38FxId?: number;
+  r38FxSaved?: any;
+  /** 最近一次汇率「尝试类」动作结果（400 / 404 原文断言面）。 */
+  r38FxAttempt?: ApiResult;
+  /** 报表场景时间窗起点 ISO（期间统计以 [起点, 当前+5 分钟] 圈定本场景流水）。 */
+  r38WindowFrom?: string;
+  /** 本场景报表产品 id（经 wp03 既有 step 建品后取 world.wp03ProductId 落点）。 */
+  r38ProductId?: number;
+  /** 本场景退件单 id / 行 id（报表卷自有退件链 helper，与 wp04 卷状态分开避免串扰）。 */
+  r38ReturnId?: number;
+  r38ReturnLineId?: number;
+  /** 最近一次期间统计回读 data（OMP 面，{ rows, totals, anomalies }）。 */
+  r38Period?: any;
+  /** 最近一次报表「尝试类」动作结果（窗口倒置 400 原文断言面）。 */
+  r38ReportAttempt?: ApiResult;
+  /** 本场景脏账夹具单号（After 钩子按 doc_no 删除清理）。 */
+  r38OrphanDocNo?: string;
+
+  // ---- 第 40 轮换标链 + OMS 处置读面场景状态（relabel-work.steps.ts / oms-disposition-states.steps.ts） ----
+  /** 本场景换标作业记录 id（按创建序；After 钩子把未完成记录推进至 COMPLETED/0 清理）。 */
+  r40RelabelIds: number[] = [];
+  /** 最近一次换标作业详情回读。 */
+  r40RelabelDetail?: any;
+  /** 最近一次换标面「尝试类」动作结果（守卫状态/错误码/原文断言面）。 */
+  r40RelabelAttempt?: ApiResult;
+  /** 本场景在处置面新建的自定义状态代码与 id（RUN 后缀隔离；状态不可删，After 钩子停用清理）。 */
+  r40DspCodes: string[] = [];
+  r40DspIds: Record<string, number> = {};
+  /** 最近一次 OMS 处置面尝试结果（405 / 404 / 401 断言面）。 */
+  r40DspAttempt?: ApiResult;
+  /** 余额中性化夹具快照（@r40balance：Before 经 DbTool 快照演示客户 USD 余额原文、After 逐分还原；与第 32 轮 @r32balance 同口径）。 */
+  r40BalanceSnapshot?: string;
+
+  // ---- 第 41 轮公告模块场景状态（announcements.steps.ts） ----
+  /** 本场景所建公告 id（按创建序；公告无删除路径，标题带 RUN 唯一后缀隔离、断言按 id/标题圈定）。 */
+  r41AnnIds: number[] = [];
+  /** 本场景公告按场景内标签寻址（S1/S4A/S5B 等 → id；跨步引用定向/全员公告用）。 */
+  r41AnnByTag: Record<string, number> = {};
+  /** 当前主公告 id 与其最近一次回读视图（OMP AnnouncementView）。 */
+  r41AnnId?: number;
+  r41AnnView?: any;
+  /** 最近一次公告面「尝试类」动作结果（守卫状态/错误码/原文断言面）。 */
+  r41Attempt?: ApiResult;
+  /** 最近一次尝试动作所涉公告 id（原文断言中 {id} 占位替换用）。 */
+  r41AttemptAnnId?: number;
+  /** 本场景为客户一所建子账号（账号名/id/本人令牌；子账号同见与 ack 互不代偿断言用）。 */
+  r41SubAccount?: string;
+  r41SubAccountId?: number;
+  r41SubToken?: string;
+  /** 本场景子账号设备信任夹具的账号 id（After 钩子删除夹具行清理）。 */
+  r41TrustedAccountIds: number[] = [];
+  /** 主账号首次 ack 回读（幂等断言：重复确认 confirmedAt 毫秒级不变）。 */
+  r41AckFirst?: any;
+  /** DELETE 集合/单条两次尝试的 HTTP 状态（无删除面 405 断言用）。 */
+  r41DeleteStatuses: number[] = [];
+  /** 草稿编辑步写入的新标题（回读断言复算用）。 */
+  r41EditedTitle?: string;
+
+  // ---- 第 43 轮仓库隔离 + 转运建单门场景状态（warehouse-isolation.steps.ts） ----
+  /** 本场景自建两隔离仓坐标（甲/乙：仓库 id + 正品库位 id；场景自建、互不引用种子仓）。 */
+  r43WhA?: { id: number; locationId: number };
+  r43WhB?: { id: number; locationId: number };
+  /** 本场景产品 id（经 wp03 既有 step 建品后取 world.wp03ProductId 落点，本卷另存防串扰）。 */
+  r43ProductId?: number;
+  /** 两仓各自单据 id（换标作业 / 入库单 / 出库单 / 异常件 / 转运单，按甲/乙分存）。 */
+  r43RelabelA?: number;
+  r43RelabelB?: number;
+  r43InboundA?: number;
+  r43InboundB?: number;
+  r43OutboundA?: number;
+  r43OutboundB?: number;
+  r43ExcA?: number;
+  r43ExcB?: number;
+  r43TransA?: number;
+  r43TransB?: number;
+  /** 最近一次跨仓详情读尝试结果（404 NOT_FOUND 原文断言面）。 */
+  r43Attempt?: ApiResult;
+  /** 建单门矩阵：别名 → 子账号夹具（账号 / 本人令牌 / /me 回读 / 装配菜单码集）。 */
+  r43Subs: Record<string, { account: string; token: string; me?: any; menuCodes?: string[] }> = {};
+  /** 本场景补过设备信任夹具的账号 id（After 钩子逐条删除夹具行清理）。 */
+  r43TrustedAccountIds: number[] = [];
+
   // ---- 转运单场景状态（wp05-transshipment.steps.ts，TC-WP05-012/013/014） ----
   /** 本场景转运单 id 与行 id 列表（按建单行序）。 */
   transOrderId?: number;
@@ -201,6 +305,13 @@ export class FleexWorld extends World {
   wp07FeeDoc?: any;
   /** 第 32 轮（feeitem-hit.steps.ts）：场景 Before 的演示客户 USD 余额快照（After 逐分还原，余额中性化夹具）。 */
   r32BalanceSnapshot?: string;
+  // ---- 第 42 轮场景状态（feeitem-scalars.steps.ts，费用项五标量 + 箱重实扣链） ----
+  /** 本场景费用项五标量保存载荷（按别名键存；PUT 改值/清空/省略腿回放与逐项断言用）。 */
+  r42FeeItemBodies: Record<string, Record<string, unknown>> = {};
+  /** 本场景最近一次五标量试算结果（TrialResult：lines 带 kind/name/amount/calcTrace）。 */
+  r42Trial?: any;
+  /** 本场景多箱入库单 id（逐箱收货造景落点；费用单按来源回查用）。 */
+  r42InboundId?: number;
   /** 本场景试算结果（022 无包材行断言用）。 */
   wp07Trial?: any;
   /** TC-WP07-023：场景内处理掉的种子预警 id（还原不在此列：预警为业务记录，只断增量）。 */
