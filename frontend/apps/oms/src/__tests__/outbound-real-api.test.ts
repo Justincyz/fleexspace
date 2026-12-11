@@ -56,11 +56,20 @@ const ORDER_DTO = {
 type SubmitBehavior =
   { kind: 'insufficient' } | { kind: 'limit' } | { kind: 'submitted' } | { kind: 'truncation' }
 
-function stubFetch(behavior: SubmitBehavior) {
+function stubFetch(behavior: SubmitBehavior, opts?: { twoProducts?: boolean }) {
   const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
     const url = input
     if (url.includes('/api/oms/outbound-orders/selectable-products')) {
-      return jsonResponse(ok([{ productId: 101, sku: 'MUSETESTSKU01', availableQty: 7 }]))
+      return jsonResponse(
+        ok(
+          opts?.twoProducts
+            ? [
+                { productId: 101, sku: 'MUSETESTSKU01', availableQty: 7 },
+                { productId: 102, sku: 'MUSETESTSKU02', availableQty: 5 },
+              ]
+            : [{ productId: 101, sku: 'MUSETESTSKU01', availableQty: 7 }],
+        ),
+      )
     }
     if (url.includes('/api/oms/outbound-orders/9/confirm-truncation')) {
       return jsonResponse(
@@ -137,7 +146,7 @@ async function createOrderViaDialog(wrapper: Awaited<ReturnType<typeof mountPage
   bodyButton('新建出库单', wrapper.element as HTMLElement).click()
   await settle()
   const productSelect = document.body.querySelector<HTMLElement>(
-    '[data-testid="oms-outbound-product-select"]',
+    '[data-testid="oms-outbound-line-product-select-0"]',
   )
   productSelect?.click()
   await settle()
@@ -196,6 +205,78 @@ describe('OMS 出库联调 real 模式（D0007 前端侧呈现）', { timeout: 3
     expect(body.lines).toEqual([{ productId: 101, qty: 1 }])
     expect(wrapper.text()).toContain('OBS2612070001')
     expect(wrapper.text()).toContain('待提交')
+  })
+
+  it('建单多行（契约 OMS v1.0.23）：加行选第二产品，请求体 lines 按行序下发两行', async () => {
+    const fetchMock = stubFetch({ kind: 'submitted' }, { twoProducts: true })
+    const wrapper = await mountPage(OutboundView)
+    bodyButton('新建出库单', wrapper.element as HTMLElement).click()
+    await settle()
+    // 经 aria-controls 定位该 select 自己的 popper（多 select 时下拉项须按 popper 定界，
+    // 沿 exception-parcels-real-api 先例），避免命中其他 select 残留的下拉项
+    const openPopper = async (selectTestid: string) => {
+      const select = document.body.querySelector<HTMLElement>(`[data-testid="${selectTestid}"]`)
+      if (!select) throw new Error(`未找到 select: ${selectTestid}`)
+      const popperId = select.querySelector('input')?.getAttribute('aria-controls')
+      select.click()
+      await settle()
+      const popper = popperId ? document.getElementById(popperId) : null
+      if (!popper) throw new Error(`未找到下拉 popper: ${selectTestid}`)
+      return popper
+    }
+    const pickIn = (popper: HTMLElement, text: string) => {
+      const item = [...popper.querySelectorAll<HTMLElement>('.el-select-dropdown__item')].find(
+        (i) => (i.textContent ?? '').includes(text),
+      )
+      if (!item) throw new Error(`下拉未出现选项：${text}`)
+      return item
+    }
+    // 第一行选 SKU01
+    pickIn(await openPopper('oms-outbound-line-product-select-0'), 'MUSETESTSKU01').click()
+    await settle()
+    // 加行 → 第二行出现；第一行已选的 SKU01 在第二行下拉中禁用（源头防重复）
+    await wrapper.find('[data-testid="oms-outbound-line-add"]').trigger('click')
+    await settle()
+    expect(
+      document.body.querySelector('[data-testid="oms-outbound-line-product-select-1"]'),
+    ).not.toBeNull()
+    const popper2 = await openPopper('oms-outbound-line-product-select-1')
+    expect(pickIn(popper2, 'MUSETESTSKU01').classList.contains('is-disabled')).toBe(true)
+    pickIn(popper2, 'MUSETESTSKU02').click()
+    await settle()
+    // 第二行数量改 3
+    const qtyInput = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="oms-outbound-line-qty-input-1"] input',
+    )
+    if (!qtyInput) throw new Error('未找到第二行数量输入')
+    qtyInput.value = '3'
+    qtyInput.dispatchEvent(new Event('input', { bubbles: true }))
+    qtyInput.dispatchEvent(new Event('change', { bubbles: true }))
+    await settle()
+    // 邮编 + 确认
+    const zipInput = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="oms-outbound-recipient-zip-input"]',
+    )
+    if (!zipInput) throw new Error('未找到邮编输入')
+    zipInput.value = '90210'
+    zipInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+    await wrapper.find('[data-testid="oms-outbound-dialog-confirm"]').trigger('click')
+    await settle()
+    const createCall = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        url.includes('/api/oms/outbound-orders') &&
+        init?.method === 'POST' &&
+        !url.includes('submit'),
+    )
+    const body = JSON.parse(String(createCall?.[1]?.body)) as {
+      lines: { productId: number; qty: number }[]
+    }
+    expect(body.lines).toEqual([
+      { productId: 101, qty: 1 },
+      { productId: 102, qty: 3 },
+    ])
+    expect(wrapper.text()).toContain('OBS2612070001')
   })
 
   it('提交被可下单门槛拦截：ORDERABLE_INSUFFICIENT + 试算/可下单双金额在页内明示', async () => {

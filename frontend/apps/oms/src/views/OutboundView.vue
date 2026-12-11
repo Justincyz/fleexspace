@@ -64,6 +64,11 @@ import { session } from '../session'
  * GET /api/oms/outbound-orders/{id}?account=（OMS v1.0.3，account 必填范围守卫）——
  * 明细行（数量/已锁定）与包裹行回填详情区两张表；详情 403 FORBIDDEN（单据属他人
  * 客户）等加载失败落页内错误区（oms-outbound-detail-error），错误码 + 后端文案明示。
+ *
+ * 多行建单（多行建单包，契约 OMS v1.0.23）：新建表单为多行编辑——加行/删行、
+ * 逐行产品选择与数量；同 SKU 在其他行已选时选项禁用（源头防重复），提交前再逐行
+ * 校验并把错误定位到行（行下红字 + 首条错误消息含行号）；行数上限 100 与重复行
+ * 拦截口径与服务端同文案（服务端为权威，400 原文透传）。试算按全部有效行合计。
  */
 const realMode = isRealApiMode()
 const apiContext = resolveApiConfig().context
@@ -314,19 +319,54 @@ const form = reactive({
   recipientAddress: '',
   recipientZip: '',
   addressType: 'RESIDENTIAL' as AddressType,
-  sku: '',
-  qty: 1,
 })
+/** 建单明细行（多行编辑）：每行一个产品 + 数量，同 SKU 不可重复（与服务端同口径） */
+const formLines = reactive<{ sku: string; qty: number }[]>([{ sku: '', qty: 1 }])
+/** 逐行校验错误（下标与 formLines 对齐，空串 = 该行无误）；提交时定位到行呈现 */
+const lineErrors = ref<string[]>([])
 const selectable = computed(() =>
   outboundSelectableProducts(customerCode.value, warehouseCode.value),
 )
 /** real 模式可选产品（GET selectable-products：只列有可用库存的正品，含数值 productId） */
 const realProducts = ref<SelectableProductDto[]>([])
-const selectedProduct = computed(() =>
-  realMode
-    ? realProducts.value.find((r) => r.sku === form.sku)
-    : selectable.value.find((r) => r.sku === form.sku),
-)
+/** 两模式统一的产品选项源（real 为服务端可选清单，mock 为本地同口径清单） */
+const productOptions = computed(() => (realMode ? realProducts.value : selectable.value))
+function lineProduct(line: { sku: string }) {
+  return productOptions.value.find((r) => r.sku === line.sku)
+}
+/** 该 SKU 是否已被其他行选中（选项禁用依据，源头防重复行） */
+function isSkuTaken(sku: string, exceptIdx: number) {
+  return formLines.some((l, i) => i !== exceptIdx && l.sku !== '' && l.sku === sku)
+}
+function addLine() {
+  if (formLines.length >= 100) return ElMessage.error('出库单明细行数不能超过 100 行')
+  formLines.push({ sku: '', qty: 1 })
+}
+function removeLine(idx: number) {
+  if (formLines.length <= 1) return
+  formLines.splice(idx, 1)
+  lineErrors.value = []
+}
+/**
+ * 提交前逐行校验：未选产品 / 数量小于 1 / 与其他行同 SKU 重复 / 超行数上限。
+ * 返回首条错误（含行号，供消息条明示）；逐行错误同步落 lineErrors 定位到行。
+ */
+function validateCreateLines(): string | null {
+  const errors = formLines.map((line, idx) => {
+    if (!line.sku) return `第 ${idx + 1} 行：请选择产品（选择器只列有可用库存的 SKU）`
+    if (!line.qty || line.qty < 1) return `第 ${idx + 1} 行：数量必须为正`
+    const dupIdx = formLines.findIndex((l, i) => i !== idx && l.sku !== '' && l.sku === line.sku)
+    if (dupIdx >= 0) {
+      return `第 ${idx + 1} 行：与第 ${dupIdx + 1} 行产品重复（${line.sku}），同一产品只能出现一行，请合并数量`
+    }
+    return ''
+  })
+  lineErrors.value = errors
+  const first = errors.find((e) => e !== '')
+  if (first) return first
+  if (formLines.length > 100) return '出库单明细行数不能超过 100 行'
+  return null
+}
 
 async function loadRealProducts() {
   if (apiContext.customerId === undefined || apiContext.warehouseId === undefined) return
@@ -343,16 +383,13 @@ async function loadRealProducts() {
 }
 
 if (realMode) void loadRealProducts()
-const overAvailable = computed(
-  () => !!selectedProduct.value && form.qty > selectedProduct.value.availableQty,
-)
 const draftTrial = computed(() =>
   trialForDraft({
     channelCode: form.channelCode,
     country: form.recipientCountry,
     zip: form.recipientZip,
     state: form.recipientState,
-    lines: form.sku ? [{ sku: form.sku, qty: form.qty }] : [],
+    lines: formLines.filter((l) => l.sku).map((l) => ({ sku: l.sku, qty: l.qty })),
     customerCode: customerCode.value,
     date: '2026-12-06',
   }),
@@ -372,21 +409,23 @@ function openCreate() {
     recipientAddress: '',
     recipientZip: '',
     addressType: 'RESIDENTIAL',
-    sku: '',
-    qty: 1,
   })
+  formLines.splice(0, formLines.length, { sku: '', qty: 1 })
+  lineErrors.value = []
   dialogVisible.value = true
 }
 
 /** real 模式建单：POST /api/oms/outbound-orders（数值 ID 上下文 + account 归属校验在服务端） */
 async function submitCreateReal() {
-  if (!form.sku) return ElMessage.error('请选择产品（选择器只列有可用库存的 SKU）')
+  const lineError = validateCreateLines()
+  if (lineError) return ElMessage.error(lineError)
   if (form.channelType === 'UPLOAD_LABEL' && !form.labelFileRef.trim()) {
     return ElMessage.error('上传物流面单渠道：面单文件必填')
   }
   if (!form.recipientZip.trim()) return ElMessage.error('收件邮编必填（分区校验依据）')
-  const product = realProducts.value.find((r) => r.sku === form.sku)
-  if (!product) return ElMessage.error('所选产品不在服务端可选清单内，请刷新后重选')
+  if (formLines.some((l) => !realProducts.value.some((r) => r.sku === l.sku))) {
+    return ElMessage.error('所选产品不在服务端可选清单内，请刷新后重选')
+  }
   if (apiContext.customerId === undefined || apiContext.warehouseId === undefined) {
     return ElMessage.error(
       '联调上下文缺失：未配置 customerId / warehouseId（VITE_CUSTOMER_ID / VITE_WAREHOUSE_ID），无法建单',
@@ -407,12 +446,15 @@ async function submitCreateReal() {
       currency: 'USD',
       labelFileRef: form.channelType === 'UPLOAD_LABEL' ? form.labelFileRef.trim() : undefined,
       addressType: form.addressType,
-      lines: [{ productId: product.productId, qty: form.qty }],
+      lines: formLines.map((l) => ({
+        productId: realProducts.value.find((r) => r.sku === l.sku)!.productId,
+        qty: l.qty,
+      })),
     })
     const created = outboundOrderFromDto(dto, {
       customerCode: customerCode.value,
       warehouseCode: warehouseCode.value,
-      lines: [{ sku: form.sku, qty: form.qty, lockedQty: 0 }],
+      lines: formLines.map((l) => ({ sku: l.sku, qty: l.qty, lockedQty: 0 })),
     })
     orders.value.unshift(created)
     countOrders.value.unshift(created)
@@ -426,7 +468,8 @@ async function submitCreateReal() {
 
 function submitCreate() {
   if (realMode) return submitCreateReal()
-  if (!form.sku) return ElMessage.error('请选择产品（选择器只列有可用库存的 SKU）')
+  const lineError = validateCreateLines()
+  if (lineError) return ElMessage.error(lineError)
   if (form.channelType === 'UPLOAD_LABEL' && !form.labelFileRef.trim()) {
     return ElMessage.error('上传物流面单渠道：面单文件必填')
   }
@@ -447,7 +490,7 @@ function submitCreate() {
     addressType: form.addressType,
     currency: 'USD',
     labelFileRef: form.channelType === 'UPLOAD_LABEL' ? form.labelFileRef.trim() : null,
-    lines: [{ sku: form.sku, qty: form.qty, lockedQty: 0 }],
+    lines: formLines.map((l) => ({ sku: l.sku, qty: l.qty, lockedQty: 0 })),
     omsStatus: 'pending_submit',
     wmsStatus: null,
     interceptionStatus: 'NONE',
@@ -723,32 +766,59 @@ function submitCreate() {
           </el-select>
           <span class="note">区分商住附加费的计费依据（TC-WP08-024）</span>
         </el-form-item>
-        <el-form-item label="产品">
-          <el-select
-            v-model="form.sku"
-            placeholder="只列有可用库存的 SKU"
-            data-testid="oms-outbound-product-select"
-          >
-            <el-option
-              v-for="r in realMode ? realProducts : selectable"
-              :key="r.sku"
-              :label="`${r.sku}（可用 ${r.availableQty}）`"
-              :value="r.sku"
-            />
-          </el-select>
+        <el-form-item label="产品明细">
+          <div class="lines-editor">
+            <div v-for="(line, idx) in formLines" :key="idx" class="line-block">
+              <div class="line-row">
+                <el-select
+                  v-model="line.sku"
+                  placeholder="只列有可用库存的 SKU"
+                  :data-testid="`oms-outbound-line-product-select-${idx}`"
+                >
+                  <el-option
+                    v-for="r in productOptions"
+                    :key="r.sku"
+                    :label="`${r.sku}（可用 ${r.availableQty}）`"
+                    :value="r.sku"
+                    :disabled="isSkuTaken(r.sku, idx)"
+                  />
+                </el-select>
+                <el-input-number
+                  v-model="line.qty"
+                  :min="1"
+                  :data-testid="`oms-outbound-line-qty-input-${idx}`"
+                />
+                <span v-if="lineProduct(line)" class="note"
+                  >可用库存 {{ lineProduct(line)?.availableQty }}</span
+                >
+                <el-button
+                  size="small"
+                  :disabled="formLines.length <= 1"
+                  :data-testid="`oms-outbound-line-remove-${idx}`"
+                  @click="removeLine(idx)"
+                  >删除行</el-button
+                >
+              </div>
+              <el-alert
+                v-if="lineProduct(line) && line.qty > (lineProduct(line)?.availableQty ?? 0)"
+                type="warning"
+                :closable="false"
+                :title="`第 ${idx + 1} 行数量 ${line.qty} 超过可用库存 ${lineProduct(line)?.availableQty}：提交时将双值明示并须确认截断（不静默截断）`"
+              />
+              <p
+                v-if="lineErrors[idx]"
+                class="line-error"
+                :data-testid="`oms-outbound-line-error-${idx}`"
+              >
+                {{ lineErrors[idx] }}
+              </p>
+            </div>
+            <el-button size="small" data-testid="oms-outbound-line-add" @click="addLine"
+              >+ 添加一行</el-button
+            >
+            <span class="note">同一产品只能出现一行（重复请合并数量）；最多 100 行</span>
+          </div>
         </el-form-item>
-        <el-form-item label="数量">
-          <el-input-number v-model="form.qty" :min="1" data-testid="oms-outbound-qty-input" />
-          <span v-if="selectedProduct" class="note"
-            >可用库存 {{ selectedProduct.availableQty }}</span
-          >
-        </el-form-item>
-        <el-alert
-          v-if="overAvailable"
-          type="warning"
-          :closable="false"
-          :title="`数量 ${form.qty} 超过可用库存 ${selectedProduct?.availableQty}：提交时将双值明示并须确认截断（不静默截断）`"
-        />
         <el-form-item label="费用试算">
           <div class="trial">
             <p v-for="l in draftTrial.trial?.lines ?? []" :key="l.label" class="trial-line">
@@ -839,5 +909,21 @@ function submitCreate() {
 }
 .trial-line.total {
   font-weight: 600;
+}
+.lines-editor {
+  width: 100%;
+}
+.line-block {
+  margin-bottom: 8px;
+}
+.line-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.line-error {
+  color: var(--el-color-danger);
+  font-size: 13px;
+  margin: 4px 0 0;
 }
 </style>

@@ -79,6 +79,57 @@ describe('OMS 出库链（第 4 波）', { timeout: 30000 }, () => {
     expect(options.some((t) => t.includes('ceshi'))).toBe(false)
   })
 
+  it('#24 新建多行：加行选第二产品建单，详情逐行呈现两行；空行提交错误定位到行', async () => {
+    seedSession()
+    const wrapper = await mountPage(OutboundView)
+    bodyButton('新建出库单', wrapper.element as HTMLElement).click()
+    await settle()
+    const pickSku = async (selectTestid: string, skuText: string) => {
+      // 经 aria-controls 定位该 select 自己的 popper 再选选项（多 select 定界，
+      // 沿 exception-parcels-real-api 先例），避免命中其他 select 残留的下拉项
+      const select = document.body.querySelector<HTMLElement>(`[data-testid="${selectTestid}"]`)
+      if (!select) throw new Error(`未找到 select: ${selectTestid}`)
+      const popperId = select.querySelector('input')?.getAttribute('aria-controls')
+      select.click()
+      await settle()
+      const scope = popperId ? document.getElementById(popperId) : document.body
+      const item = [
+        ...(scope ?? document.body).querySelectorAll<HTMLElement>('.el-select-dropdown__item'),
+      ].find((i) => (i.textContent ?? '').includes(skuText))
+      if (!item) throw new Error(`下拉未出现 ${skuText}`)
+      item.click()
+      await settle()
+    }
+    await pickSku('oms-outbound-line-product-select-0', 'MUSETESTSKU01')
+    // 加行但第二行不选产品 → 确认时错误定位到第 2 行（行下红字 + 消息含行号）
+    await wrapper.find('[data-testid="oms-outbound-line-add"]').trigger('click')
+    await settle()
+    const zipInput = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="oms-outbound-recipient-zip-input"]',
+    )
+    if (!zipInput) throw new Error('未找到邮编输入')
+    zipInput.value = '90210'
+    zipInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+    await wrapper.find('[data-testid="oms-outbound-dialog-confirm"]').trigger('click')
+    await settle()
+    const lineError = wrapper.find('[data-testid="oms-outbound-line-error-1"]')
+    expect(lineError.exists()).toBe(true)
+    expect(lineError.text()).toContain('第 2 行')
+    // 第二行选另一产品后建单成功，详情逐行呈现两行
+    await pickSku('oms-outbound-line-product-select-1', 'MUSETESTSKU02')
+    await wrapper.find('[data-testid="oms-outbound-dialog-confirm"]').trigger('click')
+    await settle()
+    const firstRow = wrapper.findAll('tr').find((r) => r.text().includes('待提交'))
+    if (!firstRow) throw new Error('未找到新建的待提交单行')
+    await firstRow.trigger('click')
+    await nextTick()
+    const detailRows = wrapper.findAll('[data-testid="oms-outbound-detail-table"] tr')
+    const detailText = detailRows.map((r) => r.text()).join(' ')
+    expect(detailText).toContain('MUSETESTSKU01')
+    expect(detailText).toContain('MUSETESTSKU02')
+  })
+
   it('#25 提交：待提交单提交成功后进入仓库处理中（双状态同步呈现）', async () => {
     seedSession()
     const wrapper = await mountPage(OutboundView)
