@@ -1,9 +1,21 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMS 客户端 API
-  version: 1.0.22
+  version: 1.0.23
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.23（2026-12-10，OMS 出库多行建单包）无操作增减，OMS 操作数
+    仍 85：1 处既有操作请求口径收紧——POST /api/oms/outbound-orders 的
+    OutboundCreate.lines 由无约束数组明确为 1–100 行（minItems 1 / maxItems 100）：
+    ① 行数上限 100 行（规格 §5.2 与领星实测均无上限条文，按防滥用/防误传口径
+    定案，超限回 400——请求层 BV 文案「出库单明细行数不能超过 100 行」、服务层
+    同口径明示当前行数）；② 同单同 SKU 重复行拦截：同一 productId 在一单内
+    只能出现一行，重复回 400 VALIDATION_FAILED「同一产品在同一出库单中只能
+    出现一行，请合并数量后重试: {sku}」，不静默合并改数量（规格/证据无条文的
+    保守口径，登记待总控裁定，见 backend/README §69）。后端领域模型与提交链
+    本已多行（逐行锁定/校验/计费），本版仅收紧建单请求面校验。Backend 按
+    AGENTS.md §6 升版，需知会 Frontend（OMS 建单表单多行编辑接线为同包前端面）
+    与 QA（多行全链/重复拦截/上限转化候选；实现与测试见 backend/README §69）。
     变更记录：1.0.22（2026-12-10，公告模块后端包）新增 3 个操作，OMS 操作数
     82 → 85：公告展示面（P0010 已批准并入规格 §10.4）。客户范围由 account
     归属客户决定（不接受自报 customerId，与 OMS 既有客户面同口径）；客户内
@@ -1607,6 +1619,9 @@ components:
         addressType: {type: string, enum: [RESIDENTIAL, COMMERCIAL], nullable: true, description: 地址类型（WP-08 字段）：区分型附加费的计费依据}
         lines:
           type: array
+          minItems: 1
+          maxItems: 100
+          description: 明细行数组（v1.0.23 收紧）：1–100 行；同一 productId 在一单内只能出现一行，重复回 400 VALIDATION_FAILED 并明示合并提示，不静默合并改数量
           items:
             type: object
             required: [productId]

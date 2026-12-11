@@ -97,6 +97,8 @@
 
 同客户 × 同仓 × 同时段同类型唯一由应用层在创建与审核双重拦截（PLAN_OVERLAP），DB 不设唯一（时段重叠为区间关系，唯一约束无法表达）。索引 `idx_bl_pricing_plan_resolution`（tenant_id, customer_id, warehouse_id, type, status，§10.4 建议）。
 
+方案编码 `code` 租户内唯一：第十九支迁移 `V20261210170000` 已落唯一约束 `uq_bl_pricing_plan_code`（tenant_id + code，2026-12-10 已落定）。服务层配合已闭环（Backend 完整性兜底服务层配合包，backend/README §70）：`PricingPlanService.createPlan` 前置查重回 409 DUPLICATE_CODE（不分状态、编码不复用），撞库残窗由 GlobalExceptionHandler 的 DataIntegrityViolationException 翻译承接、不回 500；落定轮 REST 实证同码第二份回 409 DUPLICATE_CODE 业务原文。
+
 ## bl_plan_fee_item — 方案 × 费用项挂载行
 
 唯一约束 `uq_bl_plan_fee_item_plan_item`（tenant_id + plan_id + fee_item_id，§10.4 指定）。
@@ -116,7 +118,7 @@
 | 字段 | 类型 | 口径 |
 |---|---|---|
 | plan_id | bigint 非空 | 所属方案（无外键） |
-| inventory_type | varchar(16) 非空 | `PRODUCT` 产品库存 / `BOX` 箱库存 / `RETURN` 退货库存，按库存类型分别定价。实体与 §10.4 未设（plan_id, inventory_type）唯一约束——「同方案同类型至多一张」目前由 RentService 全量替换口径保证，DB 不设（Infra 评审发现 2 备案） |
+| inventory_type | varchar(16) 非空 | `PRODUCT` 产品库存 / `BOX` 箱库存 / `RETURN` 退货库存，按库存类型分别定价。「同方案同类型至多一张」原由 RentService find-or-create 口径保证、DB 未设（Infra 评审发现 2 备案）；第十九支迁移 `V20261210170000` 已落唯一约束 `uq_bl_plan_rent_table_plan_type`（tenant_id + plan_id + inventory_type，2026-12-10 已落定） |
 | min_billable_volume_cbm | numeric(19,6) | 最小计费体积（CBM）：当日计费体积低于此值按此值计（空 = 不设） |
 
 索引 `idx_bl_plan_rent_table_plan`（tenant_id, plan_id）。
@@ -126,7 +128,7 @@
 | 字段 | 类型 | 口径 |
 |---|---|---|
 | rent_table_id | bigint 非空 | 所属仓租表（无外键） |
-| age_from_day | integer 非空 | 库龄起（天）；库龄自上架日为第 1 天 |
+| age_from_day | integer 非空 | 库龄起（天）；库龄自上架日为第 1 天。同表内起始日唯一约束 `uq_bl_plan_rent_tier_table_from`（tenant_id + rent_table_id + age_from_day）已由第十九支迁移 `V20261210170000` 落入（2026-12-10 已落定；费率命中按起始日排序 findFirst，同起始日两档命中不确定，故落兜底） |
 | age_to_day | integer | 库龄止（天，含）；空 = 无上限。age_to_day >= age_from_day 的跨列关系不落 DB 约束（口径同 WP-05），由应用层维护 |
 
 索引 `idx_bl_plan_rent_tier_table`（tenant_id, rent_table_id）。

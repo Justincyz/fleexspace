@@ -85,7 +85,7 @@
 
 ## bl_freight_band — 重量段
 
-索引 `idx_bl_freight_band_owner_zone`（tenant_id + owner_type + owner_id + zone_code，§11.4 指定）。枚举 CHECK：`ck_bl_freight_band_owner_type`（TEMPLATE / FREIGHT）。
+索引 `idx_bl_freight_band_owner_zone`（tenant_id + owner_type + owner_id + zone_code，§11.4 指定）。枚举 CHECK：`ck_bl_freight_band_owner_type`（TEMPLATE / FREIGHT）。段界唯一约束 `uq_bl_freight_band_owner_zone_end`（tenant_id + owner_type + owner_id + zone_code + end_weight）已由第十九支迁移 `V20261210170000` 落入（2026-12-10 已落定；段以 end_weight 为唯一键界、无独立起止列对，区间排斥约束不适用，end_weight 唯一即段界唯一的完整表达）。
 
 | 字段 | 类型 | 口径 |
 |---|---|---|
@@ -150,7 +150,7 @@
 
 ## bl_surcharge_province_rate — 税费省州比例行
 
-索引 `idx_bl_surcharge_province_rate_surcharge`（tenant_id + surcharge_id，§11.4 指定）。
+索引 `idx_bl_surcharge_province_rate_surcharge`（tenant_id + surcharge_id，§11.4 指定）。同附加费同省州唯一约束 `uq_bl_surcharge_province_rate_surcharge_province`（tenant_id + surcharge_id + province）已由第十九支迁移 `V20261210170000` 落入（2026-12-10 已落定；计费命中按 province 等值 findFirst，同省两行命中不确定，故落兜底）。
 
 | 字段 | 类型 | 口径 |
 |---|---|---|

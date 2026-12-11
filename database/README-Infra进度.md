@@ -713,3 +713,70 @@ Backend 在分支 `feat/backend-p0005-billing-weights` @ 63697ae 交付 P0005 �
 
 - 任一环境（非本机共享 dev 库，已实查未应用）如曾以草案形态应用过第十八支，落定后校验和变化，须 `scripts/dev-db.sh reset` 后重跑全链（QA run-all 自带 reset，不受影响）。
 - 既有待办（条件必填 DB 兜底、bl_freight_band 段界唯一兜底、counted_qty 非负口径）不变。
+
+## 2026-12-10 · DB 完整性兜底补强包：第十九支迁移草案提出与自验（Infra Owner，分支 infra/db-integrity-backstops）
+
+### 草案状态：已提出 + 自验通过，**未落定**（落定审核按惯例另轮进行；落定前不应用于任何共享环境）
+
+第十九支 `V20261210170000__add_db_integrity_backstops.sql`：无新表、无列变更，只加约束 6 条，DDL 前置存量断言检查段（逐项点名、违反即 RAISE EXCEPTION 明示项名与违反组数、不修正存量；断言先于全部 DDL，失败不落半成品）。版本号全目录唯一、衔接第十八支 `V20261210130000` 之后。
+
+### 逐项实读结论表（表/列/现行约束/服务层校验点 → 结论）
+
+| # | 项 | 现状实读 | 结论 |
+|---|---|---|---|
+| 1 | counted_qty 非负 | `inv_stocktake_line.counted_qty` 可空整数、无 CHECK；服务层 `InventoryService.submitStocktake` 已拦 counted < 0（第 487 行）；第四支曾明示「待 Backend 口径确认暂不抢跑」 | **落兜底**：`ck_inv_stocktake_line_counted_qty_nonneg (counted_qty >= 0)`，NULL 未盘照旧通过；diff_qty 盘亏合法为负，不纳入 |
+| 2 | 方案编码唯一 | `bl_pricing_plan.code` 无 DB 唯一；**且服务层 `PricingPlanService.createPlan` 亦无查重**（编码请求方传入、控制器仅 @NotBlank）——实为双缺，比登记前提更弱 | **落兜底**：`uq_bl_pricing_plan_code (tenant_id, code)`；服务层配合点交 Backend（见下「需要谁接什么」），DB 兜底单独不闭环 |
+| 3a | 仓租表唯一 | `bl_plan_rent_table` 无 (plan_id, inventory_type) 唯一；读面 Optional findBy…（假设至多一行）、写面 find-or-create，并发双写可落双行使读面抛错 | **落兜底**：`uq_bl_plan_rent_table_plan_type (tenant_id, plan_id, inventory_type)` |
+| 3b | 仓租档唯一 | `bl_plan_rent_tier` 无 (rent_table_id, age_from_day) 唯一；费率命中按 ageFromDay 排序 findFirst containsAge，同起始日两档命中不确定。单元格表 tier_rate 已有 (tenant_id, tier_id, month) 唯一，不在范围 | **落兜底**：`uq_bl_plan_rent_tier_table_from (tenant_id, rent_table_id, age_from_day)` |
+| 4 | 分档段界唯一 | `bl_freight_band` 段以 end_weight 为唯一键界（段=(上一段 end, 本段 end]）、无独立起止列对；第七支文件头「评审发现 1」登记仅应用层保证（导入严格递增 + 全量替换先删后插；模板→物流费拷贝先删后拷） | **落兜底**：`uq_bl_freight_band_owner_zone_end (tenant_id, owner_type, owner_id, zone_code, end_weight)`；区间排斥约束不适用（无区间列对），end_weight 唯一即段界唯一完整表达，不强行造约束 |
+| 5 | 省州费率行唯一 | `bl_surcharge_province_rate` 无 (surcharge_id, province) 唯一；`FreightService.saveSurcharge` 只校验非空不去重，计费命中 stream findFirst 等值取行，同省两行命中不确定；写面先删后插 | **落兜底**：`uq_bl_surcharge_province_rate_surcharge_province (tenant_id, surcharge_id, province)`（varchar 精确等值，与 String.equals 口径一致） |
+
+### 自验（隔离 PG 16.4 实例，端口 15493，与共享 dev 15457 错峰；JDBC 直应迁移文件，非 Flyway 运行时——断言段先于 DDL 的设计使失败形态与 Flyway 事务口径等价）
+
+- **空库全链**：空库按文件名序直应 19 支全数成功（无一失败），public BASE TABLE = 109（JDBC 直应无 flyway_schema_history 表；经应用 Flyway 口径为 110，表数口径不变）。pg_catalog 回读六约束定义原文与草案逐字相符：`ck_inv_stocktake_line_counted_qty_nonneg :: CHECK ((counted_qty >= 0))`、`uq_bl_pricing_plan_code :: UNIQUE (tenant_id, code)`、`uq_bl_plan_rent_table_plan_type :: UNIQUE (tenant_id, plan_id, inventory_type)`、`uq_bl_plan_rent_tier_table_from :: UNIQUE (tenant_id, rent_table_id, age_from_day)`、`uq_bl_freight_band_owner_zone_end :: UNIQUE (tenant_id, owner_type, owner_id, zone_code, end_weight)`、`uq_bl_surcharge_province_rate_surcharge_province :: UNIQUE (tenant_id, surcharge_id, province)`。
+- **约束探针（直插实测，逐项）**：① counted_qty=-1 被 ck 按名拦截（23514），null 与 0 放行；② 同租户同 code 被 uq 按名拦截（23505），异租户同 code 放行；③a 同 (plan, PRODUCT) 被拦截、异类型 BOX 放行；③b 同 (table, age_from_day=1) 被拦截、31 放行；④ end_weight 10.500 与已存 10.5 被拦截（numeric 相等语义成立）、异分区/异 owner_type 放行；⑤ 同 (surcharge, CA) 被拦截、异省 NY 放行。
+- **存量升级路径（库 fleex_mig19_stock）**：先直应 18 支 + 直插合法存量行（方案 1、仓租表 1、仓租档 1、分档 1、省州行 1、盘点行 2 含 counted null 与 7），再应第十九支成功；回读存量计数 1/1/1/1/2 完好。
+- **前置断言负向（库 fleex_mig19_dirty）**：18 支 + 同租户同 code 方案 2 行，应第十九支时 DO 块按名抛错（项 [2 方案编码唯一]、违反组数 1），应后回读新约束计数 0——断言先于 DDL、失败不落半成品。
+- 验后已停隔离实例并删除数据目录；共享 dev 环境（15457）未动、第十九支未应用于任何共享环境；未动 ~/.m2 的 zonky PG 16.4.0（本轮二进制取自 tools/pg16.4.0 与 zonky jar 解压件，仅读）。
+
+### 本批同步落盘
+
+- 新增迁移草案文件（头注含逐项结论、存量前置口径、回滚逐条）。
+- `database/migrations/README.md` 第十九支条目（草案标注）；`database/schema/` 三文件对应节草案注（inventory counted_qty 行、billing 方案编码/仓租表/仓租档、freight 分档/省州行）+ schema README 状态行同步。
+- `application-dev.yml` 头注**不动**：其口径为已应用迁移（18 支 / 109 表），第十九支落定后再同步（同历轮落定处置）。
+
+### 需要谁接什么（服务层配合点，本包未改 backend/ 代码）
+
+- **Backend 接（配合第十九支落定）**：现行 `GlobalExceptionHandler` 无 `DataIntegrityViolationException` 翻译，六约束任一撞库将回 500。按仓内既有先例（`FreightService` 对 bl_plan_freight 唯一约束的显式守卫注「禁止撞库回 500」）逐项补服务层前置校验/翻译：① **方案编码查重缺失为实缺口**——`PricingPlanService.createPlan` 需补同租户 code 查重、撞码回 409 `DUPLICATE_CODE`（ErrorCode 已有此码且 GlobalExceptionHandler 已映射 409）；② 仓租档保存（`RentService.saveRentTable`）请求内 age_from_day 重复的前置校验回 400 原文；③ 省州费率保存（`FreightService.saveSurcharge`）请求内 province 重复的前置校验回 400 原文；④ 分档导入已有严格递增校验、拷贝为先删后拷，竞态残窗（同归属并发双写）如需闭环可评估在 FreightService 层补翻译，优先级低；⑤ counted_qty 服务层已有拦截，无需配合。
+- **总控/Infra（下一轮）接**：第十九支落定审核（独立复验：空库全链 + validate 冷启 + devseed + dev-smoke、存量升级路径复测），落定后同步 yml 头注与 schema 草案注去注转正；Backend 配合项可与落定同批或先行，不互相阻塞（草案未应用期间服务层行为不变）。
+
+## 2026-12-10 · DB 完整性兜底第十九支迁移 Infra 审核与落定（Infra Owner，分支 infra/migration-19-finalize）
+
+### 审核结论：通过，落定（无 DDL 修正——DDL 与草案一字未动）
+
+- **衔接与版本**：`V20261210170000__add_db_integrity_backstops.sql` 时间戳版本全目录唯一，衔接第十八支 `V20261210130000` 之后；无新表、无列变更，只加约束 6 条 + DDL 前置存量断言检查段，回滚口径（逐条 drop constraint）成立。
+- **落定修正：无**。机械 diff 核对：本轮对迁移文件的全部修改仅限注释行（头注转落定 + 第 2 项服务层配合注记更新），非注释行差异为 0——DO 断言段与 6 条 ALTER 与草案逐字一致，不适用第十七/十八支「不变量补兜底」类修正（六约束本身即兜底全集，草案自验结论经本轮独立复验逐项重证）。
+- **服务层配合闭环确认**：草案条目登记的 Backend 配合点已由「完整性兜底服务层配合包」（backend/README §70，后端 591）先行合入——方案编码前置查重（409 DUPLICATE_CODE）、仓租档/省州行请求内重复前置校验（400 原文）、`GlobalExceptionHandler` 的 `DataIntegrityViolationException` 翻译层承接六约束撞库残窗。本轮以真实撞库集成实证闭环（见下），草案条目「需要谁接什么」的 Backend 项与总控/Infra 落定项至此全数销项。
+
+### 独立复验（一次性 PG 16.4 实例，端口 15495，与共享 dev 15457 及其他在跑工作错峰隔离；应用端口 18095，种子坐标走独立文件）
+
+- **空库全链（库 fleex_mig19）**：dev+devseed profile、`SPRING_JPA_HIBERNATE_DDL_AUTO=validate`。Flyway 日志原文：`Successfully applied 19 migrations to schema "public", now at version v20261210170000`。DbTool 巡检原文：`flyway_schema_history WHERE success` 计数 = **19**；public BASE TABLE 计数 = **110**（109 实体/集合表 + 历史表，本支无新表、表数不变）。validate 启动健康检查 UP、日志无 SchemaManagementException。种子装载日志原文：`[devseed] 装载完成：tenant=1 customer=5PAE001(1) customer2=5PAE002(2) customer3=5PAE003(3) warehouse=1 plan=DEV-QS-001 inbound=1 defect=3`。`scripts/dev-smoke.sh`（BASE 指向 18095）：尾行原文 `SMOKE ALL PASS`。
+- **pg_catalog 实建核对**：六约束定义回读原文与草案逐字相符——`ck_inv_stocktake_line_counted_qty_nonneg :: CHECK ((counted_qty >= 0))`、`uq_bl_pricing_plan_code :: UNIQUE (tenant_id, code)`、`uq_bl_plan_rent_table_plan_type :: UNIQUE (tenant_id, plan_id, inventory_type)`、`uq_bl_plan_rent_tier_table_from :: UNIQUE (tenant_id, rent_table_id, age_from_day)`、`uq_bl_freight_band_owner_zone_end :: UNIQUE (tenant_id, owner_type, owner_id, zone_code, end_weight)`、`uq_bl_surcharge_province_rate_surcharge_province :: UNIQUE (tenant_id, surcharge_id, province)`。
+- **约束探针（直插实测，逐项复跑）**：① counted_qty=-1 被 ck 按名拦截（23514），null 与 0 放行；② 同租户同 code 被 uq 按名拦截（23505），异租户同 code 放行；③a 同 (plan, PRODUCT) 被拦截、异类型 BOX 放行；③b 同 (table, age_from_day=1) 被拦截、31 放行；④ end_weight 10.500 与已存 10.5 被拦截（numeric 相等语义成立）、异分区 Z2 / 异 owner_type FREIGHT 放行；⑤ 同 (surcharge, CA) 被拦截、异省 NY 放行。六路拦截 + 全部放行腿与草案自验结论一致。
+- **存量升级路径（库 fleex_mig19_stock）**：先以 `--spring.flyway.target=20261210130000` 仅应用 18 支 + devseed 装载，再直插合法存量行（方案 1、仓租表 1、仓租档 1、分档 1、省州行 1、盘点行 2 含 counted null 与 7）；再全链启动（validate 口径），日志原文：`Migrating schema "public" to version "20261210170000 - add db integrity backstops"`、`Successfully applied 1 migration`，validate 冷启通过、应用启动 UP、种子整包跳过；回读 `19 flyway, 110 tables`，存量计数 1/1/1/1/1/2 完好。
+- **前置断言负向（库 fleex_mig19_dirty）**：18 支 + 同租户同 code 方案 2 行，全链启动时 Flyway 日志原文：`Migration of schema "public" to version "20261210170000 - add db integrity backstops" failed! Changes successfully rolled back.`，异常原文含 DO 块点名信息：`第十九支前置检查失败[2 方案编码唯一]：bl_pricing_plan 存在 1 组同租户同 code 重复，请先行清理后重跑`；应后回读：flyway success 计数仍 18、六约束计数 0——断言先于 DDL、失败不落半成品。
+- **真实撞库集成（落定环境闭环实证）**：空库全链应用（fleex_mig19，含第十九支与 §70 翻译层）运行中，经 REST `POST /api/omp/pricing-plans` 建方案 `MIG19-PROBE-001`（2028 时段避种子方案重叠）第一份回 HTTP 200 建成（id=3）；同码第二份回 **HTTP 409**，响应原文 `{"code":"DUPLICATE_CODE","message":"方案编码在该租户内已存在: MIG19-PROBE-001","data":null}`——业务原文而非 500。注记口径：顺序第二份由服务层前置查重拦截（§70 定案路径）；DB 约束 + 翻译层承接的是并发竞态残窗，已由 §70 单测 `DataIntegrityTranslationTest` 9 例钉住，本轮 REST 实证的是落定环境下端到端可观察契约（409 DUPLICATE_CODE）成立。
+- 复验后已停应用、停隔离实例并删除其数据目录；共享 dev 环境与共享种子坐标文件未动（本轮种子坐标走独立文件）；未动 ~/.m2 的 zonky PG 16.4.0。
+- **共享 dev 库处置实查（只读）**：落定当日实查本机共享 dev 库——其数据目录 `/tmp/fleex-dev-pgdata` 在本环境**不存在**（本轮开始时即不存在），共享 dev PG 未运行、无 flyway_schema_history 可查；且草案自验口径为 JDBC 直应隔离库、从未经 Flyway 应用于任何环境——结论：第十九支未曾以草案形态应用到共享 dev 库，**无校验和冲突、无需 reset**。过程注记：本轮中途一次 dev-db.sh 调用漏传 DEV_PGDATA 曾对默认路径 initdb 出一个空数据目录（服务器因端口冲突未起、无 fleex_dev 库、无任何迁移应用），发现后已即行删除、恢复本轮开始时状态，如实登记于此。
+
+### 落定处置（本批同批完成）
+
+- 迁移文件头改为落定版并注明审核结论、无落定修正与复验摘要；第 2 项注记同步服务层配合已闭环口径（DDL 一字未动，机械 diff 非注释行差异为 0 已核）。
+- `database/migrations/README.md` 第十九支条目改为已落定：「19 支覆盖全部 109 实体/集合表（本支无新表，表数不变）」。
+- `database/schema/inventory-tables.md` counted_qty 行、`database/schema/billing-tables.md` 方案编码段 / 仓租表行 / 仓租档行、`database/schema/freight-tables.md` 分档段 / 省州行段去草案注转正（其中方案编码段同步服务层配合已闭环口径，替换草案期「服务层无查重」旧注记）；`database/schema/README.md` 状态行同步第十九支落定、覆盖表数不变（109）。
+- `backend/fleex-app/src/main/resources/application-dev.yml` 头注迁移口径同步为「19 支，109 表」（仅头注文字，未动任何配置项）。
+
+### 遗留（转总控）
+
+- 任一其他环境如曾以草案形态应用过第十九支，落定后校验和变化（本轮仅头注修订），须 `scripts/dev-db.sh reset` 后重跑全链（QA run-all 自带 reset，不受影响）；本机共享 dev 库经实查未应用（见上），无此处置。
+- 既有待办不变。

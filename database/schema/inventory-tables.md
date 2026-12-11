@@ -106,7 +106,7 @@ FIFO 锁定排序（规格 §6.2）：失效日期 ASC（空最后）> 批次号
 |---|---|---|
 | stocktake_id / inventory_id | bigint 非空 | 所属盘点单与被盘账本行 id |
 | book_qty | integer 非空 | 账面数：盘点开始时点的 qty_total 快照；非负 CHECK `ck_inv_stocktake_line_book_qty_nonneg`（追加迁移 V20261206150953 补入） |
-| counted_qty | integer 可空 | 实盘数，提交时填（非负与否待 Backend 盘点流程口径确认，暂无 DB 约束） |
+| counted_qty | integer 可空 | 实盘数，提交时填。服务层口径已定（InventoryService 提交时拦 counted < 0）；非负 CHECK `ck_inv_stocktake_line_counted_qty_nonneg`（counted_qty >= 0，NULL 未盘照旧通过）已由第十九支迁移 `V20261210170000` 落入（2026-12-10 已落定） |
 | diff_qty | integer 可空 | 差异 = 实盘 − 账面，提交时落；差异即时落账（盘亏/盘盈流水）并解冻；**可为负（盘亏），不得加非负约束** |
 
 索引：`idx_inv_stocktake_line_inv`（按账本行反查盘点历史）。
