@@ -2,6 +2,13 @@ name: CI
 
 # 骨架版 CI（Infra 维护）：后端测试 + 前端测试/构建 + Flyway 迁移验证占位。
 # 合并验收标准见 AGENTS.md §9；本工作流是其中的自动关卡部分。
+#
+# 2026-12-09 加固版（待 Justin 在 GitHub 网页端粘贴提交；连接器推不了 workflow 文件）：
+# 改动只在 backend-test 一处，其余原样不动：
+#   1. 测试前清掉 Maven 缓存里的失败标记（*.lastUpdated），防 GitHub 偶发依赖下载失败粘滞；
+#   2. 测试命令加 -U，强制刷新快照/依赖。
+# 背景：2026-12-08 诊断确认 CI 失败根因是分批推送的中间提交为残缺树（478 例在干净环境全绿），
+# 本加固只是防偶发依赖失败，不改断言、不跳测试；分批推送时中间提交另用 [skip ci] 规避。
 
 on:
   push:
@@ -20,9 +27,11 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
+      - name: Clear stale Maven failure markers
+        run: find ~/.m2/repository -name "*.lastUpdated" -delete || true
       - name: Run backend tests
         working-directory: backend
-        run: mvn -B -ntp test
+        run: mvn -B -ntp -U test
 
   frontend-test-build:
     name: Frontend · npm test + build
