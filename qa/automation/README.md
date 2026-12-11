@@ -436,3 +436,15 @@ npm install          # 首次
   现行基线（第 46 轮从零严格模式实测）：Playwright
   **21 passed** + Cucumber **324 场景 / 3465 步**，
   `AUTOMATION ALL PASS`。
+- **P0011 全链核验 + TC-WP01-011 转换（第 47 轮）**：新增
+  `p0011-responsibility.feature` 12 场景（转交链/唯一可见三维/
+  目标可达/绑定权限/上级校验/紧急停用真空待办/状态端点不绕
+  拦截），TC-WP01-011 接管落点腿收口转全转，WP-01 卷 16 条 =
+  全转 12 + 部分转 2（004/006）+ 014 收官 + 未转 1（016）。
+  `clearedInterceptions` 恒空判定口径正确、字段冗余（S3 登记）。
+  bootstrap qaauto 权限改一级节点代码（OMP-1/2/3/4、WMS-1/3/2；
+  传名无代码权限，首轮 13 败全归因于此）。后端 609 / 前端 980
+  复跑全绿，零 S1/S2 缺陷，详见第 47 轮报告。
+  现行基线（第 47 轮从零严格模式实测）：Playwright
+  **21 passed** + Cucumber **336 场景 / 3706 步**，
+  `AUTOMATION ALL PASS`。

@@ -775,3 +775,36 @@ export async function insertDirectOutboundOrderFixture(args: {
   }
   return orderId;
 }
+
+/**
+ * ---- 第 47 轮 P0011 责任卷：在途入库单夹具 ----
+ *
+ * 为什么需要这一层：停用预览的「转交目标仓库维可达」判定读绑定客户
+ * 在途单据所在仓（P0011 §五.4，按单据主队列端维）；本卷绑定客户为
+ * 场景内新建的隔离客户，其 OMS 管理员账号无种子设备信任、黑盒登录
+ * 只回 VERIFICATION_REQUIRED，OMS 建入库单不可达。本层据此直落一行
+ * SUBMITTED 入库单（在途状态集内、仓 = 种子仓），只负责把「该客户
+ * 有一张在途单据在某仓」这一触发条件摆到位；绑定/预览/转交/拦截
+ * 断言 100% 走 REST。场景结束即 DELETE 清理、不留痕。
+ */
+export async function insertInFlightInboundFixture(args: {
+  tenantId: number;
+  customerId: number;
+  warehouseId: number;
+  docNo: string;
+}): Promise<number> {
+  const lines = await runSql(
+    `INSERT INTO in_inbound_order (tenant_id, created_at, updated_at, created_by, updated_by, doc_no, ` +
+      `customer_id, warehouse_id, arrival_type, status, has_abnormal) VALUES ` +
+      `(${args.tenantId}, now(), now(), 'qa-automation-fixture', 'qa-automation-fixture', '${args.docNo}', ` +
+      `${args.customerId}, ${args.warehouseId}, 'EXPRESS_PARCEL', 'SUBMITTED', false) RETURNING id`,
+  );
+  const id = Number(lines[0]);
+  if (!id) throw new Error(`在途入库单夹具直落失败：${lines.join('; ')}`);
+  return id;
+}
+
+/** 删除 insertInFlightInboundFixture 落下的夹具行（场景收尾清理，幂等）。 */
+export async function deleteInFlightInboundFixture(id: number): Promise<void> {
+  await runSql(`DELETE FROM in_inbound_order WHERE id = ${id} RETURNING id`);
+}

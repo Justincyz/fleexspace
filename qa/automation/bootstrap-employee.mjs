@@ -10,12 +10,18 @@
  *
  * 行为（幂等）：
  *   1) 先试登录（员工已存在则直接跳到第 4 步）；
- *   2) POST /api/omp/roles 建「QA自动化全权限角色」（权限取目录一级节点名，
+ *   2) POST /api/omp/roles 建「QA自动化全权限角色」（权限取目录一级节点代码，
  *      建角色时按权限树级联展开）；
  *   3) POST /api/omp/employees 建员工 qaauto 并绑角色；
  *   4) OMP / WMS 两端登录各验一次（两端都要能签发令牌）；
  *   5) 凭据写 /tmp/fleex-qa-employee.env（lib/employee-env.ts 消费）。
  *
+ * 角色权限为一级节点代码（OMP-1 客户管理 / OMP-2 产品审核 / OMP-3 仓库
+ * 管理 / OMP-4 权限&账号；WMS-1 入库 / WMS-3 出库 / WMS-2 基础数据）：
+ * PermissionCatalog.expandSelection 按代码级联展开子孙，传节点名只会
+ * 作为自由字符串原样落库、不产生任何代码权限（2026-12-11 QA 第 47 轮
+ * 实证：P0011 责任面以 OMP-4.1.2/4.1.7/4.2.2 判定，名义权限全被 403，
+ * 且 wp01 员工禁用腿随 status 端点改走确认逻辑一并暴露）。
  * 凭据常量与 fixtures/scenarios.ts 的 DEMO_CREDENTIALS.employee 同口径，
  * 仅限本机 dev 演示库。环境变量：FLEEX_API_BASE（默认 http://localhost:8080）、
  * FLEEX_SEED_ENV_FILE、FLEEX_QA_EMPLOYEE_ENV_FILE。
@@ -31,8 +37,8 @@ const EMP = {
   password: 'QaAuto!2345',
   name: 'QA 自动化员工',
   roleName: 'QA自动化全权限角色',
-  ompPermissions: ['客户管理', '产品审核', '仓库管理'],
-  wmsPermissions: ['入库', '出库', '基础数据'],
+  ompPermissions: ['OMP-1', 'OMP-2', 'OMP-3', 'OMP-4'],
+  wmsPermissions: ['WMS-1', 'WMS-3', 'WMS-2'],
 };
 
 function readTenantId() {
