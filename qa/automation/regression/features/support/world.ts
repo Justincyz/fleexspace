@@ -233,6 +233,21 @@ export class FleexWorld extends World {
   /** 本场景盘点单 id 与行回读（负数实盘腿：提交尝试后仍 IN_PROGRESS 断言面）。 */
   r45StocktakeId?: number;
 
+  // ---- 第 47 轮 P0011 责任面场景状态（p0011-responsibility.steps.ts） ----
+  /** 本场景所建员工（别名 → id/account/令牌缓存）。 */
+  p11Employees: Record<string, { id: number; account: string; token?: string }> = {};
+  /** 本场景所建客户（别名 → id/code）。 */
+  p11Customers: Record<string, { id: number; code: string }> = {};
+  /** 最近一次停用预览/停用确认/紧急停用/绑定/上级等动作的原始结果。 */
+  p11Preview?: any;
+  p11Result?: ApiResult;
+  /** 唯一可见造景时被收窄的存量员工原数据范围（After 钩子逐人恢复）。 */
+  p11ScopeBackup: Array<{ id: number; wms: number[]; omp: number[]; customers: number[] }> = [];
+  /** 在途入库单 DbTool 夹具行 id（场景收尾删除）。 */
+  p11InboundFixtureId?: number;
+  /** 本场景是否改过兜底责任管理员（After 钩子复位 qaauto，防污染后续卷）。 */
+  p11FallbackTouched = false;
+
   // ---- 转运单场景状态（wp05-transshipment.steps.ts，TC-WP05-012/013/014） ----
   /** 本场景转运单 id 与行 id 列表（按建单行序）。 */
   transOrderId?: number;
