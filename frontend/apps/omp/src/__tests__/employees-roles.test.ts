@@ -88,7 +88,10 @@ describe('OMP 员工账号 mock 筛选（与服务端同语义，§25）', () =>
     const text = wrapper.text()
     expect(text).toContain('musetestwms')
     expect(text).toContain('museteststaff')
-    expect(text).not.toContain('omp.ops')
+    // omp.ops 行已被过滤（其账号仅作为 museteststaff 的上级列出现，P0011）
+    const tableText = byTestId('omp-employees-table').textContent ?? ''
+    expect(tableText).not.toContain('运营专员omp.ops')
+    expect(wrapper.find('[data-testid="omp-employees-pagination"]').text()).toContain('2')
   })
 
   it('status 本地过滤：停用仅剩已停用员工，重置恢复全量', async () => {

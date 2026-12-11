@@ -69,10 +69,36 @@ interface EmployeeSeed {
   wmsVisibleWarehouseIds: number[]
   ompVisibleWarehouseIds: number[]
   visibleCustomerIds: number[]
+  superiorEmployeeId: number | null
+  superiorAccount: string | null
+  superiorName: string | null
+  boundCustomerCount: number
+  directSubordinateCount: number
+  fallbackAdministrator: boolean
+}
+
+function seedDefaults(partial: Partial<EmployeeSeed>): EmployeeSeed {
+  return {
+    id: 0,
+    account: '',
+    name: '',
+    status: 'ENABLED',
+    roleId: null,
+    wmsVisibleWarehouseIds: [],
+    ompVisibleWarehouseIds: [],
+    visibleCustomerIds: [],
+    superiorEmployeeId: null,
+    superiorAccount: null,
+    superiorName: null,
+    boundCustomerCount: 0,
+    directSubordinateCount: 0,
+    fallbackAdministrator: false,
+    ...partial,
+  }
 }
 
 const BASE_EMPLOYEES: EmployeeSeed[] = [
-  {
+  seedDefaults({
     id: 9,
     account: 'staff01',
     name: '员工一',
@@ -81,8 +107,8 @@ const BASE_EMPLOYEES: EmployeeSeed[] = [
     wmsVisibleWarehouseIds: [21],
     ompVisibleWarehouseIds: [21, 22],
     visibleCustomerIds: [11],
-  },
-  {
+  }),
+  seedDefaults({
     id: 10,
     account: 'staff02',
     name: '员工二',
@@ -91,8 +117,8 @@ const BASE_EMPLOYEES: EmployeeSeed[] = [
     wmsVisibleWarehouseIds: [],
     ompVisibleWarehouseIds: [],
     visibleCustomerIds: [],
-  },
-  {
+  }),
+  seedDefaults({
     id: 12,
     account: 'ops01',
     name: '运营一',
@@ -101,7 +127,7 @@ const BASE_EMPLOYEES: EmployeeSeed[] = [
     wmsVisibleWarehouseIds: [22],
     ompVisibleWarehouseIds: [],
     visibleCustomerIds: [],
-  },
+  }),
 ]
 
 interface RecordedCall {
@@ -161,6 +187,56 @@ function stubFetch(seeds: EmployeeSeed[] = BASE_EMPLOYEES) {
       const record = store.get(Number(statusMatch[1]))
       if (record && typeof body?.status === 'string') record.status = body.status
       return jsonResponse(ok(record))
+    }
+    if (url.pathname === '/api/omp/employees/responsibility-fallback') {
+      return jsonResponse(ok({ employeeId: null, account: null, name: null }))
+    }
+    if (url.pathname === '/api/omp/responsibility-vacuum-todos') {
+      return jsonResponse(ok([]))
+    }
+    const previewMatch = url.pathname.match(/^\/api\/omp\/employees\/(\d+)\/disable-preview$/)
+    if (previewMatch) {
+      const record = store.get(Number(previewMatch[1]))
+      return jsonResponse(
+        ok({
+          employeeId: record?.id,
+          account: record?.account,
+          name: record?.name,
+          status: record?.status,
+          alreadyDisabled: false,
+          boundCustomerCount: 0,
+          inFlightDocumentCount: 0,
+          directSubordinateCount: 0,
+          fallbackAdministrator: false,
+          fallbackAdministratorId: null,
+          transferTarget: null,
+          transferCustomers: [],
+          interceptions: [],
+          clearedInterceptions: [],
+          blockers: [],
+          warnings: [],
+          canDisable: true,
+        }),
+      )
+    }
+    const disableMatch = url.pathname.match(/^\/api\/omp\/employees\/(\d+)\/disable$/)
+    if (disableMatch) {
+      const record = store.get(Number(disableMatch[1]))
+      if (record) record.status = 'DISABLED'
+      return jsonResponse(
+        ok({
+          employeeId: record?.id,
+          status: 'DISABLED',
+          alreadyDisabled: false,
+          emergency: false,
+          transferBatchNo: null,
+          transferredCustomerCount: 0,
+          inFlightDocumentCount: 0,
+          transferTargetEmployeeId: null,
+          fallbackAdministratorId: null,
+          vacuumTodoCount: 0,
+        }),
+      )
     }
     const detailMatch = url.pathname.match(/^\/api\/omp\/employees\/(\d+)$/)
     if (detailMatch && method === 'GET') return jsonResponse(ok(store.get(Number(detailMatch[1]))))
@@ -244,16 +320,13 @@ describe('OMP 员工页 real 模式（列表升级）', () => {
   })
 
   it('分页：25 人第二页走 page=1、首行换页', async () => {
-    const many: EmployeeSeed[] = Array.from({ length: 25 }, (_, i) => ({
-      id: i + 1,
-      account: `staff${String(i + 1).padStart(2, '0')}`,
-      name: `员工${i + 1}`,
-      status: 'ENABLED',
-      roleId: null,
-      wmsVisibleWarehouseIds: [],
-      ompVisibleWarehouseIds: [],
-      visibleCustomerIds: [],
-    }))
+    const many: EmployeeSeed[] = Array.from({ length: 25 }, (_, i) =>
+      seedDefaults({
+        id: i + 1,
+        account: `staff${String(i + 1).padStart(2, '0')}`,
+        name: `员工${i + 1}`,
+      }),
+    )
     const calls = stubFetch(many)
     const wrapper = await mountPage(EmployeesView)
     await settle()
@@ -299,7 +372,7 @@ describe('OMP 员工页 real 模式（列表升级）', () => {
     })
   })
 
-  it('启停走 status 端点、枚举原文下发，且列表联动重拉', async () => {
+  it('停用走预览两步（P0011）：先 disable-preview 后 disable，不走 status 禁用腿', async () => {
     const calls = stubFetch()
     const wrapper = await mountPage(EmployeesView)
     await settle()
@@ -307,13 +380,21 @@ describe('OMP 员工页 real 模式（列表升级）', () => {
     await settle()
     byTestId('omp-employees-real-status-toggle').click()
     await settle()
-    const postIndex = calls.findIndex((c) => c.url.includes('/status'))
-    expect(calls[postIndex]?.body).toEqual({ status: 'DISABLED' })
-    const after = calls.slice(postIndex + 1)
+    const previewIndex = calls.findIndex((c) => c.url.includes('/disable-preview'))
+    expect(previewIndex).toBeGreaterThanOrEqual(0)
+    expect(byTestId('omp-employees-disable-preview-dialog').textContent).toContain('停用预览')
+    byTestId('omp-employees-disable-preview-confirm').click()
+    await settle()
+    const disableIndex = calls.findIndex((c) =>
+      /\/employees\/9\/disable$/.test(new URL(c.url).pathname),
+    )
+    expect(disableIndex).toBeGreaterThan(previewIndex)
+    expect(calls.some((c) => c.url.includes('/status'))).toBe(false)
+    expect(byTestId('omp-employees-disable-result').textContent).toContain('停用已执行')
+    const after = calls.slice(disableIndex + 1)
     expect(
       after.some((c) => c.method === 'GET' && new URL(c.url).pathname === '/api/omp/employees'),
     ).toBe(true)
-    expect(byTestId('omp-employees-real-detail').textContent).toContain('禁用')
     expect(wrapper.text()).toContain('禁用')
   })
 })

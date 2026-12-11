@@ -11,21 +11,33 @@ import {
   formatMoney,
   generateCustomerCode,
   getApiClient,
+  getMockResponsibilityState,
+  isCustomerBindingAdminActor,
   isRealApiMode,
+  listBindingsLocal,
   listOmpCustomerCreditLimits,
+  listOmpEmployeeCustomerBindings,
+  listOmpEmployees,
   MOCK_CUSTOMERS,
   MOCK_CUSTOMER_CREDIT_LIMITS,
   MOCK_WAREHOUSE_RECORDS,
+  mockResponsibilityActor,
   pageOmpCustomers,
   resetOmpCustomerOmsPassword,
+  setCustomerBindingLocal,
   setOmpCustomerCreditLimit,
+  setOmpCustomerResponsibleEmployee,
   setOmpCustomerWarningBalance,
   startOmpCustomerSsoLogin,
   upsertCreditLimitLocal,
   type CustomerCreditLimitRecord,
   type CustomerRecord,
+  type CustomerResponsibleEmployeeDto,
   type CustomerStatus,
+  type EmployeeDto,
+  type ResponsibilityActor,
 } from '@fleex/shared'
+import { session } from '../session'
 
 /**
  * 客户管理（联调轮）：real 模式列表走服务端分页 GET /api/omp/customers?page=&size=
@@ -69,12 +81,225 @@ async function loadRealPage() {
 
 onMounted(() => {
   if (realMode) void loadRealPage()
+  void loadResponsibility()
 })
 
 watch([currentPage, pageSize], () => {
   if (realMode) void loadRealPage()
 })
 const warehouseOptions = MOCK_WAREHOUSE_RECORDS.map((w) => ({ code: w.code, name: w.name }))
+
+// --- 负责员工绑定（P0011，契约 OMP v1.0.23） ---------------------------------
+/**
+ * 责任绑客户不绑单据：一客户至多一负责员工，未绑定为显式状态。
+ * real 走绑定清单 + 员工列表（候选 size=200 上限）端点；mock 走 shared 责任
+ * 引擎与员工页同状态。维护权限呈现门控：管理员任意、直属上级改绑下属名下、
+ * 本人不得自解绑；后端 403/409 原文为最终判定（双保险）。
+ * 绑定辅助加载失败落独立错误区，不阻断客户列表主面。
+ */
+const mockState = getMockResponsibilityState()
+const mockVersion = ref(0)
+const bindings = ref<CustomerResponsibleEmployeeDto[]>([])
+const bindingError = ref('')
+const bindingsLoaded = ref(false)
+const realEmployees = ref<EmployeeDto[]>([])
+const bindingFilter = reactive({ unboundOnly: false, employeeId: '' as number | '' })
+
+const actor = computed<ResponsibilityActor>(() => {
+  if (!realMode) {
+    void mockVersion.value
+    return mockResponsibilityActor(mockState, session.result?.profile.account)
+  }
+  const account = session.result?.profile.account ?? ''
+  return {
+    account,
+    employeeId: realEmployees.value.find((e) => e.account === account)?.id ?? null,
+    permissions: session.result?.permissions ?? [],
+  }
+})
+
+interface EmployeeCandidate {
+  id: number
+  account: string
+  name: string
+  status: string
+  visibleCustomerIds: number[]
+  superiorEmployeeId: number | null
+}
+
+const employeeCandidates = computed<EmployeeCandidate[]>(() => {
+  if (realMode) {
+    return realEmployees.value.map((e) => ({
+      id: e.id,
+      account: e.account,
+      name: e.name,
+      status: e.status,
+      visibleCustomerIds: e.visibleCustomerIds ?? [],
+      superiorEmployeeId: e.superiorEmployeeId ?? null,
+    }))
+  }
+  void mockVersion.value
+  return mockState.employees.map((e) => ({
+    id: e.id,
+    account: e.account,
+    name: e.name,
+    status: e.status,
+    visibleCustomerIds: e.visibleCustomerIds,
+    superiorEmployeeId: e.superiorEmployeeId,
+  }))
+})
+
+function customerNumericId(row: CustomerRecord): number | null {
+  if (realMode) return realMetaByCode.value.get(row.code)?.id ?? null
+  void mockVersion.value
+  return mockState.customers.find((c) => c.code === row.code)?.id ?? null
+}
+
+function bindingOf(row: CustomerRecord): CustomerResponsibleEmployeeDto | undefined {
+  const id = customerNumericId(row)
+  if (id !== null) {
+    const byId = bindings.value.find((b) => b.customerId === id)
+    if (byId) return byId
+  }
+  return bindings.value.find((b) => b.customerCode === row.code)
+}
+
+async function loadResponsibility() {
+  bindingError.value = ''
+  try {
+    if (realMode) {
+      const client = getApiClient()
+      const [bindingRows, employeePage] = await Promise.all([
+        listOmpEmployeeCustomerBindings(client),
+        listOmpEmployees(client, { page: 0, size: 200 }),
+      ])
+      bindings.value = bindingRows ?? []
+      realEmployees.value = employeePage?.items ?? []
+    } else {
+      const result = listBindingsLocal(mockState)
+      if (!result.ok || !result.value) throw new Error(`[${result.code}] ${result.message}`)
+      bindings.value = result.value
+    }
+    bindingsLoaded.value = true
+  } catch (error) {
+    bindingError.value =
+      error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    bindings.value = []
+    bindingsLoaded.value = false
+  }
+}
+
+/** 维护权限门控（呈现层）：管理员 / 当前负责员工的直属上级；actor 未定位时放行交后端判定 */
+function canMaintainBinding(row: CustomerRecord): boolean {
+  if (isCustomerBindingAdminActor(actor.value)) return true
+  const binding = bindingOf(row)
+  if (!binding?.employeeId) return false
+  if (actor.value.employeeId === null) return true
+  const current = employeeCandidates.value.find((e) => e.id === binding.employeeId)
+  return current?.superiorEmployeeId === actor.value.employeeId
+}
+
+function isSelfResponsible(row: CustomerRecord): boolean {
+  const binding = bindingOf(row)
+  return (
+    binding?.employeeId !== null &&
+    binding?.employeeId !== undefined &&
+    actor.value.employeeId !== null &&
+    binding.employeeId === actor.value.employeeId
+  )
+}
+
+const bindingDialog = reactive({
+  visible: false,
+  customerCode: '',
+  customerName: '',
+  currentEmployeeId: null as number | null,
+  currentText: '',
+  warnings: [] as string[],
+  targetId: '' as number | '',
+  error: '',
+  canMaintain: false,
+  selfResponsible: false,
+})
+
+/** 目标候选：启用且可见客户维可达该客户（空集 = 全部可见） */
+const bindingTargetCandidates = computed<EmployeeCandidate[]>(() => {
+  const row = customers.value.find((c) => c.code === bindingDialog.customerCode)
+  const customerId = row ? customerNumericId(row) : null
+  return employeeCandidates.value.filter(
+    (e) =>
+      e.status === 'ENABLED' &&
+      (customerId === null ||
+        e.visibleCustomerIds.length === 0 ||
+        e.visibleCustomerIds.includes(customerId)),
+  )
+})
+
+function ensureMockCustomer(row: CustomerRecord): number {
+  const existing = mockState.customers.find((c) => c.code === row.code)
+  if (existing) return existing.id
+  const id = Math.max(0, ...mockState.customers.map((c) => c.id)) + 1
+  mockState.customers.push({
+    id,
+    code: row.code,
+    name: row.name,
+    status:
+      row.status === '可用' ? 'ACTIVE' : row.status === '停用' ? 'DISABLED' : 'PENDING_ACTIVATION',
+    usableWarehouseIds: row.usableWarehouses
+      .map((code) => mockState.warehouses.find((w) => w.code === code)?.id)
+      .filter((v): v is number => v !== undefined),
+    deleted: false,
+  })
+  return id
+}
+
+function openBindingDialog(row: CustomerRecord) {
+  if (!realMode) ensureMockCustomer(row)
+  const binding = bindingOf(row)
+  bindingDialog.customerCode = row.code
+  bindingDialog.customerName = row.name
+  bindingDialog.currentEmployeeId = binding?.employeeId ?? null
+  bindingDialog.currentText = binding?.employeeId
+    ? `${binding.employeeName ?? ''}（${binding.employeeAccount ?? ''}）`
+    : '未绑定'
+  bindingDialog.warnings = binding?.warnings ?? []
+  bindingDialog.targetId = binding?.employeeId ?? ''
+  bindingDialog.error = ''
+  bindingDialog.canMaintain = canMaintainBinding(row)
+  bindingDialog.selfResponsible = isSelfResponsible(row)
+  bindingDialog.visible = true
+}
+
+async function submitBinding(employeeId: number | null) {
+  const row = customers.value.find((c) => c.code === bindingDialog.customerCode)
+  if (!row) return
+  bindingDialog.error = ''
+  try {
+    if (realMode) {
+      const meta = realMetaByCode.value.get(row.code)
+      if (!meta) throw new Error(`未找到客户 ${row.code} 的服务端 ID`)
+      const dto = await setOmpCustomerResponsibleEmployee(getApiClient(), meta.id, employeeId)
+      bindingDialog.warnings = dto.warnings
+    } else {
+      const customerId = ensureMockCustomer(row)
+      const result = setCustomerBindingLocal(mockState, customerId, employeeId, actor.value)
+      if (!result.ok || !result.value) throw new Error(`[${result.code}] ${result.message}`)
+      bindingDialog.warnings = result.value.warnings
+      mockVersion.value += 1
+    }
+    await loadResponsibility()
+    bindingDialog.visible = false
+    ElMessage.success(
+      employeeId === null
+        ? `客户 ${row.code} 已解绑负责员工`
+        : `客户 ${row.code} 负责员工已${bindingDialog.currentEmployeeId ? '改绑' : '绑定'}`,
+    )
+  } catch (error) {
+    // 403/409 后端原文呈现（权限双保险的最终判定）
+    bindingDialog.error =
+      error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  }
+}
 
 // --- 多维筛选 ---------------------------------------------------------------
 const filters = reactive<{ keyword: string; status: CustomerStatus | ''; warehouseCode: string }>({
@@ -87,7 +312,15 @@ const deletedCodes = ref<Set<string>>(new Set())
 const visibleCustomers = computed(() =>
   customers.value.filter((c) => !deletedCodes.value.has(c.code)),
 )
-const filtered = computed(() => filterCustomers(visibleCustomers.value, filters))
+const filtered = computed(() =>
+  filterCustomers(visibleCustomers.value, filters).filter((row) => {
+    if (!bindingsLoaded.value) return true
+    const binding = bindingOf(row)
+    if (bindingFilter.unboundOnly) return !binding?.employeeId
+    if (bindingFilter.employeeId !== '') return binding?.employeeId === bindingFilter.employeeId
+    return true
+  }),
+)
 
 /** 表格行集：mock 对筛选结果本地分页切片；real 模式服务端已分页，筛选只作用于当前页行集 */
 const pagedRows = computed(() =>
@@ -102,7 +335,13 @@ const pagedRows = computed(() =>
 const paginationTotal = computed(() => (realMode ? serverTotal.value : filtered.value.length))
 
 watch(
-  () => [filters.keyword, filters.status, filters.warehouseCode],
+  () => [
+    filters.keyword,
+    filters.status,
+    filters.warehouseCode,
+    bindingFilter.unboundOnly,
+    bindingFilter.employeeId,
+  ],
   () => {
     currentPage.value = 1
   },
@@ -539,10 +778,37 @@ function saveCustomer() {
           :value="w.code"
         />
       </el-select>
+      <el-checkbox v-model="bindingFilter.unboundOnly" data-testid="omp-customer-unbound-only"
+        >未绑定负责员工</el-checkbox
+      >
+      <el-select
+        v-model="bindingFilter.employeeId"
+        placeholder="按负责员工筛选"
+        clearable
+        class="filter-select"
+        data-testid="omp-customer-responsible-filter"
+      >
+        <el-option
+          v-for="e in employeeCandidates"
+          :key="e.id"
+          :label="`${e.name}（${e.account}）`"
+          :value="e.id"
+        />
+      </el-select>
       <el-button type="primary" data-testid="omp-customer-create" @click="openCreate"
         >新建客户</el-button
       >
     </div>
+
+    <el-alert
+      v-if="bindingError"
+      :title="`负责员工绑定加载失败：${bindingError}`"
+      type="error"
+      show-icon
+      class="load-error"
+      data-testid="omp-customer-binding-error"
+      @close="bindingError = ''"
+    />
 
     <el-alert
       v-if="loadError"
@@ -568,6 +834,23 @@ function saveCustomer() {
       <el-table-column prop="code" label="客户代码" width="100" />
       <el-table-column prop="name" label="客户名称" min-width="150" />
       <el-table-column prop="adminAccount" label="管理员账号" width="130" />
+      <el-table-column label="负责员工" min-width="150">
+        <template #default="{ row }">
+          <template v-if="bindingsLoaded">
+            <span v-if="bindingOf(row)?.employeeId">
+              {{ bindingOf(row)?.employeeName }}（{{ bindingOf(row)?.employeeAccount }}）
+            </span>
+            <el-tag v-else type="warning">未绑定</el-tag>
+            <span
+              v-if="(bindingOf(row)?.warnings.length ?? 0) > 0"
+              class="binding-warning"
+              :title="bindingOf(row)?.warnings.join('；')"
+              >⚠</span
+            >
+          </template>
+          <span v-else>—</span>
+        </template>
+      </el-table-column>
       <el-table-column label="状态" width="90">
         <template #default="{ row }">
           <el-tag :type="statusTagType(row.status)">{{ row.status }}</el-tag>
@@ -591,7 +874,7 @@ function saveCustomer() {
           <span v-else>-</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="430" fixed="right">
+      <el-table-column label="操作" width="510" fixed="right">
         <template #default="{ row }">
           <el-button
             link
@@ -599,6 +882,13 @@ function saveCustomer() {
             :data-testid="`omp-customer-row-edit-${row.code}`"
             @click="openEdit(row)"
             >编辑</el-button
+          >
+          <el-button
+            link
+            type="primary"
+            :data-testid="`omp-customer-row-responsible-${row.code}`"
+            @click="openBindingDialog(row)"
+            >负责员工</el-button
           >
           <el-button
             link
@@ -840,6 +1130,78 @@ function saveCustomer() {
     </el-dialog>
 
     <el-dialog
+      v-model="bindingDialog.visible"
+      :title="`负责员工 · ${bindingDialog.customerCode} ${bindingDialog.customerName}`"
+      width="520px"
+      data-testid="omp-customer-binding-dialog"
+    >
+      <el-alert
+        v-if="bindingDialog.error"
+        type="error"
+        show-icon
+        :title="bindingDialog.error"
+        data-testid="omp-customer-binding-dialog-error"
+        class="dialog-error"
+        @close="bindingDialog.error = ''"
+      />
+      <el-form label-width="110px">
+        <el-form-item label="当前负责员工">
+          <span data-testid="omp-customer-binding-current">{{ bindingDialog.currentText }}</span>
+        </el-form-item>
+        <el-form-item v-if="bindingDialog.warnings.length > 0" label="警告">
+          <ul class="binding-warnings">
+            <li v-for="(warning, index) in bindingDialog.warnings" :key="index">{{ warning }}</li>
+          </ul>
+        </el-form-item>
+        <el-form-item label="目标员工">
+          <el-select
+            v-model="bindingDialog.targetId"
+            placeholder="选择启用且能看见该客户的员工"
+            clearable
+            class="full-width"
+            data-testid="omp-customer-binding-target-select"
+          >
+            <el-option
+              v-for="e in bindingTargetCandidates"
+              :key="e.id"
+              :label="`${e.name}（${e.account}）`"
+              :value="e.id"
+            />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <p v-if="!bindingDialog.canMaintain" class="note">
+        无维护权限：仅管理员或当前负责员工的直属上级可绑/改绑/解绑。
+      </p>
+      <p v-if="bindingDialog.selfResponsible" class="note">
+        你是当前负责员工，不得自行解绑，请联系管理员或直属上级。
+      </p>
+      <template #footer>
+        <el-button
+          data-testid="omp-customer-binding-dialog-cancel"
+          @click="bindingDialog.visible = false"
+          >取消</el-button
+        >
+        <el-button
+          v-if="bindingDialog.currentEmployeeId !== null"
+          type="danger"
+          plain
+          :disabled="!bindingDialog.canMaintain || bindingDialog.selfResponsible"
+          data-testid="omp-customer-binding-unbind"
+          @click="submitBinding(null)"
+          >解绑</el-button
+        >
+        <el-button
+          type="primary"
+          :disabled="!bindingDialog.canMaintain || bindingDialog.targetId === ''"
+          data-testid="omp-customer-binding-dialog-confirm"
+          @click="submitBinding(bindingDialog.targetId === '' ? null : bindingDialog.targetId)"
+          >{{ bindingDialog.currentEmployeeId ? '改绑' : '绑定' }}</el-button
+        >
+      </template>
+    </el-dialog>
+
+    <el-dialog
       v-model="resetDialog.visible"
       title="重置管理员密码"
       width="480px"
@@ -900,6 +1262,19 @@ function saveCustomer() {
   display: flex;
   gap: 8px;
   margin-bottom: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.binding-warning {
+  color: #e6a23c;
+  margin-left: 4px;
+}
+.binding-warnings {
+  margin: 0;
+  padding-left: 18px;
+  color: #e6a23c;
+  font-size: 13px;
+  line-height: 1.6;
 }
 .filter-keyword {
   width: 240px;
