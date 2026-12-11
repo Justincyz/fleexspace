@@ -56,6 +56,13 @@ import type {
 } from './announcements'
 import type { MenuNode } from './permissions'
 import type {
+  CustomerResponsibleEmployeeDto,
+  EmployeeDisablePreviewDto,
+  EmployeeDisableResultDto,
+  ResponsibilityFallbackDto,
+  ResponsibilityVacuumTodoDto,
+} from './responsibility'
+import type {
   BoxFrameGuideRecord,
   BoxInventoryRecord,
   DiscrepancyRecord,
@@ -3718,7 +3725,7 @@ export function listOmsBusinessWarehouses(client: ApiClient): Promise<OmsBusines
 // 过渡面随列表端点落地退役，见前端进度 §25）
 // ---------------------------------------------------------------------------
 
-/** 与后端 EmployeeController.EmployeeView 逐字对齐（不回 passwordHash） */
+/** 与后端 EmployeeController.EmployeeView 逐字对齐（不回 passwordHash；P0011 字段 v1.0.23） */
 export interface EmployeeDto {
   id: number
   account: string
@@ -3729,6 +3736,13 @@ export interface EmployeeDto {
   wmsVisibleWarehouseIds: number[]
   ompVisibleWarehouseIds: number[]
   visibleCustomerIds: number[]
+  /** 直属上级员工 id（null = 未设上级） */
+  superiorEmployeeId: number | null
+  superiorAccount: string | null
+  superiorName: string | null
+  boundCustomerCount: number
+  directSubordinateCount: number
+  fallbackAdministrator: boolean
 }
 
 export interface EmployeePageDto {
@@ -3743,12 +3757,16 @@ export interface EmployeeListFilter {
   keyword?: string
   /** ENABLED / DISABLED */
   status?: string
+  /** true = 仅未设上级员工（P0011 未设上级清单） */
+  withoutSuperior?: boolean
+  /** 仅该员工的直属下属 */
+  superiorEmployeeId?: number
   page?: number
   /** 1~200，非法由后端 400 明示（不静默钳制） */
   size?: number
 }
 
-/** 员工列表：服务端分页（page 0 起）+ keyword/status 筛选，响应不含 passwordHash */
+/** 员工列表：服务端分页（page 0 起）+ keyword/status/上级筛选，响应不含 passwordHash */
 export function listOmpEmployees(
   client: ApiClient,
   filter: EmployeeListFilter = {},
@@ -3756,9 +3774,25 @@ export function listOmpEmployees(
   return client.get<EmployeePageDto>('/api/omp/employees', {
     keyword: filter.keyword,
     status: filter.status,
+    withoutSuperior: filter.withoutSuperior,
+    superiorEmployeeId: filter.superiorEmployeeId,
     page: filter.page,
     size: filter.size,
   })
+}
+
+/** 新建员工（契约 v1.0.23 请求含可选 superiorEmployeeId，须同租户启用员工） */
+export function createOmpEmployee(
+  client: ApiClient,
+  payload: {
+    account: string
+    name: string
+    password: string
+    roleId?: number | null
+    superiorEmployeeId?: number | null
+  },
+): Promise<EmployeeDto> {
+  return client.post<EmployeeDto>('/api/omp/employees', payload)
 }
 
 export function getOmpEmployee(client: ApiClient, id: number): Promise<EmployeeDto> {
@@ -3778,13 +3812,150 @@ export function setOmpEmployeeDataScope(
   return client.post<EmployeeDto>(`/api/omp/employees/${id}/data-scope`, payload)
 }
 
-/** 员工启用/禁用：禁用即时生效，活跃令牌下一次请求即失效（TC-WP01-011 禁用腿） */
+/**
+ * 员工启用/禁用：ENABLED 直接启用且不拉回已转交客户；DISABLED 自契约 v1.0.23
+ * 起改走 P0011 停用确认逻辑（拦截回 409 EMPLOYEE_DISABLE_BLOCKED 不变更状态）。
+ * 页面停用一律走预览两步（disable-preview + disable），本函数只供启用腿。
+ */
 export function setOmpEmployeeStatus(
   client: ApiClient,
   id: number,
   status: 'ENABLED' | 'DISABLED',
 ): Promise<EmployeeDto> {
   return client.post<EmployeeDto>(`/api/omp/employees/${id}/status`, { status })
+}
+
+// ---------------------------------------------------------------------------
+// OMP 员工责任面（P0011，契约 OMP v1.0.23 新增 11 操作）：上级/兜底、客户
+// 绑定、停用预览/确认/紧急停用、真空待办队列。DTO 形状见 responsibility.ts。
+// ---------------------------------------------------------------------------
+
+/** 维护员工直属上级：null 清除；非本人/同租户/指派时启用/防环，违规 400 原文 */
+export function setOmpEmployeeSuperior(
+  client: ApiClient,
+  id: number,
+  superiorEmployeeId: number | null,
+): Promise<EmployeeDto> {
+  return client.post<EmployeeDto>(`/api/omp/employees/${id}/superior`, { superiorEmployeeId })
+}
+
+/** 读取租户兜底责任管理员（未指定 employeeId=null 显式回读） */
+export function getOmpResponsibilityFallback(
+  client: ApiClient,
+): Promise<ResponsibilityFallbackDto> {
+  return client.get<ResponsibilityFallbackDto>('/api/omp/employees/responsibility-fallback')
+}
+
+/** 指定/更换租户兜底责任管理员（须同租户启用员工） */
+export function setOmpResponsibilityFallback(
+  client: ApiClient,
+  employeeId: number,
+): Promise<ResponsibilityFallbackDto> {
+  return client.post<ResponsibilityFallbackDto>('/api/omp/employees/responsibility-fallback', {
+    employeeId,
+  })
+}
+
+/** 读取客户负责员工（未绑定 employeeId=null 显式回读，含可用仓不可见 warnings） */
+export function getOmpCustomerResponsibleEmployee(
+  client: ApiClient,
+  customerId: number,
+): Promise<CustomerResponsibleEmployeeDto> {
+  return client.get<CustomerResponsibleEmployeeDto>(
+    `/api/omp/customers/${customerId}/responsible-employee`,
+  )
+}
+
+/**
+ * 绑定/改绑/解绑客户负责员工：employeeId=null 解绑；管理员任意维护、直属上级
+ * 可改绑直属下属名下客户、负责员工本人不得自解绑（403/409 原文透传）。
+ */
+export function setOmpCustomerResponsibleEmployee(
+  client: ApiClient,
+  customerId: number,
+  employeeId: number | null,
+): Promise<CustomerResponsibleEmployeeDto> {
+  return client.post<CustomerResponsibleEmployeeDto>(
+    `/api/omp/customers/${customerId}/responsible-employee`,
+    { employeeId },
+  )
+}
+
+/** 客户负责员工绑定清单（全客户成行，未绑定显式 employeeId=null） */
+export function listOmpEmployeeCustomerBindings(
+  client: ApiClient,
+  filter: { employeeId?: number; unboundOnly?: boolean } = {},
+): Promise<CustomerResponsibleEmployeeDto[]> {
+  return client.get<CustomerResponsibleEmployeeDto[]>('/api/omp/employee-customer-bindings', {
+    employeeId: filter.employeeId,
+    unboundOnly: filter.unboundOnly,
+  })
+}
+
+/**
+ * 员工停用预览（只读）：绑定客户+在途数、解析链目标、不可达原因、唯一可见
+ * 三维拦截、blockers/warnings/canDisable；可改选祖先/兜底、可预演指定兜底。
+ */
+export function getOmpEmployeeDisablePreview(
+  client: ApiClient,
+  id: number,
+  options: { transferTargetEmployeeId?: number; fallbackAdministratorId?: number } = {},
+): Promise<EmployeeDisablePreviewDto> {
+  return client.get<EmployeeDisablePreviewDto>(`/api/omp/employees/${id}/disable-preview`, {
+    transferTargetEmployeeId: options.transferTargetEmployeeId,
+    fallbackAdministratorId: options.fallbackAdministratorId,
+  })
+}
+
+/** 确认停用：单事务复检+整批转交+停用；拦截回 409 且不转交不变更状态 */
+export function disableOmpEmployee(
+  client: ApiClient,
+  id: number,
+  payload: {
+    transferTargetEmployeeId?: number | null
+    fallbackAdministratorId?: number | null
+  } = {},
+): Promise<EmployeeDisableResultDto> {
+  return client.post<EmployeeDisableResultDto>(`/api/omp/employees/${id}/disable`, payload)
+}
+
+/** 紧急停用：仅最高管理员、reason 必填；仍转交，真空逐项落待办 */
+export function emergencyDisableOmpEmployee(
+  client: ApiClient,
+  id: number,
+  payload: {
+    reason: string
+    transferTargetEmployeeId?: number | null
+    fallbackAdministratorId?: number | null
+  },
+): Promise<EmployeeDisableResultDto> {
+  return client.post<EmployeeDisableResultDto>(
+    `/api/omp/employees/${id}/emergency-disable`,
+    payload,
+  )
+}
+
+/** 数据范围真空待办队列（非管理员只见自己名下，服务端定界） */
+export function listOmpResponsibilityVacuumTodos(
+  client: ApiClient,
+  filter: { status?: string; employeeId?: number } = {},
+): Promise<ResponsibilityVacuumTodoDto[]> {
+  return client.get<ResponsibilityVacuumTodoDto[]>('/api/omp/responsibility-vacuum-todos', {
+    status: filter.status,
+    employeeId: filter.employeeId,
+  })
+}
+
+/** 出清真空待办（幂等；扩数据范围后标记 RESOLVED） */
+export function resolveOmpResponsibilityVacuumTodo(
+  client: ApiClient,
+  id: number,
+  note?: string,
+): Promise<ResponsibilityVacuumTodoDto> {
+  return client.post<ResponsibilityVacuumTodoDto>(
+    `/api/omp/responsibility-vacuum-todos/${id}/resolve`,
+    { note: note ?? null },
+  )
 }
 
 // ---------------------------------------------------------------------------

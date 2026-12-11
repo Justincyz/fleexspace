@@ -2,20 +2,32 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   ApiError,
   createApiClient,
+  createOmpEmployee,
   createOmsRole,
   createOmsSubAccount,
   deleteOmpCustomer,
-  getOmsPermissionTree,
+  disableOmpEmployee,
+  emergencyDisableOmpEmployee,
+  getOmpCustomerResponsibleEmployee,
   getOmpEmployee,
+  getOmpEmployeeDisablePreview,
+  getOmpResponsibilityFallback,
+  getOmsPermissionTree,
+  listOmpAuditLogs,
+  listOmpEmployeeCustomerBindings,
+  listOmpEmployees,
+  listOmpResponsibilityVacuumTodos,
   listOmsAccounts,
   listOmsBusinessWarehouses,
   listOmsRoles,
-  listOmpAuditLogs,
-  listOmpEmployees,
   resetApiConfig,
   resetOmsSubAccountPassword,
+  resolveOmpResponsibilityVacuumTodo,
+  setOmpCustomerResponsibleEmployee,
   setOmpEmployeeDataScope,
   setOmpEmployeeStatus,
+  setOmpEmployeeSuperior,
+  setOmpResponsibilityFallback,
   setOmsSubAccountStatus,
   setOmsSubAccountWarehouseScope,
   startOmpCustomerSsoLogin,
@@ -284,5 +296,88 @@ describe('OMP 员工列表端点（契约 OMP v1.0.15）', () => {
     expect(url).toContain('page=1')
     expect(url).not.toContain('keyword=')
     expect(url).not.toContain('status=')
+  })
+})
+
+describe('P0011 员工责任面端点（契约 OMP v1.0.23 新增 11 操作）', () => {
+  it('上级/兜底/绑定/清单路径与请求体形状逐字对齐', async () => {
+    const { client, calls } = stubClient(() => jsonResponse(ok({})))
+    await setOmpEmployeeSuperior(client, 9, 3)
+    await setOmpEmployeeSuperior(client, 9, null)
+    await getOmpResponsibilityFallback(client)
+    await setOmpResponsibilityFallback(client, 3)
+    await getOmpCustomerResponsibleEmployee(client, 11)
+    await setOmpCustomerResponsibleEmployee(client, 11, null)
+    await listOmpEmployeeCustomerBindings(client, { unboundOnly: true })
+    await createOmpEmployee(client, {
+      account: 'new01',
+      name: '新人',
+      password: 'x',
+      superiorEmployeeId: 3,
+    })
+    expect(calls.map((c) => `${c.method} ${new URL(c.url).pathname}`)).toEqual([
+      'POST /api/omp/employees/9/superior',
+      'POST /api/omp/employees/9/superior',
+      'GET /api/omp/employees/responsibility-fallback',
+      'POST /api/omp/employees/responsibility-fallback',
+      'GET /api/omp/customers/11/responsible-employee',
+      'POST /api/omp/customers/11/responsible-employee',
+      'GET /api/omp/employee-customer-bindings',
+      'POST /api/omp/employees',
+    ])
+    expect(calls[0]?.body).toEqual({ superiorEmployeeId: 3 })
+    expect(calls[1]?.body).toEqual({ superiorEmployeeId: null })
+    expect(calls[3]?.body).toEqual({ employeeId: 3 })
+    expect(calls[5]?.body).toEqual({ employeeId: null })
+    expect(calls[6]?.url).toContain('unboundOnly=true')
+    expect(calls[7]?.body).toMatchObject({ account: 'new01', superiorEmployeeId: 3 })
+  })
+
+  it('停用预览参数、确认/紧急请求体、真空待办队列与出清', async () => {
+    const { client, calls } = stubClient(() => jsonResponse(ok({})))
+    await getOmpEmployeeDisablePreview(client, 9, {
+      transferTargetEmployeeId: 3,
+      fallbackAdministratorId: 5,
+    })
+    await disableOmpEmployee(client, 9, { fallbackAdministratorId: 5 })
+    await emergencyDisableOmpEmployee(client, 9, { reason: '账号疑似被盗' })
+    await listOmpResponsibilityVacuumTodos(client, { status: 'PENDING' })
+    await resolveOmpResponsibilityVacuumTodo(client, 7, '已扩范围')
+    expect(calls[0]?.url).toContain('/api/omp/employees/9/disable-preview?')
+    expect(calls[0]?.url).toContain('transferTargetEmployeeId=3')
+    expect(calls[0]?.url).toContain('fallbackAdministratorId=5')
+    expect(new URL(calls[1]?.url ?? '').pathname).toBe('/api/omp/employees/9/disable')
+    expect(calls[1]?.body).toEqual({ fallbackAdministratorId: 5 })
+    expect(new URL(calls[2]?.url ?? '').pathname).toBe('/api/omp/employees/9/emergency-disable')
+    expect(calls[2]?.body).toEqual({ reason: '账号疑似被盗' })
+    expect(calls[3]?.url).toContain('/api/omp/responsibility-vacuum-todos?')
+    expect(calls[3]?.url).toContain('status=PENDING')
+    expect(new URL(calls[4]?.url ?? '').pathname).toBe(
+      '/api/omp/responsibility-vacuum-todos/7/resolve',
+    )
+    expect(calls[4]?.body).toEqual({ note: '已扩范围' })
+  })
+
+  it('员工列表上级筛选参数下发，409 拦截错误原文透传', async () => {
+    const { client, calls } = stubClient((call) =>
+      call.url.includes('/disable')
+        ? jsonResponse(
+            { code: 'EMPLOYEE_DISABLE_BLOCKED', message: '员工停用被拦截：唯一可见', data: null },
+            409,
+          )
+        : jsonResponse(ok({ items: [], total: 0, page: 0, size: 20 })),
+    )
+    await listOmpEmployees(client, {
+      withoutSuperior: true,
+      superiorEmployeeId: 3,
+      page: 0,
+      size: 20,
+    })
+    expect(calls[0]?.url).toContain('withoutSuperior=true')
+    expect(calls[0]?.url).toContain('superiorEmployeeId=3')
+    await expect(disableOmpEmployee(client, 9)).rejects.toMatchObject({
+      code: 'EMPLOYEE_DISABLE_BLOCKED',
+      message: '员工停用被拦截：唯一可见',
+    } satisfies Partial<ApiError>)
   })
 })
