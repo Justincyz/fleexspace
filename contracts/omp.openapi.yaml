@@ -1,9 +1,57 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMP 管理后台 API
-  version: 1.0.22
+  version: 1.0.23
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.23（2026-12-11，P0011 员工停用客户绑定转交后端包）新增
+    11 个操作，OMP 操作数 141 → 152，落地已批准 P0011 + D0013 + 规格 §8.4：
+    责任模型 = 员工-客户绑定（一客户至多一负责员工、一员工可绑多客户，单据
+    责任随客户走；不设单据责任人字段、不设认领队列；未绑定为显式状态）。
+    ① 员工上级与兜底：POST /api/omp/employees/{id}/superior 维护
+    superiorEmployeeId（null = 清除；非本人、同租户、指派时启用、防环/不得
+    指派下属，违规 400）；GET/POST /api/omp/employees/responsibility-fallback
+    读取/指定租户兜底责任管理员（须启用员工）。新建员工请求新增可选
+    superiorEmployeeId（同校验）；员工列表新增 withoutSuperior /
+    superiorEmployeeId 可选筛选；EmployeeView 新增 superiorEmployeeId /
+    superiorAccount / superiorName / boundCustomerCount /
+    directSubordinateCount / fallbackAdministrator，列表与详情同视图、仍不含
+    passwordHash。② 客户绑定：GET/POST
+    /api/omp/customers/{id}/responsible-employee 读取/维护负责员工
+    （employeeId=null 解绑；目标须启用且可见客户维可达该客户，可用仓不可见
+    只回 warnings 不拦日常绑定；管理员可绑/改绑/解绑任意客户，直属上级可
+    改绑直属下属名下客户，负责员工本人不得自解绑；一客户唯一绑定，撞库回
+    409 DUPLICATE_CODE 业务文案）；GET /api/omp/employee-customer-bindings
+    绑定清单（employeeId / unboundOnly 可选筛选，未绑定客户显式成行）。
+    ③ 停用两步：GET /api/omp/employees/{id}/disable-preview 只读预览
+    （绑定客户清单 + 每客户在途单据数、转交目标解析链 直接上级 → 最近启用
+    祖先 → 兜底管理员、目标不可达标红原因、唯一可见人三维拦截项
+    WMS 仓/OMP 仓/客户、blockers/warnings/canDisable；可选
+    transferTargetEmployeeId 改选启用祖先或兜底管理员）；POST
+    /api/omp/employees/{id}/disable 确认停用（单事务复检 + 整批转交 +
+    绑定变更留痕 + 停用；拦截时回 409 EMPLOYEE_DISABLE_BLOCKED 且不转交、
+    不变更状态；重复停用幂等；可选 fallbackAdministratorId 在未指定兜底
+    或兜底本人停用时同事务指定/继任）。既有 POST /employees/{id}/status 的
+    DISABLED 腿自本版起改走同一确认逻辑（不得绕过预览拦截口径），ENABLED
+    腿不变且重新启用不拉回已转交客户。④ 紧急停用：POST
+    /api/omp/employees/{id}/emergency-disable（仅最高管理员：过渡期无令牌
+    系统管理员，或令牌员工同时具账号编辑 OMP-4.1.2 与角色编辑 OMP-4.2.2
+    权限；reason 必填、二次确认由前端承担；仍整批转交，唯一可见/不可达
+    不拦但逐项落数据范围真空待办）；GET
+    /api/omp/responsibility-vacuum-todos 真空待办队列（status/employeeId
+    筛选）+ POST /api/omp/responsibility-vacuum-todos/{id}/resolve 出清
+    （幂等）。唯一可见人口径：三维逐维、空集合 = 全部可达、只数启用员工、
+    对象为启用仓与未停用未软删客户；客户维命中随绑定转交且目标可达而解除，
+    仓库维恒拦（紧急停用除外，落真空待办）。在途单据计数按 P0011 §四
+    单据类型/状态集，目标仓库可达按单据主队列端数据范围维判定（仓内作业
+    WMS 维、费用单/账单 OMP 维）。新增 schema EmployeeView /
+    ResponsibilityFallbackView / CustomerResponsibleEmployeeView /
+    EmployeeDisablePreview 及嵌套行 / EmployeeDisableResult /
+    ResponsibilityVacuumTodoView 与各请求体。迁移第二十支草案待 Infra
+    落定（存量上级与绑定均空起步、无回填推断）。Backend 按 AGENTS.md §6
+    升版，需知会 Frontend（员工上级/绑定面 + 停用预览弹窗 + 客户负责员工
+    面接线另包）与 QA（TC-WP01-011 转换 + P0011 corner 清单；实现与测试
+    见 backend/README §72）。
     变更记录：1.0.22（2026-12-10，公告模块后端包）新增 6 个操作，OMP 操作数
     135 → 141：公告设置面（P0010 已批准并入规格 §10.4，权限树六节点一一对应）：
     ① GET /api/omp/announcements 公告搜索（状态/名称/创建时间窗筛选，创建时间
@@ -612,11 +660,11 @@ paths:
   /api/omp/employees/{id}:
     get:
       tags: [masterdata]
-      summary: 员工详情（身份 + 状态 + 数据范围三维回读；视图不回 passwordHash；数据范围读取面；v1.0.12 新增）
+      summary: 员工详情（身份 + 状态 + 数据范围三维 + 上级/绑定客户数/直属下属数/兜底标记回读；视图不回 passwordHash；v1.0.12 新增，v1.0.23 补 P0011 字段）
       parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
       responses:
         '200':
-          description: EmployeeView{id, account, name, status, roleId, wmsVisibleWarehouseIds, ompVisibleWarehouseIds, visibleCustomerIds}
+          description: EmployeeView（见 components/schemas/EmployeeView；含 superiorEmployeeId/superiorAccount/superiorName/boundCustomerCount/directSubordinateCount/fallbackAdministrator）
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ApiResponse'}
@@ -643,7 +691,7 @@ paths:
   /api/omp/employees/{id}/status:
     post:
       tags: [masterdata]
-      summary: 员工启用/禁用（TC-WP01-011 禁用腿：禁用即时生效，活跃令牌下一次请求即失效；v1.0.12 新增）
+      summary: 员工启用/禁用（TC-WP01-011：ENABLED 直接启用且不拉回已转交客户；DISABLED 自 v1.0.23 起改走 P0011 停用确认逻辑——复检唯一可见/目标可达/兜底，拦截回 409 EMPLOYEE_DISABLE_BLOCKED 不变更状态，通过则整批转交后停用且令牌即时失效；结构化拦截明细走 disable-preview）
       parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
       requestBody:
         required: true
@@ -657,6 +705,194 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/omp/employees/{id}/superior:
+    post:
+      tags: [masterdata]
+      summary: 维护员工直属上级（P0011：superiorEmployeeId=null 清除；非本人/同租户/指派时启用/防环/不得指派下属；仅员工管理员；变更写审计；不迁移既有客户绑定；v1.0.23 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SetSuperiorRequest'}
+      responses:
+        '200':
+          description: 更新后 EmployeeView
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/employees/responsibility-fallback:
+    get:
+      tags: [masterdata]
+      summary: 读取租户兜底责任管理员（P0011：未指定时 employeeId=null 显式回读；v1.0.23 新增）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200':
+          description: ResponsibilityFallbackView
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '404': {$ref: '#/components/responses/Error'}
+    post:
+      tags: [masterdata]
+      summary: 指定/更换租户兜底责任管理员（P0011：须同租户启用员工；仅员工管理员；写审计；v1.0.23 新增）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SetResponsibilityFallbackRequest'}
+      responses:
+        '200':
+          description: 指定后 ResponsibilityFallbackView
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/customers/{id}/responsible-employee:
+    get:
+      tags: [masterdata]
+      summary: 读取客户负责员工（P0011：未绑定时 employeeId=null 显式回读；含可用仓不可见 warnings；v1.0.23 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200':
+          description: CustomerResponsibleEmployeeView
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '404': {$ref: '#/components/responses/Error'}
+    post:
+      tags: [masterdata]
+      summary: 绑定/改绑/解绑客户负责员工（P0011：employeeId=null 解绑；目标须启用且可见客户维可达；管理员任意维护、直属上级可改绑直属下属名下客户、负责员工本人不得自解绑；同值/重复解绑幂等；变更逐条留痕；v1.0.23 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SetResponsibleEmployeeRequest'}
+      responses:
+        '200':
+          description: 维护后 CustomerResponsibleEmployeeView
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/omp/employee-customer-bindings:
+    get:
+      tags: [masterdata]
+      summary: 客户负责员工绑定清单（P0011：全客户成行，未绑定显式 employeeId=null；employeeId 筛某员工名下、unboundOnly=true 筛未绑定；软删客户不入清单；v1.0.23 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: employeeId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: unboundOnly, in: query, required: false, schema: {type: boolean, default: false}}
+      responses:
+        '200':
+          description: CustomerResponsibleEmployeeView[]
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/employees/{id}/disable-preview:
+    get:
+      tags: [masterdata]
+      summary: 员工停用预览（P0011 只读：绑定客户+在途单据数、转交目标解析链、目标不可达原因、唯一可见人三维拦截项、blockers/warnings/canDisable 同呈；transferTargetEmployeeId 可改选启用祖先/兜底；fallbackAdministratorId 可预演同事务指定/继任；v1.0.23 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+        - {name: transferTargetEmployeeId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: fallbackAdministratorId, in: query, required: false, schema: {type: integer, format: int64}}
+      responses:
+        '200':
+          description: EmployeeDisablePreview
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/employees/{id}/disable:
+    post:
+      tags: [masterdata]
+      summary: 确认停用员工（P0011：单事务复检拦截+整批转交绑定客户+逐条留痕+停用，任一失败全回滚；拦截回 409 EMPLOYEE_DISABLE_BLOCKED 且不转交不变更状态；重复停用幂等；v1.0.23 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/DisableEmployeeRequest'}
+      responses:
+        '200':
+          description: EmployeeDisableResult
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/omp/employees/{id}/emergency-disable:
+    post:
+      tags: [masterdata]
+      summary: 紧急停用员工（P0011：仅最高管理员、reason 必填；仍整批转交；唯一可见/目标不可达不拦但逐项落数据范围真空待办；无转交目标时须同请求指定兜底/继任；全程审计；v1.0.23 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/EmergencyDisableEmployeeRequest'}
+      responses:
+        '200':
+          description: EmployeeDisableResult（含 vacuumTodoCount）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/omp/responsibility-vacuum-todos:
+    get:
+      tags: [masterdata]
+      summary: 数据范围真空待办队列（P0011 紧急停用落点：责任人=转交目标/兜底继任，含客户/仓库/维度/原因；status PENDING/RESOLVED、employeeId 可选筛选；v1.0.23 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: status, in: query, required: false, schema: {type: string, enum: [PENDING, RESOLVED]}}
+        - {name: employeeId, in: query, required: false, schema: {type: integer, format: int64}}
+      responses:
+        '200':
+          description: ResponsibilityVacuumTodoView[]
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/responsibility-vacuum-todos/{id}/resolve:
+    post:
+      tags: [masterdata]
+      summary: 出清数据范围真空待办（扩数据范围后标记 RESOLVED；重复出清幂等；写审计；v1.0.23 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ResolveVacuumTodoRequest'}
+      responses:
+        '200':
+          description: 出清后 ResponsibilityVacuumTodoView
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '403': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
   /api/omp/audit-logs:
     get:
@@ -754,24 +990,39 @@ paths:
   /api/omp/employees:
     get:
       tags: [masterdata]
-      summary: 员工列表（分页 + keyword/status 可选筛选，id 升序；响应 EmployeeView 不含 passwordHash；租户隔离；v1.0.15 新增）
+      summary: 员工列表（分页 + keyword/status/withoutSuperior/superiorEmployeeId 可选筛选，id 升序；响应 EmployeeView 含上级/绑定客户数/直属下属数/兜底标记且不含 passwordHash；租户隔离；v1.0.15 新增，v1.0.23 补 P0011 筛选与字段）
       parameters:
         - $ref: '#/components/parameters/TenantId'
         - {name: keyword, in: query, required: false, schema: {type: string}, description: 账号或姓名包含匹配（大小写不敏感），空白不过滤}
         - {name: status, in: query, required: false, schema: {type: string, enum: [ENABLED, DISABLED]}}
+        - {name: withoutSuperior, in: query, required: false, schema: {type: boolean, default: false}, description: true = 仅未设上级员工（P0011 未设上级清单）}
+        - {name: superiorEmployeeId, in: query, required: false, schema: {type: integer, format: int64}, description: 仅该员工的直属下属}
         - {name: page, in: query, required: false, schema: {type: integer, default: 0}}
         - {name: size, in: query, required: false, schema: {type: integer, default: 50, description: 1~200，非法回 400 明示}}
       responses:
         '200':
-          description: '{items: EmployeeView[], total, page, size}；EmployeeView{id, account, name, status, roleId, wmsVisibleWarehouseIds, ompVisibleWarehouseIds, visibleCustomerIds}'
+          description: '{items: EmployeeView[], total, page, size}；EmployeeView 见 components/schemas/EmployeeView'
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ApiResponse'}
         '400': {$ref: '#/components/responses/Error'}
     post:
       tags: [masterdata]
-      summary: 新建员工（v1.0.13 起响应收口为 EmployeeView，不含 passwordHash；口径见 info 变更记录）
+      summary: 新建员工（响应 EmployeeView 不含 passwordHash；v1.0.23 请求新增可选 superiorEmployeeId，上级须同租户启用员工，未传 = 未设上级）
       parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [account, name, password]
+              properties:
+                account: {type: string}
+                name: {type: string}
+                password: {type: string}
+                roleId: {type: integer, format: int64, nullable: true}
+                superiorEmployeeId: {type: integer, format: int64, nullable: true, description: 直属上级员工 id（可选，强烈建议填写；须同租户且启用）}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
@@ -2466,3 +2717,152 @@ components:
         handled: {type: boolean}
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
+
+    EmployeeView:
+      type: object
+      description: 员工管理视图（不含 passwordHash；P0011 字段 v1.0.23 新增）
+      properties:
+        id: {type: integer, format: int64}
+        account: {type: string}
+        name: {type: string}
+        status: {type: string, enum: [ENABLED, DISABLED]}
+        roleId: {type: integer, format: int64, nullable: true}
+        wmsVisibleWarehouseIds: {type: array, items: {type: integer, format: int64}, description: 空 = 全部可见}
+        ompVisibleWarehouseIds: {type: array, items: {type: integer, format: int64}, description: 空 = 全部可见}
+        visibleCustomerIds: {type: array, items: {type: integer, format: int64}, description: 空 = 全部可见}
+        superiorEmployeeId: {type: integer, format: int64, nullable: true, description: 直属上级员工 id（null = 未设上级）}
+        superiorAccount: {type: string, nullable: true}
+        superiorName: {type: string, nullable: true}
+        boundCustomerCount: {type: integer, format: int64, description: 名下绑定客户数}
+        directSubordinateCount: {type: integer, format: int64, description: 直属下属数}
+        fallbackAdministrator: {type: boolean, description: 是否租户兜底责任管理员}
+    SetSuperiorRequest:
+      type: object
+      properties:
+        superiorEmployeeId: {type: integer, format: int64, nullable: true, description: null/省略 = 清除上级}
+    ResponsibilityFallbackView:
+      type: object
+      description: 租户兜底责任管理员回读（未指定时三字段为 null）
+      properties:
+        employeeId: {type: integer, format: int64, nullable: true}
+        account: {type: string, nullable: true}
+        name: {type: string, nullable: true}
+    SetResponsibilityFallbackRequest:
+      type: object
+      required: [employeeId]
+      properties:
+        employeeId: {type: integer, format: int64, description: 须同租户启用员工}
+    CustomerResponsibleEmployeeView:
+      type: object
+      description: 客户负责员工绑定行（employeeId=null = 未绑定显式状态）
+      properties:
+        customerId: {type: integer, format: int64}
+        customerCode: {type: string}
+        customerName: {type: string}
+        customerStatus: {type: string, enum: [PENDING_ACTIVATION, ACTIVE, DISABLED]}
+        employeeId: {type: integer, format: int64, nullable: true}
+        employeeAccount: {type: string, nullable: true}
+        employeeName: {type: string, nullable: true}
+        warnings: {type: array, items: {type: string}, description: 日常绑定不拦截的提示（如负责员工 OMP 可见仓不覆盖客户部分可用仓）}
+    SetResponsibleEmployeeRequest:
+      type: object
+      properties:
+        employeeId: {type: integer, format: int64, nullable: true, description: null/省略 = 解绑}
+    DisableEmployeeRequest:
+      type: object
+      properties:
+        transferTargetEmployeeId: {type: integer, format: int64, nullable: true, description: 改选转交目标（仅启用祖先或兜底管理员）；省略 = 解析链默认目标}
+        fallbackAdministratorId: {type: integer, format: int64, nullable: true, description: 同事务指定兜底/兜底继任（未指定兜底或兜底本人停用时使用）}
+    EmergencyDisableEmployeeRequest:
+      type: object
+      required: [reason]
+      properties:
+        reason: {type: string, description: 紧急停用原因（必填，入审计）}
+        transferTargetEmployeeId: {type: integer, format: int64, nullable: true}
+        fallbackAdministratorId: {type: integer, format: int64, nullable: true}
+    EmployeeDisableTransferTarget:
+      type: object
+      properties:
+        employeeId: {type: integer, format: int64}
+        account: {type: string}
+        name: {type: string}
+        resolution: {type: string, enum: [DIRECT_SUPERIOR, NEAREST_ENABLED_ANCESTOR, FALLBACK_ADMINISTRATOR, MANUAL_ANCESTOR, MANUAL_FALLBACK]}
+        explanation: {type: string}
+    EmployeeDisableTransferCustomer:
+      type: object
+      properties:
+        customerId: {type: integer, format: int64}
+        customerCode: {type: string}
+        customerName: {type: string}
+        customerStatus: {type: string}
+        inFlightDocumentCount: {type: integer, format: int64}
+        reachable: {type: boolean, description: 转交目标可见客户维且在途单据仓库按主队列端维均可达}
+        unreachableReasons: {type: array, items: {type: string}}
+    EmployeeDisableInterception:
+      type: object
+      properties:
+        dimension: {type: string, enum: [WMS_WAREHOUSE, OMP_WAREHOUSE, VISIBLE_CUSTOMER]}
+        objectId: {type: integer, format: int64}
+        objectCode: {type: string, nullable: true}
+        objectName: {type: string, nullable: true}
+        message: {type: string, description: 含扩数据范围给接替人的处置提示}
+    EmployeeDisableBlocker:
+      type: object
+      properties:
+        code: {type: string, enum: [ALREADY_DISABLED, NO_TRANSFER_TARGET, FALLBACK_NOT_DESIGNATED, FALLBACK_SUCCESSOR_REQUIRED, TRANSFER_TARGET_UNREACHABLE, SOLE_VISIBLE_WMS_WAREHOUSE, SOLE_VISIBLE_OMP_WAREHOUSE, SOLE_VISIBLE_CUSTOMER]}
+        message: {type: string}
+        dimension: {type: string, nullable: true}
+        objectId: {type: integer, format: int64, nullable: true}
+    EmployeeDisablePreview:
+      type: object
+      description: 停用预览（只读；确认时服务端在事务内以最新数据复检，本预览不作执行凭证）
+      properties:
+        employeeId: {type: integer, format: int64}
+        account: {type: string}
+        name: {type: string}
+        status: {type: string, enum: [ENABLED, DISABLED]}
+        alreadyDisabled: {type: boolean}
+        boundCustomerCount: {type: integer, format: int64}
+        inFlightDocumentCount: {type: integer, format: int64}
+        directSubordinateCount: {type: integer, format: int64}
+        fallbackAdministrator: {type: boolean}
+        fallbackAdministratorId: {type: integer, format: int64, nullable: true, description: 当前或预演指定后的兜底管理员 id}
+        transferTarget: {allOf: [{$ref: '#/components/schemas/EmployeeDisableTransferTarget'}], nullable: true}
+        transferCustomers: {type: array, items: {$ref: '#/components/schemas/EmployeeDisableTransferCustomer'}}
+        interceptions: {type: array, items: {$ref: '#/components/schemas/EmployeeDisableInterception'}, description: 转交后仍成立的唯一可见人拦截项}
+        clearedInterceptions: {type: array, items: {$ref: '#/components/schemas/EmployeeDisableInterception'}, description: 客户维命中且随绑定转交解除的项（仅呈现，不拦截）}
+        blockers: {type: array, items: {$ref: '#/components/schemas/EmployeeDisableBlocker'}}
+        warnings: {type: array, items: {type: string}}
+        canDisable: {type: boolean}
+    EmployeeDisableResult:
+      type: object
+      properties:
+        employeeId: {type: integer, format: int64}
+        status: {type: string, enum: [ENABLED, DISABLED]}
+        alreadyDisabled: {type: boolean, description: true = 幂等重复停用，未重复转交}
+        emergency: {type: boolean}
+        transferBatchNo: {type: string, nullable: true, description: 同批转交批次号（无绑定客户或幂等时 null）}
+        transferredCustomerCount: {type: integer, format: int64}
+        inFlightDocumentCount: {type: integer, format: int64}
+        transferTargetEmployeeId: {type: integer, format: int64, nullable: true}
+        fallbackAdministratorId: {type: integer, format: int64, nullable: true}
+        vacuumTodoCount: {type: integer, format: int64, description: 紧急停用落真空待办数（日常停用恒 0）}
+    ResponsibilityVacuumTodoView:
+      type: object
+      description: 数据范围真空待办（紧急停用后接替人补齐数据范围的落点队列）
+      properties:
+        id: {type: integer, format: int64}
+        employeeId: {type: integer, format: int64, description: 待办责任人（转交目标或兜底继任）}
+        employeeAccount: {type: string, nullable: true}
+        customerId: {type: integer, format: int64, nullable: true}
+        warehouseId: {type: integer, format: int64, nullable: true}
+        dimension: {type: string, enum: [WMS_WAREHOUSE, OMP_WAREHOUSE, VISIBLE_CUSTOMER]}
+        reason: {type: string}
+        status: {type: string, enum: [PENDING, RESOLVED]}
+        resolvedBy: {type: string, nullable: true}
+        resolvedAt: {type: string, format: date-time, nullable: true}
+        createdAt: {type: string, format: date-time}
+    ResolveVacuumTodoRequest:
+      type: object
+      properties:
+        note: {type: string, nullable: true, description: 出清备注（入审计）}

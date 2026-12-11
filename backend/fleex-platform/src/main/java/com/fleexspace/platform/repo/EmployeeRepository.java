@@ -11,4 +11,7 @@ public interface EmployeeRepository extends JpaRepository<Employee, Long>, JpaSp
     Optional<Employee> findByTenantIdAndAccount(Long tenantId, String account);
     boolean existsByTenantIdAndAccount(Long tenantId, String account);
     List<Employee> findByTenantId(Long tenantId);
+    Optional<Employee> findByTenantIdAndId(Long tenantId, Long id);
+    long countByTenantIdAndSuperiorEmployeeId(Long tenantId, Long superiorEmployeeId);
+    List<Employee> findByTenantIdAndSuperiorEmployeeId(Long tenantId, Long superiorEmployeeId);
 }

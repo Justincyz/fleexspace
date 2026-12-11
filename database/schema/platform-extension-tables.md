@@ -1,7 +1,7 @@
-# 平台扩展表结构与字段口径（会话 / 预警 / 公告）
+# 平台扩展表结构与字段口径（会话 / 预警 / 公告 / 员工责任绑定）
 
-> 对应迁移：第十二支 `database/migrations/V20261207210000__add_auth_session_table.sql`（安全轮会话表）、第十五支 `database/migrations/V20261208214500__add_warning_module_tables.sql`（P0009 预警模块，决策 D0011）、第十八支 `database/migrations/V20261210130000__announcement_module_fields.sql`（P0010 公告模块目标集与确认留痕两表），均经 Infra 审核落定。
-> 结构来源：fleex-platform 模块 `AuthSession` / `WarningRule` / `WarningMessage` / `Announcement` / `AnnouncementAck` 实体。
+> 对应迁移：第十二支 `database/migrations/V20261207210000__add_auth_session_table.sql`（安全轮会话表）、第十五支 `database/migrations/V20261208214500__add_warning_module_tables.sql`（P0009 预警模块，决策 D0011）、第十八支 `database/migrations/V20261210130000__announcement_module_fields.sql`（P0010 公告模块目标集与确认留痕两表）、第二十支 `database/migrations/V20261211100000__add_employee_responsibility_binding.sql`（P0011 员工责任绑定三表 + 两列），均经 Infra 审核落定。
+> 结构来源：fleex-platform 模块 `AuthSession` / `WarningRule` / `WarningMessage` / `Announcement` / `AnnouncementAck` / `EmployeeCustomerBinding` / `EmployeeCustomerBindingChange` / `ResponsibilityVacuumTodo` 实体。
 > 本文件为 2026-12-09 schema 补节包所建：三表自各自迁移落定起仅有 Infra 审核条目留痕、未在本目录建节，本次按既有体例补齐（核对过程见 `database/README-Infra进度.md` 2026-12-09 条目）。
 
 ## 全表通用约定
@@ -94,3 +94,20 @@ OMS 登录弹窗「一次确认」的账号维度留痕：待确认集 = 客户�
 | confirmed_at | timestamptz 非空 | 确认时刻（UTC）；重复确认幂等、保留首次值 |
 
 约束：`uq_platform_announcement_ack` unique (tenant_id, announcement_id, account)。索引：`idx_platform_announcement_ack_account`（tenant_id, account；待确认集计算）。
+
+
+## 员工责任绑定（第二十支 V20261211100000，P0011 / D0013）
+
+存量表补列：`platform_employee.superior_employee_id` bigint 可空（直属上级，null = 未设上级；`ck_platform_employee_superior_not_self` 兜底非本人，防环/指派时启用服务层校验）+ 索引 `idx_platform_employee_superior`（tenant_id, superior_employee_id）；`platform_tenant.responsibility_fallback_employee_id` bigint 可空（租户兜底责任管理员，null = 尚未指定）。存量均空起步、无回填推断。
+
+### platform_employee_customer_binding — 员工-客户责任绑定
+
+一客户至多一负责员工、一员工可绑多客户；无行 = 未绑定显式状态。列：BaseEntity 六列 + `customer_id` bigint 非空 + `employee_id` bigint 非空。约束：`uq_platform_employee_customer_binding_customer` unique (tenant_id, customer_id)。索引：`idx_platform_employee_customer_binding_employee`（tenant_id, employee_id；名下客户/停用转交清单）。
+
+### platform_employee_customer_binding_change — 绑定变更留痕
+
+只增不改。列：BaseEntity 六列 + `customer_id` 非空 + `from_employee_id` / `to_employee_id` 可空（绑/解绑端）+ `trigger_type` varchar(32) 非空（MANUAL_BIND / MANUAL_REBIND / MANUAL_UNBIND / DISABLE_TRANSFER / EMERGENCY_DISABLE_TRANSFER，CHECK）+ `transfer_batch_no` varchar(64) 可空（同批转交共用）+ `operator_account` varchar(64)。约束：`ck_platform_employee_customer_binding_change_shape` 兜底形状——MANUAL_BIND 须 from 空/to 非空/无批次，MANUAL_REBIND 须 from/to 非空且相异/无批次，MANUAL_UNBIND 须 from 非空/to 空/无批次，两类停用转交须 from/to 非空且相异且批次号非空白。索引：客户维、批次维各一条。
+
+### platform_responsibility_vacuum_todo — 数据范围真空待办
+
+紧急停用绕过拦截后的落点队列。列：BaseEntity 六列 + `employee_id` 非空（待办责任人）+ `customer_id` / `warehouse_id` 可空（按维度落点）+ `dimension` varchar(24) 非空（WMS_WAREHOUSE / OMP_WAREHOUSE / VISIBLE_CUSTOMER，CHECK）+ `reason` varchar(512) 非空 + `status` varchar(16) 非空（PENDING / RESOLVED，CHECK）+ `resolved_by` / `resolved_at` 可空。约束：`ck_platform_responsibility_vacuum_todo_target`（客户维须 customer_id 非空且 warehouse_id 空；仓库维须 warehouse_id 非空，customer_id 可作在途客户上下文）、`ck_platform_responsibility_vacuum_todo_reason`（reason 非空白）、`ck_platform_responsibility_vacuum_todo_resolution`（PENDING 须 resolved_by/resolved_at 均空；RESOLVED 须二者非空且 resolved_by 非空白）。索引：`idx_platform_responsibility_vacuum_todo_owner`（tenant_id, employee_id, status）、`idx_platform_responsibility_vacuum_todo_status`（tenant_id, status）。

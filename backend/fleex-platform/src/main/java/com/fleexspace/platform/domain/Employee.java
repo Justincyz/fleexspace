@@ -40,6 +40,10 @@ public class Employee extends BaseEntity {
     @Column(name = "role_id")
     private Long roleId;
 
+    /** 直属上级员工 id（P0011）：可空 = 未设上级；防环/启用校验在服务层。 */
+    @Column(name = "superior_employee_id")
+    private Long superiorEmployeeId;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 16)
     private Status status = Status.ENABLED;
@@ -72,6 +76,8 @@ public class Employee extends BaseEntity {
     public void setPasswordHash(String passwordHash) { this.passwordHash = passwordHash; }
     public Long getRoleId() { return roleId; }
     public void setRoleId(Long roleId) { this.roleId = roleId; }
+    public Long getSuperiorEmployeeId() { return superiorEmployeeId; }
+    public void setSuperiorEmployeeId(Long superiorEmployeeId) { this.superiorEmployeeId = superiorEmployeeId; }
     public Status getStatus() { return status; }
     public void setStatus(Status status) { this.status = status; }
     public Set<Long> getWmsVisibleWarehouseIds() { return wmsVisibleWarehouseIds; }

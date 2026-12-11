@@ -780,3 +780,38 @@ Backend 在分支 `feat/backend-p0005-billing-weights` @ 63697ae 交付 P0005 �
 
 - 任一其他环境如曾以草案形态应用过第十九支，落定后校验和变化（本轮仅头注修订），须 `scripts/dev-db.sh reset` 后重跑全链（QA run-all 自带 reset，不受影响）；本机共享 dev 库经实查未应用（见上），无此处置。
 - 既有待办不变。
+
+## 2026-12-11 · P0011 员工责任绑定第二十支迁移 Infra 审核与落定（Infra Owner，分支 feat/infra-mig20-finalize）
+
+### 审核结论：通过，落定（含五项 CHECK 兜底修正，逐项登记于下）
+
+- **衔接与版本**：`V20261211100000__add_employee_responsibility_binding.sql` 时间戳版本全目录唯一，衔接第十九支 `V20261210170000` 之后；存量表补两列（`platform_employee.superior_employee_id`、`platform_tenant.responsibility_fallback_employee_id`，均 bigint 可空）+ 新表三张（`platform_employee_customer_binding` / `platform_employee_customer_binding_change` / `platform_responsibility_vacuum_todo`）+ 6 条索引（草案登记误写 5 条，实数订正：上级 1 + 绑定员工维 1 + 变更客户/批次 2 + 待办责任人/状态 2）。回滚口径（drop 三新表 + drop 两列）成立；既有 19 支迁移原文一字未动。
+- **逐列对齐**：两补列与 `Employee.superiorEmployeeId`、`Tenant.responsibilityFallbackEmployeeId` 逐项一致（Long / bigint / 可空，null 分别表示未设上级、尚未指定兜底）。三新表与实体（含 BaseEntity 六列）逐项一致——binding 8 列（customer_id / employee_id 均 bigint 非空，唯一约束名与列集同实体 `@UniqueConstraint` 逐字相符）；change 12 列（customer_id 非空、from/to 可空、trigger_type varchar(32) 非空且五值与 `Trigger` 枚举逐字相符、transfer_batch_no / operator_account varchar(64) 可空）；todo 14 列（employee_id 非空、customer_id / warehouse_id 可空、dimension varchar(24) 三值、reason varchar(512) 非空、status varchar(16) 两值、resolved_by varchar(64) / resolved_at timestamptz 可空）。跨表引用一律 id 列、无 FK，合全仓约定；实体侧零改动。员工禁用状态值域已有基线 `ck_platform_employee_status (ENABLED / DISABLED)`，本支不重复落。
+- **存量口径认可**：上级与兜底均空起步、绑定三表空起步，不按 createdBy / 销售客服代表等痕迹推断回填（P0011 定案）；未绑定客户为显式状态、由管理员补绑。新增列不落 DB DEFAULT，合全仓先例。
+- **落定修正①（上级非本人 CHECK）**：补 `ck_platform_employee_superior_not_self (superior_employee_id is null or superior_employee_id <> id)`。服务层已拦自指，属单行不变量，按第十七/十八支同例落 DB 兜底；防环为跨行语义、指派时启用为跨表状态语义，维持服务层。
+- **落定修正②（绑定变更形状 CHECK）**：补 `ck_platform_employee_customer_binding_change_shape`——MANUAL_BIND 须 from 空 / to 非空 / 无批次号，MANUAL_REBIND 须 from/to 非空且相异 / 无批次号，MANUAL_UNBIND 须 from 非空 / to 空 / 无批次号，DISABLE_TRANSFER / EMERGENCY_DISABLE_TRANSFER 须 from/to 非空且相异且批次号非空白。五种形状与服务层 `recordChange` 全部调用点逐一对应，留痕表只增不改、形状错行事后不可纠，落 DB 兜底。
+- **落定修正③（真空待办目标形状 CHECK）**：补 `ck_platform_responsibility_vacuum_todo_target`——VISIBLE_CUSTOMER 须 customer_id 非空且 warehouse_id 空；WMS_WAREHOUSE / OMP_WAREHOUSE 须 warehouse_id 非空（customer_id 可空作在途客户上下文，与服务层不可达仓待办的双落点形态一致）。异常必有落点，目标缺失的待办不可出清，落 DB 兜底。
+- **落定修正④（真空待办原因非空白 CHECK）**：补 `ck_platform_responsibility_vacuum_todo_reason (btrim(reason) <> '')`。P0011 紧急停用必填原因、服务层已拦空/空白，reason 列非空仅挡 null，空白串须 DB 兜底补齐。
+- **落定修正⑤（真空待办出清一致性 CHECK）**：补 `ck_platform_responsibility_vacuum_todo_resolution`——PENDING 须 resolved_by / resolved_at 均空，RESOLVED 须二者非空且 resolved_by 非空白。与服务层 resolve 写入形态逐项对应。
+- 除上述五项外 DDL 与草案一字未动（机械 diff 核对：非注释行仅五条 CHECK 新增行及相邻行尾逗号，其余为头注修订）。形状类 CHECK 均以「枚举域外值放行」写法与既有枚举 CHECK 正交，非法枚举值仍由枚举 CHECK 按名拦截（探针实证）。
+
+### 独立复验（一次性 PG 16.4 实例，端口 15497，与共享 dev 15457 错峰隔离；应用端口 18097，种子坐标走独立文件）
+
+- **空库全链（库 fleex_mig20）**：dev+devseed profile、`SPRING_JPA_HIBERNATE_DDL_AUTO=validate`。Flyway 日志原文：`Successfully applied 20 migrations to schema "public", now at version v20261211100000`。DbTool 巡检原文：`flyway_schema_history WHERE success` 计数 = **20**；public BASE TABLE 计数 = **113**（112 实体/集合表 + 历史表）。validate 启动健康检查 UP、日志无 SchemaManagementException。种子装载日志原文：`[devseed] 装载完成：tenant=1 customer=5PAE001(1) customer2=5PAE002(2) customer3=5PAE003(3) warehouse=1 plan=DEV-QS-001 inbound=1 defect=3`。`scripts/dev-smoke.sh`（BASE 指向 18097）：尾行原文 `SMOKE ALL PASS`。
+- **pg_catalog 实建核对**：两补列 bigint 可空；三新表列集 8 / 12 / 14 列（名/类型/列宽/可空）与落定文件逐项相符；约束 9 条回读在册（binding 唯一 1 + change trigger/shape 2 + todo dimension/status/target/reason/resolution 5 + employee superior_not_self 1）；6 条命名索引全数在册。
+- **约束探针（直插实测，19 路全符）**：放行 7——绑定首行、同客户异租户绑定、员工探针行、MANUAL_BIND 留痕、DISABLE_TRANSFER 留痕、客户维 PENDING 待办、仓库维带客户上下文 RESOLVED 待办。按名拦截 12——同租户同客户双绑被 `uq_platform_employee_customer_binding_customer` 拦截；上级自指被 `ck_platform_employee_superior_not_self` 拦截；trigger 非法值被 `ck_platform_employee_customer_binding_change_trigger` 拦截；MANUAL_BIND 带 from、紧急转交批次号空白被 `ck_platform_employee_customer_binding_change_shape` 拦截；dimension / status 非法值分别被对应枚举 CHECK 拦截；客户维缺 customer、仓库维缺 warehouse 被 `ck_platform_responsibility_vacuum_todo_target` 拦截；reason 空白被 `ck_platform_responsibility_vacuum_todo_reason` 拦截；PENDING 带出清字段、RESOLVED 缺出清字段被 `ck_platform_responsibility_vacuum_todo_resolution` 拦截。
+- **存量升级路径（库 fleex_mig20_stock）**：先以 `--spring.flyway.target=20261210170000` 仅应用 19 支（ddl-auto=none；当前代码 devseed 因 Tenant 实体含新列无法在旧 schema 装载，改以旧口径直插存量：租户 FLEEXDEV 1 行、员工 2 行、客户 1 行），回读基线 `19 flyway, 110 tables, 1 tenant, 2 employees, 1 customer`；再全链启动（validate 口径），日志原文：`Migrating schema "public" to version "20261211100000 - add employee responsibility binding"`、`Successfully applied 1 migration`，validate 冷启通过、应用启动 UP、种子整包跳过；回读 `20 flyway, 113 tables, fallback_null=1, superior_null_employees=2, customers=1, bindings=0, changes=0, todos=0`——存量完好、上级/兜底/绑定均空起步、无回填推断。
+- 复验后已停应用、停隔离实例并删除其数据目录；共享 dev 环境与共享种子坐标文件未动（本轮种子坐标走独立文件）；未动 ~/.m2 的 zonky PG 16.4.0。
+- **共享 dev 库处置实查（只读）**：落定当日实查本机共享 dev 库——数据目录 `/tmp/fleex-dev-pgdata` 与 socket `/tmp/.s.PGSQL.15457` 均不存在，共享 dev PG 未运行、无 flyway_schema_history 可查；结论：第二十支未曾以草案形态应用到共享 dev 库，**无校验和冲突、无需 reset**，下次 dev 启动将以落定版全链应用。
+
+### 落定处置（本批同批完成）
+
+- 迁移文件头改为落定版并注明审核结论、五项落定修正与复验摘要；变更清单注记同步 CHECK 口径。
+- `database/migrations/README.md` 第二十支条目改为已落定：「20 支覆盖全部 112 实体/集合表」，索引数订正为 6 条。
+- `database/schema/platform-extension-tables.md` 责任绑定节去草案注、补五条 CHECK 口径，文件头对应迁移行同步；`database/schema/README.md` 状态行同步第二十支落定、覆盖 112 表。
+- `backend/fleex-app/src/main/resources/application-dev.yml` 头注迁移口径同步为「20 支，112 表」（仅头注文字，未动任何配置项）。
+
+### 遗留（转总控）
+
+- 任一其他环境如曾以草案形态应用过第二十支，落定后校验和变化（头注 + 五条 CHECK），须 `scripts/dev-db.sh reset` 后重跑全链（QA run-all 自带 reset，不受影响）；本机共享 dev 库经实查未应用（见上），无此处置。
+- 既有待办不变。

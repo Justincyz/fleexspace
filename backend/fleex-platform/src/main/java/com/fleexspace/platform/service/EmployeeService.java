@@ -95,8 +95,28 @@ public class EmployeeService {
     @Transactional
     public Employee createEmployee(Long tenantId, String account, String name,
                                    String rawPassword, Long roleId) {
+        return createEmployee(tenantId, account, name, rawPassword, roleId, null);
+    }
+
+    /**
+     * 建员工（P0011 上级可选）：superiorEmployeeId 非空时须同租户启用员工
+     * （新员工尚无下属，防环在维护面校验）；未传 = 未设上级，列表「未设上级」
+     * 筛选承接补设，不推断回填。
+     */
+    @Transactional
+    public Employee createEmployee(Long tenantId, String account, String name,
+                                   String rawPassword, Long roleId, Long superiorEmployeeId) {
         if (employeeRepository.existsByTenantIdAndAccount(tenantId, account)) {
             throw new BizException(ErrorCode.DUPLICATE_CODE, "员工账号已存在: " + account);
+        }
+        if (superiorEmployeeId != null) {
+            Employee superior = employeeRepository.findByTenantIdAndId(tenantId, superiorEmployeeId)
+                    .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                            "上级员工不存在: " + superiorEmployeeId));
+            if (superior.getStatus() != Employee.Status.ENABLED) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "上级员工已停用，不可指派: " + superior.getAccount());
+            }
         }
         Employee employee = new Employee();
         employee.setTenantId(tenantId);
@@ -104,9 +124,11 @@ public class EmployeeService {
         employee.setName(name);
         employee.setPasswordHash(passwordEncoder.encode(rawPassword));
         employee.setRoleId(roleId);
+        employee.setSuperiorEmployeeId(superiorEmployeeId);
         Employee saved = employeeRepository.save(employee);
         auditService.record(tenantId, "EMPLOYEE", account, "EMPLOYEE_CREATED",
-                "Employee", String.valueOf(saved.getId()), null);
+                "Employee", String.valueOf(saved.getId()),
+                superiorEmployeeId == null ? null : "superiorEmployeeId=" + superiorEmployeeId);
         return saved;
     }
 
@@ -139,6 +161,17 @@ public class EmployeeService {
      */
     @Transactional(readOnly = true)
     public EmployeePage pageEmployees(Long tenantId, String keyword, Employee.Status status, int page, int size) {
+        return pageEmployees(tenantId, keyword, status, false, null, page, size);
+    }
+
+    /**
+     * 员工列表分页（P0011 筛选扩展）：withoutSuperior = 仅未设上级；
+     * superiorEmployeeId = 仅该员工直属下属；与 keyword/status 可组合。
+     */
+    @Transactional(readOnly = true)
+    public EmployeePage pageEmployees(Long tenantId, String keyword, Employee.Status status,
+                                      boolean withoutSuperior, Long superiorEmployeeId,
+                                      int page, int size) {
         if (page < 0 || size < 1 || size > 200) {
             throw new BizException(ErrorCode.VALIDATION_FAILED,
                     "分页参数非法：page 须 ≥ 0、size 须在 1~200 之间（收到 page=" + page + ", size=" + size + "）");
@@ -155,6 +188,12 @@ public class EmployeeService {
             }
             if (status != null) {
                 predicates.add(cb.equal(root.get("status"), status));
+            }
+            if (withoutSuperior) {
+                predicates.add(cb.isNull(root.get("superiorEmployeeId")));
+            }
+            if (superiorEmployeeId != null) {
+                predicates.add(cb.equal(root.get("superiorEmployeeId"), superiorEmployeeId));
             }
             return cb.and(predicates.toArray(new Predicate[0]));
         };

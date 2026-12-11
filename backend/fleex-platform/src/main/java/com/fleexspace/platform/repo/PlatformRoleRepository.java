@@ -8,4 +8,5 @@ import java.util.Optional;
 public interface PlatformRoleRepository extends JpaRepository<PlatformRole, Long> {
     Optional<PlatformRole> findByTenantIdAndName(Long tenantId, String name);
     boolean existsByTenantIdAndName(Long tenantId, String name);
+    Optional<PlatformRole> findByTenantIdAndId(Long tenantId, Long id);
 }

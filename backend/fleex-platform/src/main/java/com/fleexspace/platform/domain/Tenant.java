@@ -37,6 +37,10 @@ public class Tenant {
     @Column(name = "customer_code_prefix", nullable = false, length = 16)
     private String customerCodePrefix = "5PAE";
 
+    /** 兜底责任管理员员工 id（P0011 租户级配置）：可空 = 尚未指定，停用转交无目标时拦截先指定。 */
+    @Column(name = "responsibility_fallback_employee_id")
+    private Long responsibilityFallbackEmployeeId;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -64,6 +68,8 @@ public class Tenant {
     public void setStatus(String status) { this.status = status; }
     public String getCustomerCodePrefix() { return customerCodePrefix; }
     public void setCustomerCodePrefix(String customerCodePrefix) { this.customerCodePrefix = customerCodePrefix; }
+    public Long getResponsibilityFallbackEmployeeId() { return responsibilityFallbackEmployeeId; }
+    public void setResponsibilityFallbackEmployeeId(Long v) { this.responsibilityFallbackEmployeeId = v; }
     public Instant getCreatedAt() { return createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }
 }
