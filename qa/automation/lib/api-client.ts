@@ -140,6 +140,15 @@ export class FleexClient {
     );
   }
 
+  /** OMS 出库单列表（客户维度由账号归属定；行形 { order, waveCode }，契约 OMS v1.0.19+）。 */
+  async omsOutboundList(account: string) {
+    const token = await omsToken(account);
+    return this.get(
+      `/api/oms/outbound-orders?account=${encodeURIComponent(account)}`,
+      token,
+    );
+  }
+
   /** OMS 本客户异常队列（仅 OPEN）。token 口径同 omsOrderView。 */
   async omsOpenExceptions(account: string, customerId: number, token?: string) {
     return this.get(

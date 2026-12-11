@@ -200,6 +200,39 @@ export class FleexWorld extends World {
   /** 本场景补过设备信任夹具的账号 id（After 钩子逐条删除夹具行清理）。 */
   r43TrustedAccountIds: number[] = [];
 
+  // ---- 第 44 轮 OMS 出库多行建单场景状态（outbound-multiline.steps.ts） ----
+  /** 两产品库存基线（按 productId 存；相对断言口径，与 stockBase 单产品口径分开）。 */
+  r44StockBase: Record<number, { total: number; available: number; locked: number }> = {};
+  /** 本场景多行出库单 id 与最近一次建单/尝试结果。 */
+  r44OrderId?: number;
+  r44Attempt?: ApiResult;
+  /** 演示客户出库单数量基线（重复行「整单不落」断言面，经 OMS 列表回读）。 */
+  r44OrderCountBase?: number;
+  /** 本场景自建隔离仓 id / 正品库位 id（截断聚合两场景专用）。 */
+  r44WhId?: number;
+  r44WhLocationId?: number;
+  /** 截断聚合场景产品 id（经 wp03 建品 step 落 wp03ProductId 后转存本卷字段防串扰）。 */
+  r44AggProductId?: number;
+  r44ZeroProductId?: number;
+  /** DbTool 直造出库单 id（截断聚合两场景各一）。 */
+  r44DirectOrderId?: number;
+  /** 直造出库单的产品 id（截断明细 productId 断言面）。 */
+  r44DirectProductId?: number;
+  /** 直造出库单的产品 SKU 字面（与 feature 建品 step 入参一致，夹具行 sku 列原文）。 */
+  r44DirectSku?: string;
+  /** 行数上限场景批量新建的产品 id 批（恰 100 行建单入参）。 */
+  r44BulkProductIds: number[] = [];
+
+  // ---- 第 45 轮完整性兜底场景状态（integrity-guards.steps.ts） ----
+  /** 本场景所建方案 id（按方案编码存；查重/废弃/仓租腿跨步引用）。 */
+  r45Plans: Record<string, number> = {};
+  /** 他租户方案编码夹具行 id（DbTool 直落、场景收尾删除清理）。 */
+  r45ForeignPlanId?: number;
+  /** 本场景直建物流费 id（省州重复腿的附加费挂载面）。 */
+  r45FreightId?: number;
+  /** 本场景盘点单 id 与行回读（负数实盘腿：提交尝试后仍 IN_PROGRESS 断言面）。 */
+  r45StocktakeId?: number;
+
   // ---- 转运单场景状态（wp05-transshipment.steps.ts，TC-WP05-012/013/014） ----
   /** 本场景转运单 id 与行 id 列表（按建单行序）。 */
   transOrderId?: number;

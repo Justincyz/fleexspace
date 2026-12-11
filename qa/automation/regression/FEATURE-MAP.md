@@ -46,6 +46,8 @@
 | `features/announcements.feature` | TC-WP01-014 公告腿（P0010 定案并入规格 §10.4 + D0012；依据 = 契约 OMP v1.0.22 / OMS v1.0.22 + backend README §67 + frontend README §45）：状态机全腿（草稿回读字段集/草稿编辑/发布落 publishedAt/已发布编辑 409 原文/重复发布 409/已发布废弃/废弃终态编辑与重复废弃双拦原文/草稿直废/DELETE 集合与单条均 405 无删除面/废弃后 OMP 可回读）/ 校验与附件规格（名称·正文 BV 中文、SPECIFIC 空集 400、目标客户不存在 404「客户不存在」、附件文件名空/扩展名/10MB/10 个四拦原文）/ OMP 列表筛选（状态 + 关键字圈定、创建时间倒序、倒置窗 400 原文）/ 受众定界（ALL 全见、SPECIFIC 目标外不可见、草稿与废弃不可见、子账号同见、OMS 回读恰六展示字段最小披露）/ 弹窗确认（待确认集进出、主/子账号互不代偿、他客户不代偿、幂等 confirmedAt 毫秒级不变、不可见 ack 404「公告不存在」不泄露、不存在 404、account 错配 403、无令牌 401；未知账号 ACCOUNT_NOT_FOUND 严格模式黑盒不可达、由后端单测覆盖，feature 头登记——同第 37 轮先例） | ✅ 第 41 轮落地（2026-12-10，5 场景）；`./run-all.sh` 从零严格模式全套绿（API 21 例 + Cucumber 300 场景 / 3271 步）；菜单三方同步独立复核 + 迁移 18 基线复核见 `qa/reports/QA核验报告-第41轮-公告模块转化.md` 与第 41 轮落地注记；**TC-WP01-014 三腿至此收官（汇率/公告全转、品牌按 D0011 关闭），WP-01 卷口径更新见 WP-01 行与第 41 轮落地注记** |
 
 | `features/warehouse-isolation.feature` | WMS 仓库隔离六面 + 转运建单门授权矩阵自建核验卷（近三包接续登记的转化候选，用例库无专属 TC；依据 = backend README §68 + frontend README §47/§48/§49）：两场景自建隔离仓（甲/乙，OMP REST 建仓/库区/库位）同租户同类数据互不可见六面——换标队列（恰 1 条互斥 + PENDING/PROCESSING 页签随仓）、入库列表（恰 1 条互斥）、出库处理队列（恰 1 条互斥）+ 库存汇总（两仓各总量 6/可用 4/锁定 2 独立勾稽）、异常件队列（恰 1 条互斥，统一队列 QueueItem 以 sourceId 钉）、转运台账（恰 1 条互斥）；跨仓详情读 NOT_FOUND 守卫两面（入库单/转运单以他仓维度读回 404 NOT_FOUND + 原文、本仓维度读成功对照）；转运建单门授权矩阵黑盒可达集——管理员 /me type=ADMIN 装配直通含转运节点、子账号祖先 OMS-3 / 子孙 OMS-3.1.5 / 菜单码直命中 oms.transshipment 三形态 /me 权限集与装配集逐一对照均含节点（门开）、无关授权 OMS-2.4 装配集不含节点且恰为 {oms.home, oms.inventory, oms.inventory.products}（门关）；§47 组件钉景 5「反钉」分歧态（权限集含子孙码而装配集缺节点）服务端同源推导、REST 不可造，黑盒不可达登记于 feature 头，由 frontend §47 组件钉覆盖（本卷以子孙授权一致性场景反向钉）。子账号设备信任 DbTool 夹具登记于 feature 头（同第 41 轮先例，不冒充 REST 覆盖） | ✅ 第 43 轮落地（2026-12-10，7 场景）；`./run-all.sh` 从零严格模式全套绿（API 21 例 + Cucumber 311 场景 / 3362 步）；合并树基线复核（后端 570 / 前端 938 / testid 1209 / 契约 OMP v1.0.22·141 / OMS v1.0.22·85 / WMS v1.0.20·103 / 迁移 18 支·109 表）见 `qa/reports/QA核验报告-第43轮-仓库隔离转化.md` 与第 43 轮落地注记 |
+| `features/outbound-multiline.feature` | OMS 出库多行建单转化核验卷（OMS 出库多行建单包 backend README §69 / frontend README §50 的 QA 转化，用例库无专属 TC；底本 = 本包后端 8 例 + 前端 2 例 + 真后端抽查 15 项）：多行全链——2 行建单（DEV-SKU-001×4 + DEV-SKU-HEAVY×1）→ OMS 详情恰 2 行保序 → 提交 SUBMITTED 后按行锁定量勾稽（两产品可用 −行量 / 锁定 +行量 / 总量不变）→ 人工波次 + 拣货完成 → 按行复核扫描 → 打包出库完成 → OMS SHIPPED 后按行扣减勾稽（总量 −行量、锁定回基线）→ 出库费用单恰 1 张、操作费行 qty=5（两行件数合计）金额 5.0000、单据总额 = Σ行金额（4 位定点勾稽，D0008）；重复行拦截——同单同 SKU 两行（中间夹异品行）建单 400 VALIDATION_FAILED + 原文「同一产品在同一出库单中只能出现一行，请合并数量后重试: DEV-SKU-001」+ OMS 订单数不变（整单不落）+ 两产品库存三量与基线深等（零变动）；行数上限——101 行建单 400 原文含「出库单明细行数不能超过 100 行」（101 行同品走请求层 BV @Size 先行拦截、服务层原文由后端端点例钉，feature 头登记）、恰 100 行（100 个真实产品逐一建品）建单成功且详情恰 100 行后取消草稿；截断聚合（两场景隔离自建仓 + 全 REST 入库链上架）——同品两行直造单（DbTool 夹具登记于 feature 头：直插 PENDING_SUBMIT 单 + 同品两行 requested=confirmed，不冒充 REST 覆盖，直插后全程 REST）：申请合计 20 > 可用 15 → 提交回 TRUNCATION_CONFIRMATION_REQUIRED 且截断明细按产品恰一笔（requestedQty 20 / availableQty 15）→ 截断待确认期库存零锁定 → 确认重提 SUBMITTED、确认量按行序 [10, 5]、锁定 15 全量；分配 0 腿：库存 10、两行 [10, 10] → 截断明细一笔（20/10）→ 确认重提 400 INSUFFICIENT_STOCK 原文含「无量可发的行」→ 库存零锁定、订单仍 PENDING_SUBMIT。余额中性化复用 @r32balance 钩子（场景 1） | ✅ 第 44 轮落地（2026-12-10，6 场景）；`./run-all.sh` 从零严格模式全套绿（API 21 例 + Cucumber 317 场景 / 3414 步）；合并树基线复核（后端 578 / 前端 940 / testid 1212 / 契约 OMP v1.0.22·141 / OMS v1.0.23·85 / WMS v1.0.20·103 / 迁移 18 支·109 表）见 `qa/reports/QA核验报告-第44轮-出库多行建单转化.md` 与第 44 轮落地注记 |
+| `features/integrity-guards.feature` | 完整性兜底转化核验卷（第十九支迁移 6 条约束落定 + 服务层配合 backend README §70 的 QA 转化，用例库无专属 TC；底本 = §70 + 第十九支迁移文件 + schema 文档）：方案编码查重三腿——同租户同码二建回 409 DUPLICATE_CODE 原文「方案编码在该租户内已存在: {code}」+ 列表恰 1 份（第二份换有效期、结论不依赖检查先后）/ 异租户同码可建（DbTool 直插他租户同码方案夹具、feature 头登记不冒充 REST 覆盖，建后清理）/ 已废弃方案编码仍占用（废弃回读 DISCARDED 后同码再建仍 409，编码不回收）；仓租档请求内重复——两档起始天数同为 1 回 400 原文「仓租表库龄档起始天数重复: 1 天（同表内各档起始天数须唯一）」+ 对照组 [1, 46] 保存成功回读两档；省州请求内重复——同省 CA 两行回 400 原文「附加费「{name}」省州费率省份重复: CA（同一附加费下同省州只允许一行费率）」+ 对照组 [CA, NY] 保存成功回读恰 2 行；盘点负数实盘——首行实盘 −1 提交回 400 VALIDATION_FAILED 原文含「缺合法实盘数」+ 详情面回读仍 IN_PROGRESS（整单回滚）→ 取消后 CANCELLED；全量替换二次写探针 R45-07——仓租表同形态 [1, 46] 再保存应成功（断言正确行为；第 45 轮实测被误拦并登记缺陷 D-45-01，第 46 轮修复后复核转绿、销项）。翻译层六路映射黑盒不可达登记（并发残窗、串行 REST 预检恒先行，由 §70 单测 DataIntegrityTranslationTest 9 例覆盖，同历轮先例）于 feature 头 | ✅ 第 45 轮落地（2026-12-10，7 场景）并于第 46 轮销项 D-45-01（2026-12-10）：修复合入后 `./run-all.sh` 从零严格模式全套绿（API 21 例 + Cucumber 324 场景 / 3465 步，`AUTOMATION ALL PASS`），TC-WP08-009 / TC-WP08-010 / R45-07 三场景断言未改自动转绿；同族补面独立抽核（模板同步同分区参数拷贝、省州费率二次保存 REST 形态）24 assertions 全过，脚本 `qa/automation/d45-01-family-spotcheck.mjs`；合并树基线复核（后端 595 / 前端 940 / testid 1212 / 契约 OMP v1.0.22·141 / OMS v1.0.23·85 / WMS v1.0.20·103 / 迁移 19 支·109 表·public 110）见 `qa/reports/QA核验报告-第46轮-D45-01销项复核.md` 与第 46 轮落地注记 |
 
 另：Playwright API 套件（`api/`）已覆盖第 18 轮联合实跑场景（健康/OMP 客户+分页/预警 handle/OMS 提交门/WMS 列表分工），其中 D0007 三场景与上表 feature 同口径双轨。
 
@@ -1636,6 +1638,153 @@ v1.0.10）落地后，B5 登记的缺口①③④⑤⑥全部 REST 可达，本�
   passed)` / `3362 steps (3362 passed)`，`AUTOMATION ALL
   PASS`（基线 304 场景只增不减，+7；步数 3321 → 3362，+41 =
   本卷 41 步勾稽一致）。
+
+### 第 44 轮落地注记（2026-12-10，OMS 出库多行建单转化）
+
+- **来源与范围**：OMS 出库多行建单包（backend README §69 /
+  frontend README §50）落地后的 QA 转化：领域本已多行，收口
+  三处单行残留——行数上限 100、同单同 SKU 重复行建单拦截、
+  提交截断改按 productId 聚合。新建一卷：
+  `outbound-multiline.feature`（6 场景）+
+  `outbound-multiline.steps.ts`；`support/world.ts` 新增第 44
+  轮场景状态（r44*）；`lib/api-client.ts` 新增
+  `omsOutboundList`（OMS 出库列表 `{order, waveCode}` 行形）；
+  `lib/db.ts` 新增 DbTool 夹具 `insertDirectOutboundOrderFixture`
+  （截断两场景的同品两行单直造，feature 头登记、不冒充 REST
+  覆盖）。只写 `qa/`，未改 backend/frontend/contracts/database。
+- **核验结论：零缺陷（S1/S2/S3 均无）**。多行全链按行勾稽全
+  断（锁定 / 扣减 / 费用单操作费行 qty=5·5.0000 / 总额 = Σ行
+  金额）；重复行拦截 400 原文 + 整单不落（OMS 订单数不变）+
+  库存零变动；行数上限两腿（101 拦截 / 恰 100 可建）；截断聚
+  合两腿（明细按产品一笔 20/15 与 20/10、确认后逐行分配
+  [10, 5]、分配 0 整单 INSUFFICIENT_STOCK 且零锁定不落单）。
+  底本勾稽：本包后端 8 例（outbound 53 = 49+4、billing 122 =
+  121+1、app 317 = 314+3）与真后端抽查 15 项的多行组合
+  （38.2000）由本卷场景 1 以独立组数（×4+×1）复断等价口径。
+- **既有口径不回退勾稽（任务项 2）**：D0007 提交试算门由
+  `d0007-submit-gate.feature` 既有卷、D0001 按行 FIFO 由
+  wp03 卷、F1 校验失败不锁由 wp06 卷在本轮收尾门全量复跑中
+  同批通过，本卷不重复造景（feature 头登记）。
+- **testid 基线订正注记**：任务基线给 1209，系多行包落地前
+  口径；frontend README §13 登记现行 **1212**（静态 1021 +
+  动态 191；OMP 519 / OMS 339 / WMS 354），§50 记本包净 +3
+  （OMS OutboundView 27 → 30）。本轮按 §13 登记口径复核为
+  1212，非缺陷、属基线口径更新，报告已注记请总控知悉。
+- **合并树基线复核（本轮实测回读）**：后端全量 `mvn test`
+  BUILD SUCCESS——inventory 28 / inbound 58 / outbound 53 /
+  billing 122 / fleex-app 317 = **578 例全绿**；前端 `npm test`
+  shared 498 + OMP 191 + OMS 124 + WMS 127 = **940 例全过**
+  （OMS 122 → 124 = 本包组件例 +2）；契约 YAML 解析实测 OMP
+  **v1.0.22·141 操作** / OMS **v1.0.23·85 操作** / WMS
+  **v1.0.20·103 操作**；迁移 18 支文件在册、run-all 从零应用
+  成功（实体/集合表 109 口径沿第 43 轮 DbTool 实查）。
+- **收尾门实测**（2026-12-10）：`./run-all.sh` 从零严格模式，
+  Playwright `21 passed`（expected 21 / unexpected 0 /
+  skipped 0 / flaky 0）；Cucumber `317 scenarios (317
+  passed)` / `3414 steps (3414 passed)`，`AUTOMATION ALL
+  PASS`（基线 311 场景只增不减，+6；步数 3362 → 3414，+52 =
+  本卷 52 步勾稽一致）。本卷首跑即全绿，无 QA 侧夹具修正。
+
+### 第 45 轮落地注记（2026-12-10，完整性兜底转化 + 合并树集成复核）
+
+- **来源与范围**：完整性兜底三包（第十九支迁移 6 条约束落定
+  + 服务层配合 backend README §70）落地后的 QA 转化与合并树
+  集成复核。新建一卷：`integrity-guards.feature`（7 场景）+
+  `integrity-guards.steps.ts`；`support/world.ts` 新增第 45
+  轮场景状态（r45*）；`lib/db.ts` 新增 DbTool 夹具
+  `insertForeignTenantPlanFixture` /
+  `deleteForeignTenantPlanFixture`（异租户同码腿，feature 头
+  登记、不冒充 REST 覆盖）。只写 `qa/`，未改
+  backend/frontend/contracts/database。
+- **核验结论：转化腿全过 + 1 项 S2 缺陷 D-45-01**。方案编码
+  查重三腿（同租户 409 原文 + 恰 1 份 / 异租户可建 / 废弃仍
+  占用）、仓租档与省州请求内重复 400 原文 + 对照组放行回读、
+  盘点负数 400「缺合法实盘数」+ 状态不落终态，R45-01~06 全
+  绿。**D-45-01（S2）**：第十九支唯一约束与既有「先删后插」
+  全量替换写法的 JPA 冲刷顺序不兼容——派生删除/实体删除排在
+  实体插入之后冲刷，新行 INSERT 先于旧行 DELETE 执行，同键
+  全量替换先撞唯一约束被翻译层误拦 400。黑盒实证三场景：
+  TC-WP08-010 段表整表覆盖导入、TC-WP08-009 模板段表确认覆
+  盖导入（同原文「重量段段界重复（同分区内段末重量须唯一）」，
+  两场景第 44 轮迁移 18 支时全绿）、R45-07 仓租表同形态二次
+  保存（翻译层原文「仓租表库龄档起始天数重复（同表内各档起
+  始天数须唯一）」，无「: 1 天」片段、证走撞库翻译而非预检）。
+  波及面代码读证同族：`BandImportService` 段表导入、
+  `RentService` 仓租档替换、`FreightService.syncFromTemplate`
+  段表拷贝（未单独复现、同步腿被导入步阻断）；省州/方案编码/
+  仓租表（plan×type）/counted_qty 无同族路径。约束本身无误、
+  事务整批回滚无数据损坏；修复归 Backend（删除后 flush 或
+  批量删除查询），修复后三场景应自动转绿、断言不改。
+- **黑盒不可达登记**：翻译层六路映射触发前提为并发竞态残窗，
+  串行 REST 下预检恒先行（R45-01/04/05 所断即预检原文），由
+  §70 单测 `DataIntegrityTranslationTest` 9 例覆盖（feature
+  头登记，同历轮先例）。
+- **过程注记（QA 侧，非产品缺陷）**：首轮 run-all R45-06 因复
+  用 wp03「取消该盘点单」步不回写状态缓存误读发起响应，已改
+  详情面回读步转绿；一轮与前端 `npm test` 并行执行的 run-all
+  出现 4 条子账号登录步 5 秒超时，无并行负载复跑消失，收尾门
+  数字以无并行负载一轮为准。
+- **合并树基线复核（本轮实测回读，与任务基线逐项一致）**：
+  后端全量 `mvn test` BUILD SUCCESS——inventory 28 / inbound
+  58 / outbound 53 / billing 126 / fleex-app 326 = **591 例
+  全绿**；前端 `npm test` shared 498 + OMP 191 + OMS 124 +
+  WMS 127 = **940 例全过**；testid **1212**（frontend README
+  §13 登记口径：静态 1021 + 动态 191；OMP 519 / OMS 339 /
+  WMS 354）；契约 YAML 解析实测 OMP **v1.0.22·141 操作** /
+  OMS **v1.0.23·85 操作** / WMS **v1.0.20·103 操作**；迁移
+  19 支、DbTool 实查 flyway success = 19 / public BASE
+  TABLE = 110（实体/集合表 109 + 历史表）、第十九支 6 约束
+  逐名齐备。
+- **收尾门实测**（2026-12-10）：`./run-all.sh` 从零严格模式，
+  Playwright `21 passed`；Cucumber `324 scenarios (3 failed,
+  321 passed)` / `3465 steps (3 failed, 9 skipped, 3453
+  passed)`，尾行 `AUTOMATION FAILED`，3 条失败全部归因
+  D-45-01（TC-WP08-009 / TC-WP08-010 / R45-07），无其他失败
+  （基线 317 场景只增不减，+7；步数 3414 → 3465，+51 = 本卷
+  51 步勾稽一致）。
+
+### 第 46 轮落地注记（2026-12-10，D-45-01 销项复核 + 合并树集成复核）
+
+- **来源与范围**：D-45-01（S2）修复合入 main `abe4081`
+  （backend README §71：BandImportService / RentService 档替换 /
+  FreightService.syncFromTemplate 三处全量替换删除后显式 flush，
+  另同族分区参数唯一与省州费率服务层替换一并修复；约束未放宽、
+  翻译文案未改）后的 QA 独立销项复核。只写 `qa/`：新增同族
+  补面独立抽核脚本 `qa/automation/d45-01-family-spotcheck.mjs`、
+  本注记与第 46 轮报告；未改既有场景断言（修复前后
+  `wp08-freight-engine.feature` / `integrity-guards.feature`
+  diff 为空），未改 backend/frontend/contracts/database。
+- **核验结论：D-45-01 销项，零缺陷**。收尾门
+  `./run-all.sh` 从零严格模式（无令牌探针 401）：
+  Playwright `21 passed`；Cucumber
+  `324 scenarios (324 passed)` / `3465 steps (3465 passed)`，
+  尾行 `AUTOMATION ALL PASS`。Cucumber JSON 逐场景回读：
+  TC-WP08-009（19 步）、TC-WP08-010（17 步）、R45-07
+  （12 步）全部 passed，三条第 45 轮失败场景断言未改自动转绿。
+- **同族补面黑盒抽核**：严格模式重启后运行
+  `node qa/automation/d45-01-family-spotcheck.mjs`，
+  `D45-01 FAMILY SPOTCHECK ALL PASS (24 assertions)`。
+  ① 模板同步同分区参数拷贝：物流费已有 Z1 参数
+  （基础费 3 / 单价 2.5 / 最低收费 8），模板同分区改参
+  （4 / 3 / 9）后一键同步成功，回读恰一行 Z1 且为新值。
+  ② 省州费率二次保存 REST 可达形态：`POST /surcharges`
+  无既有附加费 ID 入参、恒新建，同名同省州（CA/NY）二次
+  POST 成功并形成两条独立附加费、各自省州行完整
+  （CA5/NY7 与 CA9/NY11）；同一附加费实体内的省州行全量
+  替换 REST 不可达，由后端 `ReplaceFlushOrderEndpointsTest`
+  服务级回归覆盖，本抽核不冒充该路径黑盒证据。
+- **合并树基线复核（本轮实测回读，与任务基线逐项一致）**：
+  后端全量 `mvn -B -ntp -DforkCount=1 test` BUILD SUCCESS——
+  inventory 28 / inbound 58 / outbound 53 / billing 126 /
+  fleex-app 330 = **595 例全绿**；前端 `npm test` shared 498 +
+  OMP 191 + OMS 124 + WMS 127 = **940 例全过**；testid
+  **1212**（frontend README §13 登记口径：静态 1021 + 动态
+  191；OMP 519 / OMS 339 / WMS 354）；契约 YAML 解析实测
+  OMP **v1.0.22·141 操作** / OMS **v1.0.23·85 操作** / WMS
+  **v1.0.20·103 操作**；迁移 19 支文件在册，run-all 从零应用
+  后 DbTool 实查 flyway success = **19** / public BASE
+  TABLE = **110**（实体/集合表 109 + 历史表），第十九支
+  6 约束与分区参数唯一约束逐名齐备。
 
 ## 待转化规划（按建议批次顺序）
 

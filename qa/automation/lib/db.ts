@@ -227,6 +227,38 @@ export async function deleteInventoryFixtureRow(id: number): Promise<void> {
 }
 
 /**
+ * ---- 第 45 轮完整性兜底卷：他租户方案编码夹具 ----
+ *
+ * 为什么需要这一层：方案编码唯一口径是「租户内唯一」（第十九支
+ * uq_bl_pricing_plan_code (tenant_id, code) + 服务层 existsByTenantIdAndCode
+ * 前置查重，backend/README §70）；其「异租户同码可建」腿在 dev 种子
+ * 单租户环境下 REST 不可造景——本租户的员工令牌永远只在本租户内写
+ * 方案，他租户方案行不存在。本层据此提供一支夹具：以他租户 id
+ * （TENANT + 900000，同 TC-WP03-008 他租户行夹具先例）直落一行
+ * DRAFT 方案（customer_id / warehouse_id 为无外键的占位值 1，该行
+ * 永不被任何租户的业务面读取），场景结束即 DELETE 清理、不留痕。
+ * 这不是接口覆盖——本卷场景的建方案动作与全部断言 100% 走本租户
+ * REST，本层只负责把「他租户已占用同码」这一触发条件摆到位。
+ */
+export async function insertForeignTenantPlanFixture(args: {
+  tenantId: number;
+  code: string;
+}): Promise<number> {
+  const lines = await runSql(
+    `INSERT INTO bl_pricing_plan (tenant_id, created_at, updated_at, created_by, code, name, type, customer_id, warehouse_id, currency, valid_from, valid_to, status) ` +
+      `VALUES (${args.tenantId}, now(), now(), 'qa-automation-fixture', '${args.code}', 'QA 第 45 轮他租户方案夹具', 'RECEIVABLE', 1, 1, 'USD', DATE '2027-01-01', DATE '2027-12-31', 'DRAFT') RETURNING id`,
+  );
+  const id = Number(lines[0]);
+  if (!id) throw new Error(`他租户方案夹具直落失败：${lines.join('; ')}`);
+  return id;
+}
+
+/** 删除 insertForeignTenantPlanFixture 落下的夹具行（场景收尾清理，幂等）。 */
+export async function deleteForeignTenantPlanFixture(id: number): Promise<void> {
+  await runSql(`DELETE FROM bl_pricing_plan WHERE id = ${id} RETURNING id`);
+}
+
+/**
  * ---- 第 32 轮费用项计费命中卷：演示客户余额快照/还原夹具 ----
  *
  * 为什么需要这一层：本卷 4 场景在隔离仓内对演示客户真实计费（合计
@@ -693,4 +725,53 @@ export async function deleteOrphanTxFixture(docNo: string): Promise<void> {
   await runSql(
     `DELETE FROM inv_inventory_transaction WHERE doc_no = '${docNo}' AND created_by = 'qa-automation-fixture' RETURNING id`,
   );
+}
+
+// ---------------------------------------------------------------------------
+// ---- 第 44 轮 OMS 出库多行建单：直造同品多行出库单夹具 ----
+//
+// 为什么需要这一层：提交截断的「按产品聚合」口径（backend/README §69）
+// 只对**同单同产品多行**数据生效，而建单面已按定案口径拦截同单同 SKU
+// 重复行——REST 路径造不出同品多行单（这正是后端单测
+// MultiLineOutboundTest 以实体直造两行的原因：模拟存量/其他来源数据）。
+// 本层据此直落一张 PENDING_SUBMIT 出库单 + 同品两行（requested =
+// confirmed = 申请量、reviewed 0，与后端单测直造形状一致），单据其后
+// 的提交 / 截断确认 / 再提交 / 详情回读 / 库存断言 **100% 走 REST**。
+// 这不是建单接口的覆盖（建单覆盖在多行卷的 REST 场景与后端 8 例），
+// 夹具只负责把聚合口径的触发数据摆到位；夹具单据落场景自建隔离仓 +
+// 自有产品，提交后即为真实业务单据，不删除清理（零跨卷影响）。
+// ---------------------------------------------------------------------------
+
+/** 直落同品多行出库单（单头 + 按入参顺序的同品行），返回订单 id。 */
+export async function insertDirectOutboundOrderFixture(args: {
+  tenantId: number;
+  customerId: number;
+  warehouseId: number;
+  productId: number;
+  sku: string;
+  docNo: string;
+  /** 两行以上的申请量（按行序）。 */
+  lineQtys: number[];
+}): Promise<number> {
+  const lines = await runSql(
+    `INSERT INTO out_outbound_order (tenant_id, created_at, updated_at, created_by, updated_by, doc_no, ` +
+      `customer_id, warehouse_id, channel_code, channel_type, recipient_name, recipient_country, ` +
+      `recipient_state, recipient_city, recipient_address, recipient_zip, currency, oms_status, ` +
+      `wms_status, interception_status, reviewed, truncation_confirmed) VALUES ` +
+      `(${args.tenantId}, now(), now(), 'qa-automation-fixture', 'qa-automation-fixture', '${args.docNo}', ` +
+      `${args.customerId}, ${args.warehouseId}, 'USPS', 'WAREHOUSE_LABEL', 'Tom', 'US', ` +
+      `'CA', 'Los Angeles', '1 Main St', '90210', 'USD', 'PENDING_SUBMIT', ` +
+      `'NOT_SYNCED', 'NONE', false, false) RETURNING id`,
+  );
+  const orderId = Number(lines[0]);
+  if (!orderId) throw new Error(`直造出库单夹具失败：${lines.join('; ')}`);
+  for (const qty of args.lineQtys) {
+    await runSql(
+      `INSERT INTO out_outbound_line (tenant_id, created_at, updated_at, created_by, updated_by, ` +
+        `outbound_order_id, product_id, sku, requested_qty, confirmed_qty, reviewed_qty) VALUES ` +
+        `(${args.tenantId}, now(), now(), 'qa-automation-fixture', 'qa-automation-fixture', ` +
+        `${orderId}, ${args.productId}, '${args.sku}', ${qty}, ${qty}, 0) RETURNING id`,
+    );
+  }
+  return orderId;
 }
