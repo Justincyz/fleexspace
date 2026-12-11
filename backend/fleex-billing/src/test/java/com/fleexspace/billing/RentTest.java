@@ -3,6 +3,8 @@ package com.fleexspace.billing;
 import com.fleexspace.billing.domain.PlanRentTable;
 import com.fleexspace.billing.domain.PricingPlan;
 import com.fleexspace.billing.service.RentService;
+import com.fleexspace.common.error.BizException;
+import com.fleexspace.common.error.ErrorCode;
 import com.fleexspace.inbound.domain.FeeDocument;
 import com.fleexspace.inbound.repo.FeeDocumentRepository;
 import com.fleexspace.inventory.domain.Inventory;
@@ -18,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -162,5 +165,29 @@ class RentTest extends AbstractBillingTest {
         assertTrue(trace.contains("库存类型 PRODUCT"), trace);
         assertTrue(trace.contains("计算单位 CBM·天"), trace);
         assertTrue(trace.contains("计费体积合计 0.5743 CBM"), trace);
+    }
+
+    /**
+     * 仓租档起始日请求内重复前置拦截（第十九支完整性兜底服务层配合）：
+     * 同起始日两档保存前回 400 VALIDATION_FAILED 明示，不许落库撞 DB 唯一约束回 500；
+     * 起始日互异可正常保存。
+     */
+    @Test
+    void rentTableDuplicateTierStartRejected() {
+        var fx = newWarehouseFixture("W7IGR");
+        Customer c = newCustomer();
+        PricingPlan plan = approvedPlan(c, fx.warehouse(), "QS-IGR-01");
+
+        BizException ex = assertThrows(BizException.class, () -> rentService.saveRentTable(
+                TENANT, plan.getId(), PlanRentTable.InventoryType.PRODUCT, null,
+                List.of(new RentService.TierInput(1, 45, allMonths("0")),
+                        new RentService.TierInput(1, 90, allMonths("0.5"))), OPERATOR));
+        assertEquals(ErrorCode.VALIDATION_FAILED, ex.errorCode());
+        assertTrue(ex.getMessage().contains("起始天数重复"), ex.getMessage());
+
+        var result = rentService.saveRentTable(TENANT, plan.getId(), PlanRentTable.InventoryType.PRODUCT, null,
+                List.of(new RentService.TierInput(1, 45, allMonths("0")),
+                        new RentService.TierInput(46, null, allMonths("0.5"))), OPERATOR);
+        assertEquals(plan.getId(), result.table().getPlanId());
     }
 }

@@ -26,8 +26,10 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -121,6 +123,15 @@ public class RentService {
         if (tiers == null || tiers.isEmpty()) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "仓租表至少需要一档库龄费率");
         }
+        // 请求内档起始日重复前置拦截（第十九支 DB 兜底 uq_bl_plan_rent_tier_table_from 的
+        // 服务层配合）：同起始日两档费率命中不确定，保存前明示 400，不许落库撞约束回 500。
+        Set<Integer> seenFromDays = new HashSet<>();
+        for (TierInput input : tiers) {
+            if (!seenFromDays.add(input.fromAgeDays())) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "仓租表库龄档起始天数重复: " + input.fromAgeDays() + " 天（同表内各档起始天数须唯一）");
+            }
+        }
         PlanRentTable table = rentTableRepository
                 .findByTenantIdAndPlanIdAndInventoryType(tenantId, planId, inventoryType)
                 .orElseGet(PlanRentTable::new);
@@ -136,6 +147,9 @@ public class RentService {
             rentTierRateRepository.deleteAll(rentTierRateRepository.findByTenantIdAndTierId(tenantId, old.getId()));
             rentTierRepository.delete(old);
         }
+        // D-45-01：实体删除默认排在新实体插入之后冲刷，同档起始日二次保存会
+        // 先撞 uq_bl_plan_rent_tier_table_from。插入新档前显式 flush 旧档删除。
+        rentTierRepository.flush();
         List<String> warnings = new ArrayList<>();
         for (TierInput input : tiers) {
             PlanRentTier tier = new PlanRentTier();

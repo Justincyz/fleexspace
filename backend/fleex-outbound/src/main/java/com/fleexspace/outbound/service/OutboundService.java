@@ -48,6 +48,13 @@ import java.util.Set;
 @Service
 public class OutboundService {
 
+    /**
+     * 单张出库单明细行数上限（多行建单包定案，backend/README §69）：规格 §5.2 与领星
+     * 实测证据均无行数上限条文，本值按防滥用/防误传口径取 100——手工建单与平台订单
+     * 的行数常态远低于此；超限在建单面明示拦截（契约 OMS v1.0.23 同步 maxItems）。
+     */
+    public static final int MAX_LINES_PER_ORDER = 100;
+
     public record LineSpec(Long productId, int qty) {
     }
 
@@ -212,6 +219,11 @@ public class OutboundService {
         if (cmd.lines() == null || cmd.lines().isEmpty()) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "出库单至少需要一行明细");
         }
+        if (cmd.lines().size() > MAX_LINES_PER_ORDER) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "出库单明细行数不能超过 " + MAX_LINES_PER_ORDER + " 行（当前 "
+                            + cmd.lines().size() + " 行）");
+        }
         if (cmd.channelType() == OutboundOrder.ChannelType.UPLOAD_LABEL
                 && (cmd.labelFileRef() == null || cmd.labelFileRef().isBlank())) {
             throw new BizException(ErrorCode.VALIDATION_FAILED,
@@ -241,14 +253,29 @@ public class OutboundService {
         order.setCreatedBy(operator);
         order.setUpdatedBy(operator);
         order = orderRepository.save(order);
+        // 先全量解析产品（数量/归属校验口径与逐行落行时一致），再做同单同 SKU 重复行拦截：
+        // 规格 §5.2 与领星实测均无重复行条文，按保守口径拦截并提示合并（不静默合并改数量），
+        // 口径登记待总控裁定（backend/README §69）。拦截在任何一行落库之前，整单不落。
+        List<Product> resolved = new ArrayList<>();
         for (LineSpec spec : cmd.lines()) {
             if (spec.qty() <= 0) {
                 throw new BizException(ErrorCode.VALIDATION_FAILED, "下单数量必须为正: " + spec.qty());
             }
-            Product product = productRepository.findByTenantIdAndId(tenantId, spec.productId())
+            resolved.add(productRepository.findByTenantIdAndId(tenantId, spec.productId())
                     .filter(p -> p.getCustomerId().equals(cmd.customerId()))
                     .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
-                            "产品不存在或不属于该客户: " + spec.productId()));
+                            "产品不存在或不属于该客户: " + spec.productId())));
+        }
+        Set<Long> seenProductIds = new java.util.HashSet<>();
+        for (Product product : resolved) {
+            if (!seenProductIds.add(product.getId())) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "同一产品在同一出库单中只能出现一行，请合并数量后重试: " + product.getSku());
+            }
+        }
+        for (int i = 0; i < cmd.lines().size(); i++) {
+            LineSpec spec = cmd.lines().get(i);
+            Product product = resolved.get(i);
             OutboundLine line = new OutboundLine();
             line.setTenantId(tenantId);
             line.setOutboundOrderId(order.getId());
@@ -287,13 +314,22 @@ public class OutboundService {
                     "可下单金额不足（余额+授信 <= 0），无法提交出库单");
         }
         List<OutboundLine> lines = lineRepository.findByTenantIdAndOutboundOrderId(tenantId, orderId);
-        // ② 超量截断协议（TC-WP05-001）：任一行申请量 > 正品可用量且未确认 → 先回确认要求，不成单不锁定
-        List<TruncationDetail> truncations = new ArrayList<>();
+        // ② 超量截断协议（TC-WP05-001）：申请量 > 正品可用量且未确认 → 先回确认要求，不成单不锁定。
+        // 多行收口（多行建单包，backend/README §69）：截断判定按产品聚合申请量比对可用量——
+        // 建单面已拦截同单同 SKU 重复行，聚合口径对单行/异品多行与旧逐行口径逐字等价；
+        // 对直造的同品多行存量数据，聚合避免可用量被逐行重复计算（双倍乐观）。
+        Map<Long, Integer> requestedByProduct = new java.util.LinkedHashMap<>();
+        Map<Long, String> skuByProduct = new HashMap<>();
         for (OutboundLine line : lines) {
-            int available = availablePositiveQty(tenantId, order, line.getProductId());
-            if (line.getRequestedQty() > available) {
-                truncations.add(new TruncationDetail(line.getProductId(), line.getSku(),
-                        line.getRequestedQty(), available));
+            requestedByProduct.merge(line.getProductId(), line.getRequestedQty(), Integer::sum);
+            skuByProduct.putIfAbsent(line.getProductId(), line.getSku());
+        }
+        List<TruncationDetail> truncations = new ArrayList<>();
+        for (Map.Entry<Long, Integer> e : requestedByProduct.entrySet()) {
+            int available = availablePositiveQty(tenantId, order, e.getKey());
+            if (e.getValue() > available) {
+                truncations.add(new TruncationDetail(e.getKey(), skuByProduct.get(e.getKey()),
+                        e.getValue(), available));
             }
         }
         if (!truncations.isEmpty() && !order.isTruncationConfirmed()) {
@@ -306,17 +342,30 @@ public class OutboundService {
                     "下单数量超过可用库存，须客户确认截断后按可用量成单");
         }
         if (!truncations.isEmpty()) {
-            // 已确认：按可用量改成单量（可用为 0 的行无法成单，明确报错不静默）
+            // 已确认：按可用量改成单量（可用为 0 无法成单，明确报错不静默）。
+            // 同品多行（仅直造数据可达）按行序逐行分配可用量；任一行分配为 0 即整单报错，
+            // 不静默落 0 量行——与单行口径（成单量 = 可用量）逐字等价。
             for (TruncationDetail t : truncations) {
                 if (t.availableQty() <= 0) {
                     throw new BizException(ErrorCode.INSUFFICIENT_STOCK,
                             "产品 " + t.sku() + " 可用库存为 0，截断后无量可发，请调整订单");
                 }
-                OutboundLine line = lines.stream()
-                        .filter(l -> l.getProductId().equals(t.productId())).findFirst().orElseThrow();
-                line.setConfirmedQty(t.availableQty());
-                line.setUpdatedBy(operator);
-                lineRepository.save(line);
+                int remaining = t.availableQty();
+                for (OutboundLine line : lines) {
+                    if (!line.getProductId().equals(t.productId())) {
+                        continue;
+                    }
+                    int allocated = Math.min(line.getRequestedQty(), remaining);
+                    if (allocated <= 0) {
+                        throw new BizException(ErrorCode.INSUFFICIENT_STOCK,
+                                "产品 " + t.sku() + " 可用库存不足以覆盖全部明细行，"
+                                        + "截断后存在无量可发的行，请调整订单");
+                    }
+                    line.setConfirmedQty(allocated);
+                    line.setUpdatedBy(operator);
+                    lineRepository.save(line);
+                    remaining -= allocated;
+                }
             }
         }
         // ③ 先校验（F1）：失败落异常单，库存分毫未动

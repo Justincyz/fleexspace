@@ -181,6 +181,31 @@ class NullableDefaultsBillingTest extends AbstractBillingTest {
         assertTrue(ex.getMessage().contains("省州费率的省份与费率不能为空"), ex.getMessage());
     }
 
+    /**
+     * 省州费率请求内省份重复前置拦截（第十九支完整性兜底服务层配合）：
+     * 同省两行保存前回 400 VALIDATION_FAILED 明示，不许落库撞 DB 唯一约束回 500；
+     * 省份互异可正常保存。
+     */
+    @Test
+    void surchargeDuplicateProvinceRejectedWithClearMessage() {
+        Freight freight = newFreight("D2001-DUP");
+        SurchargeProvinceRate ca1 = new SurchargeProvinceRate();
+        ca1.setProvince("CA");
+        ca1.setRatePct(bd("8"));
+        SurchargeProvinceRate ca2 = new SurchargeProvinceRate();
+        ca2.setProvince("CA");
+        ca2.setRatePct(bd("9"));
+        BizException ex = assertThrows(BizException.class, () -> freightService.saveSurcharge(
+                TENANT, newSurcharge(freight), List.of(), List.of(ca1, ca2), OPERATOR));
+        assertEquals(ErrorCode.VALIDATION_FAILED, ex.errorCode());
+        assertTrue(ex.getMessage().contains("省州费率省份重复"), ex.getMessage());
+
+        SurchargeProvinceRate ny = new SurchargeProvinceRate();
+        ny.setProvince("NY");
+        ny.setRatePct(bd("9"));
+        freightService.saveSurcharge(TENANT, newSurcharge(freight), List.of(), List.of(ca1, ny), OPERATOR);
+    }
+
     // ---------------------------------------------------------------- 段表导入
 
     @Test

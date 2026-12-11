@@ -121,6 +121,10 @@ public class BandImportService {
         Set<BigDecimal> distinctEnds = new HashSet<>();
         toWrite.forEach(b -> distinctEnds.add(b.getEndWeight()));
         bandRepository.deleteByTenantIdAndOwnerTypeAndOwnerId(tenantId, ownerType, ownerId);
+        // D-45-01：派生删除只排入 Hibernate ActionQueue，默认冲刷时新行 INSERT
+        // 先于旧行 DELETE；同 (分区, 段末重量) 覆盖会先撞唯一约束。显式 flush
+        // 使旧段表先落删，再插入新段表；约束与整批事务原子性均不变。
+        bandRepository.flush();
         bandRepository.saveAll(toWrite);
         return new ImportResult(distinctEnds.size(), toWrite.size());
     }

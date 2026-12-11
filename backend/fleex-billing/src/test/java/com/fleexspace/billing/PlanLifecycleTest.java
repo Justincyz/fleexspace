@@ -187,4 +187,53 @@ class PlanLifecycleTest extends AbstractBillingTest {
         planService.updateValidity(TENANT, plan.getId(), LocalDate.of(2026, 1, 1), LocalDate.now(), true, OPERATOR);
         assertEquals(LocalDate.now(), planService.getPlan(TENANT, plan.getId()).getValidTo());
     }
+
+    /**
+     * 方案编码租户内唯一（第十九支完整性兜底服务层配合）：创建前置查重回 409 DUPLICATE_CODE，
+     * 不许落库撞 DB 唯一约束回 500；口径与 DB 约束一致——不分状态（含已废弃）一律占用编码。
+     */
+    @Test
+    void planCodeDuplicateWithinTenantRejected() {
+        var fx = newWarehouseFixture("W7IG1");
+        Customer c = newCustomer();
+        draft(c, fx, "QS-IG-01", LocalDate.of(2026, 1, 1), LocalDate.of(2026, 12, 31));
+
+        // 异客户异仓、时段不构成重叠拦截——命中的只能是编码查重
+        var fx2 = newWarehouseFixture("W7IG2");
+        Customer other = newCustomer();
+        BizException ex = assertThrows(BizException.class, () -> draft(other, fx2, "QS-IG-01",
+                LocalDate.of(2026, 1, 1), LocalDate.of(2026, 12, 31)));
+        assertEquals(ErrorCode.DUPLICATE_CODE, ex.errorCode());
+        assertTrue(ex.getMessage().contains("QS-IG-01"), ex.getMessage());
+
+        // 已废弃方案的编码仍被占用（编码不复用，与 uq_bl_pricing_plan_code 口径一致）
+        PricingPlan first = planRepository.findByTenantId(TENANT).stream()
+                .filter(p -> "QS-IG-01".equals(p.getCode())).findFirst().orElseThrow();
+        planService.discardPlan(TENANT, first.getId(), true, OPERATOR);
+        BizException ex2 = assertThrows(BizException.class, () -> draft(other, fx2, "QS-IG-01",
+                LocalDate.of(2027, 1, 1), LocalDate.of(2027, 12, 31)));
+        assertEquals(ErrorCode.DUPLICATE_CODE, ex2.errorCode());
+    }
+
+    /** 编码查重的未命中面：同租户异编码可建、异租户同编码可建（查重按租户定界）。 */
+    @Test
+    void planCodeDistinctOrOtherTenantPasses() {
+        var fx = newWarehouseFixture("W7IG3");
+        Customer c = newCustomer();
+        draft(c, fx, "QS-IG-02", LocalDate.of(2026, 1, 1), LocalDate.of(2026, 12, 31));
+
+        Customer other = newCustomer();
+        draft(other, fx, "QS-IG-03", LocalDate.of(2026, 1, 1), LocalDate.of(2026, 12, 31));
+
+        PricingPlan crossTenant = new PricingPlan();
+        crossTenant.setCode("QS-IG-02");
+        crossTenant.setName("QS-IG-02方案");
+        crossTenant.setType(PricingPlan.Type.RECEIVABLE);
+        crossTenant.setCustomerId(c.getId());
+        crossTenant.setWarehouseId(fx.warehouse().getId());
+        crossTenant.setCurrency("USD");
+        crossTenant.setValidFrom(LocalDate.of(2026, 1, 1));
+        crossTenant.setValidTo(LocalDate.of(2026, 12, 31));
+        planService.createPlan(2L, crossTenant, OPERATOR);
+    }
 }

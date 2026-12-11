@@ -231,11 +231,15 @@ public class FreightService {
         freight.setUpdatedBy(operator);
         freight = freightRepository.save(freight);
         freightRowRepository.deleteByTenantIdAndFreightId(tenantId, freightId);
-        copyZoneRows(tenantId, template.getZoneSchemeId(), freightId, operator);
         bandRepository.deleteByTenantIdAndOwnerTypeAndOwnerId(tenantId, FreightBand.OwnerType.FREIGHT, freightId);
+        paramRepository.deleteByTenantIdAndOwnerTypeAndOwnerId(tenantId, FreightBand.OwnerType.FREIGHT, freightId);
+        // D-45-01：段表与分区参数均有同键唯一约束，派生删除默认排在新行插入
+        // 之后冲刷；三类旧快照先统一删除并 flush，再拷贝模板新快照，避免
+        // 同段界/同分区同步被误判为重复。分区行无业务唯一键，一并同序处理。
+        bandRepository.flush();
+        copyZoneRows(tenantId, template.getZoneSchemeId(), freightId, operator);
         copyBands(tenantId, FreightBand.OwnerType.TEMPLATE, template.getId(),
                 FreightBand.OwnerType.FREIGHT, freightId, operator);
-        paramRepository.deleteByTenantIdAndOwnerTypeAndOwnerId(tenantId, FreightBand.OwnerType.FREIGHT, freightId);
         copyParams(tenantId, FreightBand.OwnerType.TEMPLATE, template.getId(),
                 FreightBand.OwnerType.FREIGHT, freightId, operator);
         return outcome(freight);
@@ -256,10 +260,19 @@ public class FreightService {
                         "附加费「" + surcharge.getName() + "」生效窗口起止日期不能为空");
             }
         }
+        java.util.Set<String> seenProvinces = new java.util.HashSet<>();
         for (var r : provinceRates == null ? List.<com.fleexspace.billing.freight.domain.SurchargeProvinceRate>of() : provinceRates) {
             if (r.getProvince() == null || r.getProvince().isBlank() || r.getRatePct() == null) {
                 throw new BizException(ErrorCode.VALIDATION_FAILED,
                         "附加费「" + surcharge.getName() + "」省州费率的省份与费率不能为空");
+            }
+            // 请求内省份重复前置拦截（第十九支 DB 兜底 uq_bl_surcharge_province_rate 的
+            // 服务层配合）：同省两行计费命中不确定，保存前明示 400，不许落库撞约束回 500。
+            // 精确等值口径与 DB 唯一约束及计费命中 String.equals 一致，不做大小写/空白归一。
+            if (!seenProvinces.add(r.getProvince())) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "附加费「" + surcharge.getName() + "」省州费率省份重复: " + r.getProvince()
+                                + "（同一附加费下同省州只允许一行费率）");
             }
         }
         if (surcharge.isCalcFuel()) {
@@ -277,6 +290,11 @@ public class FreightService {
         surcharge.setUpdatedBy(operator);
         surcharge = surchargeRepository.save(surcharge);
         windowRepository.deleteByTenantIdAndSurchargeId(tenantId, surcharge.getId());
+        provinceRateRepository.deleteByTenantIdAndSurchargeId(tenantId, surcharge.getId());
+        // D-45-01 同族：REST 现恒新建附加费、删除面为空集，但服务层接受既有
+        // 附加费时同省州替换也会因 INSERT 先于 DELETE 撞唯一约束；统一先删并
+        // flush，再写窗口与省州行。窗口无业务唯一键，一并保持同一替换顺序。
+        provinceRateRepository.flush();
         for (var w : windows == null ? List.<com.fleexspace.billing.freight.domain.SurchargeWindow>of() : windows) {
             w.setTenantId(tenantId);
             w.setSurchargeId(surcharge.getId());
@@ -284,7 +302,6 @@ public class FreightService {
             w.setUpdatedBy(operator);
             windowRepository.save(w);
         }
-        provinceRateRepository.deleteByTenantIdAndSurchargeId(tenantId, surcharge.getId());
         for (var r : provinceRates == null ? List.<com.fleexspace.billing.freight.domain.SurchargeProvinceRate>of() : provinceRates) {
             r.setTenantId(tenantId);
             r.setSurchargeId(surcharge.getId());

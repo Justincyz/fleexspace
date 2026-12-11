@@ -23,6 +23,7 @@ import java.util.Optional;
  * 总报价方案生命周期（规格 §7.1）：
  * 草稿 →（审核）→ 已审核 →（到期自动流转）已过期 /（废弃，须确认）已废弃；无删除、无停用。
  * 硬约束：同客户 × 同仓 × 同时段只允许一份同类型方案（保存与审核双重拦截，TC-WP07-001）。
+ * 方案编码租户内唯一：创建时前置查重回 409 DUPLICATE_CODE，DB 唯一约束仅作兜底（第十九支）。
  * 已审核方案改费用项走「更新」路径：内容可改、状态保持已审核（TC-WP07-002/014）。
  * 配置期防呆：方案调整「乘 + 百分比输入」保存前必须明示换算结果并二次确认（TC-WP07-005 ★）；
  * 废弃与缩短有效期同理须确认（TC-WP07-002/017，确认文案沿领星实测口径）。
@@ -55,6 +56,13 @@ public class PricingPlanService {
 
     @Transactional
     public PricingPlan createPlan(Long tenantId, PricingPlan plan, String operator) {
+        // 方案编码租户内唯一（第十九支 DB 兜底 uq_bl_pricing_plan_code 的服务层前置查重）：
+        // 撞码回 409 DUPLICATE_CODE，不许落库撞约束回 500。口径与 DB 唯一约束一致——
+        // 不分状态（含已废弃）在内一律占用编码，编码不复用。
+        if (plan.getCode() != null && planRepository.existsByTenantIdAndCode(tenantId, plan.getCode())) {
+            throw new BizException(ErrorCode.DUPLICATE_CODE,
+                    "方案编码在该租户内已存在: " + plan.getCode());
+        }
         assertNoOverlap(tenantId, plan, null);
         plan.setTenantId(tenantId);
         plan.setStatus(PricingPlan.Status.DRAFT);
