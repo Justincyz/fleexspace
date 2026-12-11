@@ -26,6 +26,8 @@ public enum ErrorCode {
     SYSTEM_OBJECT_PROTECTED("SYSTEM_OBJECT_PROTECTED", "系统内置对象不可删除"),
     /** 停用仓服务端守卫：停用仓不得被新建业务单据引用（TC-WP02-001 服务端腿，总控裁定 2026-12-08） */
     WAREHOUSE_DISABLED("WAREHOUSE_DISABLED", "仓库已停用，不可新建业务单据"),
+    /** 员工停用拦截（P0011）：唯一可见人/转交目标不可达/兜底未指定等，结构化明细走停用预览 */
+    EMPLOYEE_DISABLE_BLOCKED("EMPLOYEE_DISABLE_BLOCKED", "员工停用被拦截，请先处理预览中的拦截项"),
 
     /** 账号与登录（OMS 口径见开发文档 §33 定论） */
     AUTH_FAILED("AUTH_FAILED", "账号或密码错误"),
