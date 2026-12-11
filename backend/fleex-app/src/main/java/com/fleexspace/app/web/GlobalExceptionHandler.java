@@ -26,7 +26,7 @@ public class GlobalExceptionHandler {
             case AUTH_FAILED, SESSION_INVALID -> HttpStatus.UNAUTHORIZED;
             case FORBIDDEN -> HttpStatus.FORBIDDEN;
             case NOT_FOUND, ACCOUNT_NOT_FOUND -> HttpStatus.NOT_FOUND;
-            case DUPLICATE_CODE, ILLEGAL_STATE_TRANSITION -> HttpStatus.CONFLICT;
+            case DUPLICATE_CODE, ILLEGAL_STATE_TRANSITION, EMPLOYEE_DISABLE_BLOCKED -> HttpStatus.CONFLICT;
             case ACCOUNT_DISABLED, ACCOUNT_PENDING_ACTIVATION -> HttpStatus.FORBIDDEN;
             default -> HttpStatus.BAD_REQUEST;
         };
@@ -119,6 +119,9 @@ public class GlobalExceptionHandler {
                 case "uq_bl_surcharge_province_rate_surcharge_province":
                     return new IntegrityTranslation(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_FAILED,
                             "附加费省州费率省份重复（同一附加费下同省州只允许一行费率）");
+                case "uq_platform_employee_customer_binding_customer":
+                    return new IntegrityTranslation(HttpStatus.CONFLICT, ErrorCode.DUPLICATE_CODE,
+                            "该客户已绑定负责员工，请刷新后重试");
                 case "ck_inv_stocktake_line_counted_qty_nonneg":
                     return new IntegrityTranslation(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_FAILED,
                             "实盘数不得为负");
@@ -130,14 +133,15 @@ public class GlobalExceptionHandler {
                 "数据完整性校验未通过，请检查输入后重试");
     }
 
-    /** 已知约束名全集（与第十九支迁移逐字对应），供异常链消息检索回退。 */
+    /** 已知约束名全集（与第十九/二十支迁移逐字对应），供异常链消息检索回退。 */
     private static final java.util.List<String> KNOWN_CONSTRAINTS = java.util.List.of(
             "uq_bl_pricing_plan_code",
             "uq_bl_plan_rent_table_plan_type",
             "uq_bl_plan_rent_tier_table_from",
             "uq_bl_freight_band_owner_zone_end",
             "uq_bl_surcharge_province_rate_surcharge_province",
-            "ck_inv_stocktake_line_counted_qty_nonneg");
+            "ck_inv_stocktake_line_counted_qty_nonneg",
+            "uq_platform_employee_customer_binding_customer");
 
     private static String constraintNameOf(Throwable ex) {
         for (Throwable t = ex; t != null; t = t.getCause()) {

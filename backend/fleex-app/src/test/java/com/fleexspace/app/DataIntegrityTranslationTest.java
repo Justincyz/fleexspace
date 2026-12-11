@@ -78,6 +78,17 @@ class DataIntegrityTranslationTest {
                 HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "实盘数不得为负");
     }
 
+    /** P0011 绑定客户唯一约束（第二十支草案）：撞库回 409 业务文案，不泄露约束名。 */
+    @Test
+    void employeeCustomerBindingConstraintTranslatesToDuplicateCode409() {
+        var resp = translateViaHibernateName("uq_platform_employee_customer_binding_customer");
+        assertEquals(HttpStatus.CONFLICT, resp.getStatusCode());
+        assertEquals("DUPLICATE_CODE", resp.getBody().code());
+        assertTrue(resp.getBody().message().contains("已绑定负责员工"), resp.getBody().message());
+        assertFalse(resp.getBody().message()
+                .contains("uq_platform_employee_customer_binding_customer"), resp.getBody().message());
+    }
+
     /** 约束名不在 Hibernate 异常上时，回退到异常链消息检索（PG 驱动原文含约束名）。 */
     @Test
     void constraintNameRecoveredFromDriverMessage() {
