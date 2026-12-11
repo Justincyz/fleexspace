@@ -7,6 +7,7 @@ import com.fleexspace.outbound.service.OutboundService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -24,6 +25,8 @@ import java.util.List;
  * 提交口径 D0007：可下单金额须覆盖本单试算，不足抛 ORDERABLE_INSUFFICIENT 明示文案；
  * 超量截断返回 TRUNCATION_CONFIRMATION_REQUIRED 结果，须经 confirm-truncation 确认。
  * addressType（WP-08 字段）随建单入参落库，供地址类附加费判定。
+ * 建单行口径（多行建单包，契约 OMS v1.0.23）：lines 为行数组、1–100 行；
+ * 同单同 SKU 重复行由服务层拦截（VALIDATION_FAILED 明示合并提示），不静默合并。
  */
 @RestController
 @RequestMapping("/api/oms/outbound-orders")
@@ -44,7 +47,10 @@ public class OmsOutboundController {
                                         String recipientCity, String recipientAddress, String recipientZip,
                                         String currency, String labelFileRef,
                                         OutboundOrder.AddressType addressType,
-                                        @NotNull(message = "明细行不能为空") @Valid List<LineRequest> lines) {
+                                        @NotNull(message = "明细行不能为空")
+                                        @Size(max = OutboundService.MAX_LINES_PER_ORDER,
+                                                message = "出库单明细行数不能超过 100 行")
+                                        @Valid List<LineRequest> lines) {
     }
 
     /**

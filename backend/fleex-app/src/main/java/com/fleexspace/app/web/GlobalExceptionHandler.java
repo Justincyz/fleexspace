@@ -3,6 +3,7 @@ package com.fleexspace.app.web;
 import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -81,6 +82,82 @@ public class GlobalExceptionHandler {
         int dot = path.lastIndexOf('.');
         String leaf = dot >= 0 ? path.substring(dot + 1) : path;
         return leaf + ": " + v.getMessage();
+    }
+
+    /**
+     * DB 完整性约束兜底翻译（第十九支完整性兜底服务层配合包）：六条 DB 约束均有服务层
+     * 前置校验为第一道防线，本层承接并发竞态残窗等漏网撞库——按约束名映射为业务原文，
+     * 一律不回 500、不向前端泄露 SQL/约束名等底层细节；未知约束回通用校验文案。
+     * 约束名提取：优先 Hibernate ConstraintViolationException#getConstraintName，
+     * 其次在异常链消息中检索已知约束名（PG 驱动原文含约束名）。
+     */
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<ApiResponse<Void>> handleDataIntegrityViolation(DataIntegrityViolationException ex) {
+        IntegrityTranslation t = translateIntegrity(constraintNameOf(ex));
+        return ResponseEntity.status(t.status())
+                .body(ApiResponse.error(t.errorCode().code(), t.message()));
+    }
+
+    private record IntegrityTranslation(HttpStatus status, ErrorCode errorCode, String message) {
+    }
+
+    private static IntegrityTranslation translateIntegrity(String constraintName) {
+        if (constraintName != null) {
+            switch (constraintName) {
+                case "uq_bl_pricing_plan_code":
+                    return new IntegrityTranslation(HttpStatus.CONFLICT, ErrorCode.DUPLICATE_CODE,
+                            "方案编码在该租户内已存在（同租户内方案编码须唯一）");
+                case "uq_bl_plan_rent_table_plan_type":
+                    return new IntegrityTranslation(HttpStatus.CONFLICT, ErrorCode.DUPLICATE_CODE,
+                            "同方案同库存类型的仓租表已存在，请刷新后重试");
+                case "uq_bl_plan_rent_tier_table_from":
+                    return new IntegrityTranslation(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_FAILED,
+                            "仓租表库龄档起始天数重复（同表内各档起始天数须唯一）");
+                case "uq_bl_freight_band_owner_zone_end":
+                    return new IntegrityTranslation(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_FAILED,
+                            "重量段段界重复（同分区内段末重量须唯一）");
+                case "uq_bl_surcharge_province_rate_surcharge_province":
+                    return new IntegrityTranslation(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_FAILED,
+                            "附加费省州费率省份重复（同一附加费下同省州只允许一行费率）");
+                case "ck_inv_stocktake_line_counted_qty_nonneg":
+                    return new IntegrityTranslation(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_FAILED,
+                            "实盘数不得为负");
+                default:
+                    break;
+            }
+        }
+        return new IntegrityTranslation(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_FAILED,
+                "数据完整性校验未通过，请检查输入后重试");
+    }
+
+    /** 已知约束名全集（与第十九支迁移逐字对应），供异常链消息检索回退。 */
+    private static final java.util.List<String> KNOWN_CONSTRAINTS = java.util.List.of(
+            "uq_bl_pricing_plan_code",
+            "uq_bl_plan_rent_table_plan_type",
+            "uq_bl_plan_rent_tier_table_from",
+            "uq_bl_freight_band_owner_zone_end",
+            "uq_bl_surcharge_province_rate_surcharge_province",
+            "ck_inv_stocktake_line_counted_qty_nonneg");
+
+    private static String constraintNameOf(Throwable ex) {
+        for (Throwable t = ex; t != null; t = t.getCause()) {
+            if (t instanceof org.hibernate.exception.ConstraintViolationException hibernateViolation
+                    && hibernateViolation.getConstraintName() != null) {
+                return hibernateViolation.getConstraintName();
+            }
+        }
+        StringBuilder messages = new StringBuilder();
+        for (Throwable t = ex; t != null; t = t.getCause()) {
+            if (t.getMessage() != null) {
+                messages.append(t.getMessage()).append('\n');
+            }
+        }
+        for (String known : KNOWN_CONSTRAINTS) {
+            if (messages.indexOf(known) >= 0) {
+                return known;
+            }
+        }
+        return null;
     }
 
     /** 请求体不可读（JSON 语法错误等）：统一结构。 */
