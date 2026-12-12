@@ -1,30 +1,49 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessageBox } from 'element-plus'
 import {
   ApiError,
+  balanceWarningState,
+  balanceWarningStateForRows,
   formatAttachmentSize,
   formatDateTimeInTimeZone,
   formatMoney,
   getApiClient,
+  getOmsStockSummary,
   isRealApiMode,
   listOmsAnnouncements,
   listOmsAnnouncementsLocal,
+  listOmsBalanceWarnings,
+  listOmsOutboundExceptions,
   mockAnnouncementCustomerId,
   MOCK_ANNOUNCEMENTS,
   MOCK_CUSTOMERS,
   MOCK_OUTBOUND_EXCEPTIONS,
   omsAnnouncementFromDto,
   omsDashboard,
+  resolveApiConfig,
+  type BalanceWarningRow,
+  type BalanceWarningState,
   type OmsAnnouncementRecord,
+  type OmsStockSummary,
 } from '@fleex/shared'
 import { session } from '../session'
 
 /**
- * OMS 首页仪表盘（第 4 波 #27，替换第 0 波占位）：
+ * OMS 首页仪表盘（第 4 波 #27；D-50-01 修复 real 供数）：
  * 资产卡（余额/可下单）、库存卡（OMS 口径：在库含锁定 + 在途，与 WMS 口径差明示）、
- * 异常订单卡（入口至异常队列）、余额预警弹窗（可下单金额 < 预警余额触发，OMS 实时比对）。
+ * 异常订单卡（入口至异常队列）、余额预警红标 + 弹窗（可下单金额 < 预警余额
+ * 触发，OMS 实时比对，规格 §9.2 / TC-WP07-023 页面腿）。
+ * - mock：本地演示口径（omsDashboard + balanceWarningState 同判定）；
+ * - real：逐币种余额/授信/可下单/预警阈值走契约 OMS v1.0.24
+ *   GET /api/oms/billing/balance-warning?account=（账号定界，backend
+ *   README §74），任一币种可下单 < 预警余额即红标/弹窗（文案带触发
+ *   币种与阈值原文，判定收口 balanceWarningStateForRows）；库存卡走
+ *   GET /api/oms/report/stock 新字段（在库含锁定/在途/OMS 口径合计）；
+ *   异常计数走 GET /api/oms/outbound-orders/exceptions（customerId 取
+ *   /me 装配下发的所属客户数值 ID）。供数失败错误原文落
+ *   oms-home-dashboard-error，不回落演示数据（frontend/README §54
+ *   呈现面 + 本包 real 触发接线收尾 D-50-01）。
  * 公告区（P0010 / 规格 §10.4，契约 OMS v1.0.22；后端 §67）：本客户可见的
  * 已发布公告（发布时间倒序），永久展示者带「常驻」标记常驻于此；可见性
  * 由服务端按账号归属客户定界（real）/ 本地规则同语义（mock），草稿、
@@ -32,6 +51,7 @@ import { session } from '../session'
  * 新公告的登录弹窗在壳层呈现（进应用拉待确认集、确认后不再弹）。
  */
 const router = useRouter()
+const realMode = isRealApiMode()
 const customerCode = computed(() => session.result?.profile.customerCode ?? '')
 const customer = computed(() => MOCK_CUSTOMERS.find((c) => c.code === customerCode.value))
 const warehouse = computed(() =>
@@ -45,10 +65,60 @@ const nowInWarehouseTz = computed(() =>
 const dash = computed(() => omsDashboard(customerCode.value, MOCK_OUTBOUND_EXCEPTIONS))
 
 // ---------------------------------------------------------------------------
+// 仪表盘供数（real：契约端点；mock：本地演示口径）与余额预警呈现
+// ---------------------------------------------------------------------------
+
+/** real 逐币种预警读面行（未回读前 null，资产卡呈现 '—' 不拿演示值冒充） */
+const realWarningRows = ref<BalanceWarningRow[] | null>(null)
+const realStock = ref<OmsStockSummary | null>(null)
+const realExceptionCount = ref<number | null>(null)
+const dashboardError = ref('')
+
+const openExceptionCount = computed(() =>
+  realMode ? (realExceptionCount.value ?? '—') : dash.value.openExceptionCount,
+)
+
+/**
+ * 余额预警状态：mock 以本地客户预警余额同判定触发；real 以逐币种回读
+ * 阈值 + 可下单喂 balanceWarningStateForRows（任一币种触发即红标/弹窗）。
+ */
+const warning = computed<BalanceWarningState>(() =>
+  realMode
+    ? balanceWarningStateForRows(realWarningRows.value ?? [])
+    : balanceWarningState(dash.value.orderable, customer.value?.warningBalance ?? null),
+)
+const warningDialogVisible = ref(false)
+
+async function loadDashboard() {
+  if (!realMode) return
+  const account = session.result?.profile.account ?? ''
+  const customerId = session.result?.profile.customerId ?? resolveApiConfig().context.customerId
+  if (!account || customerId === undefined) {
+    dashboardError.value = '会话装配缺账号或所属客户 ID，无法加载首页资产数据'
+    return
+  }
+  const client = getApiClient()
+  // 三路供数互不拖累：一路失败错误原文落区、其余照常呈现，不回落演示数据
+  const [warnings, stock, exceptions] = await Promise.allSettled([
+    listOmsBalanceWarnings(client, account),
+    getOmsStockSummary(client, account),
+    listOmsOutboundExceptions(client, customerId),
+  ])
+  if (warnings.status === 'fulfilled') realWarningRows.value = warnings.value
+  if (stock.status === 'fulfilled') realStock.value = stock.value
+  if (exceptions.status === 'fulfilled') realExceptionCount.value = exceptions.value.length
+  const failed = [warnings, stock, exceptions].find((r) => r.status === 'rejected')
+  if (failed?.status === 'rejected') {
+    const error: unknown = failed.reason
+    dashboardError.value =
+      error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 公告区（首页常驻呈现；与登录弹窗共用 OMS 公告回读面）
 // ---------------------------------------------------------------------------
 
-const realMode = isRealApiMode()
 const announcements = ref<OmsAnnouncementRecord[]>([])
 const announcementsError = ref('')
 const fmtPublished = (iso: string) =>
@@ -73,17 +143,9 @@ async function loadAnnouncements() {
 
 onMounted(async () => {
   void loadAnnouncements()
-  if (dash.value.balanceWarning && customer.value) {
-    try {
-      await ElMessageBox.alert(
-        `可下单金额 ${formatMoney(dash.value.orderable)} 已低于预警余额 ${formatMoney(customer.value.warningBalance)}，请及时充值。`,
-        '余额预警',
-        { confirmButtonText: '知道了' },
-      )
-    } catch {
-      /* 关闭弹窗不影响页面 */
-    }
-  }
+  await loadDashboard()
+  // 预警弹窗：进入首页时触发即弹（确认后关闭、红标保留，TC-WP07-023）
+  if (warning.value.triggered) warningDialogVisible.value = true
 })
 </script>
 
@@ -91,17 +153,58 @@ onMounted(async () => {
   <div>
     <h2 class="page-title">OMS 首页</h2>
     <el-alert
-      v-if="dash.balanceWarning"
+      v-if="warning.triggered"
       type="error"
       :closable="false"
       class="warning"
-      title="余额预警：可下单金额已低于预警余额（OMS 实时比对口径）"
+      :title="warning.text ?? ''"
+      data-testid="oms-home-balance-warning"
+    />
+    <el-dialog
+      v-if="warning.triggered"
+      v-model="warningDialogVisible"
+      title="余额预警"
+      width="480px"
+      :close-on-click-modal="false"
+      data-testid="oms-home-balance-warning-dialog"
+    >
+      <p>{{ warning.text }}。</p>
+      <template #footer>
+        <el-button
+          type="primary"
+          data-testid="oms-home-balance-warning-confirm"
+          @click="warningDialogVisible = false"
+        >
+          知道了
+        </el-button>
+      </template>
+    </el-dialog>
+    <el-alert
+      v-if="dashboardError"
+      type="error"
+      show-icon
+      class="warning"
+      :title="dashboardError"
+      data-testid="oms-home-dashboard-error"
     />
     <el-row :gutter="16">
       <el-col :span="8">
         <el-card header="账号资产">
-          <p>可用余额：{{ formatMoney(dash.balance) }} {{ dash.currency }}</p>
-          <p>可下单金额：{{ formatMoney(dash.orderable) }}（余额 + 授信，授信按币种）</p>
+          <template v-if="realMode">
+            <template v-if="realWarningRows?.length">
+              <p v-for="row in realWarningRows" :key="row.currency">
+                可用余额：{{ formatMoney(row.balance) }} {{ row.currency }} · 可下单金额：{{
+                  formatMoney(row.orderableAmount)
+                }}
+                {{ row.currency }}（余额 + 授信 {{ formatMoney(row.creditLimit) }}）
+              </p>
+            </template>
+            <p v-else>可用余额：— · 可下单金额：—</p>
+          </template>
+          <template v-else>
+            <p>可用余额：{{ formatMoney(dash.balance) }} {{ dash.currency }}</p>
+            <p>可下单金额：{{ formatMoney(dash.orderable) }}（余额 + 授信，授信按币种）</p>
+          </template>
           <p>
             当前仓库：{{ warehouse?.name }}（{{ warehouse?.code }}）· 当地时间
             {{ nowInWarehouseTz }}
@@ -110,17 +213,28 @@ onMounted(async () => {
       </el-col>
       <el-col :span="8">
         <el-card header="库存概览（OMS 口径）">
-          <p>
-            在库总数：{{ dash.stockTotalOmsCaliber }}（OMS 口径 = 在库 {{ dash.stockInWarehouse }} +
-            在途）
-          </p>
-          <p>在途：{{ dash.stockInTransit }}</p>
-          <p>可用 SKU：{{ dash.availableSkuOmsCaliber }}（在册已审核产品数，含系统自动生成产品）</p>
+          <template v-if="!realMode">
+            <p>
+              在库总数：{{ dash.stockTotalOmsCaliber }}（OMS 口径 = 在库
+              {{ dash.stockInWarehouse }} + 在途）
+            </p>
+            <p>在途：{{ dash.stockInTransit }}</p>
+            <p>
+              可用 SKU：{{ dash.availableSkuOmsCaliber }}（在册已审核产品数，含系统自动生成产品）
+            </p>
+          </template>
+          <template v-else>
+            <p>
+              在库总数：{{ realStock?.stockTotalOmsCaliber ?? '—' }}（OMS 口径 = 在库
+              {{ realStock?.stockInWarehouse ?? '—' }} + 在途）
+            </p>
+            <p>在途：{{ realStock?.stockInTransit ?? '—' }}</p>
+          </template>
         </el-card>
       </el-col>
       <el-col :span="8">
         <el-card header="异常订单">
-          <p>待处置异常：{{ dash.openExceptionCount }} 单</p>
+          <p>待处置异常：{{ openExceptionCount }} 单</p>
           <el-button
             type="primary"
             data-testid="oms-home-exceptions-button"

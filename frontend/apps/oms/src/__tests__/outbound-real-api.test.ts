@@ -3,6 +3,7 @@ import { nextTick } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 import { configureApi, resetApiConfig } from '@fleex/shared'
 import OutboundView from '../views/OutboundView.vue'
+import { session } from '../session'
 import { mountPage, seedSession } from './helpers'
 
 /**
@@ -175,6 +176,10 @@ beforeEach(() => {
     context: { customerId: 11, warehouseId: 21 },
   })
   seedSession({ account: 'musetest' })
+  // 管理员会话菜单装配全量直通（D-48-01 页面门 real 读装配集，夹具须含本页节点）
+  session.result!.menus = [
+    { code: 'oms.warehouse-service.outbound', title: '小包出库单', path: '/service/outbound' },
+  ]
 })
 
 afterEach(() => {

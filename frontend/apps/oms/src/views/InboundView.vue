@@ -39,6 +39,7 @@ import {
   type SelectableProductDto,
 } from '@fleex/shared'
 import { session } from '../session'
+import { useMenuGate } from '../menu-gate'
 
 /**
  * 入库预报（第 3 波 #17）：新建/列表/详情（常规入库）。
@@ -71,6 +72,8 @@ import { session } from '../session'
  *   分页口径、确认走本地口径函数）。
  */
 const realMode = isRealApiMode()
+/** 页面呈现门（D-48-01 收口）：无「入库预报」菜单节点整页收起（见 menu-gate.ts 口径） */
+const canAccess = useMenuGate('oms.warehouse-service.inbound')
 const router = useRouter()
 const apiContext = resolveApiConfig().context
 const account = computed(() => session.result?.profile.account ?? '')
@@ -272,7 +275,7 @@ async function refreshSelected() {
 }
 
 onMounted(() => {
-  if (!realMode) return
+  if (!realMode || !canAccess.value) return
   // 先装业务仓库目录（列表行仓库代码/筛选参数同源），再拉首页列表
   void (async () => {
     await loadBusinessWarehouses()
@@ -591,336 +594,361 @@ async function submitCreate() {
 <template>
   <div>
     <h2 class="page-title">入库预报</h2>
-    <el-button type="primary" data-testid="oms-inbound-create" @click="openCreate"
-      >新建入库预报</el-button
-    >
-    <el-button
-      data-testid="oms-inbound-exception-parcels-entry"
-      @click="router.push('/service/exception-parcels')"
-      >异常件（只读）</el-button
-    >
-    <el-alert
-      v-if="listError"
-      class="scope-note"
-      type="error"
-      :closable="false"
-      :title="listError"
-      data-testid="oms-inbound-list-error"
-    />
-    <div class="filters">
-      <el-select
-        v-model="filterStatus"
-        clearable
-        placeholder="全部状态"
-        class="filter-item"
-        data-testid="oms-inbound-filter-status"
-      >
-        <el-option
-          v-for="option in statusFilterOptions"
-          :key="option.value"
-          :label="option.label"
-          :value="option.value"
-        />
-      </el-select>
-      <el-select
-        v-model="filterWarehouse"
-        clearable
-        placeholder="全部仓库"
-        class="filter-item"
-        data-testid="oms-inbound-filter-warehouse"
-      >
-        <el-option v-for="code in warehouseFilterOptions" :key="code" :label="code" :value="code" />
-      </el-select>
-      <el-input
-        v-model="filterKeyword"
-        clearable
-        placeholder="入库单号 / 跟踪号"
-        class="filter-item filter-keyword"
-        data-testid="oms-inbound-filter-keyword"
-      />
-      <el-date-picker
-        v-model="filterCreatedRange"
-        type="daterange"
-        value-format="YYYY-MM-DD"
-        range-separator="至"
-        start-placeholder="创建起"
-        end-placeholder="创建止"
-        data-testid="oms-inbound-filter-created-range"
-      />
-      <el-button data-testid="oms-inbound-filter-reset" @click="resetFilters">重置</el-button>
-    </div>
-    <el-table
-      :data="displayOrders"
-      border
-      class="tbl"
-      data-testid="oms-inbound-table"
-      highlight-current-row
-      @current-change="onSelect"
-    >
-      <el-table-column prop="code" label="入库单号" width="150" />
-      <el-table-column prop="trackingNo" label="跟踪号" min-width="160" />
-      <el-table-column prop="boxMark" label="箱唛" width="130" />
-      <el-table-column prop="expectedArrivalDate" label="预计到达" width="110" />
-      <el-table-column label="状态" width="140">
-        <template #default="{ row }">{{ statusText(row) }}</template>
-      </el-table-column>
-      <el-table-column label="在途量" width="90">
-        <template #default="{ row }">{{ realMode ? '—' : orderInTransitQty(row) }}</template>
-      </el-table-column>
-    </el-table>
-    <el-pagination
-      v-model:current-page="page"
-      v-model:page-size="pageSize"
-      class="pager"
-      layout="total, sizes, prev, pager, next"
-      :page-sizes="[10, 20, 50]"
-      :total="listTotal"
-      data-testid="oms-inbound-pagination"
-    />
-
-    <div v-if="selected" class="detail">
-      <h3 class="section-title">入库单详情 · {{ selected.code }}</h3>
-      <p class="note">
-        装柜方式：<span data-testid="oms-inbound-detail-loading-type">{{
-          loadingTypeLabel(selected.loadingType)
-        }}</span
-        >（未录入时整柜卸货费条件不命中）
-      </p>
-      <div v-if="realMode" class="actions">
-        <el-button
-          size="small"
-          data-testid="oms-inbound-detail-status-refresh"
-          @click="refreshSelected"
-          >刷新状态</el-button
-        >
-        <el-button
-          v-if="canSubmit"
-          size="small"
-          type="primary"
-          data-testid="oms-inbound-detail-submit"
-          @click="submitSelected"
-          >提交预报</el-button
-        >
-        <el-button
-          v-if="canCancel"
-          size="small"
-          type="danger"
-          data-testid="oms-inbound-detail-cancel"
-          @click="cancelSelected"
-          >取消预报</el-button
-        >
-        <span class="note"
-          >状态以服务端回读为准；提交后待 OMP 审核，取消为两段式（取消中 → OMP
-          完成取消）；修改预报无服务端端点，如需变更请取消后重建</span
-        >
-      </div>
+    <!-- 无菜单节点直链处置（D-48-01）：整页收起 + 无权限提示（仿 AccountsView 管理面先例），
+         列表/新建入口/下单表单均不渲染；授权边界仍在服务端 -->
+    <template v-if="!canAccess">
       <el-alert
-        v-if="detailError"
+        type="warning"
+        show-icon
+        :closable="false"
+        data-testid="oms-inbound-forbidden"
+        title="当前账号角色无「入库预报」权限：本页不可见（菜单未装配，直链同样收口）。"
+      />
+      <p class="note">
+        如需入库预报，请联系本客户管理员账号为当前角色开通「仓储服务 / 入库预报」权限。
+      </p>
+    </template>
+    <template v-else>
+      <el-button type="primary" data-testid="oms-inbound-create" @click="openCreate"
+        >新建入库预报</el-button
+      >
+      <el-button
+        data-testid="oms-inbound-exception-parcels-entry"
+        @click="router.push('/service/exception-parcels')"
+        >异常件（只读）</el-button
+      >
+      <el-alert
+        v-if="listError"
         class="scope-note"
         type="error"
         :closable="false"
-        :title="detailError"
-        data-testid="oms-inbound-detail-error"
+        :title="listError"
+        data-testid="oms-inbound-list-error"
       />
-      <el-table :data="selected.lines" border data-testid="oms-inbound-detail-table">
-        <el-table-column prop="sku" label="SKU" min-width="200" />
-        <el-table-column prop="forecastQty" label="预报" width="90" />
-        <el-table-column prop="receivedQty" label="实收" width="90" />
-        <el-table-column prop="putawayQty" label="已上架" width="90" />
-      </el-table>
-      <div v-if="selectedBoxes.length" class="boxes">
-        <h4 class="section-title">箱明细（分箱收货：一箱一行，每箱一张独立上架单）</h4>
-        <el-table :data="selectedBoxes" border data-testid="oms-inbound-detail-boxes-table">
-          <el-table-column prop="boxMarkNo" label="箱唛号" min-width="160" />
-          <el-table-column label="箱条码" min-width="160">
-            <template #default="{ row }">{{ row.boxBarcode || '—' }}</template>
-          </el-table-column>
-          <el-table-column prop="sku" label="SKU" min-width="160" />
-          <el-table-column prop="qty" label="箱内件数" width="90" />
-          <el-table-column label="形态" width="90">
-            <template #default="{ row }">{{ row.asBox ? '整箱上架' : '散件' }}</template>
-          </el-table-column>
-          <el-table-column label="上架单" width="110">
-            <template #default="{ row }">{{ row.putawayOrderId ?? '—' }}</template>
-          </el-table-column>
-        </el-table>
-      </div>
-      <el-alert
-        v-if="selectedFee"
-        class="fee-note"
-        type="info"
-        :closable="false"
-        :title="selectedFee.note"
-      />
-      <p v-if="realMode" class="fee-note">
-        费用单生成状态以账单面回读为准：
-        <el-button
-          size="small"
-          data-testid="oms-inbound-detail-fee-bills-link"
-          @click="router.push('/account/bills')"
-          >去账单查看费用单</el-button
+      <div class="filters">
+        <el-select
+          v-model="filterStatus"
+          clearable
+          placeholder="全部状态"
+          class="filter-item"
+          data-testid="oms-inbound-filter-status"
         >
-      </p>
-      <div v-if="selectedDiscrepancies.length" class="disc">
-        <h4 class="section-title">
-          差异记录与队列（少收差异与补收队列 / 超收确认，与 WMS 同源双端可见）
-        </h4>
-        <el-table :data="selectedDiscrepancies" border data-testid="oms-inbound-discrepancy-table">
-          <el-table-column prop="id" label="差异编号" width="180" />
-          <el-table-column label="SKU" min-width="180">
-            <template #default="{ row }">{{ row.sku || '—' }}</template>
-          </el-table-column>
-          <el-table-column label="类型" width="80">
-            <template #default="{ row }">{{ row.kind === 'overage' ? '超收' : '少收' }}</template>
-          </el-table-column>
-          <el-table-column prop="forecastQty" label="预报" width="80" />
-          <el-table-column prop="receivedQty" label="实收" width="80" />
-          <el-table-column prop="diffQty" label="差异量" width="90" />
-          <el-table-column label="状态" width="170">
-            <template #default="{ row }">
-              {{
-                row.status === 'pending_topup'
-                  ? '待补收（队列中）'
-                  : row.status === 'overage_pending'
-                    ? '超收待确认（队列中）'
-                    : row.status === 'closed_topup'
-                      ? '已关闭（补收完成）'
-                      : '已关闭（客户确认）'
-              }}
-              <span v-if="row.closeReason" class="note">{{ row.closeReason }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column label="客户确认" width="130">
-            <template #default="{ row }">
-              <el-button
-                v-if="!realMode && row.status === 'pending_topup'"
-                size="small"
-                type="primary"
-                :data-testid="`oms-inbound-row-confirm-shortage-${row.id}`"
-                @click="confirmShortage(row)"
-              >
-                确认少收结案
-              </el-button>
-              <el-button
-                v-if="!realMode && row.status === 'overage_pending'"
-                size="small"
-                type="primary"
-                :data-testid="`oms-inbound-row-confirm-overage-${row.id}`"
-                @click="confirmOverage(row)"
-              >
-                确认超收结案
-              </el-button>
-              <el-button
-                v-if="realMode && realDiscrepancyAction(row) === 'shortage'"
-                size="small"
-                type="primary"
-                :data-testid="`oms-inbound-row-confirm-shortage-${row.id}`"
-                @click="confirmShortage(row)"
-              >
-                确认少收
-              </el-button>
-              <el-button
-                v-if="realMode && realDiscrepancyAction(row) === 'overage'"
-                size="small"
-                type="primary"
-                :data-testid="`oms-inbound-row-confirm-overage-${row.id}`"
-                @click="confirmOverage(row)"
-              >
-                确认超收
-              </el-button>
-            </template>
-          </el-table-column>
-        </el-table>
-        <p class="note">少收按实收计费；补收达预报量后差异自动关闭（TOPUP_RECEIVED）。</p>
-      </div>
-    </div>
-
-    <el-dialog
-      v-model="dialogVisible"
-      title="新建入库预报（常规入库）"
-      width="520px"
-      data-testid="oms-inbound-dialog"
-    >
-      <el-form :model="form" label-width="100px">
-        <el-form-item label="跟踪号"
-          ><el-input v-model="form.trackingNo" data-testid="oms-inbound-tracking-input"
-        /></el-form-item>
-        <el-form-item label="箱唛"
-          ><el-input v-model="form.boxMark" data-testid="oms-inbound-box-mark-input"
-        /></el-form-item>
-        <el-form-item label="预计到达">
-          <el-date-picker
-            v-model="form.expectedArrivalDate"
-            type="date"
-            value-format="YYYY-MM-DD"
-            data-testid="oms-inbound-expected-arrival-picker"
+          <el-option
+            v-for="option in statusFilterOptions"
+            :key="option.value"
+            :label="option.label"
+            :value="option.value"
           />
-        </el-form-item>
-        <el-form-item label="产品">
-          <el-select
-            v-if="realMode"
-            v-model="form.productId"
-            placeholder="仅已审核产品"
-            data-testid="oms-inbound-product-select"
-          >
-            <el-option
-              v-for="p in realProducts"
-              :key="p.productId"
-              :label="p.sku"
-              :value="p.productId"
-            />
-          </el-select>
-          <el-select
-            v-else
-            v-model="form.sku"
-            placeholder="仅已审核产品"
-            data-testid="oms-inbound-product-select"
-          >
-            <el-option
-              v-for="p in selectableProducts"
-              :key="p.id"
-              :label="`${p.sku}（${p.name}）`"
-              :value="p.sku"
-            />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="预报数量"
-          ><el-input-number v-model="form.qty" :min="1" data-testid="oms-inbound-qty-input"
-        /></el-form-item>
-        <el-form-item label="装柜方式">
-          <el-select
-            v-model="form.loadingType"
-            clearable
-            placeholder="未录入（可不选）"
-            data-testid="oms-inbound-loading-type-select"
-          >
-            <el-option
-              v-for="option in LOADING_TYPE_OPTIONS"
-              :key="option.value"
-              :label="option.label"
-              :value="option.value"
-            />
-          </el-select>
-          <span class="note">整柜到仓时录入；未录入不影响其余计费条件</span>
-        </el-form-item>
-      </el-form>
-      <el-alert
-        v-if="createError"
-        :title="createError"
-        type="error"
-        show-icon
-        data-testid="oms-inbound-create-error"
-        @close="createError = ''"
+        </el-select>
+        <el-select
+          v-model="filterWarehouse"
+          clearable
+          placeholder="全部仓库"
+          class="filter-item"
+          data-testid="oms-inbound-filter-warehouse"
+        >
+          <el-option
+            v-for="code in warehouseFilterOptions"
+            :key="code"
+            :label="code"
+            :value="code"
+          />
+        </el-select>
+        <el-input
+          v-model="filterKeyword"
+          clearable
+          placeholder="入库单号 / 跟踪号"
+          class="filter-item filter-keyword"
+          data-testid="oms-inbound-filter-keyword"
+        />
+        <el-date-picker
+          v-model="filterCreatedRange"
+          type="daterange"
+          value-format="YYYY-MM-DD"
+          range-separator="至"
+          start-placeholder="创建起"
+          end-placeholder="创建止"
+          data-testid="oms-inbound-filter-created-range"
+        />
+        <el-button data-testid="oms-inbound-filter-reset" @click="resetFilters">重置</el-button>
+      </div>
+      <el-table
+        :data="displayOrders"
+        border
+        class="tbl"
+        data-testid="oms-inbound-table"
+        highlight-current-row
+        @current-change="onSelect"
+      >
+        <el-table-column prop="code" label="入库单号" width="150" />
+        <el-table-column prop="trackingNo" label="跟踪号" min-width="160" />
+        <el-table-column prop="boxMark" label="箱唛" width="130" />
+        <el-table-column prop="expectedArrivalDate" label="预计到达" width="110" />
+        <el-table-column label="状态" width="140">
+          <template #default="{ row }">{{ statusText(row) }}</template>
+        </el-table-column>
+        <el-table-column label="在途量" width="90">
+          <template #default="{ row }">{{ realMode ? '—' : orderInTransitQty(row) }}</template>
+        </el-table-column>
+      </el-table>
+      <el-pagination
+        v-model:current-page="page"
+        v-model:page-size="pageSize"
+        class="pager"
+        layout="total, sizes, prev, pager, next"
+        :page-sizes="[10, 20, 50]"
+        :total="listTotal"
+        data-testid="oms-inbound-pagination"
       />
-      <template #footer>
-        <el-button data-testid="oms-inbound-dialog-cancel" @click="dialogVisible = false"
-          >取消</el-button
-        >
-        <el-button type="primary" data-testid="oms-inbound-dialog-confirm" @click="submitCreate"
-          >提交预报</el-button
-        >
-      </template>
-    </el-dialog>
+
+      <div v-if="selected" class="detail">
+        <h3 class="section-title">入库单详情 · {{ selected.code }}</h3>
+        <p class="note">
+          装柜方式：<span data-testid="oms-inbound-detail-loading-type">{{
+            loadingTypeLabel(selected.loadingType)
+          }}</span
+          >（未录入时整柜卸货费条件不命中）
+        </p>
+        <div v-if="realMode" class="actions">
+          <el-button
+            size="small"
+            data-testid="oms-inbound-detail-status-refresh"
+            @click="refreshSelected"
+            >刷新状态</el-button
+          >
+          <el-button
+            v-if="canSubmit"
+            size="small"
+            type="primary"
+            data-testid="oms-inbound-detail-submit"
+            @click="submitSelected"
+            >提交预报</el-button
+          >
+          <el-button
+            v-if="canCancel"
+            size="small"
+            type="danger"
+            data-testid="oms-inbound-detail-cancel"
+            @click="cancelSelected"
+            >取消预报</el-button
+          >
+          <span class="note"
+            >状态以服务端回读为准；提交后待 OMP 审核，取消为两段式（取消中 → OMP
+            完成取消）；修改预报无服务端端点，如需变更请取消后重建</span
+          >
+        </div>
+        <el-alert
+          v-if="detailError"
+          class="scope-note"
+          type="error"
+          :closable="false"
+          :title="detailError"
+          data-testid="oms-inbound-detail-error"
+        />
+        <el-table :data="selected.lines" border data-testid="oms-inbound-detail-table">
+          <el-table-column prop="sku" label="SKU" min-width="200" />
+          <el-table-column prop="forecastQty" label="预报" width="90" />
+          <el-table-column prop="receivedQty" label="实收" width="90" />
+          <el-table-column prop="putawayQty" label="已上架" width="90" />
+        </el-table>
+        <div v-if="selectedBoxes.length" class="boxes">
+          <h4 class="section-title">箱明细（分箱收货：一箱一行，每箱一张独立上架单）</h4>
+          <el-table :data="selectedBoxes" border data-testid="oms-inbound-detail-boxes-table">
+            <el-table-column prop="boxMarkNo" label="箱唛号" min-width="160" />
+            <el-table-column label="箱条码" min-width="160">
+              <template #default="{ row }">{{ row.boxBarcode || '—' }}</template>
+            </el-table-column>
+            <el-table-column prop="sku" label="SKU" min-width="160" />
+            <el-table-column prop="qty" label="箱内件数" width="90" />
+            <el-table-column label="形态" width="90">
+              <template #default="{ row }">{{ row.asBox ? '整箱上架' : '散件' }}</template>
+            </el-table-column>
+            <el-table-column label="上架单" width="110">
+              <template #default="{ row }">{{ row.putawayOrderId ?? '—' }}</template>
+            </el-table-column>
+          </el-table>
+        </div>
+        <el-alert
+          v-if="selectedFee"
+          class="fee-note"
+          type="info"
+          :closable="false"
+          :title="selectedFee.note"
+        />
+        <p v-if="realMode" class="fee-note">
+          费用单生成状态以账单面回读为准：
+          <el-button
+            size="small"
+            data-testid="oms-inbound-detail-fee-bills-link"
+            @click="router.push('/account/bills')"
+            >去账单查看费用单</el-button
+          >
+        </p>
+        <div v-if="selectedDiscrepancies.length" class="disc">
+          <h4 class="section-title">
+            差异记录与队列（少收差异与补收队列 / 超收确认，与 WMS 同源双端可见）
+          </h4>
+          <el-table
+            :data="selectedDiscrepancies"
+            border
+            data-testid="oms-inbound-discrepancy-table"
+          >
+            <el-table-column prop="id" label="差异编号" width="180" />
+            <el-table-column label="SKU" min-width="180">
+              <template #default="{ row }">{{ row.sku || '—' }}</template>
+            </el-table-column>
+            <el-table-column label="类型" width="80">
+              <template #default="{ row }">{{ row.kind === 'overage' ? '超收' : '少收' }}</template>
+            </el-table-column>
+            <el-table-column prop="forecastQty" label="预报" width="80" />
+            <el-table-column prop="receivedQty" label="实收" width="80" />
+            <el-table-column prop="diffQty" label="差异量" width="90" />
+            <el-table-column label="状态" width="170">
+              <template #default="{ row }">
+                {{
+                  row.status === 'pending_topup'
+                    ? '待补收（队列中）'
+                    : row.status === 'overage_pending'
+                      ? '超收待确认（队列中）'
+                      : row.status === 'closed_topup'
+                        ? '已关闭（补收完成）'
+                        : '已关闭（客户确认）'
+                }}
+                <span v-if="row.closeReason" class="note">{{ row.closeReason }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="客户确认" width="130">
+              <template #default="{ row }">
+                <el-button
+                  v-if="!realMode && row.status === 'pending_topup'"
+                  size="small"
+                  type="primary"
+                  :data-testid="`oms-inbound-row-confirm-shortage-${row.id}`"
+                  @click="confirmShortage(row)"
+                >
+                  确认少收结案
+                </el-button>
+                <el-button
+                  v-if="!realMode && row.status === 'overage_pending'"
+                  size="small"
+                  type="primary"
+                  :data-testid="`oms-inbound-row-confirm-overage-${row.id}`"
+                  @click="confirmOverage(row)"
+                >
+                  确认超收结案
+                </el-button>
+                <el-button
+                  v-if="realMode && realDiscrepancyAction(row) === 'shortage'"
+                  size="small"
+                  type="primary"
+                  :data-testid="`oms-inbound-row-confirm-shortage-${row.id}`"
+                  @click="confirmShortage(row)"
+                >
+                  确认少收
+                </el-button>
+                <el-button
+                  v-if="realMode && realDiscrepancyAction(row) === 'overage'"
+                  size="small"
+                  type="primary"
+                  :data-testid="`oms-inbound-row-confirm-overage-${row.id}`"
+                  @click="confirmOverage(row)"
+                >
+                  确认超收
+                </el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <p class="note">少收按实收计费；补收达预报量后差异自动关闭（TOPUP_RECEIVED）。</p>
+        </div>
+      </div>
+
+      <el-dialog
+        v-model="dialogVisible"
+        title="新建入库预报（常规入库）"
+        width="520px"
+        data-testid="oms-inbound-dialog"
+      >
+        <el-form :model="form" label-width="100px">
+          <el-form-item label="跟踪号"
+            ><el-input v-model="form.trackingNo" data-testid="oms-inbound-tracking-input"
+          /></el-form-item>
+          <el-form-item label="箱唛"
+            ><el-input v-model="form.boxMark" data-testid="oms-inbound-box-mark-input"
+          /></el-form-item>
+          <el-form-item label="预计到达">
+            <el-date-picker
+              v-model="form.expectedArrivalDate"
+              type="date"
+              value-format="YYYY-MM-DD"
+              data-testid="oms-inbound-expected-arrival-picker"
+            />
+          </el-form-item>
+          <el-form-item label="产品">
+            <el-select
+              v-if="realMode"
+              v-model="form.productId"
+              placeholder="仅已审核产品"
+              data-testid="oms-inbound-product-select"
+            >
+              <el-option
+                v-for="p in realProducts"
+                :key="p.productId"
+                :label="p.sku"
+                :value="p.productId"
+              />
+            </el-select>
+            <el-select
+              v-else
+              v-model="form.sku"
+              placeholder="仅已审核产品"
+              data-testid="oms-inbound-product-select"
+            >
+              <el-option
+                v-for="p in selectableProducts"
+                :key="p.id"
+                :label="`${p.sku}（${p.name}）`"
+                :value="p.sku"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="预报数量"
+            ><el-input-number v-model="form.qty" :min="1" data-testid="oms-inbound-qty-input"
+          /></el-form-item>
+          <el-form-item label="装柜方式">
+            <el-select
+              v-model="form.loadingType"
+              clearable
+              placeholder="未录入（可不选）"
+              data-testid="oms-inbound-loading-type-select"
+            >
+              <el-option
+                v-for="option in LOADING_TYPE_OPTIONS"
+                :key="option.value"
+                :label="option.label"
+                :value="option.value"
+              />
+            </el-select>
+            <span class="note">整柜到仓时录入；未录入不影响其余计费条件</span>
+          </el-form-item>
+        </el-form>
+        <el-alert
+          v-if="createError"
+          :title="createError"
+          type="error"
+          show-icon
+          data-testid="oms-inbound-create-error"
+          @close="createError = ''"
+        />
+        <template #footer>
+          <el-button data-testid="oms-inbound-dialog-cancel" @click="dialogVisible = false"
+            >取消</el-button
+          >
+          <el-button type="primary" data-testid="oms-inbound-dialog-confirm" @click="submitCreate"
+            >提交预报</el-button
+          >
+        </template>
+      </el-dialog>
+    </template>
   </div>
 </template>
 

@@ -1,47 +1,225 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
+  ApiError,
   BILL_STATUS_LABELS,
   MOCK_BILLS,
   MOCK_CUSTOMERS,
   MOCK_FEE_DOCUMENTS,
   auditBill,
+  auditOmpBill,
+  billableGenericFeeRecordsLocal,
+  billFromDto,
   billWriteOffState,
+  billableDocumentFromDto,
   billableDocuments,
+  customerCodeDirectory,
   discardBill,
+  discardOmpBill,
   exportBill,
+  exportOmpBill,
   formatMoney,
   generateBill,
+  generateOmpBill,
+  genericFeeRecordFromDto,
+  getApiClient,
+  getMockGenericFeeState,
+  isRealApiMode,
+  listOmpBillDocuments,
+  listOmpBillGenericFeeRecords,
+  listOmpBillableDocuments,
+  listOmpBillableGenericFeeRecords,
+  listOmpBills,
+  listOmpCustomers,
   writeOffBill,
+  writeOffOmpBill,
   type BillRecord,
+  type CustomerDto,
   type FeeDocumentRecord,
+  type GenericFeeRecord,
 } from '@fleex/shared'
 
-/** 应收账单：生成（汇集已计费费用单）→ 审核 → OMS 确认 → 核销；废弃回滚；导出走任务中心 */
-const bills = ref<BillRecord[]>(structuredClone(MOCK_BILLS))
-const docs = ref<FeeDocumentRecord[]>(structuredClone(MOCK_FEE_DOCUMENTS))
+/**
+ * 应收账单：生成（汇集已计费费用单）→ 审核 → OMS 确认 → 核销；废弃回滚；
+ * 导出走任务中心。D-49-02 修复（2026-12-12，QA 第 49 轮 S2）：本页此前
+ * mock-only，real 栈呈现 MOCK_BILLS 演示数据冒充真实账单——现 real 模式
+ * 全面接契约端点（客户目录 / 可出账费用单 / 账单列表 / 生成 / 审核 /
+ * 核销 / 废弃 / 导出 / 账单内费用单），服务端错误原文落页内错误区，
+ * 不回落演示数据；mock 模式保留 shared 本地规则同语义。
+ * 生成日期面（规格 §9.1，TC-WP09-005）：日期选择器允许选今日（领星
+ * 「只允许选过去日期」为实测 UI 怪癖、复刻勿学），文本填入真实更新
+ * 内部值；未来日期拦截。契约生成端点无日期字段（账单号/账期/总额
+ * 服务端派生），日期为页面生成日期内部值——mock 落账单 createdAt，
+ * real 随生成动作校验后提交（持久化须 Backend 契约升版，见 README §53）。
+ */
+const realMode = isRealApiMode()
+
+function todayString(): string {
+  const now = new Date()
+  const mm = String(now.getMonth() + 1).padStart(2, '0')
+  const dd = String(now.getDate()).padStart(2, '0')
+  return `${now.getFullYear()}-${mm}-${dd}`
+}
+/** 生成日期不可晚于今日（允许选今日；面板禁用未来日，文本填入生成时复检） */
+function disableFutureDate(date: Date): boolean {
+  const endOfToday = new Date()
+  endOfToday.setHours(23, 59, 59, 999)
+  return date.getTime() > endOfToday.getTime()
+}
+
+const bills = ref<BillRecord[]>(realMode ? [] : structuredClone(MOCK_BILLS))
+const docs = ref<FeeDocumentRecord[]>(realMode ? [] : structuredClone(MOCK_FEE_DOCUMENTS))
+const realCustomers = ref<CustomerDto[]>([])
+const pageError = ref('')
+
+function errorText(error: unknown): string {
+  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+}
 
 // ---- 生成账单 ----
-const genForm = reactive({ customerCode: '5PAE001', docNo: 'BL-20261206-001' })
+const genForm = reactive({
+  /** mock = 客户代码；real = 客户数值 ID */
+  customerKey: (realMode ? undefined : '5PAE001') as number | string | undefined,
+  docNo: 'BL-20261206-001',
+  generateDate: todayString(),
+})
 const selectedDocs = ref<FeeDocumentRecord[]>([])
-const billable = computed(() => billableDocuments(docs.value, genForm.customerCode, 'USD'))
+// 通用费用记录汇集（D0003）：可与费用单混合勾选，也可只含通用费用
+const gfState = getMockGenericFeeState()
+const billableGenericFees = ref<GenericFeeRecord[]>([])
+const selectedGenericFees = ref<GenericFeeRecord[]>([])
+function refreshMockBillableGenericFees() {
+  billableGenericFees.value = billableGenericFeeRecordsLocal(
+    gfState,
+    String(genForm.customerKey ?? ''),
+  )
+  selectedGenericFees.value = []
+}
+function onGenericFeeSelectionChange(rows: GenericFeeRecord[]) {
+  selectedGenericFees.value = rows
+}
+const customerOptions = computed(() =>
+  realMode
+    ? realCustomers.value.map((c) => ({
+        value: c.id as number | string,
+        label: `${c.code} ${c.name}`,
+      }))
+    : MOCK_CUSTOMERS.map((c) => ({
+        value: c.code as number | string,
+        label: `${c.code} ${c.name}`,
+      })),
+)
+const billable = computed(() =>
+  realMode ? docs.value : billableDocuments(docs.value, String(genForm.customerKey ?? ''), 'USD'),
+)
 function onSelectionChange(rows: FeeDocumentRecord[]) {
   selectedDocs.value = rows
 }
-function runGenerate() {
+
+async function loadReal() {
+  const customerId = typeof genForm.customerKey === 'number' ? genForm.customerKey : undefined
+  if (customerId === undefined) return
+  const client = getApiClient()
   try {
-    const { bill, documents } = generateBill({
+    const [billDtos, docDtos, gfDtos] = await Promise.all([
+      listOmpBills(client, customerId),
+      listOmpBillableDocuments(client, customerId),
+      listOmpBillableGenericFeeRecords(client, customerId),
+    ])
+    const directory = customerCodeDirectory(realCustomers.value)
+    bills.value = billDtos.map((dto) => billFromDto(dto, { customerCodeById: directory }))
+    docs.value = docDtos.map((dto) => billableDocumentFromDto(dto, { customerCodeById: directory }))
+    billableGenericFees.value = gfDtos.map((dto) =>
+      genericFeeRecordFromDto(dto, { customerCodeById: directory }),
+    )
+    selectedDocs.value = []
+    selectedGenericFees.value = []
+    pageError.value = ''
+  } catch (error) {
+    pageError.value = `账单数据加载失败：${errorText(error)}`
+  }
+}
+
+async function loadRealCustomers() {
+  try {
+    realCustomers.value = await listOmpCustomers(getApiClient())
+    if (genForm.customerKey === undefined && realCustomers.value.length > 0) {
+      genForm.customerKey = realCustomers.value[0]!.id
+    }
+    await loadReal()
+  } catch (error) {
+    pageError.value = `客户目录加载失败：${errorText(error)}`
+  }
+}
+
+onMounted(() => {
+  if (realMode) void loadRealCustomers()
+  else refreshMockBillableGenericFees()
+})
+
+function onCustomerChange() {
+  selectedDocs.value = []
+  selectedGenericFees.value = []
+  if (realMode) void loadReal()
+  else refreshMockBillableGenericFees()
+}
+
+/** 生成日期校验（双模式同口径）：必填、不得晚于今日 */
+function validateGenerateDate(): boolean {
+  if (!genForm.generateDate) {
+    pageError.value = '请选择账单生成日期'
+    return false
+  }
+  if (genForm.generateDate > todayString()) {
+    pageError.value = '账单生成日期不能晚于今日'
+    return false
+  }
+  return true
+}
+
+async function runGenerate() {
+  pageError.value = ''
+  if (!validateGenerateDate()) return
+  if (realMode) {
+    const customerId = typeof genForm.customerKey === 'number' ? genForm.customerKey : undefined
+    if (customerId === undefined) {
+      pageError.value = '请选择客户'
+      return
+    }
+    if (selectedDocs.value.length === 0 && selectedGenericFees.value.length === 0) {
+      pageError.value = '请先勾选可出账费用单或通用费用记录'
+      return
+    }
+    try {
+      const dto = await generateOmpBill(getApiClient(), {
+        customerId,
+        feeDocIds: selectedDocs.value.map((d) => d.id),
+        genericFeeRecordIds: selectedGenericFees.value.map((r) => r.id),
+      })
+      ElMessage.success(`账单 ${dto.docNo} 已生成，所选费用单与通用费用记录已转已出账`)
+      await loadReal()
+    } catch (error) {
+      pageError.value = `账单生成失败：${errorText(error)}`
+    }
+    return
+  }
+  try {
+    const { bill, documents, genericFeeRecords } = generateBill({
       docNo: genForm.docNo,
-      customerCode: genForm.customerCode,
+      customerCode: String(genForm.customerKey ?? ''),
       documents: selectedDocs.value,
-      createdAtIso: new Date().toISOString(),
+      genericFeeRecords: selectedGenericFees.value,
+      createdAtIso: `${genForm.generateDate}T00:00:00.000Z`,
     })
     bills.value = [bill, ...bills.value]
     const updated = new Map(documents.map((d) => [d.docNo, d]))
     docs.value = docs.value.map((d) => updated.get(d.docNo) ?? d)
+    const updatedRecords = new Map(genericFeeRecords.map((r) => [r.id, r]))
+    gfState.records = gfState.records.map((r) => updatedRecords.get(r.id) ?? r)
     selectedDocs.value = []
-    ElMessage.success(`账单 ${bill.docNo} 已生成，所选费用单已转已出账`)
+    refreshMockBillableGenericFees()
+    ElMessage.success(`账单 ${bill.docNo} 已生成，所选费用单与通用费用记录已转已出账`)
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : String(e))
   }
@@ -53,10 +231,27 @@ const writeOffForm = reactive({ amount: '' })
 const activeBill = ref<BillRecord | null>(null)
 
 function replaceBill(next: BillRecord) {
-  bills.value = bills.value.map((b) => (b.docNo === next.docNo ? next : b))
+  bills.value = bills.value.map((b) =>
+    b.id === next.id
+      ? { ...next, feeDocNos: b.feeDocNos, genericFeeDocNos: b.genericFeeDocNos }
+      : b,
+  )
 }
 
-function runAudit(bill: BillRecord) {
+async function runAudit(bill: BillRecord) {
+  pageError.value = ''
+  if (realMode) {
+    try {
+      const dto = await auditOmpBill(getApiClient(), bill.id)
+      replaceBill(
+        billFromDto(dto, { customerCodeById: customerCodeDirectory(realCustomers.value) }),
+      )
+      ElMessage.success('已审核：账单进入对账中，OMS 侧可见')
+    } catch (error) {
+      pageError.value = `账单审核失败：${errorText(error)}`
+    }
+    return
+  }
   try {
     replaceBill(auditBill(bill))
     ElMessage.success('已审核：账单进入对账中，OMS 侧可见')
@@ -70,9 +265,23 @@ function openWriteOff(bill: BillRecord) {
   writeOffForm.amount = ''
   writeOffVisible.value = true
 }
-function runWriteOff() {
+async function runWriteOff() {
   const bill = activeBill.value
   if (!bill) return
+  pageError.value = ''
+  if (realMode) {
+    try {
+      const dto = await writeOffOmpBill(getApiClient(), bill.id, writeOffForm.amount || '0')
+      replaceBill(
+        billFromDto(dto, { customerCodeById: customerCodeDirectory(realCustomers.value) }),
+      )
+      writeOffVisible.value = false
+      ElMessage.success('核销已记录（核销状态与金额同步 OMS）')
+    } catch (error) {
+      pageError.value = `账单核销失败：${errorText(error)}`
+    }
+    return
+  }
   try {
     replaceBill(writeOffBill(bill, writeOffForm.amount || '0'))
     writeOffVisible.value = false
@@ -85,26 +294,62 @@ function runWriteOff() {
 async function runDiscard(bill: BillRecord) {
   try {
     await ElMessageBox.confirm(
-      '废弃后账单内费用单将回滚为已计费、调整过账等额冲回，确定废弃？',
+      '废弃后账单内费用单将回滚为已计费、通用费用记录回滚为未出账，过账等额冲回，确定废弃？',
       '废弃账单',
       { type: 'warning' },
     )
   } catch {
     return
   }
+  pageError.value = ''
+  if (realMode) {
+    try {
+      const dto = await discardOmpBill(getApiClient(), bill.id)
+      replaceBill(
+        billFromDto(dto, { customerCodeById: customerCodeDirectory(realCustomers.value) }),
+      )
+      ElMessage.success('账单已废弃，费用单与通用费用记录已回滚')
+      await loadReal()
+    } catch (error) {
+      pageError.value = `账单废弃失败：${errorText(error)}`
+    }
+    return
+  }
   try {
     const contained = docs.value.filter((d) => bill.feeDocNos.includes(d.docNo))
-    const { bill: discarded, documents } = discardBill(bill, contained)
+    const containedRecords = gfState.records.filter((r) => r.billDocNo === bill.docNo)
+    const {
+      bill: discarded,
+      documents,
+      genericFeeRecords,
+    } = discardBill(bill, contained, containedRecords)
     replaceBill(discarded)
     const updated = new Map(documents.map((d) => [d.docNo, d]))
     docs.value = docs.value.map((d) => updated.get(d.docNo) ?? d)
-    ElMessage.success('账单已废弃，费用单已回滚')
+    const rolledBack = new Map(genericFeeRecords.map((r) => [r.id, r]))
+    gfState.records = gfState.records.map((r) => rolledBack.get(r.id) ?? r)
+    refreshMockBillableGenericFees()
+    ElMessage.success('账单已废弃，费用单与通用费用记录已回滚')
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : String(e))
   }
 }
 
-function runExport(bill: BillRecord) {
+async function runExport(bill: BillRecord) {
+  pageError.value = ''
+  if (realMode) {
+    try {
+      const task = await exportOmpBill(getApiClient(), bill.id)
+      if (task.status === 'SUCCESS') {
+        ElMessage.success(`导出任务 #${task.id} 已完成：${task.fileName ?? ''}（任务中心可下载）`)
+      } else {
+        ElMessage.error(`导出失败：${task.failureReason ?? ''}`)
+      }
+    } catch (error) {
+      pageError.value = `账单导出失败：${errorText(error)}`
+    }
+    return
+  }
   const task = exportBill(bill, new Date().toISOString())
   if (task.status === 'SUCCESS') {
     ElMessage.success(`导出任务 #${task.id} 已完成：${task.fileName ?? ''}（任务中心可下载）`)
@@ -115,35 +360,83 @@ function runExport(bill: BillRecord) {
 
 const detail = ref<BillRecord | null>(null)
 const detailVisible = ref(false)
-function openDetail(bill: BillRecord) {
+const detailGenericFees = ref<GenericFeeRecord[]>([])
+async function openDetail(bill: BillRecord) {
   detail.value = bill
   detailVisible.value = true
+  if (!realMode) {
+    detailGenericFees.value = gfState.records.filter((r) => r.billDocNo === bill.docNo)
+    return
+  }
+  try {
+    const [docDtos, gfDtos] = await Promise.all([
+      listOmpBillDocuments(getApiClient(), bill.id),
+      listOmpBillGenericFeeRecords(getApiClient(), bill.id),
+    ])
+    const feeDocNos = docDtos.map((d) => d.docNo)
+    const directory = customerCodeDirectory(realCustomers.value)
+    detailGenericFees.value = gfDtos.map((dto) =>
+      genericFeeRecordFromDto(dto, { customerCodeById: directory }),
+    )
+    const genericFeeDocNos = detailGenericFees.value.map((r) => r.docNo)
+    detail.value = { ...bill, feeDocNos, genericFeeDocNos }
+    bills.value = bills.value.map((b) =>
+      b.id === bill.id ? { ...b, feeDocNos, genericFeeDocNos } : b,
+    )
+  } catch (error) {
+    pageError.value = `账单内费用单/通用费用记录加载失败：${errorText(error)}`
+  }
 }
 </script>
 
 <template>
   <div>
     <h2>应收账单</h2>
+    <el-alert
+      v-if="pageError"
+      :title="pageError"
+      type="error"
+      show-icon
+      style="margin-bottom: 12px"
+      data-testid="omp-bill-error"
+    />
 
     <el-card shadow="never" style="margin-bottom: 16px">
-      <template #header>生成账单（勾选已计费费用单汇集，生成即转已出账）</template>
-      <div style="display: flex; gap: 12px; margin-bottom: 12px">
+      <template #header
+        >生成账单（勾选已计费费用单与未出账通用费用记录汇集，可混合也可只含通用费用，生成即转已出账）</template
+      >
+      <div style="display: flex; gap: 12px; margin-bottom: 12px; flex-wrap: wrap">
         <el-select
-          v-model="genForm.customerCode"
+          v-model="genForm.customerKey"
+          placeholder="客户"
           style="width: 200px"
           data-testid="omp-bill-customer-select"
+          @change="onCustomerChange"
         >
           <el-option
-            v-for="c in MOCK_CUSTOMERS"
-            :key="c.code"
-            :label="`${c.code} ${c.name}`"
-            :value="c.code"
+            v-for="c in customerOptions"
+            :key="String(c.value)"
+            :label="c.label"
+            :value="c.value"
           />
         </el-select>
+        <!-- el-date-picker 不透传 data-testid 到根元素，外包 div 承载标记 -->
+        <div data-testid="omp-bill-generate-date-picker">
+          <el-date-picker
+            v-model="genForm.generateDate"
+            type="date"
+            format="YYYY-MM-DD"
+            value-format="YYYY-MM-DD"
+            placeholder="生成日期"
+            :disabled-date="disableFutureDate"
+            style="width: 180px"
+          />
+        </div>
         <el-input
           v-model="genForm.docNo"
+          :disabled="realMode"
+          :placeholder="realMode ? '账单号由服务端生成' : '账单号'"
           style="width: 200px"
-          placeholder="账单号"
           data-testid="omp-bill-docno-input"
         />
         <el-button type="primary" data-testid="omp-bill-generate" @click="runGenerate"
@@ -162,6 +455,24 @@ function openDetail(bill: BillRecord) {
         <el-table-column prop="businessDate" label="业务日期" width="110" />
         <el-table-column label="结算金额" width="120" align="right">
           <template #default="{ row }">{{ formatMoney(row.settlementAmount ?? '0') }}</template>
+        </el-table-column>
+      </el-table>
+      <p style="margin: 12px 0 8px">可出账通用费用记录（D0003 补入费用）</p>
+      <el-table
+        :data="billableGenericFees"
+        border
+        size="small"
+        data-testid="omp-bill-generic-fee-table"
+        @selection-change="onGenericFeeSelectionChange"
+      >
+        <el-table-column type="selection" width="45" />
+        <el-table-column prop="docNo" label="记录单号" min-width="170" />
+        <el-table-column prop="businessDate" label="业务日期" width="110" />
+        <el-table-column label="备注" min-width="180">
+          <template #default="{ row }">{{ row.remark ?? '—' }}</template>
+        </el-table-column>
+        <el-table-column label="金额" width="140" align="right">
+          <template #default="{ row }">{{ formatMoney(row.amount) }} {{ row.currency }}</template>
         </el-table-column>
       </el-table>
     </el-card>
@@ -254,7 +565,23 @@ function openDetail(bill: BillRecord) {
             已废弃（费用单已回滚）
           </el-timeline-item>
         </el-timeline>
-        <p>汇集费用单：{{ detail.feeDocNos.join('、') || '（种子账单未保留明细单号）' }}</p>
+        <p>汇集费用单：{{ detail.feeDocNos.join('、') || '（无）' }}</p>
+        <div data-testid="omp-bill-detail-generic-fees">
+          <p>汇集通用费用记录：</p>
+          <el-table v-if="detailGenericFees.length" :data="detailGenericFees" border size="small">
+            <el-table-column prop="docNo" label="记录单号" min-width="170" />
+            <el-table-column prop="businessDate" label="业务日期" width="110" />
+            <el-table-column label="备注" min-width="160">
+              <template #default="{ row }">{{ row.remark ?? '—' }}</template>
+            </el-table-column>
+            <el-table-column label="金额" width="140" align="right">
+              <template #default="{ row }"
+                >{{ formatMoney(row.amount) }} {{ row.currency }}</template
+              >
+            </el-table-column>
+          </el-table>
+          <p v-else>（无）</p>
+        </div>
       </template>
     </el-dialog>
 

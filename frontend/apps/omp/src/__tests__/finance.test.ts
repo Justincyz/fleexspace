@@ -111,6 +111,32 @@ describe('OMP 费用与监管（第 5 波）', { timeout: 30000 }, () => {
     expect(writeOffBtn?.attributes('disabled')).toBeDefined()
   })
 
+  it('应收账单生成日期面（D-49-02）：默认今日、未来日期生成拦截（规格 §9.1 允许选今日）', async () => {
+    seed()
+    const wrapper = await mountPage(BillsView)
+    await settle()
+    const picker = document.body.querySelector<HTMLElement>(
+      '[data-testid="omp-bill-generate-date-picker"]',
+    )
+    expect(picker).not.toBeNull()
+    const input = picker!.querySelector('input') as HTMLInputElement
+    const now = new Date()
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+    expect(input.value).toBe(today)
+    // 文本填入未来日期后生成被拦截、错误明示（不静默生成）
+    input.focus()
+    input.value = '2999-01-01'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+    input.blur()
+    await settle()
+    // 未来日期被 disabled-date 拒绝、内部值不更新（回滚今日），生成不带未来日期
+    expect(input.value).not.toBe('2999-01-01')
+    expect(input.value).toBe(today)
+    expect(wrapper.text()).not.toContain('BL-20261206-001')
+  })
+
   it('任务中心：失败页签分列且带失败原因原文', async () => {
     seed()
     const wrapper = await mountPage(TasksView)

@@ -1,23 +1,47 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   ADJUSTMENT_WARNING,
+  ApiError,
   FEE_DOCUMENT_STATUS_LABELS,
+  GENERIC_FEE_RELATED_DOC_TYPE_LABELS,
+  GENERIC_FEE_STATUS_LABELS,
   MOCK_CUSTOMERS,
   MOCK_FEE_DOCUMENTS,
   MOCK_FEE_ITEMS,
   applyFeeDocumentAdjustment,
   canAdjustFeeDocument,
+  canCreateGenericFeeActor,
   canRecalculateFeeDocument,
+  canViewGenericFeeActor,
+  canVoidGenericFeeActor,
+  createGenericFeeRecordLocal,
+  createOmpGenericFeeRecord,
+  customerCodeDirectory,
   feeDocumentCostTotal,
   feeDocumentReceivableTotal,
   formatMoney,
+  genericFeeRecordFromDto,
+  getApiClient,
+  getMockGenericFeeState,
+  isRealApiMode,
+  listGenericFeeRecordsLocal,
+  listOmpCustomers,
+  listOmpGenericFeeRecords,
   profitOf,
   profitRateOf,
   recalculateFeeDocument,
+  voidGenericFeeRecordLocal,
+  voidOmpGenericFeeRecord,
+  type CustomerDto,
   type FeeDocumentRecord,
+  type GenericFeeRecord,
+  type GenericFeeRecordStatus,
+  type GenericFeeRelatedDocType,
+  type ResponsibilityActor,
 } from '@fleex/shared'
+import { session } from '../session'
 
 /** #34 业务费用列表 + 费用单详情（费用详情/成本详情双页签、手动调整入口、重新计费） */
 const docs = ref<FeeDocumentRecord[]>(structuredClone(MOCK_FEE_DOCUMENTS))
@@ -82,6 +106,237 @@ async function submitAdjust() {
     ElMessage.success(`已调整：${ADJUSTMENT_WARNING}`)
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : String(e))
+  }
+}
+
+// ---- 通用费用记录（D0003：头程泛化记账，契约 OMP v1.0.24） ----
+// 创建只记账不扣款、随账单汇集出账过账、作废仅未出账终态。权限门控按
+// 契约挂点：查看 OMP-10.1.1、创建 OMP-10.1.7、作废 OMP-10.1.7/10.1.5
+// （呈现门控 + 服务端 403 原文兜底）。real 走契约端点不回落演示数据；
+// mock 走 shared 本地引擎，状态与应收账单页跨页共享同一本账。mock 会话
+// 未下发权限集时按超级管理员全通财务节点（与 mock 登录口径一致）。
+const realMode = isRealApiMode()
+const actor = computed<ResponsibilityActor>(() => {
+  const permissions = session.result?.permissions ?? []
+  return {
+    account: session.result?.profile.account ?? 'admin',
+    employeeId: null,
+    permissions: !realMode && permissions.length === 0 ? ['OMP-10'] : permissions,
+  }
+})
+const canViewGenericFee = computed(() => canViewGenericFeeActor(actor.value))
+const canCreateGenericFee = computed(() => canCreateGenericFeeActor(actor.value))
+const canVoidGenericFee = computed(() => canVoidGenericFeeActor(actor.value))
+
+function todayString(): string {
+  const now = new Date()
+  const mm = String(now.getMonth() + 1).padStart(2, '0')
+  const dd = String(now.getDate()).padStart(2, '0')
+  return `${now.getFullYear()}-${mm}-${dd}`
+}
+
+const gfState = getMockGenericFeeState()
+const gfRecords = ref<GenericFeeRecord[]>([])
+const gfError = ref('')
+const gfRealCustomers = ref<CustomerDto[]>([])
+const gfCustomerKey = ref<number | string | undefined>(realMode ? undefined : '5PAE001')
+const gfStatusFilter = ref<GenericFeeRecordStatus | ''>('')
+const gfCurrencyFilter = ref('')
+const gfCustomerOptions = computed(() =>
+  realMode
+    ? gfRealCustomers.value.map((c) => ({
+        value: c.id as number | string,
+        label: `${c.code} ${c.name}`,
+      }))
+    : MOCK_CUSTOMERS.map((c) => ({
+        value: c.code as number | string,
+        label: `${c.code} ${c.name}`,
+      })),
+)
+
+function gfErrorText(error: unknown): string {
+  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+}
+
+async function loadGenericFees() {
+  if (!canViewGenericFee.value) {
+    gfRecords.value = []
+    return
+  }
+  gfError.value = ''
+  if (realMode) {
+    const customerId = typeof gfCustomerKey.value === 'number' ? gfCustomerKey.value : undefined
+    if (customerId === undefined) return
+    try {
+      const dtos = await listOmpGenericFeeRecords(
+        getApiClient(),
+        customerId,
+        gfStatusFilter.value || undefined,
+      )
+      const directory = customerCodeDirectory(gfRealCustomers.value)
+      // 契约列表无币种参数，币种筛选在回读集上同口径过滤（登记 §55）
+      gfRecords.value = dtos
+        .map((dto) => genericFeeRecordFromDto(dto, { customerCodeById: directory }))
+        .filter((r) => !gfCurrencyFilter.value || r.currency === gfCurrencyFilter.value)
+    } catch (error) {
+      gfError.value = `通用费用记录加载失败：${gfErrorText(error)}`
+    }
+    return
+  }
+  gfRecords.value = listGenericFeeRecordsLocal(gfState, {
+    customerCode: String(gfCustomerKey.value ?? ''),
+    status: gfStatusFilter.value,
+    currency: gfCurrencyFilter.value,
+  })
+}
+
+async function loadGenericFeeCustomers() {
+  try {
+    gfRealCustomers.value = await listOmpCustomers(getApiClient())
+    if (gfCustomerKey.value === undefined && gfRealCustomers.value.length > 0) {
+      gfCustomerKey.value = gfRealCustomers.value[0]!.id
+    }
+    await loadGenericFees()
+  } catch (error) {
+    gfError.value = `客户目录加载失败：${gfErrorText(error)}`
+  }
+}
+
+onMounted(() => {
+  if (realMode) void loadGenericFeeCustomers()
+  else void loadGenericFees()
+})
+
+// 创建补入费用
+const gfCreateVisible = ref(false)
+const gfCreateForm = reactive({
+  customerKey: undefined as number | string | undefined,
+  amount: '',
+  currency: 'USD',
+  remark: '',
+  relatedDocType: '' as GenericFeeRelatedDocType | '',
+  relatedDocNo: '',
+  businessDate: todayString(),
+})
+
+function openGenericFeeCreate() {
+  gfCreateForm.customerKey = gfCustomerKey.value
+  gfCreateForm.amount = ''
+  gfCreateForm.currency = 'USD'
+  gfCreateForm.remark = ''
+  gfCreateForm.relatedDocType = ''
+  gfCreateForm.relatedDocNo = ''
+  gfCreateForm.businessDate = todayString()
+  gfCreateVisible.value = true
+}
+
+async function submitGenericFeeCreate() {
+  gfError.value = ''
+  // 关联单据类型与单号同有同无（前端先行校验，服务端原文兜底）
+  if (Boolean(gfCreateForm.relatedDocType) !== Boolean(gfCreateForm.relatedDocNo.trim())) {
+    gfError.value = '关联单据类型与单号须同时填写或同时留空'
+    return
+  }
+  if (!gfCreateForm.amount.trim() || Number(gfCreateForm.amount) === 0) {
+    gfError.value = '金额不能为零（可负冲减）'
+    return
+  }
+  if (realMode) {
+    const customerId =
+      typeof gfCreateForm.customerKey === 'number' ? gfCreateForm.customerKey : undefined
+    if (customerId === undefined) {
+      gfError.value = '请选择客户'
+      return
+    }
+    try {
+      const dto = await createOmpGenericFeeRecord(getApiClient(), {
+        customerId,
+        amount: Number(gfCreateForm.amount),
+        currency: gfCreateForm.currency,
+        remark: gfCreateForm.remark.trim() || null,
+        relatedDocType: gfCreateForm.relatedDocType || null,
+        relatedDocNo: gfCreateForm.relatedDocNo.trim() || null,
+        businessDate: gfCreateForm.businessDate || null,
+      })
+      gfCreateVisible.value = false
+      ElMessage.success(`通用费用记录 ${dto.docNo} 已记账（只记账不扣款，随账单汇集出账）`)
+      gfCustomerKey.value = customerId
+      await loadGenericFees()
+    } catch (error) {
+      gfError.value = `创建补入费用失败：${gfErrorText(error)}`
+    }
+    return
+  }
+  try {
+    const record = createGenericFeeRecordLocal(
+      gfState,
+      {
+        customerCode: String(gfCreateForm.customerKey ?? ''),
+        amount: gfCreateForm.amount,
+        currency: gfCreateForm.currency,
+        remark: gfCreateForm.remark,
+        relatedDocType: gfCreateForm.relatedDocType || null,
+        relatedDocNo: gfCreateForm.relatedDocNo,
+        businessDate: gfCreateForm.businessDate || null,
+        today: todayString(),
+        nowIso: new Date().toISOString(),
+      },
+      actor.value,
+    )
+    gfCreateVisible.value = false
+    ElMessage.success(`通用费用记录 ${record.docNo} 已记账（只记账不扣款，随账单汇集出账）`)
+    gfCustomerKey.value = record.customerCode
+    await loadGenericFees()
+  } catch (e) {
+    gfError.value = e instanceof Error ? e.message : String(e)
+  }
+}
+
+// 详情与作废
+const gfDetail = ref<GenericFeeRecord | null>(null)
+const gfDetailVisible = ref(false)
+function openGenericFeeDetail(record: GenericFeeRecord) {
+  gfDetail.value = record
+  gfDetailVisible.value = true
+}
+
+const gfVoidVisible = ref(false)
+const gfVoidReason = ref('')
+const gfVoidTarget = ref<GenericFeeRecord | null>(null)
+function openGenericFeeVoid(record: GenericFeeRecord) {
+  gfVoidTarget.value = record
+  gfVoidReason.value = ''
+  gfVoidVisible.value = true
+}
+
+async function submitGenericFeeVoid() {
+  const target = gfVoidTarget.value
+  if (!target) return
+  gfError.value = ''
+  if (realMode) {
+    try {
+      await voidOmpGenericFeeRecord(getApiClient(), target.id, gfVoidReason.value.trim() || null)
+      gfVoidVisible.value = false
+      ElMessage.success(`通用费用记录 ${target.docNo} 已作废（终态不可恢复）`)
+      await loadGenericFees()
+    } catch (error) {
+      gfError.value = `作废通用费用记录失败：${gfErrorText(error)}`
+    }
+    return
+  }
+  try {
+    voidGenericFeeRecordLocal(
+      gfState,
+      target.id,
+      gfVoidReason.value,
+      actor.value,
+      new Date().toISOString(),
+    )
+    gfVoidVisible.value = false
+    ElMessage.success(`通用费用记录 ${target.docNo} 已作废（终态不可恢复）`)
+    await loadGenericFees()
+  } catch (e) {
+    gfError.value = e instanceof Error ? e.message : String(e)
   }
 }
 
@@ -185,6 +440,302 @@ function runRecalculate(doc: FeeDocumentRecord) {
         </template>
       </el-table-column>
     </el-table>
+
+    <el-card shadow="never" style="margin-top: 16px">
+      <template #header>通用费用记录（头程等补入费用：只记账不扣款，随账单汇集出账）</template>
+      <el-alert
+        v-if="gfError"
+        :title="gfError"
+        type="error"
+        show-icon
+        style="margin-bottom: 12px"
+        data-testid="omp-generic-fee-error"
+      />
+      <el-alert
+        v-if="!canViewGenericFee"
+        title="无查看通用费用记录权限（OMP-10.1.1 搜索）"
+        type="warning"
+        :closable="false"
+        data-testid="omp-generic-fee-forbidden"
+      />
+      <template v-else>
+        <div style="display: flex; gap: 12px; margin-bottom: 12px; flex-wrap: wrap">
+          <el-select
+            v-model="gfCustomerKey"
+            placeholder="客户"
+            style="width: 200px"
+            data-testid="omp-generic-fee-customer-select"
+            @change="loadGenericFees"
+          >
+            <el-option
+              v-for="c in gfCustomerOptions"
+              :key="String(c.value)"
+              :label="c.label"
+              :value="c.value"
+            />
+          </el-select>
+          <el-select
+            v-model="gfStatusFilter"
+            placeholder="全部状态"
+            clearable
+            style="width: 160px"
+            data-testid="omp-generic-fee-status-select"
+            @change="loadGenericFees"
+          >
+            <el-option
+              v-for="(label, code) in GENERIC_FEE_STATUS_LABELS"
+              :key="code"
+              :label="label"
+              :value="code"
+            />
+          </el-select>
+          <el-select
+            v-model="gfCurrencyFilter"
+            placeholder="全部币种"
+            clearable
+            style="width: 140px"
+            data-testid="omp-generic-fee-currency-select"
+            @change="loadGenericFees"
+          >
+            <el-option
+              v-for="code in ['USD', 'EUR', 'CNY', 'GBP']"
+              :key="code"
+              :label="code"
+              :value="code"
+            />
+          </el-select>
+          <el-button
+            type="primary"
+            :disabled="!canCreateGenericFee"
+            data-testid="omp-generic-fee-create"
+            @click="openGenericFeeCreate"
+          >
+            创建补入费用
+          </el-button>
+        </div>
+        <el-table :data="gfRecords" border data-testid="omp-generic-fee-table">
+          <el-table-column prop="docNo" label="记录单号" min-width="170" />
+          <el-table-column prop="customerCode" label="客户" width="100" />
+          <el-table-column label="金额" width="130" align="right">
+            <template #default="{ row }">{{ formatMoney(row.amount) }} {{ row.currency }}</template>
+          </el-table-column>
+          <el-table-column prop="businessDate" label="业务日期" width="110" />
+          <el-table-column label="备注" min-width="180">
+            <template #default="{ row }">{{ row.remark ?? '—' }}</template>
+          </el-table-column>
+          <el-table-column label="关联单据" min-width="170">
+            <template #default="{ row }">
+              <span v-if="row.relatedDocType">
+                {{
+                  GENERIC_FEE_RELATED_DOC_TYPE_LABELS[
+                    row.relatedDocType as GenericFeeRelatedDocType
+                  ]
+                }}
+                {{ row.relatedDocNo }}
+              </span>
+              <span v-else>—</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="状态" width="90">
+            <template #default="{ row }">
+              <el-tag
+                :type="
+                  row.status === 'VOIDED' ? 'info' : row.status === 'BILLED' ? 'success' : 'warning'
+                "
+              >
+                {{ GENERIC_FEE_STATUS_LABELS[row.status as GenericFeeRecordStatus] }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="所属账单" min-width="140">
+            <template #default="{ row }">{{ row.billDocNo ?? '—' }}</template>
+          </el-table-column>
+          <el-table-column label="操作" width="170" fixed="right">
+            <template #default="{ row }">
+              <el-button
+                size="small"
+                :data-testid="`omp-generic-fee-row-view-${row.docNo}`"
+                @click="openGenericFeeDetail(row)"
+                >详情</el-button
+              >
+              <el-button
+                size="small"
+                :disabled="!canVoidGenericFee || row.status !== 'UNBILLED'"
+                :data-testid="`omp-generic-fee-row-void-${row.docNo}`"
+                @click="openGenericFeeVoid(row)"
+              >
+                作废
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </template>
+    </el-card>
+
+    <el-dialog
+      v-model="gfCreateVisible"
+      title="创建补入费用"
+      width="520px"
+      data-testid="omp-generic-fee-create-dialog"
+    >
+      <el-alert
+        type="info"
+        :closable="false"
+        title="只记账不扣款：随账单汇集出账时过账扣款；金额可负冲减。"
+        style="margin-bottom: 12px"
+      />
+      <el-form label-width="110px">
+        <el-form-item label="客户">
+          <el-select
+            v-model="gfCreateForm.customerKey"
+            placeholder="客户"
+            style="width: 260px"
+            data-testid="omp-generic-fee-create-customer-select"
+          >
+            <el-option
+              v-for="c in gfCustomerOptions"
+              :key="String(c.value)"
+              :label="c.label"
+              :value="c.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="金额">
+          <el-input
+            v-model="gfCreateForm.amount"
+            placeholder="非零，可负冲减"
+            style="width: 180px"
+            data-testid="omp-generic-fee-create-amount-input"
+          />
+          <el-input
+            v-model="gfCreateForm.currency"
+            placeholder="币种"
+            style="width: 90px; margin-left: 8px"
+            data-testid="omp-generic-fee-create-currency-input"
+          />
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input
+            v-model="gfCreateForm.remark"
+            placeholder="如 头程海运费"
+            data-testid="omp-generic-fee-create-remark-input"
+          />
+        </el-form-item>
+        <el-form-item label="关联单据">
+          <el-select
+            v-model="gfCreateForm.relatedDocType"
+            placeholder="不关联"
+            clearable
+            style="width: 140px"
+            data-testid="omp-generic-fee-create-related-type-select"
+          >
+            <el-option
+              v-for="(label, code) in GENERIC_FEE_RELATED_DOC_TYPE_LABELS"
+              :key="code"
+              :label="label"
+              :value="code"
+            />
+          </el-select>
+          <el-input
+            v-model="gfCreateForm.relatedDocNo"
+            placeholder="关联单号（与类型同有同无）"
+            style="width: 220px; margin-left: 8px"
+            data-testid="omp-generic-fee-create-related-no-input"
+          />
+        </el-form-item>
+        <el-form-item label="业务日期">
+          <!-- el-date-picker 不透传 data-testid，外包 div 承载标记（§53 口径） -->
+          <div data-testid="omp-generic-fee-create-business-date-picker">
+            <el-date-picker
+              v-model="gfCreateForm.businessDate"
+              type="date"
+              format="YYYY-MM-DD"
+              value-format="YYYY-MM-DD"
+              placeholder="费用所属日期"
+              style="width: 180px"
+            />
+          </div>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button
+          data-testid="omp-generic-fee-create-dialog-cancel"
+          @click="gfCreateVisible = false"
+          >取消</el-button
+        >
+        <el-button
+          type="primary"
+          data-testid="omp-generic-fee-create-dialog-confirm"
+          @click="submitGenericFeeCreate"
+          >确认记账</el-button
+        >
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="gfDetailVisible"
+      title="通用费用记录详情"
+      width="560px"
+      data-testid="omp-generic-fee-detail-dialog"
+    >
+      <template v-if="gfDetail">
+        <p>
+          {{ gfDetail.docNo }} · {{ gfDetail.customerCode }} ·
+          {{ GENERIC_FEE_STATUS_LABELS[gfDetail.status] }}
+        </p>
+        <p>
+          金额 {{ formatMoney(gfDetail.amount) }} {{ gfDetail.currency }} · 业务日期
+          {{ gfDetail.businessDate }}
+        </p>
+        <p>备注：{{ gfDetail.remark ?? '—' }}</p>
+        <p>
+          关联单据：<span v-if="gfDetail.relatedDocType">
+            {{ GENERIC_FEE_RELATED_DOC_TYPE_LABELS[gfDetail.relatedDocType] }}
+            {{ gfDetail.relatedDocNo }} </span
+          ><span v-else>—</span>
+        </p>
+        <p>所属账单：{{ gfDetail.billDocNo ?? '—（未出账）' }}</p>
+        <p>记账人：{{ gfDetail.createdBy ?? '—' }} · {{ gfDetail.createdAtIso }}</p>
+        <p v-if="gfDetail.status === 'VOIDED'">
+          作废：{{ gfDetail.voidedBy ?? '—' }} · {{ gfDetail.voidedAtIso ?? '' }} ·
+          {{ gfDetail.voidReason ?? '（未填原因）' }}（终态不可恢复）
+        </p>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="gfVoidVisible"
+      title="作废通用费用记录"
+      width="460px"
+      data-testid="omp-generic-fee-void-dialog"
+    >
+      <el-alert
+        type="warning"
+        :closable="false"
+        title="作废为终态、不可恢复、不物理删除；仅未出账记录可作废，已出账须先废弃所属账单回滚。"
+        style="margin-bottom: 12px"
+      />
+      <el-form label-width="90px">
+        <el-form-item label="作废原因">
+          <el-input
+            v-model="gfVoidReason"
+            placeholder="入审计（可空）"
+            data-testid="omp-generic-fee-void-reason-input"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button data-testid="omp-generic-fee-void-dialog-cancel" @click="gfVoidVisible = false"
+          >取消</el-button
+        >
+        <el-button
+          type="danger"
+          data-testid="omp-generic-fee-void-dialog-confirm"
+          @click="submitGenericFeeVoid"
+          >确认作废</el-button
+        >
+      </template>
+    </el-dialog>
 
     <el-dialog
       v-model="detailVisible"
