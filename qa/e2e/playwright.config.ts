@@ -5,7 +5,7 @@ import { defineConfig, devices } from '@playwright/test';
  *
  * 与 qa/automation 的 API/Cucumber 套件完全独立：本套件驱动真实浏览器
  * （Chromium）走三端前端页面，定位一律 data-testid（frontend/README §13，
- * 现行 881 处），禁止文案/样式定位。
+ * 现行 1275 处），禁止文案/样式定位。
  *
  * 前置：三端静态站 + E2E 专用后端已启动（qa/e2e/run-e2e.sh 一条命令全量，
  * 含前后置；或 SKIP_STACK=1 打已在跑的 E2E 栈）。
@@ -39,17 +39,17 @@ export default defineConfig({
   projects: [
     {
       name: 'omp',
-      testMatch: 'omp.spec.ts',
+      testMatch: /omp.*\.spec\.ts/,
       use: { ...devices['Desktop Chrome'], baseURL: process.env.E2E_OMP_BASE ?? 'http://localhost:5183' },
     },
     {
       name: 'oms',
-      testMatch: 'oms.spec.ts',
+      testMatch: /oms.*\.spec\.ts/,
       use: { ...devices['Desktop Chrome'], baseURL: process.env.E2E_OMS_BASE ?? 'http://localhost:5184' },
     },
     {
       name: 'wms',
-      testMatch: 'wms.spec.ts',
+      testMatch: /wms.*\.spec\.ts/,
       use: { ...devices['Desktop Chrome'], baseURL: process.env.E2E_WMS_BASE ?? 'http://localhost:5185' },
     },
   ],

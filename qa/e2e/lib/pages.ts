@@ -2,7 +2,7 @@ import { expect, type Page } from '@playwright/test';
 
 /**
  * 页面对象（轻量）：只封装 testid 定位与到达断言，不封装业务操作。
- * testid 清单来源 frontend/README §13（现行 881 处）；动态 testid 按
+ * testid 清单来源 frontend/README §13（现行 1275 处）；三端 hash 路由，goto 一律 '/#<path>'；动态 testid 按
  * 种子数据键拼装（如客户代码），不使用文案/样式定位。
  */
 
@@ -10,7 +10,7 @@ export class OmpCustomersPage {
   constructor(private readonly page: Page) {}
 
   async goto(): Promise<void> {
-    await this.page.goto('/customer/list');
+    await this.page.goto('/#/customer/list');
     await expect(this.page.getByTestId('omp-customer-table')).toBeVisible();
   }
 
@@ -24,7 +24,7 @@ export class OmsOutboundPage {
   constructor(private readonly page: Page) {}
 
   async goto(): Promise<void> {
-    await this.page.goto('/service/outbound');
+    await this.page.goto('/#/service/outbound');
     await expect(this.page.getByTestId('oms-outbound-table')).toBeVisible();
     await expect(this.page.getByTestId('oms-outbound-create')).toBeVisible();
   }
@@ -34,13 +34,18 @@ export class OmsAccountAssetsPage {
   constructor(private readonly page: Page) {}
 
   async goto(): Promise<void> {
-    await this.page.goto('/account/assets');
+    await this.page.goto('/#/account/assets');
     await expect(this.page.getByTestId('oms-account-table')).toBeVisible();
   }
 
-  /** 真实数据回显：种子主客户 USD 余额行渲染（断言对象为 testid 表格内容）。 */
+  /**
+   * 真实数据回显（2026-12-12 首跑按真实页面结构校准）：资产页为余额流水表、
+   * 币种不在表内列而在币种选择器（默认 USD）；断言选择器回显币种 +
+   * 流水表含种子充值单号（真实数据经 API 落页，非空表冒充）。
+   */
   async expectCurrencyRow(currency: string): Promise<void> {
-    await expect(this.page.getByTestId('oms-account-table')).toContainText(currency);
+    await expect(this.page.getByTestId('oms-account-currency-select')).toContainText(currency);
+    await expect(this.page.getByTestId('oms-account-table')).toContainText('RC-261124-001');
   }
 }
 
@@ -48,7 +53,7 @@ export class WmsExceptionsPage {
   constructor(private readonly page: Page) {}
 
   async goto(): Promise<void> {
-    await this.page.goto('/outbound/exceptions');
+    await this.page.goto('/#/outbound/exceptions');
     await expect(this.page.getByTestId('wms-exceptions-table')).toBeVisible();
     await expect(this.page.getByTestId('wms-exceptions-register')).toBeVisible();
   }
@@ -58,7 +63,7 @@ export class WmsDispositionStatesPage {
   constructor(private readonly page: Page) {}
 
   async goto(): Promise<void> {
-    await this.page.goto('/internal/disposition-states');
+    await this.page.goto('/#/internal/disposition-states');
     await expect(this.page.getByTestId('wms-disposition-states-table')).toBeVisible();
   }
 

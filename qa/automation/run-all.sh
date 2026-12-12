@@ -34,6 +34,16 @@
 #
 # 模式：
 #   ./run-all.sh              全量（含后端生命周期，最慢、最可复现）
+#   WITH_E2E=1 ./run-all.sh   全量 + 追加浏览器 E2E 套件（qa/e2e，
+#                               B10 页面卷；第 49 轮接入）。默认关：
+#                               E2E 自管独立栈（后端 18082 / PG 15461 /
+#                               三站点 5183-5185）全量重建 + 三端生产
+#                               构建，显著拉长收尾门时长（实测数字见
+#                               qa/e2e/README 与第 49 轮报告）；夜间回归
+#                               再考虑默认开。开启时先停 dev 后端释放
+#                               机器资源再跑 E2E（两栈不并行全量，
+#                               qa/e2e/README 资源隔离口径），E2E 失败
+#                               同样使本脚本非零退出。
 #   SKIP_SERVER=1 ./run-all.sh  跳过后端启停，打已在跑的服务
 #                               （FLEEX_API_BASE 可改地址，默认 :8080）。
 #                               注意：套件按严格模式口径断言，目标服务须已
@@ -98,9 +108,22 @@ npx playwright test || FAIL=1
 echo "== Cucumber/Gherkin 回归 =="
 npm run test:bdd || FAIL=1
 
+if [ "${WITH_E2E:-0}" = "1" ]; then
+  echo "== 浏览器 E2E 套件（qa/e2e，WITH_E2E=1） =="
+  # 两栈不并行全量：先停 dev 后端（全量模式下 trap 退出时重复停无害），
+  # E2E 自管独立栈全量重建并自停。
+  if [ "${SKIP_SERVER:-0}" != "1" ]; then
+    "$REPO_ROOT/scripts/dev-up.sh" --stop >/dev/null 2>&1 || true
+  fi
+  "$AUTO_DIR/../e2e/run-e2e.sh" || FAIL=1
+fi
+
 echo "== 报告 =="
 echo "  Playwright HTML: $AUTO_DIR/playwright-report/index.html"
 echo "  Cucumber  HTML: $AUTO_DIR/regression/reports/cucumber.html"
+if [ "${WITH_E2E:-0}" = "1" ]; then
+  echo "  E2E       HTML: $AUTO_DIR/../e2e/playwright-report/index.html"
+fi
 
 if [ "$FAIL" = "0" ]; then
   echo "AUTOMATION ALL PASS"

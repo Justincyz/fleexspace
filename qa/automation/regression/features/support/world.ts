@@ -558,6 +558,18 @@ export class FleexWorld extends World {
   /** 补转场景自建产品的 SKU 原文（键 = 「别名:前缀」，列表回读断言面）。 */
   wp02FollowSkus: Record<string, string> = {};
 
+  // ---- 第 51 轮 D0003 通用费用记录场景状态（generic-fee.steps.ts） ----
+  /** 本场景客户别名 → id；余额基线按客户别名存（相对断言口径）。 */
+  r51Customers: Record<string, number> = {};
+  r51BalanceBase: Record<string, number> = {};
+  /** 财务身份别名 → 令牌（四档权限门造景）。 */
+  r51ActorTokens: Record<string, string> = {};
+  /** 通用费用记录别名 → 最近回读视图；账单别名 → 最近回读视图。 */
+  r51Records: Record<string, any> = {};
+  r51Bills: Record<string, any> = {};
+  /** 最近一次通用费用/账单「尝试类」动作结果（拦截原文断言面）。 */
+  r51Attempt?: ApiResult;
+
   constructor(options: IWorldOptions) {
     super(options);
   }

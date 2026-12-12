@@ -37,6 +37,12 @@ export const SEED_CUSTOMER_CODE = envOr(
 );
 
 /** 种子仓库代码（三端种子数据回显的锚）。 */
+/** 种子租户 / 主客户数值坐标（REST 夹具预置用，取种子坐标文件不硬编码）。 */
+export const SEED_TENANT_ID = Number(readKeyValueFile(SEED_FILE, 'TENANT_ID') ?? '1');
+export const SEED_CUSTOMER_ID = Number(readKeyValueFile(SEED_FILE, 'CUSTOMER_ID') ?? '1');
+export const SEED_WAREHOUSE_ID = Number(readKeyValueFile(SEED_FILE, 'WAREHOUSE_ID') ?? '1');
+export const SEED_PRODUCT_ID = Number(readKeyValueFile(SEED_FILE, 'PRODUCT_ID_SKU') ?? '1');
+
 export const SEED_WAREHOUSE_CODE = envOr('E2E_WAREHOUSE_CODE', 'DEVWH01');
 
 function employeeSecret(): string {

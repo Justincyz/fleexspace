@@ -1,5 +1,6 @@
 import { expect, type Page } from '@playwright/test';
 import { AUTH_TOKEN_STORAGE_KEY, DEVICE_ID_STORAGE_KEY, OMS_TRUSTED_DEVICE_ID } from './env';
+import { fillByTestId } from './ui';
 
 /**
  * 三端真实登录流（走登录页表单，令牌落 sessionStorage 的现行机制）。
@@ -9,15 +10,19 @@ import { AUTH_TOKEN_STORAGE_KEY, DEVICE_ID_STORAGE_KEY, OMS_TRUSTED_DEVICE_ID } 
 type End = 'omp' | 'oms' | 'wms';
 
 async function fillLoginForm(page: Page, end: End, account: string, password: string): Promise<void> {
-  await page.goto('/login');
-  await page.getByTestId(`${end}-login-username-input`).locator('input').fill(account);
-  await page.getByTestId(`${end}-login-password-input`).locator('input').fill(password);
+  await page.goto('/#/login');
+  // Element Plus 把 testid 直接落在原生 input 上（2026-12-12 首跑实测），
+  // 经 fillByTestId 双落点同语义填写，不假设容器结构。
+  await fillByTestId(page, `${end}-login-username-input`, account);
+  await fillByTestId(page, `${end}-login-password-input`, password);
   await page.getByTestId(`${end}-login-submit`).click();
 }
 
 /** 登录成功判据：离开 /login 且 sessionStorage 已落令牌（不靠文案断言）。 */
 export async function expectLoggedIn(page: Page): Promise<void> {
-  await expect(page).not.toHaveURL(/\/login/);
+  // 三端均为 hash 路由（createWebHashHistory）：登录后 URL 形如 /login#/home，
+  // 路径段恒为首访路径，判据须落在 hash 段离开 #/login（2026-12-12 首跑实测）。
+  await expect(page).not.toHaveURL(/#\/login/);
   await expect
     .poll(async () => page.evaluate((key) => window.sessionStorage.getItem(key), AUTH_TOKEN_STORAGE_KEY), {
       message: '登录后 sessionStorage 应落 fleex-auth-token',

@@ -2,24 +2,52 @@
 
 > 2026-12-08 落地。三端真实浏览器（Chromium）页面套件，与 `qa/automation`
 > 的 API（Playwright request）+ Cucumber 回归套件**完全独立、互不影响**：
-> 不改 `qa/automation` 任何文件与行为，`run-all.sh` 不含本套件（接入点建议见文末）。
+> `run-all.sh` 默认不含本套件，`WITH_E2E=1` 时追加调用（第 49 轮接入，见文末）。
 
-## 当前状态（2026-12-08，基建包交付时）
+## 当前状态（2026-12-12，第 51 轮三缺陷销项 + G7 第二批，skipped 归零）
 
-- 套件代码与全栈编排完成：`./run-e2e.sh` 从零一条命令——专用 PG → 后端
-  （legacy 自举 → 严格模式重启 + 401 探针）→ 三端 real 构建 → 静态托管
-  （同源 /api 代理）→ Playwright 三端冒烟（每端 1 条主链）。
-- **栈侧已实测打通**（2026-12-08 实跑日志）：PG reset 建库、后端种子装载
-  （TENANT_ID=1 / CUSTOMER_CODE=5PAE001）、员工自举、严格模式探针 401、
-  三端构建与站点启动全部通过。
-- **阻塞：浏览器内核未就位，3 条冒烟尚未实跑通过。** 本机
-  `/opt/meta-chromium/chrome` 为 Muse 浏览器定制构建，启动要求其自身域
-  策略（实测 `Hatch WebGL domain policy is required for browser startup`），
-  Playwright 通用启动参数无法驱动；改用 Playwright 自带 Chromium 时，
-  `npx playwright install chromium` 的下载动作触发了平台审批且未获批准、
-  下载未完成（`~/.cache/ms-playwright` 为空）。**待该下载获批后**，
-  `./run-e2e.sh` 会自动补下载并跑通全套（脚本已内置该分支），
-  或人工先行执行一次 `cd qa/e2e && npx playwright install chromium`。
+- **浏览器已解锁**：Playwright Chromium 经 Justin 2026-12-12 批准下载
+  （`~/.cache/ms-playwright/chromium_headless_shell-1255`），三端冒烟
+  首跑打通。首跑定位三处套件自身口径修正（非产品缺陷、断言未放宽）：
+  ① Element Plus 把 testid 直接落在原生 `<input>` 上，登录填写改
+  `lib/ui.ts` 双落点同语义；② 三端 hash 路由，goto 一律 `/#<path>`、
+  登录判据落在 hash 段；③ OMS 资产页为余额流水表、币种在选择器，
+  冒烟断言按真实页面结构等强校准（币种选择器回显 + 种子充值单号
+  流水回显）。
+- **B10 第一批已转化**（第 48 轮）：G1 `tests/oms-b10-g1.spec.ts`
+  （TC-WP01-006 菜单腿/首页卡片腿/正对照/子账号管理面 4 例绿；
+  直链腿曾发现缺陷 **D-48-01**（S2），Frontend 修复后第 50 轮
+  去 fixme 真浏览器复跑转绿并销项，TC-WP01-006 转全转）；
+  G2 `tests/wms-b10-g2.spec.ts`（处置状态两面筛选/自定义态新增停用/
+  次品弃置申请拦截入队驳回/退件处置落点切换 4 例绿）。
+- **三缺陷销项**（第 51 轮）：D-49-01 移库页、D-49-02 账单页接
+  real + 生成日期面、D-50-01 首页预警接 real 三处修复合入后，
+  三例去 fixme 原断言真浏览器复跑全绿销项（TC-WP03-006 选择器
+  腿 / TC-WP09-005 日期腿 / TC-WP07-023 预警腿）；套件 skipped
+  归零。首跑另暴露 G1 菜单腿 2 例被首页余额预警模态弹窗拦截
+  （种子预警余额 200 > 可下单 150，D-50-01 修复后真触发）——
+  G1 局部先确认弹窗再点菜单（弹窗断言在 G5 卷，不放 login
+  helper 以免掩盖），断言未放宽。
+- **B10 第二批已转化**（第 49 轮）：G3 `tests/wms-b10-g3.spec.ts`
+  （异常件队列登记入队→详情留痕→处置出清回读 / 类型筛选 /
+  未选落点拦截 3 例绿；TC-WP03-006 移库选择器腿缺陷 **D-49-01**
+  已于第 51 轮销项）；G4 `tests/omp-b10-g4.spec.ts`（费用项
+  DISPOSITION_QTY 时 dispositionAction 输入出现/必填拦截/保存
+  回读 1 例绿；TC-WP09-005 日期腿缺陷 **D-49-02** 已于第 51 轮
+  销项）。
+- **B10 第三批已转化**（第 50 轮）：G5 `tests/oms-b10-g5.spec.ts`
+  （TC-WP07-023 首页预警腿缺陷 **D-50-01** 已于第 51 轮销项）；
+  G6 `tests/oms-b10-g6.spec.ts`（TC-WP02-001 停用仓不进三处
+  业务下拉 3 例绿）；G7 第一批（TC-WP10-017 深链 2 例 +
+  TC-WP10-003 页签计数 1 例绿）。
+- **G7 第二批**（第 51 轮）：TC-WP10-002 页面腿转化绿（REST
+  提交后 OMS 列表行状态即时翻「仓库处理中」，无滞后旧值）；
+  G7 其余条目逐条可行性登记见第 51 轮报告 §3（首页卡缺
+  testid 004/006/007、平台层 010–014、悬空菜单节点观察项
+  015/016 等，未转不冒充）。
+- 套件现行规模：冒烟 3 + G1 5 + G2 4 + G3 4 + G4 2 + G5 1
+  + G6 3 + G7 4 = **26 例全绿、skipped 0**，
+  `./run-e2e.sh` 从零一条命令全栈复跑（第 51 轮数字见报告）。
 
 ## 启动方式
 
@@ -44,7 +72,7 @@ npm test                  # 仅跑 Playwright（栈须已就绪）
 | 鉴权 | 与 run-all.sh 同纪律：legacy 开态仅供员工自举（复用 `qa/automation/bootstrap-employee.mjs`，凭据落 `.runtime/employee.env`），随后**严格模式**（`legacy-header-mode=false`）重启 + 无令牌 401 探针，探针不过拒绝跑套件 |
 | 前端 | 三端以 `VITE_API_MODE=real`、`VITE_API_BASE=''`（同源相对基址）、`VITE_TENANT_ID`（取种子坐标）生产构建；产物经 `server/serve.mjs` 静态托管（OMP **5183** / OMS **5184** / WMS **5185**），`/api` 由站点**同源反向代理**转发后端——后端无 CORS 配置，浏览器零跨域（纯测试基建，不动产品口径） |
 | 登录 | 走真实登录页（testid 表单），令牌落 `sessionStorage`（`fleex-auth-token`）后以「离页 + 令牌在册」为成功判据；OMS 分阶段登录经 init script 预置种子受信任设备 ID（`fleex-device-id` = 种子 `AUTOMATION_DEVICE_ID`，与 API 套件 loginOms 同口径，产品验证链不变） |
-| 定位 | 一律 `data-testid`（清单 frontend/README §13，现行 881 处）；动态 testid 按种子数据键拼装（如客户代码）；禁止文案/样式定位。真实数据回显断言的定位对象仍是 testid 元素（如资产表内容含种子币种） |
+| 定位 | 一律 `data-testid`（清单 frontend/README §13，现行 1319 处）；动态 testid 按种子数据键拼装（如客户代码）；禁止文案/样式定位。Element Plus 把 testid 落在原生 input 上，填写经 `lib/ui.ts` 双落点同语义；el-select 浮层选项无 testid，以 testid 打开浮层后按数据键文本（状态 code / SKU）选定。真实数据回显断言的定位对象仍是 testid 元素 |
 | 凭据 | 源文件不写口令字面量：员工凭据运行时读 `.runtime/employee.env`，OMS 演示口令读 `DevSeedRunner` 种子常量定义（单一事实源） |
 
 ## 资源隔离口径（与 API 套件 / dev 环境错峰）
@@ -70,21 +98,25 @@ npm test                  # 仅跑 Playwright（栈须已就绪）
 
 ## B10 转化路线图（26 条 TC-WP10 页面集 + 各卷 UI 腿）
 
-转化在下一包（B10 转化包）执行，本包只备基建。分组与前置 testid 状态：
+第一批 G1/G2（第 48 轮）、第二批 G3/G4（第 49 轮）、第三批 G5/G6/G7 第一批（第 50 轮）、三缺陷销项 + G7 第二批（第 51 轮）已于 2026-12-12 转化落地；G7 其余条目可行性登记见第 51 轮报告。分组与前置 testid 状态：
 
 | 组 | 内容（来源） | testid 就绪 | 备注 |
 |---|---|---|---|
-| G1 OMS 账号/下单守卫 | TC-WP01-006 UI 三腿（无下单权限子账号：菜单隐藏 / 直链拦截 / 卡片不可达）；子账号管理面（账号簇新页） | ✅ 已就绪（账号簇包） | 需子账号夹具：经 OMS 账号管理 REST 建子账号 + 角色（转化包内以 API 预置，断言全走页面） |
-| G2 WMS 处置簇 | 处置状态配置页 / 退件次品处置面 / 次品弃置单面（P0007 新面，页面级复核） | ✅ 已就绪（处置簇包，`wms-disposition-*`、`wms-returns-defective-*`） | 可与 G1 并行先行 |
-| G3 WMS 入库/库存 | TC-WP03-006 目标库位选择器腿（只列可用库位）；异常件队列页全量 | ✅ 主体就绪 | 选择器下拉项为 Element Plus 浮层，定位口径在转化包定（优先 testid 祖先 + 结构定位，不用文案） |
-| G4 OMP 计费页 | TC-WP09-005 账单生成日期选择器「选择今日」腿；费用项 `dispositionAction` 输入（`omp-pricing-fee-disposition-action-input`） | ✅ 已就绪 | 日期面板同 G3 浮层口径 |
-| G5 OMS 预警呈现 | TC-WP07-023 OMS 首页预警弹窗 / 红标腿 | ✅ 已就绪 | 需余额预警触发夹具（REST 设预警余额 + 过账触发，API 套件已有同链场景可复用造数） |
-| G6 主数据下拉 | TC-WP02-001 业务下拉腿（停用仓不进业务下拉）等各页下拉呈现 | ✅ 已就绪 | 覆盖 OMS 建单仓选择器等 |
-| G7 TC-WP10 页面集其余 | 三端页面集 26 条中未被 G1–G6 吸收者（逐条以用例库为准） | 逐条核对 §13 清单后排期 | 缺 testid 的页面先回 Frontend 补标，再转化 |
+| G1 OMS 账号/下单守卫 | TC-WP01-006 UI 三腿（无下单权限子账号：菜单隐藏 / 直链拦截 / 卡片不可达）；子账号管理面（账号簇新页） | ✅ 已转化（第 48 轮） | 菜单/卡片/直链/正对照/管理面全绿；D-48-01 第 50 轮去 fixme 复跑销项。夹具 = REST 建角色/子账号 + 设备信任行例外（lib/api.ts） |
+| G2 WMS 处置簇 | 处置状态配置页 / 退件次品处置面 / 次品弃置单面（P0007 新面，页面级复核） | ✅ 已转化（第 48 轮，4 例绿） | 两面筛选/自定义态新增停用/弃置拦截入队驳回/退件落点切换 |
+| G3 WMS 入库/库存 | TC-WP03-006 目标库位选择器腿（只列可用库位）；异常件队列页全量 | ✅ 已转化（第 49 轮，D-49-01 第 51 轮销项） | 异常件队列 3 例 + 移库选择器腿 1 例全绿（`wms-transfer-target-location-select` 只列启用库位、不含系统虚拟位） |
+| G4 OMP 计费页 | TC-WP09-005 账单生成日期选择器「选择今日」腿；费用项 `dispositionAction` 输入（`omp-pricing-fee-disposition-action-input`） | ✅ 已转化（第 49 轮，D-49-02 第 51 轮销项） | dispositionAction 面 1 例 + 日期腿 1 例全绿（`omp-bill-generate-date-picker` 允许选今日、文本填入更新内部值） |
+| G5 OMS 预警呈现 | TC-WP07-023 OMS 首页预警弹窗 / 红标腿 | ✅ 已转化（第 50 轮，D-50-01 第 51 轮销项） | REST 阈值 999999 触发红标 + 弹窗、确认后红标保留、清除阈值刷新消失，1 例绿 |
+| G6 主数据下拉 | TC-WP02-001 业务下拉腿（停用仓不进业务下拉）等各页下拉呈现 | ✅ 已转化（第 50 轮，3 例绿） | 转运建单仓库选择器/入库仓库筛选/异常件仓库筛选，启用仓+种子仓在列、停用仓不在列 |
+| G7 TC-WP10 页面集其余 | WP-10 卷 18 条中未被 G1–G6 吸收者（003/005/017 已转） | 🔶 第二批已转化（第 51 轮，累计 4 例绿） | TC-WP10-017 深链 2 例 + 003 页签计数 1 例 + 002 状态即时一致 1 例；其余 001/004/006–016/018 逐条可行性登记见第 51 轮报告 §3（缺 testid 先回 Frontend 补标、平台层后续期、悬空菜单节点待总控定夺） |
 
-## run-all.sh 接入点建议（本包未并入，待总控定）
+## run-all.sh 接入形态（第 49 轮落地）
 
-- 建议形态：`qa/automation/run-all.sh` 增可选段 `WITH_E2E=1` 时在本套件
-  全绿后追加调用 `qa/e2e/run-e2e.sh`（独立栈、独立报告），默认关——
-  浏览器下载与构建使全量时长显著增加，夜间回归（Jenkins 分工提案）
-  再考虑默认开。接入须由 QA 在转化包一并落地并复跑两套件互扰验证。
+- `qa/automation/run-all.sh` 已增可选段：`WITH_E2E=1` 时在 Playwright
+  API + Cucumber 全绿后追加调用 `qa/e2e/run-e2e.sh`（独立栈、独立
+  报告），E2E 失败同样使 run-all 非零退出；**默认关**——E2E 从零
+  全栈约 7 分 40 秒（第 49 轮实测：后端构建/种子/三端生产构建约
+  4 分 40 秒 + Playwright 本体 3.0 分钟），显著拉长收尾门，夜间
+  回归（Jenkins 分工提案）再考虑默认开。
+- 开启时 run-all 先停 dev 后端再跑 E2E（两栈不并行全量，资源隔离
+  口径不变）；互扰验证数字见第 49 轮报告。
