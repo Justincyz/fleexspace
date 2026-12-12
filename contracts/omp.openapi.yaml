@@ -1,9 +1,30 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMP 管理后台 API
-  version: 1.0.23
+  version: 1.0.24
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.24（2026-12-12，D0003 通用费用记录后端包）新增
+    6 个操作，OMP 操作数 152 → 158，落地决策 D0003 + P0012 项三 c +
+    规格 §7.8（Justin 2026-12-12 批准 P0012 全部照并、D0003 另派实现包）：
+    头程等未结构化费用独立记账，不经报价方案计价。① 通用费用记录面：
+    POST /api/omp/generic-fee-records 创建（只记账不扣款；金额非零、行级
+    4 位舍入 D0008、可负；币种三位字母代码归一化大写；关联单据类型/单号
+    同有同无、存在性与客户归属校验；权限 = 创建补入费用 OMP-10.1.7）、
+    GET 列表（customerId 必填、status 可选，含已作废；权限 = 搜索
+    OMP-10.1.1）、GET /{id} 详情、POST /{id}/void 作废（仅未出账、终态
+    不物理删除、无 DELETE 面；权限 = OMP-10.1.7 或手动调整费用
+    OMP-10.1.5）。状态 UNBILLED 未出账 / BILLED 已出账 / VOIDED 已作废。
+    ② 账单汇集衔接：POST /api/omp/bills 请求新增可选 genericFeeRecordIds
+    （与 feeDocIds 可混合、也可只含通用费用，两者皆空拒绝；同客户同币种；
+    生成时点记录转 BILLED 并逐条过账余额 GENERIC_FEE_CHARGE，账单废弃
+    回滚 UNBILLED 并等额冲回 GENERIC_FEE_REVERSAL，核销口径与费用单
+    一致）；GET /api/omp/bills/billable-generic-fee-records 可出账候选；
+    GET /api/omp/bills/{id}/generic-fee-records 账单内记录。新增 schema
+    GenericFeeRecordView / CreateGenericFeeRecordRequest /
+    VoidGenericFeeRecordRequest。迁移第二十一支草案待 Infra 落定。
+    Backend 按 AGENTS.md §6 升版，需知会 Frontend（记费用面 + 账单汇集
+    勾选接线另包）与 QA（D0003 转换；实现与测试见 backend/README §73）。
     变更记录：1.0.23（2026-12-11，P0011 员工停用客户绑定转交后端包）新增
     11 个操作，OMP 操作数 141 → 152，落地已批准 P0011 + D0013 + 规格 §8.4：
     责任模型 = 员工-客户绑定（一客户至多一负责员工、一员工可绑多客户，单据
@@ -1783,7 +1804,7 @@ paths:
   /api/omp/bills:
     post:
       tags: [billing]
-      summary: 生成账单（生成即费用单转已出账）
+      summary: 生成账单（生成即费用单/通用费用记录转已出账并过账）
       parameters: [$ref: '#/components/parameters/TenantId']
       requestBody:
         required: true
@@ -1791,10 +1812,11 @@ paths:
           application/json:
             schema:
               type: object
-              required: [customerId, feeDocIds]
+              required: [customerId]
               properties:
                 customerId: {type: integer, format: int64}
-                feeDocIds: {type: array, items: {type: integer, format: int64}}
+                feeDocIds: {type: array, items: {type: integer, format: int64}, description: 可出账费用单 id 集（与 genericFeeRecordIds 至少一项非空）}
+                genericFeeRecordIds: {type: array, items: {type: integer, format: int64}, description: 通用费用记录 id 集（D0003；可与费用单混合汇集，也可只含通用费用）}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
@@ -1861,6 +1883,71 @@ paths:
       parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
       responses:
         '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/bills/billable-generic-fee-records:
+    get:
+      tags: [billing]
+      summary: 可出账通用费用记录（D0003；客户名下未出账记录）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/bills/{id}/generic-fee-records:
+    get:
+      tags: [billing]
+      summary: 账单内含通用费用记录（D0003）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/generic-fee-records:
+    post:
+      tags: [billing]
+      summary: 创建通用费用记录（D0003 头程泛化记账；只记账不扣款，权限 OMP-10.1.7 创建补入费用）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/CreateGenericFeeRecordRequest'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [billing]
+      summary: 通用费用记录列表（customerId 必填、status 可选含已作废；权限 OMP-10.1.1 搜索）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: status, in: query, required: false, schema: {type: string, enum: [UNBILLED, BILLED, VOIDED]}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
+  /api/omp/generic-fee-records/{id}:
+    get:
+      tags: [billing]
+      summary: 通用费用记录详情（权限 OMP-10.1.1 搜索）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/generic-fee-records/{id}/void:
+    post:
+      tags: [billing]
+      summary: 作废通用费用记录（仅未出账、终态不物理删除、无删除面；权限 OMP-10.1.7 或 OMP-10.1.5）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/VoidGenericFeeRecordRequest'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/omp/recharges/pending:
     get:
       tags: [billing]
@@ -2866,3 +2953,39 @@ components:
       type: object
       properties:
         note: {type: string, nullable: true, description: 出清备注（入审计）}
+    GenericFeeRecordView:
+      type: object
+      description: 通用费用记录（D0003；UNBILLED 未出账 / BILLED 已出账 / VOIDED 已作废终态）
+      properties:
+        id: {type: integer, format: int64}
+        docNo: {type: string, description: GF 前缀单号}
+        customerId: {type: integer, format: int64}
+        amount: {type: number, description: 金额（可负冲减；行级 4 位舍入 D0008）}
+        currency: {type: string, description: 三位字母币种代码（大写）}
+        remark: {type: string, nullable: true}
+        relatedDocType: {type: string, nullable: true, enum: [INBOUND_ORDER, OUTBOUND_ORDER, RETURN_ORDER, FEE_DOCUMENT, BILL]}
+        relatedDocNo: {type: string, nullable: true}
+        businessDate: {type: string, format: date, description: 费用所属日期（账期汇集口径）}
+        status: {type: string, enum: [UNBILLED, BILLED, VOIDED]}
+        billId: {type: integer, format: int64, nullable: true, description: 所属账单（汇集时回填、废弃回滚清空）}
+        createdBy: {type: string, nullable: true}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        voidedBy: {type: string, nullable: true}
+        voidedAt: {type: string, format: date-time, nullable: true}
+        voidReason: {type: string, nullable: true}
+    CreateGenericFeeRecordRequest:
+      type: object
+      required: [customerId, amount]
+      properties:
+        customerId: {type: integer, format: int64}
+        amount: {type: number, description: 非零（可负）；服务端行级四舍五入 4 位}
+        currency: {type: string, description: 三位字母代码（如 USD/EUR/CNY），大小写不敏感}
+        remark: {type: string, nullable: true}
+        relatedDocType: {type: string, nullable: true, enum: [INBOUND_ORDER, OUTBOUND_ORDER, RETURN_ORDER, FEE_DOCUMENT, BILL], description: 与 relatedDocNo 同有同无；单据须存在且归属该客户}
+        relatedDocNo: {type: string, nullable: true}
+        businessDate: {type: string, format: date, nullable: true, description: 省略 = 记账当日}
+    VoidGenericFeeRecordRequest:
+      type: object
+      properties:
+        reason: {type: string, nullable: true, description: 作废原因（入审计）}

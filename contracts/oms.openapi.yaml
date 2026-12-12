@@ -1,9 +1,28 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMS 客户端 API
-  version: 1.0.23
+  version: 1.0.24
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.24（2026-12-12，OMS 余额预警读面补齐包 D-50-01 后端腿）
+    新增 1 个操作，OMS 操作数 85 → 86：GET /api/oms/billing/balance-warning
+    余额预警读面（TC-WP07-023 OMS 实时比对数据源，补 frontend/README §54
+    登记的缺端点）——账号定界（account 归属客户决定范围，不接受自报
+    customerId；子账号同客户口径、不做角色过滤；账号不存在回 404
+    ACCOUNT_NOT_FOUND），逐币种回 BalanceWarningView 数组（币种升序；
+    币种集 = 余额币种 ∪ 授信行币种，P0004 逐币种口径；creditLimit 为
+    有效授信、到期行按 0，恒有 orderableAmount = balance + creditLimit；
+    warningBalance 未配置回 null = 不预警；判定 orderableAmount <
+    warningBalance 触发，与后端 BalanceWarningService 及前端
+    balanceWarningState 同源；无余额且无授信行回空数组）。同版顺带补齐
+    既有 GET /api/oms/report/stock 数据面（操作数不变）：响应新增
+    stockInWarehouse（在库含锁定）/ stockInTransit（在途）/
+    stockTotalOmsCaliber（两者之和，OMS 口径 TC-WP10-007），仓库范围按
+    账号生效集合收窄（TC-WP01-004），原 account/customerId/report 字段
+    与 403 权限拦截不变。Backend 按 AGENTS.md §6 升版，需知会 Frontend
+    （以回读阈值喂 balanceWarningState 接 real 触发 + 库存卡数字接线）
+    与 QA（去 G5 fixme 验收 TC-WP07-023 页面腿；实现与测试见
+    backend/README §73）。
     变更记录：1.0.23（2026-12-10，OMS 出库多行建单包）无操作增减，OMS 操作数
     仍 85：1 处既有操作请求口径收紧——POST /api/oms/outbound-orders 的
     OutboundCreate.lines 由无约束数组明确为 1–100 行（minItems 1 / maxItems 100）：
@@ -670,7 +689,7 @@ paths:
   /api/oms/report/stock:
     get:
       tags: [product]
-      summary: 库存报表（服务端权限拦截：无权限返回 403，不靠菜单隐藏）
+      summary: 库存报表（服务端权限拦截：无权限返回 403，不靠菜单隐藏；v1.0.24 补数据面 stockInWarehouse/stockInTransit/stockTotalOmsCaliber，OMS 口径在库含锁定+在途）
       parameters: [$ref: '#/components/parameters/TenantId']
       responses:
         '200': {$ref: '#/components/responses/Ok'}
@@ -1183,6 +1202,27 @@ paths:
         - {name: currency, in: query, schema: {type: string, default: USD}}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
+  /api/oms/billing/balance-warning:
+    get:
+      tags: [billing]
+      summary: 余额预警读面（账号定界逐币种：余额/有效授信/可下单/预警阈值，未配置阈值回 null 不预警；v1.0.24 新增，D-50-01）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+      responses:
+        '200':
+          description: 逐币种预警读面行（币种升序）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: {type: integer}
+                  message: {type: string}
+                  data:
+                    type: array
+                    items: {$ref: '#/components/schemas/BalanceWarningView'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/oms/billing/flows:
     get:
       tags: [billing]
@@ -1435,6 +1475,15 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/ApiResponse'}
   schemas:
+    BalanceWarningView:
+      type: object
+      required: [currency, balance, creditLimit, orderableAmount]
+      properties:
+        currency: {type: string, description: 币种}
+        balance: {type: number, description: 该币种余额（无余额行按 0）}
+        creditLimit: {type: number, description: 该币种有效授信（P0004 逐币种；到期行按 0；无行按 0）}
+        orderableAmount: {type: number, description: 可下单金额 = balance + creditLimit}
+        warningBalance: {type: number, nullable: true, description: 预警余额阈值（标量同币种比较）；未配置回 null = 不预警}
     ApiResponse:
       type: object
       properties:

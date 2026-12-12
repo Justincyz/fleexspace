@@ -10,6 +10,9 @@ public interface OutboundOrderRepository extends JpaRepository<OutboundOrder, Lo
 
     Optional<OutboundOrder> findByTenantIdAndId(Long tenantId, Long id);
 
+    /** 通用费用记录关联单据存在性校验（D0003）。 */
+    Optional<OutboundOrder> findByTenantIdAndDocNo(Long tenantId, String docNo);
+
     List<OutboundOrder> findByTenantIdAndCustomerId(Long tenantId, Long customerId);
 
     /** OMS 出库单列表（客户维度 + OMS 状态筛选，联调轮契约缺口补齐）。 */

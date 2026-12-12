@@ -105,3 +105,7 @@
 | in_fee_document | status CHECK 扩值 | `UNBILLED` 未计费 → `BILLED` 已计费 → `POSTED` 已出账（账单生成时点转入，批次 C / M1 口径；账单废弃回滚为 BILLED）；原 CHECK 仅单值 UNBILLED，以 ALTER 换约束 |
 | in_fee_document_line | 增 `adjustment` boolean 非空 default false | 手动调整行标记（增值服务勾选计费 / 人工增减行）；调整行金额在费用单出账时才合并过账（批次 I 口径，TC-WP09-008）；DB DEFAULT 仅为存量行回填（评审发现 1） |
 | out_exception | type CHECK 扩值 | 增 `BALANCE_NEGATIVE`（实扣后余额为负，D0007 / 规格 §10.2 #5 落点）/ `ORDER_LIMIT_EXCEEDED`（实扣超限制下单金额，扣费环节二次复核落点）；type 列 varchar(28) 长度足够（新值最长 20），无结构变更 |
+
+## bl_generic_fee_record — 通用费用记录（第二十一支迁移，2026-12-12 Infra 已落定）
+
+决策 D0003 / P0012 项三 c / 规格 §7.8：头程等未结构化费用的独立记账载体，不经报价方案计价。状态 `UNBILLED` 未出账（创建只记账不扣款）→ `BILLED` 已出账（账单汇集时点转入并过账 `GENERIC_FEE_CHARGE`，账单废弃回滚 `UNBILLED` 并冲回 `GENERIC_FEE_REVERSAL`）；`UNBILLED` → `VOIDED` 已作废终态（不物理删除，已出账须先废弃账单回滚）。唯一约束 `uq_bl_generic_fee_record_doc_no`（tenant_id + doc_no）；CHECK：金额非零、状态三值、关联单据类型五值与类型/单号同有同无、状态与 bill_id/作废字段一致性（未出账/已出账须 voided_by/voided_at/void_reason 均空——void_reason 一致性为 Infra 落定修正补齐；已作废须 voided_by 非空白 + voided_at 非空，作废原因服务层可空不强制）。`bl_balance_flow.type` CHECK 同支扩 `GENERIC_FEE_CHARGE` / `GENERIC_FEE_REVERSAL` 两值（与 `BalanceFlow.Type` 七值逐字相符）。索引：`idx_bl_generic_fee_record_customer`（tenant_id + customer_id + status，列表与汇集候选）、`idx_bl_generic_fee_record_bill`（tenant_id + bill_id，账单内回查与废弃回滚）。

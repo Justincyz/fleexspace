@@ -815,3 +815,34 @@ Backend 在分支 `feat/backend-p0005-billing-weights` @ 63697ae 交付 P0005 �
 
 - 任一其他环境如曾以草案形态应用过第二十支，落定后校验和变化（头注 + 五条 CHECK），须 `scripts/dev-db.sh reset` 后重跑全链（QA run-all 自带 reset，不受影响）；本机共享 dev 库经实查未应用（见上），无此处置。
 - 既有待办不变。
+
+## 2026-12-12 · D0003 通用费用记录第二十一支迁移 Infra 审核与落定（Infra Owner，分支 feat/infra-mig21-finalize）
+
+### 审核结论：通过，落定（含一项 CHECK 兜底修正，登记于下）
+
+- **衔接与版本**：`V20261212133000__add_generic_fee_record.sql` 时间戳版本全目录唯一，衔接第二十支 `V20261211100000` 之后；新表 `bl_generic_fee_record` + 2 条索引（客户状态维、账单维）+ 存量表 `bl_balance_flow` 的 type CHECK 扩 `GENERIC_FEE_CHARGE` / `GENERIC_FEE_REVERSAL`（drop 旧约束后以同名重建七值，旧五值与原约束逐字相符、无存量行受影响）。回滚口径（恢复五值 CHECK + drop 新表）成立；既有 20 支迁移原文一字未动。
+- **逐列对齐**：新表 19 列与 `GenericFeeRecord` 实体（含 BaseEntity 六列）逐项一致——doc_no varchar(32) 非空且 `(tenant_id, doc_no)` 唯一约束名与列集同实体 `@UniqueConstraint` 逐字相符；customer_id bigint 非空；amount numeric(19,4) 非空（D0008 行级 4 位）；currency varchar(8) 非空；remark varchar(512) 可空；related_doc_type varchar(24) 可空、五值与 `RelatedDocType` 枚举逐字相符；related_doc_no varchar(64) 可空；business_date date 非空；status varchar(16) 非空、三值与 `Status` 枚举逐字相符；bill_id bigint 可空；voided_by varchar(64) / voided_at timestamptz / void_reason varchar(512) 可空。流水类型七值与 `BalanceFlow.Type` 枚举逐字相符，type 列 varchar(24) 容纳最长新值 `GENERIC_FEE_REVERSAL`（20 字符）。跨表引用一律 id 列、无 FK，合全仓约定；实体侧零改动。
+- **CHECK 口径审查**：金额非零（服务层四舍五入后判零，DB 兜底同口径）；状态三值、关联类型五值枚举域；关联类型/单号同有同无且单号非空白（服务层 trim 后同判）；状态形状（UNBILLED 须 bill_id 与作废三字段均空、BILLED 须 bill_id 非空且作废字段均空、VOIDED 须 bill_id 空且 voided_by 非空白 + voided_at 非空）与服务层创建/汇集/回滚/作废全部写入形态逐一对应。作废原因服务层可空（`voidRecord` 空白归一 null），不强制必填。币种三位字母格式、关联单据存在性与客户归属为跨表/格式语义，维持服务层。
+- **存量口径认可**：新表空起步、无回填；既有费用单手动调整行不迁移、不互相替代（D0003/P0012 项三 c 定案）。新增列不落 DB DEFAULT，合全仓先例。
+- **落定修正（状态形状补 void_reason 一致性）**：草案状态形状 CHECK 只约束 voided_by / voided_at，void_reason 在 UNBILLED/BILLED 下可非空——与作废留痕三列同属作废形态，补 `void_reason is null` 至 UNBILLED/BILLED 两分支（VOIDED 分支不约束，原因可空口径不变）。除此一项外 DDL 与草案一字未动（机械 diff 核对：非注释行仅两分支各加 `and void_reason is null`，其余为头注修订）。形状 CHECK 以「枚举域外值放行」写法与状态枚举 CHECK 正交，非法状态仍由枚举 CHECK 按名拦截（探针实证）。
+
+### 独立复验（一次性 PG 16.4 实例，端口 15498，与共享 dev 15457 错峰隔离；应用端口 18098，种子坐标走独立文件）
+
+- **空库全链（库 fleex_mig21）**：dev+devseed profile、`SPRING_JPA_HIBERNATE_DDL_AUTO=validate`。Flyway 日志原文：`Successfully applied 21 migrations to schema "public", now at version v20261212133000`。巡检原文：flyway success 计数 = **21**；public BASE TABLE 计数 = **114**（113 实体/集合表 + 历史表）。validate 启动健康检查 UP、日志无 SchemaManagementException。种子装载日志原文：`[devseed] 装载完成：tenant=1 customer=5PAE001(1) customer2=5PAE002(2) customer3=5PAE003(3) warehouse=1 plan=DEV-QS-001 inbound=1 defect=3`。`scripts/dev-smoke.sh`（BASE 指向 18098）：尾行原文 `SMOKE ALL PASS`。
+- **pg_catalog 实建核对**：新表 19 列（名/类型/列宽/可空）与落定文件逐项相符；约束 7 条回读在册（主键、doc_no 唯一、金额非零/状态/关联类型/关联形状/状态形状五 CHECK）；2 条命名索引全数在册；`ck_bl_balance_flow_type` 定义回读为七值。
+- **约束探针（直插实测，20 路全符）**：放行 8——未出账普通行、负金额、关联成对、已出账带账单、已作废全字段、已作废无原因、流水 `GENERIC_FEE_CHARGE`、流水 `GENERIC_FEE_REVERSAL`。按名拦截 12——零金额被 `ck_bl_generic_fee_record_amount_nonzero` 拦截；非法状态被 `ck_bl_generic_fee_record_status` 拦截；关联只填类型/只填单号/单号空白被 `ck_bl_generic_fee_record_related_doc_shape` 拦截；非法关联类型被 `ck_bl_generic_fee_record_related_doc_type` 拦截；未出账带 bill_id、已出账缺 bill_id、已作废缺 voided_by、未出账带 void_reason（落定修正腿）被 `ck_bl_generic_fee_record_state_shape` 拦截；同租户同 doc_no 双插被 `uq_bl_generic_fee_record_doc_no` 拦截；非法流水类型被 `ck_bl_balance_flow_type` 拦截。探针全程事务回滚、零残留。
+- **存量升级路径（库 fleex_mig21_stock）**：先以 `--spring.flyway.target=20261211100000` 仅应用 20 支（ddl-auto=none），直插旧口径资金流水 2 行（ADJUSTMENT_CHARGE / RECHARGE_CREDIT）；再全链启动（validate 口径），日志原文：`Migrating schema "public" to version "20261212133000 - add generic fee record"`、`Successfully applied 1 migration`，validate 冷启通过、应用启动 UP；回读 `flyway=21 tables=114 flows=2 generic=0`——存量流水完好、新表空起步、无回填。
+- 复验后已停应用、停隔离实例并删除其数据目录；共享 dev 环境与共享种子坐标文件未动（本轮种子坐标走独立文件）；未动 ~/.m2 的 zonky PG 16.4.0。
+- **共享 dev 库处置实查（只读）**：落定当日实查本机共享 dev 库（15457 / fleex_dev，运行中）——flyway success 计数 = **20**，最新版本 `20261211100000`，public BASE TABLE = **113**；结论：第二十一支未曾以草案形态应用到共享 dev 库，**无校验和冲突、无需 reset**，下次 dev 启动将以落定版应用第 21 支。
+
+### 落定处置（本批同批完成）
+
+- 迁移文件头改为落定版并注明审核结论、一项落定修正与复验摘要。
+- `database/migrations/README.md` 第二十一支条目改为已落定：「21 支覆盖全部 113 实体/集合表」。
+- `database/schema/closeout-tables.md` 通用费用节去草案注、补 void_reason 一致性与流水类型扩值口径；`database/schema/README.md` 状态行同步第二十一支落定、覆盖 113 表。
+- `backend/fleex-app/src/main/resources/application-dev.yml` 头注迁移口径同步为「21 支，113 表」（仅头注文字，未动任何配置项）。
+
+### 遗留（转总控）
+
+- 任一其他环境如曾以草案形态应用过第二十一支，落定后校验和变化（头注 + 状态形状 CHECK 一处），须 `scripts/dev-db.sh reset` 后重跑全链（QA run-all 自带 reset，不受影响）；本机共享 dev 库经实查未应用（见上），无此处置。
+- 既有待办不变。
