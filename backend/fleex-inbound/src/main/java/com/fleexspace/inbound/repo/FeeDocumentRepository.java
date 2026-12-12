@@ -10,6 +10,9 @@ public interface FeeDocumentRepository extends JpaRepository<FeeDocument, Long> 
 
     Optional<FeeDocument> findByTenantIdAndId(Long tenantId, Long id);
 
+    /** 通用费用记录关联单据存在性校验（D0003）。 */
+    Optional<FeeDocument> findByTenantIdAndDocNo(Long tenantId, String docNo);
+
     List<FeeDocument> findByTenantIdAndSourceTypeAndSourceId(Long tenantId, FeeDocument.SourceType sourceType,
                                                              Long sourceId);
 

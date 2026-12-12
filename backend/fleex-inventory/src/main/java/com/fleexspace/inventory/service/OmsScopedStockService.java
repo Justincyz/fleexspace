@@ -64,6 +64,32 @@ public class OmsScopedStockService {
                 tenantId, account.getCustomerId(), effective);
     }
 
+
+    /** OMS 首页库存卡汇总（TC-WP10-007 OMS 口径：在库含锁定 + 在途，合计明示口径差）。 */
+    public record StockSummary(long stockInWarehouse, long stockInTransit, long stockTotalOmsCaliber) {
+    }
+
+    /** 库存汇总（仓库维度口径）：在库与在途均按账号生效仓库集合汇总。 */
+    @Transactional(readOnly = true)
+    public StockSummary stockSummaryForAccount(Long tenantId, OmsAccount account) {
+        Set<Long> effective = effectiveWarehouseIds(tenantId, account);
+        long inWarehouse;
+        long inTransit;
+        if (effective == null) {
+            inWarehouse = inventoryRepository.sumQtyTotalByCustomer(tenantId, account.getCustomerId());
+            inTransit = inventoryRepository.sumQtyInTransitByCustomer(tenantId, account.getCustomerId());
+        } else if (effective.isEmpty()) {
+            inWarehouse = 0L;
+            inTransit = 0L;
+        } else {
+            inWarehouse = inventoryRepository.sumQtyTotalByCustomerAndWarehouses(
+                    tenantId, account.getCustomerId(), effective);
+            inTransit = inventoryRepository.sumQtyInTransitByCustomerAndWarehouses(
+                    tenantId, account.getCustomerId(), effective);
+        }
+        return new StockSummary(inWarehouse, inTransit, inWarehouse + inTransit);
+    }
+
     /** 可用 SKU（产品主数据口径）：客户在册已审核产品数，与仓库范围无关（批次 S 定论）。 */
     @Transactional(readOnly = true)
     public long approvedSkuCount(Long tenantId, Long customerId) {

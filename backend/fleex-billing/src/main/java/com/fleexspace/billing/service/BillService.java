@@ -3,7 +3,9 @@ package com.fleexspace.billing.service;
 import com.fleexspace.billing.domain.AsyncTask;
 import com.fleexspace.billing.domain.BalanceFlow;
 import com.fleexspace.billing.domain.Bill;
+import com.fleexspace.billing.domain.GenericFeeRecord;
 import com.fleexspace.billing.repo.BillRepository;
+import com.fleexspace.billing.repo.GenericFeeRecordRepository;
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
 import com.fleexspace.inbound.domain.FeeDocument;
@@ -31,6 +33,10 @@ import java.util.List;
  * （规格修正口径，TC-WP09-004 ★——领星不同步为缺陷）。
  * 导出走任务中心异步口径：生成任务记录 + xlsx 文件，文件名
  * Bill_&lt;客户代码&gt;_&lt;账期起~止&gt;_&lt;时间戳&gt;.xlsx（批次 M1 实测命名）；失败留任务记录与原因。
+ * 通用费用记录（D0003 / 规格 §7.8）同链汇集：归客户 × 币种随账单出账，
+ * 生成时点转已出账并过账余额（GENERIC_FEE_CHARGE，与手动调整行同口径），
+ * 废弃时回滚未出账并等额冲回（GENERIC_FEE_REVERSAL）；账单可只含通用
+ * 费用记录（无源单据的头程费用独立出账）。核销口径与费用单一致。
  */
 @Service
 public class BillService {
@@ -38,17 +44,20 @@ public class BillService {
     private static final DateTimeFormatter TS = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
 
     private final BillRepository billRepository;
+    private final GenericFeeRecordRepository genericFeeRecordRepository;
     private final FeeDocumentRepository feeDocumentRepository;
     private final CustomerRepository customerRepository;
     private final BalanceLedgerService ledgerService;
     private final TaskCenterService taskCenterService;
 
     public BillService(BillRepository billRepository,
+                       GenericFeeRecordRepository genericFeeRecordRepository,
                        FeeDocumentRepository feeDocumentRepository,
                        CustomerRepository customerRepository,
                        BalanceLedgerService ledgerService,
                        TaskCenterService taskCenterService) {
         this.billRepository = billRepository;
+        this.genericFeeRecordRepository = genericFeeRecordRepository;
         this.feeDocumentRepository = feeDocumentRepository;
         this.customerRepository = customerRepository;
         this.ledgerService = ledgerService;
@@ -64,14 +73,39 @@ public class BillService {
                 tenantId, customerId, FeeDocument.Status.BILLED);
     }
 
+    /** 账单汇集候选（通用费用）：客户名下未出账、未挂账单的通用费用记录（D0003）。 */
+    @Transactional(readOnly = true)
+    public List<GenericFeeRecord> billableGenericFeeRecords(Long tenantId, Long customerId) {
+        return genericFeeRecordRepository
+                .findByTenantIdAndCustomerIdAndStatusAndBillIdIsNullOrderByIdAsc(
+                        tenantId, customerId, GenericFeeRecord.Status.UNBILLED);
+    }
+
     @Transactional
     public Bill generateBill(Long tenantId, Long customerId, List<Long> feeDocIds, String operator) {
-        if (feeDocIds == null || feeDocIds.isEmpty()) {
-            throw new BizException(ErrorCode.VALIDATION_FAILED, "生成账单须至少选择一张费用单");
+        return generateBill(tenantId, customerId, feeDocIds, List.of(), operator);
+    }
+
+    /**
+     * 生成账单：费用单与通用费用记录可混合汇集（同客户同币种），也可只含
+     * 通用费用记录。通用费用在生成时点转已出账并逐条过账余额；账期取全部
+     * 汇集行业务日期 min~max；仓维度只看费用单（通用费用无仓，不破单仓判定）。
+     */
+    @Transactional
+    public Bill generateBill(Long tenantId, Long customerId, List<Long> feeDocIds,
+                             List<Long> genericFeeRecordIds, String operator) {
+        List<Long> docIds = feeDocIds == null ? List.of() : feeDocIds;
+        List<Long> recordIds = genericFeeRecordIds == null ? List.of() : genericFeeRecordIds;
+        if (docIds.isEmpty() && recordIds.isEmpty()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "生成账单须至少选择一张费用单或一条通用费用记录");
         }
-        List<FeeDocument> docs = feeDocIds.stream()
+        List<FeeDocument> docs = docIds.stream()
                 .map(id -> feeDocumentRepository.findByTenantIdAndId(tenantId, id)
                         .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "费用单不存在: " + id)))
+                .toList();
+        List<GenericFeeRecord> records = recordIds.stream()
+                .map(id -> genericFeeRecordRepository.findByTenantIdAndId(tenantId, id)
+                        .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "通用费用记录不存在: " + id)))
                 .toList();
         String currency = null;
         LocalDate periodStart = null;
@@ -107,6 +141,25 @@ public class BillService {
             }
             total = total.add(doc.getTotalAmount());
         }
+        for (GenericFeeRecord record : records) {
+            if (!record.getCustomerId().equals(customerId)) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "通用费用记录 " + record.getDocNo() + " 不属于该客户，不可汇集同一账单");
+            }
+            if (record.getStatus() != GenericFeeRecord.Status.UNBILLED || record.getBillId() != null) {
+                throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                        "通用费用记录 " + record.getDocNo() + " 非未出账状态（" + record.getStatus() + "），不可汇集");
+            }
+            if (currency == null) {
+                currency = record.getCurrency();
+            } else if (!currency.equals(record.getCurrency())) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED, "汇集单据币种不一致，不可生成同一账单");
+            }
+            LocalDate date = record.getBusinessDate();
+            periodStart = periodStart == null || date.isBefore(periodStart) ? date : periodStart;
+            periodEnd = periodEnd == null || date.isAfter(periodEnd) ? date : periodEnd;
+            total = total.add(record.getAmount());
+        }
         Bill bill = new Bill();
         bill.setTenantId(tenantId);
         bill.setDocNo("BL" + LocalDateTime.now().format(TS)
@@ -136,6 +189,18 @@ public class BillService {
                         adjustmentSum.negate(), "BILL", bill.getId(), bill.getDocNo(),
                         "费用补收：费用单 " + doc.getDocNo() + " 手动调整金额于出账时过账", operator);
             }
+        }
+        for (GenericFeeRecord record : records) {
+            record.setStatus(GenericFeeRecord.Status.BILLED);
+            record.setBillId(bill.getId());
+            record.setUpdatedBy(operator);
+            genericFeeRecordRepository.save(record);
+            ledgerService.post(tenantId, customerId, record.getCurrency(),
+                    BalanceFlow.Type.GENERIC_FEE_CHARGE, record.getAmount().negate(),
+                    "GENERIC_FEE_RECORD", record.getId(), record.getDocNo(),
+                    "通用费用出账过账：" + record.getDocNo()
+                            + (record.getRemark() == null ? "" : "（" + record.getRemark() + "）")
+                            + "，账单 " + bill.getDocNo(), operator);
         }
         return bill;
     }
@@ -215,6 +280,17 @@ public class BillService {
             doc.setUpdatedBy(operator);
             feeDocumentRepository.save(doc);
         }
+        for (GenericFeeRecord record : genericFeeRecordRepository
+                .findByTenantIdAndBillIdOrderByIdAsc(tenantId, billId)) {
+            ledgerService.post(tenantId, bill.getCustomerId(), record.getCurrency(),
+                    BalanceFlow.Type.GENERIC_FEE_REVERSAL, record.getAmount(),
+                    "GENERIC_FEE_RECORD", record.getId(), record.getDocNo(),
+                    "账单废弃回滚：通用费用 " + record.getDocNo() + " 出账过账冲回", operator);
+            record.setStatus(GenericFeeRecord.Status.UNBILLED);
+            record.setBillId(null);
+            record.setUpdatedBy(operator);
+            genericFeeRecordRepository.save(record);
+        }
         bill.setStatus(Bill.Status.DISCARDED);
         bill.setUpdatedBy(operator);
         return billRepository.save(bill);
@@ -230,6 +306,12 @@ public class BillService {
     @Transactional(readOnly = true)
     public List<FeeDocument> billDocuments(Long tenantId, Long billId) {
         return feeDocumentRepository.findByTenantIdAndBillIdOrderByIdAsc(tenantId, billId);
+    }
+
+    /** 账单内含通用费用记录（D0003；与 billDocuments 同源回查）。 */
+    @Transactional(readOnly = true)
+    public List<GenericFeeRecord> billGenericFeeRecords(Long tenantId, Long billId) {
+        return genericFeeRecordRepository.findByTenantIdAndBillIdOrderByIdAsc(tenantId, billId);
     }
 
     /** OMP 账单列表（全部状态，含未对账与已废弃）。 */

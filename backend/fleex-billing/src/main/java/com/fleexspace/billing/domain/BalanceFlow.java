@@ -26,6 +26,10 @@ public class BalanceFlow extends BaseEntity {
         ADJUSTMENT_CHARGE,
         /** 账单废弃回滚已过账的调整金额（与 ADJUSTMENT_CHARGE 等额反向）。 */
         ADJUSTMENT_REVERSAL,
+        /** 通用费用记录随账单汇集出账时过账（D0003；与调整行同口径，未出账不扣款）。 */
+        GENERIC_FEE_CHARGE,
+        /** 账单废弃回滚已过账的通用费用（与 GENERIC_FEE_CHARGE 等额反向）。 */
+        GENERIC_FEE_REVERSAL,
         /** 重新计费差额轧差（新结算 − 旧结算的反向过账，可正可负）。 */
         RECALC_DELTA,
         /** 充值审核通过入账。 */
@@ -48,7 +52,7 @@ public class BalanceFlow extends BaseEntity {
     @Column(nullable = false, precision = 19, scale = 6)
     private BigDecimal balanceAfter;
 
-    /** 来源类型：FEE_DOCUMENT / BILL / RECHARGE_ORDER。 */
+    /** 来源类型：FEE_DOCUMENT / BILL / RECHARGE_ORDER / GENERIC_FEE_RECORD。 */
     @Column(length = 24)
     private String refType;
 

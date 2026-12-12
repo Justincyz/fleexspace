@@ -16,7 +16,9 @@ import java.time.LocalDate;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
 
 /**
  * 余额预警（规格 §5.7 / TC-WP07-023，P0004 衔接口径）：逐币种判定——
@@ -84,6 +86,39 @@ public class BalanceWarningService {
             }
         }
         return result;
+    }
+
+
+    /** OMS 余额预警读面行（D-50-01 后端腿）：逐币种余额/有效授信/可下单/预警阈值。 */
+    public record BalanceWarningView(String currency, BigDecimal balance, BigDecimal creditLimit,
+                                     BigDecimal orderableAmount, BigDecimal warningBalance) {
+    }
+
+    /**
+     * OMS 账号定界读面数据（只读，不落预警记录）：币种集合与 evaluate 同口径
+     * （余额币种 ∪ 授信行币种，P0004 逐币种），币种升序稳定呈现；
+     * creditLimit 为有效授信（到期行按 0，与可下单计算同源），故恒有
+     * orderableAmount = balance + creditLimit；warningBalance 未配置回 null（不预警）。
+     * 无余额且无授信行时回空清单（与 evaluate 空评估同口径，不发明币种）。
+     */
+    @Transactional(readOnly = true)
+    public List<BalanceWarningView> balanceWarningView(Long tenantId, Long customerId) {
+        Customer customer = load(tenantId, customerId);
+        Set<String> currencies = new TreeSet<>();
+        if (customer.getBalances() != null) {
+            currencies.addAll(customer.getBalances().keySet());
+        }
+        creditLimitRepository.findByTenantIdAndCustomerId(tenantId, customerId)
+                .forEach(line -> currencies.add(line.getCurrency()));
+        LocalDate today = LocalDate.now();
+        return currencies.stream().map(currency -> {
+            BigDecimal balance = customer.getBalances() == null
+                    ? BigDecimal.ZERO
+                    : customer.getBalances().getOrDefault(currency, BigDecimal.ZERO);
+            BigDecimal credit = orderableAmountService.creditFor(customer, currency, today);
+            return new BalanceWarningView(currency, balance, credit,
+                    balance.add(credit), customer.getWarningBalance());
+        }).toList();
     }
 
     private boolean hasOpenWarning(Long tenantId, Long customerId, String currency) {
