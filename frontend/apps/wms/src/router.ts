@@ -24,6 +24,7 @@ import WeighPackView from './views/WeighPackView.vue'
 import QuickOutboundView from './views/QuickOutboundView.vue'
 import InterceptionView from './views/InterceptionView.vue'
 import ExceptionsView from './views/ExceptionsView.vue'
+import TransferView from './views/TransferView.vue'
 import { isRealApiMode, setSessionInvalidHandler } from '@fleex/shared'
 import { clearSession, isLoggedIn, refreshSessionFromServer, restoreSession } from './session'
 
@@ -111,6 +112,8 @@ export const router = createRouter({
           props: { tab: 'outbound' },
         },
         { path: '/internal/stock', name: 'stock', component: StockView },
+        // 移库（菜单 wms.internal.transfer 既有节点落真页，D-49-01 修复 2026-12-12）
+        { path: '/internal/transfer', name: 'internal-transfer', component: TransferView },
         // 次品处理（库内 · WMS-4.10；处置簇接线包 2026-12-08）：弃置单队列 + 处置状态配置
         {
           path: '/internal/disposition',

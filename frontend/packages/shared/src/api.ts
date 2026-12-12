@@ -38,7 +38,14 @@ import type {
   SourcePlatformRecord,
   StoreRecord,
 } from './masterdata'
-import type { BillingSettingsRecord, WarningMessageRecord } from './billing'
+import type {
+  BillRecord,
+  BillStatus,
+  BillingSettingsRecord,
+  FeeDocumentRecord,
+  FeeDocumentStatus,
+  WarningMessageRecord,
+} from './billing'
 import { feeItemLadderFromRules } from './pricing'
 import type {
   FeeItem,
@@ -55,6 +62,11 @@ import type {
   OmsAnnouncementRecord,
 } from './announcements'
 import type { MenuNode } from './permissions'
+import type {
+  GenericFeeRecord,
+  GenericFeeRecordStatus,
+  GenericFeeRelatedDocType,
+} from './generic-fee'
 import type {
   CustomerResponsibleEmployeeDto,
   EmployeeDisablePreviewDto,
@@ -80,11 +92,13 @@ import type {
   StocktakeDetailRecord,
   StocktakeLineRecord,
   StocktakeSummaryRecord,
+  TransferOrderRecord,
   TransshipmentLineRecord,
   TransshipmentOrderRecord,
 } from './inbound'
 import type {
   AddressType,
+  BalanceWarningRow,
   ChannelTypeCode,
   OmsOutboundStatus,
   OutboundLineRecord,
@@ -998,6 +1012,90 @@ export function listSelectableProducts(
     customerId,
     warehouseId,
   })
+}
+
+/**
+ * OMS 本客户异常队列（仅 OPEN，契约 OMS /outbound-orders/exceptions；
+ * D-50-01 首页异常卡 real 计数供数）。customerId 为 /me 装配下发的
+ * 所属客户数值 ID；响应行与后端 OutboundException 实体同形。
+ */
+export function listOmsOutboundExceptions(
+  client: ApiClient,
+  customerId: number,
+): Promise<OutboundExceptionDto[]> {
+  return client.get<OutboundExceptionDto[]>('/api/oms/outbound-orders/exceptions', { customerId })
+}
+
+/**
+ * OMS 账户余额（按币种，契约 OMS /billing/balance；D-50-01 首页资产卡
+ * real 供数）。响应为单一金额数值，规范化为金额字符串。
+ */
+export async function getOmsBalance(
+  client: ApiClient,
+  customerId: number,
+  currency = 'USD',
+): Promise<string> {
+  const value = await client.get<number | string>('/api/oms/billing/balance', {
+    customerId,
+    currency,
+  })
+  return amountString(value)
+}
+
+/** 契约 OMS v1.0.24 BalanceWarningView 原始行（金额为 JSON number） */
+interface BalanceWarningViewDto {
+  currency: string
+  balance: number | string
+  creditLimit: number | string
+  orderableAmount: number | string
+  warningBalance: number | string | null
+}
+
+/**
+ * OMS 余额预警逐币种读面（契约 OMS v1.0.24 GET /billing/balance-warning，
+ * D-50-01 后端腿 backend/README §74）：账号定界，逐币种回余额/有效授信/
+ * 可下单/预警阈值（未配置 null = 不预警）；金额规范化为字符串、阈值
+ * null 原样保留（不得落 0 冒充已配置）。判定喂 balanceWarningStateForRows。
+ */
+export async function listOmsBalanceWarnings(
+  client: ApiClient,
+  account: string,
+): Promise<BalanceWarningRow[]> {
+  const rows = await client.get<BalanceWarningViewDto[]>('/api/oms/billing/balance-warning', {
+    account,
+  })
+  return rows.map((row) => ({
+    currency: row.currency,
+    balance: amountString(row.balance),
+    creditLimit: amountString(row.creditLimit),
+    orderableAmount: amountString(row.orderableAmount),
+    warningBalance: row.warningBalance === null ? null : amountString(row.warningBalance),
+  }))
+}
+
+/** OMS 库存汇总（契约 OMS v1.0.24 /report/stock 数据面，OMS 口径） */
+export interface OmsStockSummary {
+  /** 在库含锁定 */
+  stockInWarehouse: number
+  stockInTransit: number
+  /** OMS 口径合计 = 在库（含锁定）+ 在途（TC-WP10-007） */
+  stockTotalOmsCaliber: number
+}
+
+/**
+ * OMS 首页库存卡 real 供数（GET /api/oms/report/stock?account=）：
+ * 账号定界、仓库范围按账号生效集合收窄；无产品库存菜单回 403 原文。
+ */
+export async function getOmsStockSummary(
+  client: ApiClient,
+  account: string,
+): Promise<OmsStockSummary> {
+  const dto = await client.get<OmsStockSummary>('/api/oms/report/stock', { account })
+  return {
+    stockInWarehouse: dto.stockInWarehouse,
+    stockInTransit: dto.stockInTransit,
+    stockTotalOmsCaliber: dto.stockTotalOmsCaliber,
+  }
 }
 
 export const OMS_STATUS_FROM_API: Record<string, OmsOutboundStatus> = {
@@ -2567,6 +2665,375 @@ export function listWmsInventoryAdjustments(
   query: InventoryAdjustmentQuery,
 ): Promise<PageDto<StockTransactionDto>> {
   return client.get<PageDto<StockTransactionDto>>('/api/wms/inventory/adjustments', { ...query })
+}
+
+// ---------------------------------------------------------------------------
+// 移库（D-49-01 修复 2026-12-12；契约 WMS 移库两段式，内核 TC-WP03-006/007）：
+// POST /api/wms/inventory/transfers {fromInventoryId*, toLocationId*, qty*,
+// docNo?} 创建即离源行进 IN_TRANSIT；POST /{id}/complete 落目标库位行、
+// 质量由目标库区类型定死。无移库单列表端点——页面同次操作串联两段，
+// 完成段失败保留移库单 id 供重试完成（异常必有落点，不悬空在途）。
+// ---------------------------------------------------------------------------
+
+/** 与后端 TransferOrder 实体逐字对齐（batchNo 为 LocalDate 串） */
+export interface TransferOrderDto {
+  id: number
+  tenantId?: number
+  fromInventoryId: number
+  toLocationId: number
+  customerId: number
+  warehouseId: number
+  productId: number
+  batchNo: string | null
+  expiryDate: string | null
+  fromQuality: string
+  toQuality: string
+  qty: number
+  status: string
+  docNo: string | null
+  createdAt?: string
+}
+
+export interface TransferCreatePayload {
+  fromInventoryId: number
+  toLocationId: number
+  qty: number
+  docNo?: string | null
+}
+
+/** 新建移库（创建即执行第一段：源行扣出、进在途）→ 移库单（IN_TRANSIT） */
+export function createWmsTransfer(
+  client: ApiClient,
+  payload: TransferCreatePayload,
+): Promise<TransferOrderDto> {
+  return client.post<TransferOrderDto>('/api/wms/inventory/transfers', payload)
+}
+
+/** 完成移库（第二段：落目标库位行）→ 移库单（COMPLETED）；非在途回 400 原文 */
+export function completeWmsTransfer(client: ApiClient, id: number): Promise<TransferOrderDto> {
+  return client.post<TransferOrderDto>(`/api/wms/inventory/transfers/${id}/complete`)
+}
+
+export function transferOrderFromDto(
+  dto: TransferOrderDto,
+  ctx: {
+    customerCodeById?: ReadonlyMap<number, string>
+    skuByProductId?: ReadonlyMap<number, string>
+    locationCodeById?: ReadonlyMap<number, string>
+  },
+): TransferOrderRecord {
+  return {
+    id: dto.id,
+    docNo: dto.docNo,
+    fromInventoryId: dto.fromInventoryId,
+    toLocationId: dto.toLocationId,
+    toLocationCode: ctx.locationCodeById?.get(dto.toLocationId) ?? String(dto.toLocationId),
+    customerCode: ctx.customerCodeById?.get(dto.customerId) ?? String(dto.customerId),
+    sku: ctx.skuByProductId?.get(dto.productId) ?? String(dto.productId),
+    batchNo: dto.batchNo,
+    fromQuality: dto.fromQuality,
+    toQuality: dto.toQuality,
+    qty: dto.qty,
+    status: dto.status,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 应收账单（D-49-02 修复 2026-12-12；契约 OMP 账单端点组，WP-09 服务层）：
+// GET /api/omp/bills/billable-documents?customerId= 可出账费用单；
+// POST /api/omp/bills {customerId*, feeDocIds*} 生成（费用单转已出账，
+// 账单号/账期/总额服务端派生——生成日期无契约字段，页面日期面为生成
+// 日期内部值口径，规格 §9.1 允许选今日）；GET /api/omp/bills?customerId=
+// 账单列表（含未审核）；GET /{id}/documents 账单内费用单；
+// POST /{id}/audit|write-off{amount*}|discard|export 审核/核销/废弃/导出
+// （导出经任务中心，响应任务记录）。real 模式页面只呈现服务端数据，
+// 不回落 MOCK_BILLS 演示数据。
+// ---------------------------------------------------------------------------
+
+/** 与后端 Bill 实体逐字对齐（金额为 JSON number，账期为 LocalDate 串） */
+export interface BillDto {
+  id: number
+  tenantId?: number
+  docNo: string
+  customerId: number
+  warehouseId: number | null
+  currency: string
+  periodStart: string
+  periodEnd: string
+  totalAmount: number | string
+  status: string
+  writtenOffAmount: number | string
+  createdAt?: string
+}
+
+/** 与后端 FeeDocument 实体对齐（可出账/账单内费用单共用；行明细不在此面） */
+export interface FeeDocumentDto {
+  id: number
+  tenantId?: number
+  docNo: string
+  sourceType: string
+  sourceId: number | null
+  sourceDocNo: string | null
+  customerId: number
+  warehouseId: number | null
+  totalAmount: number | string
+  status: string
+  businessDate: string | null
+  currency: string | null
+  billId: number | null
+  settlementAmount: number | string | null
+  adjusted: boolean
+  costStatus: string
+  costTotalAmount: number | string | null
+  createdAt?: string
+}
+
+/** 与后端 AsyncTask 实体对齐（账单导出响应；fileContent 为 base64 串） */
+export interface BillExportTaskDto {
+  id: number
+  type: string
+  status: string
+  failureReason: string | null
+  fileName: string | null
+}
+
+/** 可出账费用单（已计费未出账；customerId 必填） */
+export function listOmpBillableDocuments(
+  client: ApiClient,
+  customerId: number,
+): Promise<FeeDocumentDto[]> {
+  return client.get<FeeDocumentDto[]>('/api/omp/bills/billable-documents', { customerId })
+}
+
+/**
+ * 生成账单（勾选费用单/通用费用记录汇集，生成即转已出账）→ 账单。
+ * D0003：genericFeeRecordIds 可与 feeDocIds 混合、也可只含通用费用，
+ * 两者至少一项非空由服务层校验（契约 OMP v1.0.24）。
+ */
+export function generateOmpBill(
+  client: ApiClient,
+  payload: { customerId: number; feeDocIds?: number[]; genericFeeRecordIds?: number[] },
+): Promise<BillDto> {
+  return client.post<BillDto>('/api/omp/bills', payload)
+}
+
+/** 账单列表（OMP 口径含未审核；customerId 必填） */
+export function listOmpBills(client: ApiClient, customerId: number): Promise<BillDto[]> {
+  return client.get<BillDto[]>('/api/omp/bills', { customerId })
+}
+
+/** 账单内费用单（详情回读汇集单号） */
+export function listOmpBillDocuments(client: ApiClient, id: number): Promise<FeeDocumentDto[]> {
+  return client.get<FeeDocumentDto[]>(`/api/omp/bills/${id}/documents`)
+}
+
+/** 审核账单（审核后 OMS 可见） */
+export function auditOmpBill(client: ApiClient, id: number): Promise<BillDto> {
+  return client.post<BillDto>(`/api/omp/bills/${id}/audit`)
+}
+
+/** 核销账单（可部分核销，超额服务端拦截原文） */
+export function writeOffOmpBill(client: ApiClient, id: number, amount: string): Promise<BillDto> {
+  return client.post<BillDto>(`/api/omp/bills/${id}/write-off`, { amount: Number(amount) })
+}
+
+/** 废弃账单（费用单回滚为未出账） */
+export function discardOmpBill(client: ApiClient, id: number): Promise<BillDto> {
+  return client.post<BillDto>(`/api/omp/bills/${id}/discard`)
+}
+
+/** 导出账单（任务中心异步执行器，响应任务记录） */
+export function exportOmpBill(client: ApiClient, id: number): Promise<BillExportTaskDto> {
+  return client.post<BillExportTaskDto>(`/api/omp/bills/${id}/export`)
+}
+
+function moneyString(value: number | string | null | undefined): string {
+  if (value === null || value === undefined) return '0.000000'
+  const n = typeof value === 'number' ? value : Number(value)
+  return Number.isFinite(n) ? n.toFixed(6) : String(value)
+}
+
+export function billFromDto(
+  dto: BillDto,
+  ctx: {
+    customerCodeById?: ReadonlyMap<number, string>
+    feeDocNos?: string[]
+    genericFeeDocNos?: string[]
+  },
+): BillRecord {
+  return {
+    id: dto.id,
+    docNo: dto.docNo,
+    customerCode: ctx.customerCodeById?.get(dto.customerId) ?? String(dto.customerId),
+    currency: dto.currency,
+    periodStart: dto.periodStart,
+    periodEnd: dto.periodEnd,
+    totalAmount: moneyString(dto.totalAmount),
+    status: dto.status as BillStatus,
+    writtenOffAmount: moneyString(dto.writtenOffAmount),
+    feeDocNos: ctx.feeDocNos ?? [],
+    genericFeeDocNos: ctx.genericFeeDocNos ?? [],
+    createdAtIso: dto.createdAt ?? '',
+  }
+}
+
+/**
+ * 可出账费用单 → 页面行形状（只填生成面呈现字段：单号/业务日期/结算金额；
+ * 行明细与成本面不在账单页呈现，空置不臆造）。
+ */
+export function billableDocumentFromDto(
+  dto: FeeDocumentDto,
+  ctx: { customerCodeById?: ReadonlyMap<number, string> },
+): FeeDocumentRecord {
+  return {
+    id: dto.id,
+    docNo: dto.docNo,
+    sourceType: dto.sourceType as FeeDocumentRecord['sourceType'],
+    sourceDocNo: dto.sourceDocNo ?? '',
+    customerCode: ctx.customerCodeById?.get(dto.customerId) ?? String(dto.customerId),
+    warehouseCode: dto.warehouseId === null ? '' : String(dto.warehouseId),
+    businessDate: dto.businessDate ?? '',
+    currency: dto.currency ?? '',
+    status: dto.status as FeeDocumentStatus,
+    planCode: null,
+    settlementAmount: dto.settlementAmount === null ? null : moneyString(dto.settlementAmount),
+    adjusted: dto.adjusted,
+    costStatus: dto.costStatus as FeeDocumentRecord['costStatus'],
+    costTotalAmount: dto.costTotalAmount === null ? null : moneyString(dto.costTotalAmount),
+    costNote: null,
+    billDocNo: null,
+    lines: [],
+    createdAtIso: dto.createdAt ?? '',
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 通用费用记录（D0003，契约 OMP v1.0.24 新增 6 操作，backend/README §73）：
+// POST /api/omp/generic-fee-records 创建补入费用（只记账不扣款，权限
+// OMP-10.1.7）；GET 列表（customerId 必填、status 可选含已作废，权限
+// OMP-10.1.1）；GET /{id} 详情；POST /{id}/void 作废（仅未出账终态、
+// 无 DELETE 面，权限 OMP-10.1.7 或 OMP-10.1.5）；账单面
+// GET /api/omp/bills/billable-generic-fee-records 可出账候选、
+// GET /api/omp/bills/{id}/generic-fee-records 账单内含记录。
+// ---------------------------------------------------------------------------
+
+/** 与契约 GenericFeeRecordView 逐字对齐（金额为 JSON number） */
+export interface GenericFeeRecordDto {
+  id: number
+  docNo: string
+  customerId: number
+  amount: number | string
+  currency: string
+  remark: string | null
+  relatedDocType: string | null
+  relatedDocNo: string | null
+  businessDate: string
+  status: string
+  billId: number | null
+  createdBy: string | null
+  createdAt: string
+  updatedAt: string
+  voidedBy: string | null
+  voidedAt: string | null
+  voidReason: string | null
+}
+
+export interface CreateGenericFeeRecordPayload {
+  customerId: number
+  /** 非零可负；服务端行级四舍五入 4 位 */
+  amount: number
+  currency: string
+  remark?: string | null
+  relatedDocType?: GenericFeeRelatedDocType | null
+  relatedDocNo?: string | null
+  /** 省略 = 记账当日 */
+  businessDate?: string | null
+}
+
+/** 创建通用费用记录（只记账不扣款）→ 记录 */
+export function createOmpGenericFeeRecord(
+  client: ApiClient,
+  payload: CreateGenericFeeRecordPayload,
+): Promise<GenericFeeRecordDto> {
+  return client.post<GenericFeeRecordDto>('/api/omp/generic-fee-records', payload)
+}
+
+/** 通用费用记录列表（customerId 必填、status 可选含已作废） */
+export function listOmpGenericFeeRecords(
+  client: ApiClient,
+  customerId: number,
+  status?: GenericFeeRecordStatus,
+): Promise<GenericFeeRecordDto[]> {
+  return client.get<GenericFeeRecordDto[]>('/api/omp/generic-fee-records', {
+    customerId,
+    ...(status ? { status } : {}),
+  })
+}
+
+/** 通用费用记录详情 */
+export function getOmpGenericFeeRecord(
+  client: ApiClient,
+  id: number,
+): Promise<GenericFeeRecordDto> {
+  return client.get<GenericFeeRecordDto>(`/api/omp/generic-fee-records/${id}`)
+}
+
+/** 作废通用费用记录（仅未出账、终态不物理删除；reason 入审计） */
+export function voidOmpGenericFeeRecord(
+  client: ApiClient,
+  id: number,
+  reason?: string | null,
+): Promise<GenericFeeRecordDto> {
+  return client.post<GenericFeeRecordDto>(`/api/omp/generic-fee-records/${id}/void`, {
+    reason: reason ?? null,
+  })
+}
+
+/** 可出账通用费用记录（客户名下未出账；账单汇集勾选面） */
+export function listOmpBillableGenericFeeRecords(
+  client: ApiClient,
+  customerId: number,
+): Promise<GenericFeeRecordDto[]> {
+  return client.get<GenericFeeRecordDto[]>('/api/omp/bills/billable-generic-fee-records', {
+    customerId,
+  })
+}
+
+/** 账单内含通用费用记录（详情回读） */
+export function listOmpBillGenericFeeRecords(
+  client: ApiClient,
+  id: number,
+): Promise<GenericFeeRecordDto[]> {
+  return client.get<GenericFeeRecordDto[]>(`/api/omp/bills/${id}/generic-fee-records`)
+}
+
+/** 通用费用记录 DTO → 页面行形状（客户代码/账单号经目录回填，缺失不臆造） */
+export function genericFeeRecordFromDto(
+  dto: GenericFeeRecordDto,
+  ctx: {
+    customerCodeById?: ReadonlyMap<number, string>
+    billDocNoById?: ReadonlyMap<number, string>
+  },
+): GenericFeeRecord {
+  return {
+    id: dto.id,
+    docNo: dto.docNo,
+    customerCode: ctx.customerCodeById?.get(dto.customerId) ?? String(dto.customerId),
+    amount: moneyString(dto.amount),
+    currency: dto.currency,
+    remark: dto.remark,
+    relatedDocType: (dto.relatedDocType as GenericFeeRelatedDocType | null) ?? null,
+    relatedDocNo: dto.relatedDocNo,
+    businessDate: dto.businessDate,
+    status: dto.status as GenericFeeRecordStatus,
+    billDocNo:
+      dto.billId === null ? null : (ctx.billDocNoById?.get(dto.billId) ?? String(dto.billId)),
+    createdBy: dto.createdBy,
+    createdAtIso: dto.createdAt,
+    voidedBy: dto.voidedBy,
+    voidedAtIso: dto.voidedAt,
+    voidReason: dto.voidReason,
+  }
 }
 
 /** 与后端 StocktakeOrder 实体逐字对齐（无独立单号字段，以 id 标识） */

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { MOCK_CUSTOMERS, type CustomerRecord } from '../masterdata'
 import {
+  balanceWarningState,
+  balanceWarningStateForRows,
   buildPickLines,
   cancelExceptionOrder,
   cancelOutboundOrder,
@@ -515,5 +517,44 @@ describe('OMS 首页仪表盘（#27）', () => {
     expect(dash.balanceWarningText).toContain('余额预警')
     const calm = omsDashboard('5PAE001', [])
     expect(calm.balanceWarning).toBe(false)
+  })
+
+  it('balanceWarningState：未配置不预警、等于阈值不触发、低于触发且文案带阈值原文', () => {
+    expect(balanceWarningState('-100', null)).toEqual({ triggered: false, text: null })
+    expect(balanceWarningState('999999', '999999').triggered).toBe(false)
+    const hit = balanceWarningState('12.6000', '999999')
+    expect(hit.triggered).toBe(true)
+    expect(hit.text).toContain('999999')
+    expect(hit.text).toContain('12.6000')
+  })
+
+  it('balanceWarningStateForRows：逐币种任一触发即红、文案带币种与阈值原文，未配置币种不参与', () => {
+    const row = (currency: string, orderableAmount: string, warningBalance: string | null) => ({
+      currency,
+      balance: orderableAmount,
+      creditLimit: '0',
+      orderableAmount,
+      warningBalance,
+    })
+    // 全未触发（含阈值未配置与等于阈值）
+    expect(balanceWarningStateForRows([row('USD', '100', null), row('EUR', '50', '50')])).toEqual({
+      triggered: false,
+      text: null,
+    })
+    expect(balanceWarningStateForRows([])).toEqual({ triggered: false, text: null })
+    // 单币种触发：文案带币种 + 可下单 + 阈值原文
+    const single = balanceWarningStateForRows([
+      row('USD', '12.6000', '999999'),
+      row('EUR', '50', null),
+    ])
+    expect(single.triggered).toBe(true)
+    expect(single.text).toContain('USD')
+    expect(single.text).toContain('999999')
+    expect(single.text).not.toContain('EUR')
+    // 多币种同触发：逐币种并列
+    const multi = balanceWarningStateForRows([row('EUR', '1', '10'), row('USD', '2', '20')])
+    expect(multi.triggered).toBe(true)
+    expect(multi.text).toContain('EUR')
+    expect(multi.text).toContain('USD')
   })
 })

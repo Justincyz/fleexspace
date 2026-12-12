@@ -3,8 +3,6 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   ApiError,
-  catalogCodeCovers,
-  collectMenuCodes,
   createOmsTransshipmentOrder,
   createTransshipmentLocal,
   formatDateTimeInTimeZone,
@@ -14,7 +12,6 @@ import {
   listOmsBusinessWarehouses,
   listOmsTransshipmentOrders,
   listSelectableProducts,
-  MENU_CATALOG_CODES,
   MOCK_PRODUCTS,
   MOCK_TRANSSHIPMENT_ORDERS,
   resolveApiConfig,
@@ -26,6 +23,7 @@ import {
   type TransshipmentOrderRecord,
 } from '@fleex/shared'
 import { session } from '../session'
+import { useMenuGate } from '../menu-gate'
 
 /**
  * 转运单（OMS 客户视图；转运页面接线包 2026-12-08，契约 OMS v1.0.8，
@@ -50,27 +48,11 @@ const warehouseTz =
 const fmtTime = (iso: string) => (iso ? formatDateTimeInTimeZone(iso, warehouseTz) : '—')
 
 /**
- * 建单入口门（呈现层收口，授权边界仍在服务端 D0004 断言）：
- * - real 模式：只读登录会话装配出的菜单集（后端 /auth/menus 权威下发，与壳层
- *   同源）——`oms.transshipment` 节点在集内即门开。等价性：后端装配对管理员
- *   全量直通（SessionAssemblyService.omsMenus → MenuCatalog.fullMenus），对子
- *   账号以同一角色菜单权限集过滤菜单树，其叶子判定（MenuCatalog.leafGranted）
- *   与下方 mock 腿逐字同构（菜单码直命中，或目录码 OMS-3.1 同链覆盖——相等/
- *   子孙/祖先），且 oms.transshipment 为叶子、目录码非空，故「节点在集内」
- *   与原 /me 权限集判定恒等价。装配缺失（menus 为空）即门关，不回落本地目录表。
- * - mock 模式：本地口径不变——管理员直通；子账号按 /me 权限集 + 本地对应表
- *   （MENU_CATALOG_CODES）同链覆盖判定。
+ * 建单入口门（呈现层收口，授权边界仍在服务端 D0004 断言）：判定口径抽共用
+ * useMenuGate（menu-gate.ts，D-48-01 修复时与出库/入库/认领页同源收口；
+ * real 读装配菜单集、mock 按权限集 + 本地对应表，语义与抽取前逐字不变）。
  */
-const canCreate = computed(() => {
-  const result = session.result
-  if (!result) return false
-  if (realMode) return collectMenuCodes(result.menus).includes('oms.transshipment')
-  if (result.profile.accountType !== 'customer_sub') return true
-  const granted = new Set(result.permissions)
-  if (granted.has('oms.transshipment')) return true
-  const catalog = MENU_CATALOG_CODES['oms.transshipment']
-  return catalog !== null && catalog !== undefined && catalogCodeCovers(granted, catalog)
-})
+const canCreate = useMenuGate('oms.transshipment')
 
 // ---------------------------------------------------------------------------
 // 呈现口径（枚举原文经标签映射，未登记值回落原文）
