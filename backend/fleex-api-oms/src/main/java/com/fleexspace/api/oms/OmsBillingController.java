@@ -6,6 +6,7 @@ import com.fleexspace.billing.domain.RechargeOrder;
 import com.fleexspace.billing.freight.service.BillingTrialService;
 import com.fleexspace.billing.freight.service.FreightFacts;
 import com.fleexspace.billing.service.BalanceLedgerService;
+import com.fleexspace.billing.service.BalanceWarningService;
 import com.fleexspace.billing.service.BillService;
 import com.fleexspace.billing.service.FeeFacts;
 import com.fleexspace.billing.service.RechargeService;
@@ -46,16 +47,19 @@ public class OmsBillingController {
     private final RechargeService rechargeService;
     private final BillingTrialService trialService;
     private final OmsOutboundAccessGuard accessGuard;
+    private final BalanceWarningService balanceWarningService;
 
     public OmsBillingController(FeeDocumentService feeDocumentService, BillService billService,
                                 BalanceLedgerService ledgerService, RechargeService rechargeService,
-                                BillingTrialService trialService, OmsOutboundAccessGuard accessGuard) {
+                                BillingTrialService trialService, OmsOutboundAccessGuard accessGuard,
+                                BalanceWarningService balanceWarningService) {
         this.feeDocumentService = feeDocumentService;
         this.billService = billService;
         this.ledgerService = ledgerService;
         this.rechargeService = rechargeService;
         this.trialService = trialService;
         this.accessGuard = accessGuard;
+        this.balanceWarningService = balanceWarningService;
     }
 
     public record SubmitRechargeRequest(@NotBlank(message = "充值币种必选") String currency, @NotNull(message = "充值金额不能为空") BigDecimal amount, String serialNo,
@@ -85,6 +89,24 @@ public class OmsBillingController {
                                            @RequestParam Long customerId,
                                            @RequestParam(defaultValue = "USD") String currency) {
         return ApiResponse.ok(ledgerService.balanceOf(tenantId, customerId, currency));
+    }
+
+
+    /**
+     * OMS 余额预警读面（D-50-01 后端腿，TC-WP07-023 OMS 实时比对数据源）：
+     * 账号定界——范围由 account 归属客户决定，不接受自报 customerId（跨客户隔离）；
+     * 子账号与主账号同客户口径（公告同见先例，不做角色过滤）。逐币种回
+     * {currency, balance, creditLimit, orderableAmount, warningBalance}（P0004 授信
+     * 按币种；creditLimit 为有效授信、到期按 0；warningBalance 未配置回 null =
+     * 不预警）。判定口径与 BalanceWarningService/前端 balanceWarningState 同源：
+     * orderableAmount < warningBalance 触发。账号不存在回 404 ACCOUNT_NOT_FOUND。
+     */
+    @GetMapping("/balance-warning")
+    public ApiResponse<List<BalanceWarningService.BalanceWarningView>> balanceWarning(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestParam String account) {
+        OmsAccount acc = accessGuard.resolveAccount(tenantId, account);
+        return ApiResponse.ok(balanceWarningService.balanceWarningView(tenantId, acc.getCustomerId()));
     }
 
     @GetMapping("/flows")

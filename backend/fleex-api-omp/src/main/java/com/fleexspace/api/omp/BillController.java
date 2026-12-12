@@ -2,6 +2,7 @@ package com.fleexspace.api.omp;
 
 import com.fleexspace.billing.domain.AsyncTask;
 import com.fleexspace.billing.domain.Bill;
+import com.fleexspace.billing.domain.GenericFeeRecord;
 import com.fleexspace.billing.service.AsyncTaskExecutor;
 import com.fleexspace.billing.service.BillService;
 import com.fleexspace.common.api.ApiResponse;
@@ -24,6 +25,9 @@ import java.util.List;
  * OMP：账单全生命周期（WP-09 服务层，WP-10 契约轮次落 REST）。
  * 生成→审核→（OMS 确认）→核销；废弃回滚费用单。导出走任务中心异步执行器（WP-10）：
  * 请求提交到 fleex 任务线程池执行，响应携带最终任务记录（字段口径与 WP-09 同步版一致）。
+ * 通用费用记录（D0003，契约 OMP v1.0.24）同链汇集：生成请求新增可选
+ * genericFeeRecordIds（可与费用单混合、也可只含通用费用），候选与账单内
+ * 记录各有只读面。
  */
 @RestController
 @RequestMapping("/api/omp/bills")
@@ -37,7 +41,8 @@ public class BillController {
         this.taskExecutor = taskExecutor;
     }
 
-    public record GenerateBillRequest(@NotNull(message = "客户不能为空") Long customerId, @NotNull(message = "费用单不能为空") List<Long> feeDocIds) {
+    public record GenerateBillRequest(@NotNull(message = "客户不能为空") Long customerId,
+                                      List<Long> feeDocIds, List<Long> genericFeeRecordIds) {
     }
 
     public record WriteOffRequest(@NotNull(message = "核销金额不能为空") BigDecimal amount) {
@@ -49,10 +54,18 @@ public class BillController {
         return ApiResponse.ok(billService.billableDocuments(tenantId, customerId));
     }
 
+    /** 可出账通用费用记录（D0003）：客户名下未出账记录，汇集候选与费用单并列。 */
+    @GetMapping("/billable-generic-fee-records")
+    public ApiResponse<List<GenericFeeRecord>> billableGenericFeeRecords(
+            @RequestHeader("X-Tenant-Id") Long tenantId, @RequestParam Long customerId) {
+        return ApiResponse.ok(billService.billableGenericFeeRecords(tenantId, customerId));
+    }
+
     @PostMapping
     public ApiResponse<Bill> generate(@RequestHeader("X-Tenant-Id") Long tenantId,
                                       @Valid @RequestBody GenerateBillRequest req) {
-        return ApiResponse.ok(billService.generateBill(tenantId, req.customerId(), req.feeDocIds(), "omp-admin"));
+        return ApiResponse.ok(billService.generateBill(tenantId, req.customerId(), req.feeDocIds(),
+                req.genericFeeRecordIds(), "omp-admin"));
     }
 
     @GetMapping
@@ -70,6 +83,13 @@ public class BillController {
     public ApiResponse<List<FeeDocument>> documents(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                     @PathVariable Long id) {
         return ApiResponse.ok(billService.billDocuments(tenantId, id));
+    }
+
+    /** 账单内含通用费用记录（D0003）。 */
+    @GetMapping("/{id}/generic-fee-records")
+    public ApiResponse<List<GenericFeeRecord>> genericFeeRecords(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                                 @PathVariable Long id) {
+        return ApiResponse.ok(billService.billGenericFeeRecords(tenantId, id));
     }
 
     @PostMapping("/{id}/audit")

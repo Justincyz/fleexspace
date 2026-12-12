@@ -4,6 +4,7 @@ import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
 import com.fleexspace.inventory.service.InventoryReportService;
+import com.fleexspace.inventory.service.OmsScopedStockService;
 import com.fleexspace.platform.domain.OmsAccount;
 import com.fleexspace.platform.domain.OmsRole;
 import com.fleexspace.platform.permission.PermissionCatalog;
@@ -39,15 +40,18 @@ public class OmsReportController {
     private final OmsRoleService roleService;
     private final PermissionCatalog permissionCatalog;
     private final InventoryReportService reportService;
+    private final OmsScopedStockService scopedStockService;
 
     public OmsReportController(OmsAccountService accountService,
                                OmsRoleService roleService,
                                PermissionCatalog permissionCatalog,
-                               InventoryReportService reportService) {
+                               InventoryReportService reportService,
+                               OmsScopedStockService scopedStockService) {
         this.accountService = accountService;
         this.roleService = roleService;
         this.permissionCatalog = permissionCatalog;
         this.reportService = reportService;
+        this.scopedStockService = scopedStockService;
     }
 
     @GetMapping("/stock")
@@ -55,10 +59,17 @@ public class OmsReportController {
                                                   @RequestParam String account) {
         OmsAccount acc = accountService.getAccount(tenantId, account);
         assertHasMenu(tenantId, acc, "产品库存", "仓储服务", "产品库存");
+        // D-50-01 顺带补齐库存卡数据面（此前为空壳探针）：OMS 口径在库含锁定 + 在途
+        // （TC-WP10-007），仓库范围按账号生效集合收窄（TC-WP01-004），客户由账号定界。
+        OmsScopedStockService.StockSummary summary =
+                scopedStockService.stockSummaryForAccount(tenantId, acc);
         return ApiResponse.ok(Map.of(
                 "account", acc.getAccount(),
                 "customerId", acc.getCustomerId(),
-                "report", "stock"));
+                "report", "stock",
+                "stockInWarehouse", summary.stockInWarehouse(),
+                "stockInTransit", summary.stockInTransit(),
+                "stockTotalOmsCaliber", summary.stockTotalOmsCaliber()));
     }
 
     /**
