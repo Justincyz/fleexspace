@@ -3,6 +3,7 @@ import { MOCK_INBOUND_ORDERS } from './inbound'
 import { MOCK_OUTBOUND_ORDERS } from './outbound'
 import { addMoney, moneyToMicro, sumMoney } from './money'
 import { statusLabel } from './status'
+import type { GenericFeeRecord } from './generic-fee'
 
 /**
  * 费用与监管共享口径（第 5 波）：费用单双面、账单全链、资金流水、充值审核、
@@ -71,11 +72,19 @@ export interface BillRecord {
   status: BillStatus
   writtenOffAmount: string
   feeDocNos: string[]
+  /** 汇集的通用费用记录单号（D0003；可与费用单混合，也可只含通用费用） */
+  genericFeeDocNos: string[]
   createdAtIso: string
 }
 
 export type BalanceFlowType =
-  'FEE_CHARGE' | 'ADJUSTMENT_CHARGE' | 'ADJUSTMENT_REVERSAL' | 'RECALC_DELTA' | 'RECHARGE_CREDIT'
+  | 'FEE_CHARGE'
+  | 'ADJUSTMENT_CHARGE'
+  | 'ADJUSTMENT_REVERSAL'
+  | 'RECALC_DELTA'
+  | 'RECHARGE_CREDIT'
+  | 'GENERIC_FEE_CHARGE'
+  | 'GENERIC_FEE_REVERSAL'
 
 export interface BalanceFlowRecord {
   id: number
@@ -163,6 +172,8 @@ export const BALANCE_FLOW_TYPE_LABELS: Record<BalanceFlowType, string> = {
   ADJUSTMENT_REVERSAL: '调整冲回',
   RECALC_DELTA: '重算轧差',
   RECHARGE_CREDIT: '充值入账',
+  GENERIC_FEE_CHARGE: '通用费用扣费',
+  GENERIC_FEE_REVERSAL: '通用费用冲回',
 }
 export const TASK_TYPE_LABELS: Record<AsyncTaskType, string> = {
   BILL_EXPORT: '账单导出',
@@ -460,6 +471,7 @@ export const MOCK_BILLS: BillRecord[] = [
     status: 'WRITTEN_OFF',
     writtenOffAmount: '26.850000',
     feeDocNos: ['FD-OBS-POSTED-2685'],
+    genericFeeDocNos: [],
     createdAtIso: '2026-11-25T14:02:00.000Z',
   },
   {
@@ -473,6 +485,7 @@ export const MOCK_BILLS: BillRecord[] = [
     status: 'UNRECONCILED',
     writtenOffAmount: '0.000000',
     feeDocNos: [],
+    genericFeeDocNos: [],
     createdAtIso: '2026-11-26T09:12:00.000Z',
   },
   {
@@ -486,6 +499,7 @@ export const MOCK_BILLS: BillRecord[] = [
     status: 'RECONCILING',
     writtenOffAmount: '0.000000',
     feeDocNos: [],
+    genericFeeDocNos: [],
     createdAtIso: '2026-11-29T10:41:00.000Z',
   },
 ]
@@ -884,38 +898,54 @@ export interface GenerateBillInput {
   docNo: string
   customerCode: string
   documents: FeeDocumentRecord[]
+  /** 通用费用记录（D0003）：可与费用单混合汇集，也可只含通用费用 */
+  genericFeeRecords?: GenericFeeRecord[]
   createdAtIso: string
 }
 
 /**
- * 生成账单（批次 C/M1 口径）：汇集须同客户同币种、仅已计费；
- * 账期 = 所选费用单业务日期 min~max；总额 = 结算金额合计；
- * 费用单在账单「生成」时点即转已出账（POSTED）并回填账单号。
+ * 生成账单（批次 C/M1 口径 + D0003 汇集）：汇集须同客户同币种、费用单
+ * 仅已计费、通用费用记录仅未出账，两者至少一项非空；账期 = 全部汇集行
+ * 业务日期 min~max；总额 = 结算金额 + 通用费用金额合计；费用单与通用
+ * 费用记录在账单「生成」时点即转已出账并回填账单号（通用费用逐条过账
+ * 流水 GENERIC_FEE_CHARGE 由后端落，mock 只转状态同语义）。
  */
 export function generateBill(input: GenerateBillInput): {
   bill: BillRecord
   documents: FeeDocumentRecord[]
+  genericFeeRecords: GenericFeeRecord[]
 } {
   const docs = input.documents
-  if (docs.length === 0) throw new Error('请先勾选可出账费用单')
-  if (docs.some((d) => d.customerCode !== input.customerCode || d.currency !== docs[0]?.currency)) {
-    throw new Error('账单汇集须同一客户同一币种、仅已计费费用单')
+  const records = input.genericFeeRecords ?? []
+  if (docs.length === 0 && records.length === 0) {
+    throw new Error('请先勾选可出账费用单或通用费用记录')
   }
-  if (docs.some((d) => d.status !== 'BILLED')) {
-    throw new Error('账单汇集须同一客户同一币种、仅已计费费用单')
+  const currency = docs[0]?.currency ?? records[0]?.currency
+  if (
+    docs.some((d) => d.customerCode !== input.customerCode || d.currency !== currency) ||
+    records.some((r) => r.customerCode !== input.customerCode || r.currency !== currency)
+  ) {
+    throw new Error('账单汇集须同一客户同一币种、仅已计费费用单与未出账通用费用记录')
   }
-  const dates = docs.map((d) => d.businessDate).sort()
+  if (docs.some((d) => d.status !== 'BILLED') || records.some((r) => r.status !== 'UNBILLED')) {
+    throw new Error('账单汇集须同一客户同一币种、仅已计费费用单与未出账通用费用记录')
+  }
+  const dates = [...docs.map((d) => d.businessDate), ...records.map((r) => r.businessDate)].sort()
   const bill: BillRecord = {
-    id: Math.max(0, ...MOCK_BILLS.map((b) => b.id)) + docs.length + 100,
+    id: Math.max(0, ...MOCK_BILLS.map((b) => b.id)) + docs.length + records.length + 100,
     docNo: input.docNo,
     customerCode: input.customerCode,
-    currency: docs[0]?.currency ?? 'USD',
+    currency: currency ?? 'USD',
     periodStart: dates[0] ?? '',
     periodEnd: dates[dates.length - 1] ?? '',
-    totalAmount: sumMoney(docs.map((d) => d.settlementAmount ?? feeDocumentReceivableTotal(d))),
+    totalAmount: sumMoney([
+      ...docs.map((d) => d.settlementAmount ?? feeDocumentReceivableTotal(d)),
+      ...records.map((r) => r.amount),
+    ]),
     status: 'UNRECONCILED',
     writtenOffAmount: '0.000000',
     feeDocNos: docs.map((d) => d.docNo),
+    genericFeeDocNos: records.map((r) => r.docNo),
     createdAtIso: input.createdAtIso,
   }
   const documents = docs.map((d) => ({
@@ -923,7 +953,12 @@ export function generateBill(input: GenerateBillInput): {
     status: 'POSTED' as FeeDocumentStatus,
     billDocNo: bill.docNo,
   }))
-  return { bill, documents }
+  const genericFeeRecords = records.map((r) => ({
+    ...r,
+    status: 'BILLED' as const,
+    billDocNo: bill.docNo,
+  }))
+  return { bill, documents, genericFeeRecords }
 }
 
 /** OMP 审核：未对账 → 对账中；审核后 OMS 才可见（OMS 列表过滤未对账与已废弃） */
@@ -959,11 +994,16 @@ export function writeOffBill(bill: BillRecord, amount: string): BillRecord {
   return updated
 }
 
-/** 废弃：仅未对账/对账中可废弃；费用单回滚已计费并清空账单号（调整过账的冲回由后端流水层落 ADJUSTMENT_REVERSAL） */
+/**
+ * 废弃：仅未对账/对账中可废弃；费用单回滚已计费、通用费用记录回滚
+ * 未出账并清空账单号（调整/通用费用过账的冲回由后端流水层落
+ * ADJUSTMENT_REVERSAL / GENERIC_FEE_REVERSAL）。
+ */
 export function discardBill(
   bill: BillRecord,
   documents: FeeDocumentRecord[],
-): { bill: BillRecord; documents: FeeDocumentRecord[] } {
+  genericFeeRecords: GenericFeeRecord[] = [],
+): { bill: BillRecord; documents: FeeDocumentRecord[]; genericFeeRecords: GenericFeeRecord[] } {
   if (bill.status !== 'UNRECONCILED' && bill.status !== 'RECONCILING') {
     throw new Error('已对账/已核销账单不可废弃')
   }
@@ -972,6 +1012,11 @@ export function discardBill(
     documents: documents.map((d) => ({
       ...d,
       status: 'BILLED' as FeeDocumentStatus,
+      billDocNo: null,
+    })),
+    genericFeeRecords: genericFeeRecords.map((r) => ({
+      ...r,
+      status: 'UNBILLED' as const,
       billDocNo: null,
     })),
   }

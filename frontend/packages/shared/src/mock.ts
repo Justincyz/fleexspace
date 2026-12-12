@@ -29,6 +29,13 @@ export interface UserProfile {
   accountType: 'employee' | 'customer_admin' | 'customer_sub'
   customerCode?: string
   customerName?: string
+  /**
+   * 所属客户数值 ID（real 装配由 /me 的 customer.id 透传，D-50-01 首页
+   * real 供数用；mock 演示装配不带——按 customerId 调真实端点的页面在
+   * mock 模式走本地演示口径，real 模式以本字段为客户 ID 真源，
+   * 不再依赖联调期 VITE_CUSTOMER_ID 上下文）。
+   */
+  customerId?: number
 }
 
 export interface WarehouseOption {
@@ -736,6 +743,7 @@ export function buildLoginResultFromOmsMe(
       accountType: me.type === 'SUB' ? 'customer_sub' : 'customer_admin',
       customerCode: me.customer.code,
       customerName: me.customer.name,
+      customerId: me.customer.id,
     },
     permissions: [...me.permissions],
     menus: menuNodesFromDto(menus.menus),

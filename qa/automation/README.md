@@ -110,6 +110,9 @@ npm install          # 首次
 ./run-all.sh         # 全量：重置 dev 库 → 起后端+种子（legacy 开态）
                      #   → 自举员工 → 严格模式重启 + 401 探针
                      #   → API 套件 → Cucumber → 停服务
+WITH_E2E=1 ./run-all.sh  # 全量 + 追加浏览器 E2E（qa/e2e B10 页面卷，
+                     #   独立栈全量重建约 +7 分 40 秒；默认关，
+                     #   第 49 轮接入，夜间回归再考虑默认开）
 ```
 
 - 全量模式复用仓库 `scripts/dev-db.sh` / `scripts/dev-up.sh`（不改它们），
@@ -141,7 +144,7 @@ npm install          # 首次
 | `regression/FEATURE-MAP.md` | 用例库 182 条 → feature 文件的映射规划与已落地清单 |
 | `regression/ts-bootstrap.cjs` | ts-node 进程级注册引导（见「选型」） |
 | `fixtures/` | 本工程测试数据与场景坐标（`scenarios.ts`：D0007 演示坐标 + 演示凭据口径，出处 = `database/seed/dev-demo-dataset.md`；与 `database/fixtures/` 隔离） |
-| `e2e/` | 浏览器 E2E（尚未落地：需 `npx playwright install` 浏览器内核，随 WP10 页面类用例批次 B10 接入） |
+| `e2e/` | 浏览器 E2E（`qa/e2e/` 独立套件：冒烟 3 + B10 G1–G7 第一批转化落地，25 例 22 绿 3 fixme（D-49-01/D-49-02/D-50-01；D-48-01 第 50 轮销项）；run-all 默认不含，`WITH_E2E=1` 追加调用（第 49 轮接入，默认关）） |
 | `playwright.config.ts` / `cucumber.mjs` | 两套运行器配置（报告口径在此） |
 
 ## 覆盖（本轮）
@@ -448,3 +451,37 @@ npm install          # 首次
   现行基线（第 47 轮从零严格模式实测）：Playwright
   **21 passed** + Cucumber **336 场景 / 3706 步**，
   `AUTOMATION ALL PASS`。
+- **E2E 冒烟解锁 + B10 第一批 G1/G2（第 48 轮）**：Playwright
+  Chromium 经批准下载后 qa/e2e 首跑打通（套件口径修正三处：
+  testid 落原生 input、hash 路由判据、资产页流水表结构，
+  断言未放宽）；G1 TC-WP01-006 菜单/卡片腿 + 正对照 +
+  子账号管理面绿，直链腿发现 **D-48-01（S2）** fixme 隔离
+  待 Frontend 修复（006 维持部分转）；G2 WMS 处置簇 4 例绿。
+  E2E 从零全栈 `11 passed / 1 skipped`，`E2E ALL PASS`；
+  详见第 48 轮报告。
+- **B10 第二批 G3/G4 + WITH_E2E 接入（第 49 轮）**：G3 异常件
+  队列页全量 3 例绿，TC-WP03-006 选择器腿发现 **D-49-01（S2）**
+  移库页缺失 fixme 隔离；G4 费用项 dispositionAction 面 1 例绿，
+  TC-WP09-005 日期选择器腿发现 **D-49-02（S2）** 账单页
+  mock-only fixme 隔离。`WITH_E2E=1` 可选段落地（默认关）。
+  E2E 从零全栈 `15 passed / 3 skipped`，`E2E ALL PASS`；
+  详见第 49 轮报告。
+- **D-48-01 销项 + B10 第三批 G5 起（第 50 轮）**：G1 直链腿
+  去 fixme 真浏览器复跑绿，TC-WP01-006 转全转（WP-01 卷 =
+  全转 13 + 部分转 1（004）+ 014 收官 + 未转 1（016））；
+  G5 TC-WP07-023 首页预警腿发现 **D-50-01（S2）** 首页仪表盘
+  演示数据、REST 阈值不触发红标/弹窗，fixme 隔离；G6
+  TC-WP02-001 三处业务下拉 3 例绿；G7 第一批 TC-WP10-017
+  深链 2 例 + TC-WP10-003 页签计数 1 例绿。E2E 现行 25 例
+  22 绿 3 fixme（D-49-01/D-49-02/D-50-01）；收尾门数字
+  见第 50 轮报告。
+- **三缺陷销项 + D0003 转换 + G7 第二批（第 51 轮）**：
+  D-49-01/D-49-02/D-50-01 三例去 fixme 原断言真浏览器复跑
+  全绿销项，E2E **26 passed / skipped 0**（首跑 G1 菜单腿
+  2 例被首页余额预警模态弹窗拦截，G1 局部确认弹窗后转绿，
+  断言未放宽）；新增 `generic-fee-record.feature` 7 场景
+  （D0003 记账不扣款/出账过账/废弃回滚/作废终态/权限三档
+  门/汇集守卫/混合汇集）；G7 TC-WP10-002 页面腿转化绿，
+  其余条目可行性登记见第 51 轮报告。现行基线（第 51 轮
+  从零严格模式实测）：Playwright **21 passed** + Cucumber
+  **343 场景 / 3826 步**，`AUTOMATION ALL PASS`。

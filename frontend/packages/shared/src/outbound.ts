@@ -1162,6 +1162,60 @@ export interface OmsDashboard {
   balanceWarningText: string | null
 }
 
+/**
+ * 余额预警判定（规格 §9.2，TC-WP07-023 页面腿；mock/real 同语义收口）：
+ * 可下单金额（余额 + 授信，逐币种）< 预警余额即触发；预警余额未配置
+ * （null）= 不预警（合法终态，与后端 BalanceWarningService 同口径）。
+ * 文案带阈值原文值，页面红标/弹窗共用。
+ */
+export interface BalanceWarningState {
+  triggered: boolean
+  /** 触发时的明示文案（含可下单金额与预警余额原文）；未触发为 null */
+  text: string | null
+}
+
+export function balanceWarningState(
+  orderable: string,
+  warningBalance: string | null,
+): BalanceWarningState {
+  if (warningBalance === null) return { triggered: false, text: null }
+  const triggered = moneyLt(orderable, warningBalance)
+  return {
+    triggered,
+    text: triggered
+      ? `余额预警：可下单金额 ${orderable} 已低于预警余额 ${warningBalance}，请及时充值`
+      : null,
+  }
+}
+
+/** 逐币种预警读面行（契约 OMS v1.0.24 BalanceWarningView 的前端形状） */
+export interface BalanceWarningRow {
+  currency: string
+  balance: string
+  creditLimit: string
+  orderableAmount: string
+  /** 预警余额阈值；未配置 null = 该币种不预警 */
+  warningBalance: string | null
+}
+
+/**
+ * 逐币种余额预警聚合判定（D-50-01 收尾腿，规格 §9.2 / P0004 授信按币种）：
+ * 任一币种可下单金额 < 其预警余额即触发，文案逐币种带币种与阈值原文；
+ * 未配置阈值的币种不参与判定。单币种判定与 balanceWarningState 同口径。
+ */
+export function balanceWarningStateForRows(rows: BalanceWarningRow[]): BalanceWarningState {
+  const hits = rows
+    .filter((row) => balanceWarningState(row.orderableAmount, row.warningBalance).triggered)
+    .map(
+      (row) =>
+        `${row.currency} 可下单金额 ${row.orderableAmount} 已低于预警余额 ${row.warningBalance}`,
+    )
+  return {
+    triggered: hits.length > 0,
+    text: hits.length > 0 ? `余额预警：${hits.join('；')}，请及时充值` : null,
+  }
+}
+
 export function omsDashboard(
   customerCode: string,
   exceptions: OutboundExceptionRecord[],
@@ -1173,7 +1227,8 @@ export function omsDashboard(
   const inTransit = rows.reduce((s, r) => s + r.inTransitQty, 0)
   const orderable = customer ? orderableAmount(customer) : '0'
   const warningBalance = customer?.warningBalance ?? '0'
-  const warning = moneyLt(orderable, warningBalance)
+  const warningState = balanceWarningState(orderable, warningBalance)
+  const warning = warningState.triggered
   const approved = MOCK_PRODUCTS.filter(
     (p) => p.customerCode === customerCode && p.status === '已审核',
   )
@@ -1190,9 +1245,7 @@ export function omsDashboard(
     availableSkuNote: `OMS 口径：在册已审核产品数（含系统产品 ${approved.filter((p) => p.systemGenerated).length} 个）`,
     openExceptionCount: omsExceptionQueue(exceptions, customerCode).length,
     balanceWarning: warning,
-    balanceWarningText: warning
-      ? `余额预警：可下单金额 ${orderable} 已低于预警余额 ${warningBalance}，请及时充值`
-      : null,
+    balanceWarningText: warningState.text,
   }
 }
 

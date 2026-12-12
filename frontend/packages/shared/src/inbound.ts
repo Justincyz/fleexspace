@@ -2974,6 +2974,150 @@ export function adjustInventoryLocal(
   return { ok: true, code: null, message: '库存调整完成', row: next, record }
 }
 
+// ---------------------------------------------------------------------------
+// 移库（D-49-01 修复 2026-12-12；契约 WMS 移库两段式，内核 TC-WP03-006/007）：
+// POST /api/wms/inventory/transfers {fromInventoryId*, toLocationId*, qty*,
+// docNo?} 创建即离源行进 IN_TRANSIT（在途量由移库单承载、不可锁定不双算），
+// POST /{id}/complete 落目标库位行；目标质量由目标库区类型定死（次品区 →
+// DEFECTIVE、其余 → POSITIVE，跨质量区移库即属性转换）；不收费，流水
+// TRANSFER_OUT / TRANSFER_IN 两条。目标库位选择面只列启用库位且排除系统
+// 虚拟位（Virtual_Location，TC-WP03-006 选择器腿口径）。mock 本地规则与
+// InventoryService.createTransfer / completeTransfer 守卫同序同文案。
+// ---------------------------------------------------------------------------
+
+/** 移库单页面形状（与后端 TransferOrder 实体对齐 + 目录回填呈现字段） */
+export interface TransferOrderRecord {
+  id: number
+  docNo: string | null
+  fromInventoryId: number
+  toLocationId: number | null
+  /** 目标库位代码（目录回填；real 未命中回落数值 ID 串） */
+  toLocationCode: string
+  customerCode: string
+  sku: string
+  batchNo: string | null
+  fromQuality: string
+  toQuality: string
+  qty: number
+  /** IN_TRANSIT 在途 / COMPLETED 已完成（后端枚举名原文） */
+  status: string
+}
+
+/**
+ * 目标库位可选口径（TC-WP03-006）：只列启用库位、排除系统虚拟位。
+ * real 目录条目以 systemVirtual 标记、mock 库位以 system 标记，两形同判。
+ */
+export function isTransferTargetLocation(loc: {
+  enabled: boolean
+  systemVirtual?: boolean
+  system?: boolean
+}): boolean {
+  return loc.enabled && !loc.systemVirtual && !loc.system
+}
+
+export interface InventoryTransferLocalResult {
+  ok: boolean
+  /** 失败时的错误码（与后端 ErrorCode 枚举名一致，页面以 [code] 前缀呈现） */
+  code: 'VALIDATION_FAILED' | 'NOT_FOUND' | 'INSUFFICIENT_STOCK' | null
+  message: string
+  /** 移库后的全部库存行（成功时；源行已扣、目标行已落） */
+  rows?: AdjustableInventoryRow[]
+  /** 移库单（成功时，状态 COMPLETED——mock 同页串联创建 + 完成两段） */
+  order?: TransferOrderRecord
+}
+
+/**
+ * 移库本地规则（mock；与后端两段式净效果同口径）：守卫顺序对齐
+ * createTransfer——① qty ≤ 0 → VALIDATION_FAILED「移库数量必须为正」；
+ * ② 源行不存在 → NOT_FOUND「库存行不存在」；③ 可用不足 →
+ * INSUFFICIENT_STOCK「源行可用库存不足」。成功：源行总量/可用扣 qty，
+ * 目标同客户/产品/批次/目标质量行并入（无则新建行，locationId 取
+ * ctx.nextRowId 派生占位——mock 行 ID 与 real 服务端 ID 不同源），
+ * 总量守恒；目标质量由目标库区类型定死。
+ */
+export function transferInventoryLocal(
+  rows: AdjustableInventoryRow[],
+  input: {
+    fromInventoryId: number
+    toLocationCode: string
+    /** 目标库区类型（real 目录 zoneType 枚举名 / mock 库区 type 中文，二形同判） */
+    toZoneType: string
+    qty: number
+    docNo?: string | null
+  },
+  ctx: { nextOrderId: number; nextRowId: number; nowMs: number },
+): InventoryTransferLocalResult {
+  if (input.qty <= 0) {
+    return { ok: false, code: 'VALIDATION_FAILED', message: `移库数量必须为正: ${input.qty}` }
+  }
+  const source = rows.find((r) => r.id === input.fromInventoryId)
+  if (!source) {
+    return { ok: false, code: 'NOT_FOUND', message: `库存行不存在: ${input.fromInventoryId}` }
+  }
+  if (source.qtyAvailable < input.qty) {
+    return {
+      ok: false,
+      code: 'INSUFFICIENT_STOCK',
+      message: `源行可用库存不足：可用 ${source.qtyAvailable}，需 ${input.qty}`,
+    }
+  }
+  const toQuality =
+    input.toZoneType === 'DEFECTIVE' || input.toZoneType === '次品区' ? 'DEFECTIVE' : 'POSITIVE'
+  const nextRows = rows.map((r) =>
+    r.id === source.id
+      ? { ...r, qtyTotal: r.qtyTotal - input.qty, qtyAvailable: r.qtyAvailable - input.qty }
+      : { ...r },
+  )
+  const targetIdx = nextRows.findIndex(
+    (r) =>
+      r.customerId === source.customerId &&
+      r.productId === source.productId &&
+      r.locationCode === input.toLocationCode &&
+      r.batchNo === source.batchNo &&
+      r.quality === toQuality,
+  )
+  if (targetIdx >= 0) {
+    const t = nextRows[targetIdx]!
+    nextRows[targetIdx] = {
+      ...t,
+      qtyTotal: t.qtyTotal + input.qty,
+      qtyAvailable: t.qtyAvailable + input.qty,
+    }
+  } else {
+    nextRows.push({
+      id: ctx.nextRowId,
+      customerId: source.customerId,
+      customerCode: source.customerCode,
+      warehouseId: source.warehouseId,
+      productId: source.productId,
+      sku: source.sku,
+      locationId: ctx.nextRowId,
+      locationCode: input.toLocationCode,
+      batchNo: source.batchNo,
+      quality: toQuality,
+      qtyTotal: input.qty,
+      qtyAvailable: input.qty,
+      qtyLocked: 0,
+      hasTransactions: true,
+    })
+  }
+  const order: TransferOrderRecord = {
+    id: ctx.nextOrderId,
+    docNo: input.docNo?.trim() ? input.docNo.trim() : `TRF-${ctx.nowMs}`,
+    fromInventoryId: source.id,
+    toLocationId: null,
+    toLocationCode: input.toLocationCode,
+    customerCode: source.customerCode,
+    sku: source.sku,
+    batchNo: source.batchNo,
+    fromQuality: source.quality,
+    toQuality,
+    qty: input.qty,
+    status: 'COMPLETED',
+  }
+  return { ok: true, code: null, message: '移库完成', rows: nextRows, order }
+}
+
 /** 盘点行页面形状（与后端 StocktakeLine 实体逐字对齐；实盘 / 差异未提交时为 null） */
 export interface StocktakeLineRecord {
   id: number
