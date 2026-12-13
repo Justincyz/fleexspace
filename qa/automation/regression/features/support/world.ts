@@ -570,6 +570,24 @@ export class FleexWorld extends World {
   /** 最近一次通用费用/账单「尝试类」动作结果（拦截原文断言面）。 */
   r51Attempt?: ApiResult;
 
+  // ---- 第 52 轮登记清扫场景状态（round52-sweep.steps.ts） ----
+  r52CustomerId?: number;
+  r52Admin?: string;
+  r52SecondWarehouseId?: number;
+  r52SubAccount?: string;
+  r52SubAccountId?: number;
+  r52TrustedAccountIds: number[] = [];
+  r52Before?: { stock: any; approved: number; warnRows: any[]; permissions: unknown };
+  r52SubToken?: string;
+  r52SourceCode?: string;
+  r52ErpSourceCode?: string;
+  r52Store?: any;
+  r52CredentialRef?: string;
+  r52Claim?: any;
+  r52Bill?: any;
+  r52OmpBalanceBefore?: number;
+  r52OmsBalanceBefore?: number;
+
   constructor(options: IWorldOptions) {
     super(options);
   }

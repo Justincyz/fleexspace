@@ -4,7 +4,7 @@
 > 的 API（Playwright request）+ Cucumber 回归套件**完全独立、互不影响**：
 > `run-all.sh` 默认不含本套件，`WITH_E2E=1` 时追加调用（第 49 轮接入，见文末）。
 
-## 当前状态（2026-12-12，第 51 轮三缺陷销项 + G7 第二批，skipped 归零）
+## 当前状态（2026-12-13，第 54 轮 D-53-01/D-53-02 销项，skipped 归零）
 
 - **浏览器已解锁**：Playwright Chromium 经 Justin 2026-12-12 批准下载
   （`~/.cache/ms-playwright/chromium_headless_shell-1255`），三端冒烟
@@ -45,9 +45,28 @@
   G7 其余条目逐条可行性登记见第 51 轮报告 §3（首页卡缺
   testid 004/006/007、平台层 010–014、悬空菜单节点观察项
   015/016 等，未转不冒充）。
+- **G7 首页卡批**（第 53 轮）：首页统计卡 testid 合入后新增
+  三端 `*-b10-g7-home-cards.spec.ts` 共 6 例——OMS 首页三卡/
+  库存公式/资产逐币种/口径注与出库选品只列正品可用 SKU
+  2 例绿，OMP 四卡范围 1 例绿，WMS 队列/进度卡范围 1 例绿；
+  发现 **D-53-01（S2）** 审核通过入库预报不计入 OMS 首页
+  在途、**D-53-02（S2）** real WMS 首页当前仓库卡因空时区
+  渲染抛错整卡消失，两例按正确行为保留并 fixme 隔离；
+  两缺陷修复全链合入后第 54 轮去 fixme 原断言真浏览器
+  复跑全绿销项（在途增量例首跑暴露同 hash goto 不重挂载
+  的套件口径，按 G5 先例 reload 后断言，断言值不变）。
+  TC-WP10-004/006/007 均维持部分转：real 可用 SKU 呈现、
+  OMP/WMS 同名库存指标、自定义区间单量、费用卡、人效/
+  出库效率口径面等缺口逐项登记见第 53 轮报告，不冒充全转。
+  本轮 `run-e2e.sh` 构建前端时补注入种子
+  `VITE_CUSTOMER_ID` / `VITE_WAREHOUSE_ID` 联调上下文，
+  否则 OMS 出库可选产品 real 页恒空集。
 - 套件现行规模：冒烟 3 + G1 5 + G2 4 + G3 4 + G4 2 + G5 1
-  + G6 3 + G7 4 = **26 例全绿、skipped 0**，
-  `./run-e2e.sh` 从零一条命令全栈复跑（第 51 轮数字见报告）。
+  + G6 3 + G7 10 = **32 例，32 passed / skipped 0**
+  （第 54 轮 D-53-01/D-53-02 销项后归零），
+  `./run-e2e.sh` 从零一条命令全栈复跑
+  `32 passed (2.1m)`，尾行 `E2E ALL PASS`；
+  数字原文见第 54 轮报告。
 
 ## 启动方式
 
@@ -70,9 +89,9 @@ npm test                  # 仅跑 Playwright（栈须已就绪）
 | 后端 | 自管进程（独立 PID/日志于 `.runtime/`，不经 dev-up.sh 固定 PID 文件）；端口 **18082**；profile `dev,devseed`；种子坐标写 `.runtime/seed.env`（`FLEEX_SEED_ENV_FILE` 覆盖，不碰共享 `/tmp/fleex-dev-seed.env`） |
 | 数据库 | `scripts/dev-db.sh` 环境覆盖起**专用 PG**：端口 **15461**、库 `fleex_e2e`、数据目录 `/tmp/fleex-e2e-pgdata`，每轮 reset 重建 |
 | 鉴权 | 与 run-all.sh 同纪律：legacy 开态仅供员工自举（复用 `qa/automation/bootstrap-employee.mjs`，凭据落 `.runtime/employee.env`），随后**严格模式**（`legacy-header-mode=false`）重启 + 无令牌 401 探针，探针不过拒绝跑套件 |
-| 前端 | 三端以 `VITE_API_MODE=real`、`VITE_API_BASE=''`（同源相对基址）、`VITE_TENANT_ID`（取种子坐标）生产构建；产物经 `server/serve.mjs` 静态托管（OMP **5183** / OMS **5184** / WMS **5185**），`/api` 由站点**同源反向代理**转发后端——后端无 CORS 配置，浏览器零跨域（纯测试基建，不动产品口径） |
+| 前端 | 三端以 `VITE_API_MODE=real`、`VITE_API_BASE=''`（同源相对基址）、`VITE_TENANT_ID` / `VITE_CUSTOMER_ID` / `VITE_WAREHOUSE_ID`（取种子坐标；后两者为前端既有联调期数值 ID 上下文，第 53 轮补注入）生产构建；产物经 `server/serve.mjs` 静态托管（OMP **5183** / OMS **5184** / WMS **5185**），`/api` 由站点**同源反向代理**转发后端——后端无 CORS 配置，浏览器零跨域（纯测试基建，不动产品口径） |
 | 登录 | 走真实登录页（testid 表单），令牌落 `sessionStorage`（`fleex-auth-token`）后以「离页 + 令牌在册」为成功判据；OMS 分阶段登录经 init script 预置种子受信任设备 ID（`fleex-device-id` = 种子 `AUTOMATION_DEVICE_ID`，与 API 套件 loginOms 同口径，产品验证链不变） |
-| 定位 | 一律 `data-testid`（清单 frontend/README §13，现行 1319 处）；动态 testid 按种子数据键拼装（如客户代码）；禁止文案/样式定位。Element Plus 把 testid 落在原生 input 上，填写经 `lib/ui.ts` 双落点同语义；el-select 浮层选项无 testid，以 testid 打开浮层后按数据键文本（状态 code / SKU）选定。真实数据回显断言的定位对象仍是 testid 元素 |
+| 定位 | 一律 `data-testid`（清单 frontend/README §13，现行 1334 处）；动态 testid 按种子数据键拼装（如客户代码）；禁止文案/样式定位。Element Plus 把 testid 落在原生 input 上，填写经 `lib/ui.ts` 双落点同语义；el-select 浮层选项无 testid，以 testid 打开浮层后按数据键文本（状态 code / SKU）选定。真实数据回显断言的定位对象仍是 testid 元素 |
 | 凭据 | 源文件不写口令字面量：员工凭据运行时读 `.runtime/employee.env`，OMS 演示口令读 `DevSeedRunner` 种子常量定义（单一事实源） |
 
 ## 资源隔离口径（与 API 套件 / dev 环境错峰）
@@ -98,7 +117,7 @@ npm test                  # 仅跑 Playwright（栈须已就绪）
 
 ## B10 转化路线图（26 条 TC-WP10 页面集 + 各卷 UI 腿）
 
-第一批 G1/G2（第 48 轮）、第二批 G3/G4（第 49 轮）、第三批 G5/G6/G7 第一批（第 50 轮）、三缺陷销项 + G7 第二批（第 51 轮）已于 2026-12-12 转化落地；G7 其余条目可行性登记见第 51 轮报告。分组与前置 testid 状态：
+第一批 G1/G2（第 48 轮）、第二批 G3/G4（第 49 轮）、第三批 G5/G6/G7 第一批（第 50 轮）、三缺陷销项 + G7 第二批（第 51 轮）已于 2026-12-12 转化落地；G7 首页卡批（第 53 轮）新增 6 例（4 绿 + D-53-01/D-53-02 两例 fixme，第 54 轮销项全绿）。G7 其余条目可行性登记见第 51/53 轮报告。分组与前置 testid 状态：
 
 | 组 | 内容（来源） | testid 就绪 | 备注 |
 |---|---|---|---|
@@ -108,7 +127,7 @@ npm test                  # 仅跑 Playwright（栈须已就绪）
 | G4 OMP 计费页 | TC-WP09-005 账单生成日期选择器「选择今日」腿；费用项 `dispositionAction` 输入（`omp-pricing-fee-disposition-action-input`） | ✅ 已转化（第 49 轮，D-49-02 第 51 轮销项） | dispositionAction 面 1 例 + 日期腿 1 例全绿（`omp-bill-generate-date-picker` 允许选今日、文本填入更新内部值） |
 | G5 OMS 预警呈现 | TC-WP07-023 OMS 首页预警弹窗 / 红标腿 | ✅ 已转化（第 50 轮，D-50-01 第 51 轮销项） | REST 阈值 999999 触发红标 + 弹窗、确认后红标保留、清除阈值刷新消失，1 例绿 |
 | G6 主数据下拉 | TC-WP02-001 业务下拉腿（停用仓不进业务下拉）等各页下拉呈现 | ✅ 已转化（第 50 轮，3 例绿） | 转运建单仓库选择器/入库仓库筛选/异常件仓库筛选，启用仓+种子仓在列、停用仓不在列 |
-| G7 TC-WP10 页面集其余 | WP-10 卷 18 条中未被 G1–G6 吸收者（003/005/017 已转） | 🔶 第二批已转化（第 51 轮，累计 4 例绿） | TC-WP10-017 深链 2 例 + 003 页签计数 1 例 + 002 状态即时一致 1 例；其余 001/004/006–016/018 逐条可行性登记见第 51 轮报告 §3（缺 testid 先回 Frontend 补标、平台层后续期、悬空菜单节点待总控定夺） |
+| G7 TC-WP10 页面集其余 | WP-10 卷 18 条中未被 G1–G6 吸收者 | 🔶 首页卡批已转化（第 53 轮，累计 10 例绿；D-53 双缺陷第 54 轮销项） | TC-WP10-017 深链 2 例 + 003 页签计数 1 例 + 002 状态即时一致 1 例 + 004/006/007 首页卡/选品/三端范围 6 例绿（含 D-53-01 在途增量与 D-53-02 WMS 当前仓库卡，第 54 轮去 fixme 销项）。004/006/007 剩余缺口与 008–016 等登记见第 53 轮报告（平台层后续期、悬空菜单节点待总控定夺） |
 
 ## run-all.sh 接入形态（第 49 轮落地）
 

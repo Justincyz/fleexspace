@@ -287,4 +287,142 @@ export async function submitSeedOutboundOrder(orderId: number): Promise<void> {
   );
 }
 
+export interface SeedStockSummary {
+  stockInWarehouse: number;
+  stockInTransit: number;
+  stockTotalOmsCaliber: number;
+}
+
+/** 种子主客户 OMS 首页库存汇总 REST 真源（TC-WP10-007 页面回读对照）。 */
+export async function seedStockSummary(): Promise<SeedStockSummary> {
+  const token = await omsAdminToken();
+  return api(
+    'GET',
+    `/api/oms/report/stock?account=${encodeURIComponent(OMS_CUSTOMER.account)}`,
+    { token },
+  );
+}
+
+export interface SeedBalanceWarningRow {
+  currency: string;
+  balance: number | string;
+  creditLimit: number | string;
+  orderableAmount: number | string;
+  warningBalance: number | string | null;
+}
+
+/** 种子主客户逐币种资产 REST 真源（TC-WP10-006 首页资产卡对照）。 */
+export async function seedBalanceWarningRows(): Promise<SeedBalanceWarningRow[]> {
+  const token = await omsAdminToken();
+  return api(
+    'GET',
+    `/api/oms/billing/balance-warning?account=${encodeURIComponent(OMS_CUSTOMER.account)}`,
+    { token },
+  );
+}
+
+export interface SelectableProductFixture {
+  productId: number;
+  sku: string;
+  availableQty: number;
+}
+
+/** 种子仓出库可选产品 REST 真源（TC-WP10-004 选品弹窗对照）。 */
+export async function seedSelectableProducts(): Promise<SelectableProductFixture[]> {
+  const token = await omsAdminToken();
+  return api(
+    'GET',
+    `/api/oms/outbound-orders/selectable-products?customerId=${SEED_CUSTOMER_ID}&warehouseId=${SEED_WAREHOUSE_ID}`,
+    { token },
+  );
+}
+
+/**
+ * 经 REST 新建并审核一个无库存产品（TC-WP10-004 反对照）：
+ * 已审核只决定 OMS 可用 SKU 主数据口径，不应使无可用库存产品进入
+ * 出库选品弹窗。SKU 带时间戳防撞，套件可重跑。
+ */
+export async function createApprovedSeedProductWithoutStock(): Promise<{
+  id: number;
+  sku: string;
+  status: string;
+}> {
+  const omsToken = await omsAdminToken();
+  const suffix = `${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`.toUpperCase();
+  const sku = `B10-HOME-NOSTOCK-${suffix}`.slice(0, 48);
+  const created = await api<{ id: number; sku: string; status: string }>(
+    'POST',
+    `/api/oms/products?customerId=${SEED_CUSTOMER_ID}&account=${encodeURIComponent(OMS_CUSTOMER.account)}`,
+    {
+      token: omsToken,
+      body: {
+        sku,
+        name: `B10 首页口径无库存产品 ${suffix}`,
+        lengthCm: 10,
+        widthCm: 8,
+        heightCm: 5,
+        weightKg: 0.5,
+        declaredPrice: 1,
+        origin: 'CN',
+        type: 'GENERAL',
+      },
+    },
+  );
+  // 种子主客户为免审口径时创建即 APPROVED；需审核时才走 OMP 审核。
+  if (created.status === 'APPROVED') return created;
+  if (created.status !== 'PENDING_REVIEW') {
+    throw new Error(`无库存反对照产品创建后状态异常：${created.status}`);
+  }
+  const empToken = await employeeToken();
+  const approved = await api<{ id: number; sku: string; status: string }>(
+    'POST',
+    `/api/omp/products/${created.id}/approve`,
+    { token: empToken },
+  );
+  if (approved.status !== 'APPROVED') {
+    throw new Error(`无库存反对照产品审核后状态异常：${approved.status}`);
+  }
+  return approved;
+}
+
+/**
+ * 经 REST 新建、提交并审核一单种子产品入库预报（TC-WP10-007
+ * 在途增量造景）：审核后进入 SUBMITTED，预报量应计入 OMS 首页在途。
+ */
+export async function createApprovedSeedInboundForecast(
+  forecastQty: number,
+): Promise<{ id: number; docNo?: string; status: string }> {
+  const omsToken = await omsAdminToken();
+  const suffix = `${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`.toUpperCase();
+  const created = await api<{ id: number; docNo?: string; status: string }>(
+    'POST',
+    `/api/oms/inbound-orders?account=${encodeURIComponent(OMS_CUSTOMER.account)}`,
+    {
+      token: omsToken,
+      body: {
+        customerId: SEED_CUSTOMER_ID,
+        warehouseId: SEED_WAREHOUSE_ID,
+        arrivalType: 'CARTON',
+        trackingNo: `B10-HOME-${suffix}`,
+        lines: [{ productId: SEED_PRODUCT_ID, forecastQty }],
+      },
+    },
+  );
+  await api(
+    'POST',
+    `/api/oms/inbound-orders/${created.id}/submit?account=${encodeURIComponent(OMS_CUSTOMER.account)}`,
+    { token: omsToken },
+  );
+  const empToken = await employeeToken();
+  const approved = await api<{ id: number; docNo?: string; status: string }>(
+    'POST',
+    `/api/omp/inbound-orders/${created.id}/approve`,
+    { token: empToken },
+  );
+  if (approved.status !== 'SUBMITTED') {
+    throw new Error(`入库预报审核后状态异常：${approved.status}`);
+  }
+  return approved;
+}
+
 export { SEED_CUSTOMER_ID };

@@ -14,7 +14,9 @@
 #   4) 严格模式重启（FLEEX_SECURITY_LEGACY_HEADER_MODE=false）+ 无令牌
 #      401 探针——套件只在严格口径下跑，与 run-all.sh 同纪律。
 #   5) 三端前端以 real 模式构建（VITE_API_MODE=real、VITE_API_BASE=''
-#      同源相对基址、VITE_TENANT_ID 取种子坐标），产物经 server/serve.mjs
+#      同源相对基址、VITE_TENANT_ID / VITE_CUSTOMER_ID /
+#      VITE_WAREHOUSE_ID 取种子坐标——后两者是前端既有联调期数值
+#      ID 上下文，缺失时 OMS 出库可选产品等 real 页恒空集），产物经 server/serve.mjs
 #      静态托管（OMP 5183 / OMS 5184 / WMS 5185），/api 由站点同源代理
 #      转发后端（后端无 CORS 配置，浏览器零跨域；纯基建，不动产品）。
 #   6) 跑 Playwright 浏览器套件（tests/）→ HTML 报告 playwright-report/。
@@ -215,11 +217,14 @@ if [ "${SKIP_STACK:-0}" != "1" ]; then
   echo "探针通过（401），套件将在严格模式下运行"
 
   TENANT_ID="$(grep '^TENANT_ID=' "$SEED_ENV" | cut -d= -f2)"
-  echo "== 构建三端前端（real 模式，tenant=$TENANT_ID） =="
+  CUSTOMER_ID="$(grep '^CUSTOMER_ID=' "$SEED_ENV" | cut -d= -f2)"
+  WAREHOUSE_ID="$(grep '^WAREHOUSE_ID=' "$SEED_ENV" | cut -d= -f2)"
+  echo "== 构建三端前端（real 模式，tenant=$TENANT_ID customer=$CUSTOMER_ID warehouse=$WAREHOUSE_ID） =="
   if [ ! -d "$REPO_ROOT/frontend/node_modules" ]; then
     (cd "$REPO_ROOT/frontend" && npm install --no-audit --no-fund) || exit 2
   fi
-  (cd "$REPO_ROOT/frontend" && VITE_API_MODE=real VITE_TENANT_ID="$TENANT_ID" npm run build) || exit 2
+  (cd "$REPO_ROOT/frontend" && VITE_API_MODE=real VITE_TENANT_ID="$TENANT_ID" \
+      VITE_CUSTOMER_ID="$CUSTOMER_ID" VITE_WAREHOUSE_ID="$WAREHOUSE_ID" npm run build) || exit 2
 
   echo "== 启动三端静态站点（同源 /api 代理 → $BACKEND_BASE） =="
   start_web omp "$OMP_PORT" || exit 2
