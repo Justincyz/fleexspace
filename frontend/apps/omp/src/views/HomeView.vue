@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { dashboardSummary, formatDateTimeInTimeZone } from '@fleex/shared'
+import { dashboardSummary, formatDateTimeInTimeZone, resolveDisplayTimeZone } from '@fleex/shared'
 import { session } from '../session'
 
 const warehouse = computed(() =>
@@ -9,9 +9,10 @@ const warehouse = computed(() =>
 const customer = computed(() =>
   session.result?.customers.find((c) => c.code === session.currentCustomerCode),
 )
+const warehouseTz = computed(() => resolveDisplayTimeZone(warehouse.value?.timeZone))
 const nowInWarehouseTz = computed(() =>
   warehouse.value
-    ? formatDateTimeInTimeZone(new Date().toISOString(), warehouse.value.timeZone)
+    ? formatDateTimeInTimeZone(new Date().toISOString(), warehouseTz.value.timeZone)
     : '-',
 )
 
@@ -40,7 +41,7 @@ const todos = computed(() => {
     <h2 class="page-title">首页看板</h2>
     <el-row :gutter="16" class="stat-row">
       <el-col :span="6">
-        <el-card class="stat-card">
+        <el-card class="stat-card" data-testid="omp-home-customer-card">
           <div class="stat-label">客户总数</div>
           <div class="stat-value">{{ summary.customerTotal }}</div>
           <div class="muted">
@@ -50,7 +51,7 @@ const todos = computed(() => {
         </el-card>
       </el-col>
       <el-col :span="6">
-        <el-card class="stat-card">
+        <el-card class="stat-card" data-testid="omp-home-warehouse-card">
           <div class="stat-label">仓库 / 库区 / 库位</div>
           <div class="stat-value">{{ summary.warehouseTotal }}</div>
           <div class="muted">
@@ -60,14 +61,14 @@ const todos = computed(() => {
         </el-card>
       </el-col>
       <el-col :span="6">
-        <el-card class="stat-card">
+        <el-card class="stat-card" data-testid="omp-home-pending-review-card">
           <div class="stat-label">待审核产品</div>
           <div class="stat-value">{{ summary.pendingReviewCount }}</div>
           <div class="muted">免审客户产品直接生效，不入此数</div>
         </el-card>
       </el-col>
       <el-col :span="6">
-        <el-card class="stat-card">
+        <el-card class="stat-card" data-testid="omp-home-employee-card">
           <div class="stat-label">员工账号</div>
           <div class="stat-value">{{ summary.employeeTotal }}</div>
           <div class="muted">OMP/WMS 共用账号体系</div>
@@ -79,8 +80,14 @@ const todos = computed(() => {
         <el-card>
           <template #header>当前仓库</template>
           <p>{{ warehouse?.name }}（{{ warehouse?.code }}）</p>
-          <p class="muted">结算币种 {{ warehouse?.currency }} · 时区 {{ warehouse?.timeZone }}</p>
-          <p class="muted">仓库当地时间 {{ nowInWarehouseTz }}</p>
+          <p class="muted">
+            结算币种 {{ warehouse?.currency }} · 时区
+            {{ warehouseTz.configured ? warehouseTz.timeZone : '未配置' }}
+          </p>
+          <p class="muted">
+            {{ warehouseTz.configured ? '仓库当地时间' : '当前时间（时区未配置，按 UTC 显示）' }}
+            {{ nowInWarehouseTz }}
+          </p>
         </el-card>
       </el-col>
       <el-col :span="8">

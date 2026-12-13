@@ -64,7 +64,7 @@ const ADMIN_ME = {
   roleName: null,
   permissions: [],
   customer: { id: 11, code: '5PAE001', name: 'MUSETEST客户', status: 'ENABLED' },
-  warehouses: [{ id: 1, code: 'MUSEZIYING', name: '自营仓' }],
+  warehouses: [{ id: 1, code: 'MUSEZIYING', name: '自营仓', timezone: 'America/Los_Angeles' }],
 }
 
 /** /auth/menus 下发节点（契约 MenuNodeView 形状） */

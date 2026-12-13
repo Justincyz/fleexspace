@@ -626,12 +626,12 @@ QA 待接：第 5 波覆盖复核 + S3-1 正式销项；后续待总控派单：
 - **打标范围（只打关键交互元素，不滥打）**：提交/确认/取消按钮、表单输入与下拉、搜索/筛选控件、数据表格本体、行内动作、弹窗本体及其确认/取消、页签、分页器（联调轮起 OMP 客户页有 el-pagination，已打标）、触发拦截/警告的关键按钮。纯展示元素（标题、文本、统计数字、描述列表）不打。
 - **重复行元素（动态模式）**：v-for 渲染的行内元素用动态绑定并带稳定业务键，清单中记为模式，如 `` `omp-customer-row-edit-${row.code}` ``；步骤定义按实际业务键拼完整值定位。拣货行确认原用 `${$index}`（总控在 testid 轮裁定为过渡口径），已于联调轮（§16）改为业务键（首单号-SKU-库位）。
 - **Element Plus 落法**：el-button / el-input / el-select / el-table / el-dialog / el-tabs 等组件直接把属性写在组件标签上（attrs 透传到其根元素）；原生元素直接写。属性顺序遵循 lint 规则（v-model 等指令在前，data-testid 在后），由 eslint --fix 统一。
-- **打不了的情形（如实登记，不重构模板硬凑）**：① 命令式弹窗（ElMessageBox.confirm / alert，如 OMP 多处确认框；OMS 首页余额预警已于 §54 改模板弹窗并打标）由脚本动态创建、无模板节点，未打标——自动化定位这类弹窗时走其 DOM 约定（`.el-message-box` + 按钮文案）或后续在调用处另行约定；② 纯展示页（各端 Home/Profile/Placeholder 中的纯展示页）无关键交互元素，整页不打（OMS Home 除外，其异常队列入口按钮已打）。
+- **打不了的情形（如实登记，不重构模板硬凑）**：① 命令式弹窗（ElMessageBox.confirm / alert，如 OMP 多处确认框；OMS 首页余额预警已于 §54 改模板弹窗并打标）由脚本动态创建、无模板节点，未打标——自动化定位这类弹窗时走其 DOM 约定（`.el-message-box` + 按钮文案）或后续在调用处另行约定；② 纯展示页（各端 Profile/Placeholder）无关键交互元素，整页不打；三端 Home 统计/概览卡为例外——§57 起打卡级 testid（OMS 另含库存关键行），供 B10 页面腿只用 testid 定位断言口径呈现。
 
 ### 13.2 覆盖总览
 
-- 已打标文件 **74 / 82** 个文件（视图 81 + 组件 1），共 **1319** 处（静态 1118 + 动态模式 201）：OMP 610、OMS 346、WMS 363。（2026-12-06 P0005 配置轮增：FreightSetupView +21、PricingView +11，含管线表单组件两实例的 14 个参数化 testid。2026-12-07 联调轮增：WarningMessagesView +5、OMS OutboundView +1；PickingView 拣货行动态模式由 `${$index}` 改为业务键，计数不变。2026-12-07 联调轮·WMS 入库列表接线增：ReceivingView +2。2026-12-07 联调轮·三项缺口接线增：CustomerView +2、OMS OutboundView +1、OutboundPendingView +1。2026-12-07 联调轮·行级数据接线增：ReceivingView +1、OMS OutboundView +1、OutboundPendingView +3 动态。2026-12-07 安全轮·前端令牌接线增：三端 LoginView 各 +2（登录错误区、会话失效提示）。2026-12-07 安全轮·会话装配与多阶段登录接线增：OMS LoginView +5（改密/验证阶段控件，见 §16.10）。2026-12-07 WMS 异常件处理页接线增：ExceptionsView +44（静态 36 + 动态 8），见 §17。2026-12-08 转运页面接线增：OMS TransshipmentView 新建 +21（静态 17 + 动态 4）、WMS TransshipmentView 重做 10 → 13（静态 8 + 动态 5，旧页签口径退役），见 §18。2026-12-08 库存分质量对齐 + WP-04 新端点接线增 +35（静态 32 + 动态 3）：WMS StockView 7 → 24（静态 22 + 动态 2）、WMS SettingsView 新建 +3、OMP InventoryProductsView 新建 +5、OMP OpsView 新建 +9（静态 8 + 动态 1）、OMP TasksView +1，见 §19。2026-12-08 目录端点接线净 +3（静态 +3）：WMS StockView 24 → 32（新增唯一值 13、退役数值 ID 输入与缺口提示 4，另旧登记曾把双分支同名 `wms-stock-boxes-customer-select` 计 2 处、本轮按唯一值口径复核 −1）、ExceptionsView 44 → 40（real/mock 下拉 testid 合一，4 个数值 ID 输入退役）、OMP OpsView 9 → 8（+1 刷新、−2 ID 直达退役）、InventoryProductsView 5 不变（产品下拉替代数值输入），见 §20。2026-12-08 waveCode 销项 + 库存调整/盘点详情接线增 +19（静态 +19）：WMS StockView 32 → 51（静态 49 + 动态 2；新增「库存调整」「盘点单」两 tab 共 19），见 §21。2026-12-08 计费设置面接线增 +43（静态 +38 + 动态 +5）：OMP CustomerView 26 → 39（静态 +12 + 动态 +1，计费维护弹窗）、PricingView 57 → 77（静态 +16 + 动态 +4，仓租表/计费设置两页签）、OpsView 8 → 15（静态 +7，仓租日结/授信清零两触发）、OMS InboundView 14 → 17（静态 +3，装柜方式），见 §22。2026-12-08 账号簇接线增 +72（静态 +65 + 动态 +7）：OMS AccountsView 18 → 67（静态 +43 + 动态 +6，real 账号/角色管理全套 + mock 角色新建/编辑）、OMP AuditLogsView 新建 +11、EmployeesView 13 → 22（静态 +9，real 直查面）、CustomerView 39 → 41（静态 +1 + 动态 +1，SSO 结果区 + 软删行按钮）、TasksView 6 → 7（静态 +1，审计日志入口），见 §23。2026-12-08 处置簇接线增 +65（静态 +60 + 动态 +5）：WMS DefectiveDisposalView 新建 +49（静态 44 + 动态 5，弃置单面 + 处置状态配置）、ReturnsView 12 → 27（静态 +15，次品处置页签 real/mock 双分支同名合一）、OMP PricingView 77 → 78（静态 +1，计费动作标识输入），见 §24。2026-12-08 员工列表 real 模式升级增 +10（静态 +9 + 动态 +1）：EmployeesView 22 → 32（real 列表/筛选/分页 +6 静态 + 行详情动态 +1、mock 筛选/分页 +5 静态、ID 直查 2 静态退役），见 §25。2026-12-08 预警包增 +42（静态 +33 + 动态 +9）：OMP WarningRulesView 新建 +19（静态 13 + 动态 6）、WarningQueueView 新建 +23（静态 20 + 动态 3），见 §26。2026-12-09 主数据簇接线包增 +79（静态 +70 + 动态 +9）：OMS ProductsView 19 → 38（静态 +13 + 动态 +6，组合/展开/废弃恢复/箱型入口）、BoxTypesView 新建 +14（静态 12 + 动态 2）、StoresView 新建 +24（静态 23 + 动态 1）、ApiInfoView 1 → 2（静态 +1）；OMP SourcePlatformsView 新建 +12（静态 12）、CustomerView 41 → 46（静态 +5，重置密码弹窗）、PricingView 78 → 80（静态 +2，费用项加载错误 + real 规则提示）、ProductReviewView 8 → 9（静态 +1）、TasksView 7 → 8（静态 +1，来源维护入口），见 §27。2026-12-09 条件编辑面对齐包净 +8（动态 +8）：PricingView 80 → 88（静态不变：定价模式下拉 + 加规则按钮 2 入、标签式条件多选 + 单阶梯加档 2 出；动态 +8：规则编辑器 11 模式入、单阶梯分档 3 模式出），见 §28。2026-12-09 OMS 入库列表/详情接真包增 +14（静态 +14）：OMS InboundView 17 → 31（筛选四件 + 重置 + 分页 + real 范围注记/列表错误 + 详情状态刷新/提交/取消/错误区/费用单账单入口/差异只读注记），见 §29。2026-12-09 OMS 入库 real 升级小包净 −1（静态 −1）：InboundView 31 → 30（real 范围注记 + 差异只读注记 2 退役、箱明细表 +1），见 §30。2026-12-09 异常件处置面数据驱动渲染包增 +6（静态 +5 + 动态 +1）：ExceptionsView 40 → 43（静态 +2：销毁三段链明示、去向输入；动态 +1：配置集选项模式）、DefectiveDisposalView 49 → 52（静态 +3：适用面筛选、建态适用面选择、编辑适用面只读），见 §31。2026-12-09 盘点链前端接线增 +11（静态 +10 + 动态 +1）：WMS StockView 51 → 62（盘点发起表单 7 + 提交 / 取消 / 动作结果 3 + 实盘录入动态模式 1），见 §33。2026-12-09 菜单目录消费包增 +3（静态 +3）：三端 ShellView 各 +1（菜单重装配失败壳层错误提示 `<end>-shell-menu-error`），见 §34。2026-12-09 盘点单列表接线增 +9（静态 +8 + 动态 +1）：WMS StockView 62 → 71（列表筛选四件 + 查询 + 列表错误区 + 列表表 + 分页 8 静态、行「查看」动态模式 1），见 §35。2026-12-10 OMS 异常件只读页接线增 +14（静态 +13 + 动态 +1）：OMS ExceptionParcelsView 新建 +13（静态 12 + 动态 1）、InboundView 30 → 31（静态 +1，异常件入口），见 §36。2026-12-10 汇率管理页接线增 +25（静态 +23 + 动态 +2）：OMP ExchangeRatesView 新建 +25（列表/搜索/维护弹窗/删除/操作日志抽屉全套），见 §38。2026-12-10 统计分析两页接线增 +34（静态 +34）：OMP InventoryAnalysisView 新建 +9、AgeAnalysisView 新建 +9，OMS InventoryAnalysisView 新建 +8、AgeAnalysisView 新建 +8（两页筛选/查询/错误区/异常提示/报表表全套；OMS 仓库筛选 real/mock 双分支同名合一），见 §39。2026-12-10 OMS 退货出库页接线增 +19（静态 +17 + 动态 +2）：OMS ReturnOutboundView 新建 +19（mock 列表筛选/表/行动作 + real 直查面 + 详情抽屉全套；action-note 双分支同名合一），见 §40。2026-12-10 OMS 退货出库页 real 列表接线净 +2（静态 +3 −1）：ReturnOutboundView 19 → 21（仓库筛选/创建时间窗/分页 3 入、列表缺口注记 1 退役），见 §42。2026-12-10 换标工作记录落点包增 +22（静态 +17 + 动态 +5）：WMS RelabelView 新建 +17（静态 13 + 动态 4）、OMS RelabelView 新建 +5（静态 4 + 动态 1），见 §44。2026-12-10 公告前端接线包增 +36（静态 +26 + 动态 +10）：OMP AnnouncementsView 新建 +28（静态 21 + 动态 7）、OMS HomeView 1 → 4（静态 +2 + 动态 +1，公告区）、OMS ShellView 10 → 15（静态 +3 + 动态 +2，登录弹窗），见 §45。2026-12-10 费用项标量字段编辑面补齐包增 +5（静态 +5）：PricingView 88 → 93（费用项五标量编辑控件），见 §46。2026-12-10 OMS 出库多行建单包净 +3（静态 −1 + 动态 +4）：OutboundView 27 → 30（静态 23 → 22：单行产品/数量两 testid 退役、多行「添加一行」入；动态 4 → 8：逐行产品/数量/删行/行错误四模式，动态段为行序），见 §50。2026-12-11 P0011 员工责任面前端包增 +63（静态 +55 + 动态 +8）：EmployeesView 32 → 84（静态 30 → 75 + 动态 2 → 9，上级/兜底/停用预览/紧急停用/真空待办全套）、CustomerView 46 → 57（静态 39 → 49 + 动态 7 → 8，负责员工列/筛选/绑定弹窗），见 §51。2026-12-12 D-48-01 修复增 +3（静态 +3）：OMS OutboundView/InboundView/ClaimsView 各 +1 无权限提示（`oms-outbound-forbidden` / `oms-inbound-forbidden` / `oms-claims-forbidden`），见 §52。2026-12-12 D-49-01/D-49-02 修复增 +11（静态 +11）：WMS TransferView 新建 +9（移库源行/目标库位/数量/单号/执行/重试完成/错误/结果/库存表）、OMP BillsView 15 → 17（生成日期选择器 + 错误区），见 §53。2026-12-12 D-50-01 修复增 +4（静态 +4）：OMS HomeView 4 → 8（余额预警红标/弹窗/确认 + 仪表盘错误区），见 §54。2026-12-12 D0003 通用费用记录前端面增 +26（静态 +24 + 动态 +2）：OMP FeeDocumentsView 19 → 43（静态 16 → 38 + 动态 3 → 5，通用费用记录列表/创建/详情/作废全套）、BillsView 17 → 19（静态 +2，可出账通用费用勾选表 + 详情内含记录区），见 §55。）
-- 未打标 8 个文件均为纯展示页：OMP Home/Profile/Placeholder、OMS Profile/Placeholder、WMS Home/Profile/Placeholder（无按钮/输入/表格/弹窗）。
+- 已打标文件 **76 / 82** 个文件（视图 81 + 组件 1），共 **1334** 处（静态 1133 + 动态模式 201）：OMP 614、OMS 354、WMS 366。（2026-12-06 P0005 配置轮增：FreightSetupView +21、PricingView +11，含管线表单组件两实例的 14 个参数化 testid。2026-12-07 联调轮增：WarningMessagesView +5、OMS OutboundView +1；PickingView 拣货行动态模式由 `${$index}` 改为业务键，计数不变。2026-12-07 联调轮·WMS 入库列表接线增：ReceivingView +2。2026-12-07 联调轮·三项缺口接线增：CustomerView +2、OMS OutboundView +1、OutboundPendingView +1。2026-12-07 联调轮·行级数据接线增：ReceivingView +1、OMS OutboundView +1、OutboundPendingView +3 动态。2026-12-07 安全轮·前端令牌接线增：三端 LoginView 各 +2（登录错误区、会话失效提示）。2026-12-07 安全轮·会话装配与多阶段登录接线增：OMS LoginView +5（改密/验证阶段控件，见 §16.10）。2026-12-07 WMS 异常件处理页接线增：ExceptionsView +44（静态 36 + 动态 8），见 §17。2026-12-08 转运页面接线增：OMS TransshipmentView 新建 +21（静态 17 + 动态 4）、WMS TransshipmentView 重做 10 → 13（静态 8 + 动态 5，旧页签口径退役），见 §18。2026-12-08 库存分质量对齐 + WP-04 新端点接线增 +35（静态 32 + 动态 3）：WMS StockView 7 → 24（静态 22 + 动态 2）、WMS SettingsView 新建 +3、OMP InventoryProductsView 新建 +5、OMP OpsView 新建 +9（静态 8 + 动态 1）、OMP TasksView +1，见 §19。2026-12-08 目录端点接线净 +3（静态 +3）：WMS StockView 24 → 32（新增唯一值 13、退役数值 ID 输入与缺口提示 4，另旧登记曾把双分支同名 `wms-stock-boxes-customer-select` 计 2 处、本轮按唯一值口径复核 −1）、ExceptionsView 44 → 40（real/mock 下拉 testid 合一，4 个数值 ID 输入退役）、OMP OpsView 9 → 8（+1 刷新、−2 ID 直达退役）、InventoryProductsView 5 不变（产品下拉替代数值输入），见 §20。2026-12-08 waveCode 销项 + 库存调整/盘点详情接线增 +19（静态 +19）：WMS StockView 32 → 51（静态 49 + 动态 2；新增「库存调整」「盘点单」两 tab 共 19），见 §21。2026-12-08 计费设置面接线增 +43（静态 +38 + 动态 +5）：OMP CustomerView 26 → 39（静态 +12 + 动态 +1，计费维护弹窗）、PricingView 57 → 77（静态 +16 + 动态 +4，仓租表/计费设置两页签）、OpsView 8 → 15（静态 +7，仓租日结/授信清零两触发）、OMS InboundView 14 → 17（静态 +3，装柜方式），见 §22。2026-12-08 账号簇接线增 +72（静态 +65 + 动态 +7）：OMS AccountsView 18 → 67（静态 +43 + 动态 +6，real 账号/角色管理全套 + mock 角色新建/编辑）、OMP AuditLogsView 新建 +11、EmployeesView 13 → 22（静态 +9，real 直查面）、CustomerView 39 → 41（静态 +1 + 动态 +1，SSO 结果区 + 软删行按钮）、TasksView 6 → 7（静态 +1，审计日志入口），见 §23。2026-12-08 处置簇接线增 +65（静态 +60 + 动态 +5）：WMS DefectiveDisposalView 新建 +49（静态 44 + 动态 5，弃置单面 + 处置状态配置）、ReturnsView 12 → 27（静态 +15，次品处置页签 real/mock 双分支同名合一）、OMP PricingView 77 → 78（静态 +1，计费动作标识输入），见 §24。2026-12-08 员工列表 real 模式升级增 +10（静态 +9 + 动态 +1）：EmployeesView 22 → 32（real 列表/筛选/分页 +6 静态 + 行详情动态 +1、mock 筛选/分页 +5 静态、ID 直查 2 静态退役），见 §25。2026-12-08 预警包增 +42（静态 +33 + 动态 +9）：OMP WarningRulesView 新建 +19（静态 13 + 动态 6）、WarningQueueView 新建 +23（静态 20 + 动态 3），见 §26。2026-12-09 主数据簇接线包增 +79（静态 +70 + 动态 +9）：OMS ProductsView 19 → 38（静态 +13 + 动态 +6，组合/展开/废弃恢复/箱型入口）、BoxTypesView 新建 +14（静态 12 + 动态 2）、StoresView 新建 +24（静态 23 + 动态 1）、ApiInfoView 1 → 2（静态 +1）；OMP SourcePlatformsView 新建 +12（静态 12）、CustomerView 41 → 46（静态 +5，重置密码弹窗）、PricingView 78 → 80（静态 +2，费用项加载错误 + real 规则提示）、ProductReviewView 8 → 9（静态 +1）、TasksView 7 → 8（静态 +1，来源维护入口），见 §27。2026-12-09 条件编辑面对齐包净 +8（动态 +8）：PricingView 80 → 88（静态不变：定价模式下拉 + 加规则按钮 2 入、标签式条件多选 + 单阶梯加档 2 出；动态 +8：规则编辑器 11 模式入、单阶梯分档 3 模式出），见 §28。2026-12-09 OMS 入库列表/详情接真包增 +14（静态 +14）：OMS InboundView 17 → 31（筛选四件 + 重置 + 分页 + real 范围注记/列表错误 + 详情状态刷新/提交/取消/错误区/费用单账单入口/差异只读注记），见 §29。2026-12-09 OMS 入库 real 升级小包净 −1（静态 −1）：InboundView 31 → 30（real 范围注记 + 差异只读注记 2 退役、箱明细表 +1），见 §30。2026-12-09 异常件处置面数据驱动渲染包增 +6（静态 +5 + 动态 +1）：ExceptionsView 40 → 43（静态 +2：销毁三段链明示、去向输入；动态 +1：配置集选项模式）、DefectiveDisposalView 49 → 52（静态 +3：适用面筛选、建态适用面选择、编辑适用面只读），见 §31。2026-12-09 盘点链前端接线增 +11（静态 +10 + 动态 +1）：WMS StockView 51 → 62（盘点发起表单 7 + 提交 / 取消 / 动作结果 3 + 实盘录入动态模式 1），见 §33。2026-12-09 菜单目录消费包增 +3（静态 +3）：三端 ShellView 各 +1（菜单重装配失败壳层错误提示 `<end>-shell-menu-error`），见 §34。2026-12-09 盘点单列表接线增 +9（静态 +8 + 动态 +1）：WMS StockView 62 → 71（列表筛选四件 + 查询 + 列表错误区 + 列表表 + 分页 8 静态、行「查看」动态模式 1），见 §35。2026-12-10 OMS 异常件只读页接线增 +14（静态 +13 + 动态 +1）：OMS ExceptionParcelsView 新建 +13（静态 12 + 动态 1）、InboundView 30 → 31（静态 +1，异常件入口），见 §36。2026-12-10 汇率管理页接线增 +25（静态 +23 + 动态 +2）：OMP ExchangeRatesView 新建 +25（列表/搜索/维护弹窗/删除/操作日志抽屉全套），见 §38。2026-12-10 统计分析两页接线增 +34（静态 +34）：OMP InventoryAnalysisView 新建 +9、AgeAnalysisView 新建 +9，OMS InventoryAnalysisView 新建 +8、AgeAnalysisView 新建 +8（两页筛选/查询/错误区/异常提示/报表表全套；OMS 仓库筛选 real/mock 双分支同名合一），见 §39。2026-12-10 OMS 退货出库页接线增 +19（静态 +17 + 动态 +2）：OMS ReturnOutboundView 新建 +19（mock 列表筛选/表/行动作 + real 直查面 + 详情抽屉全套；action-note 双分支同名合一），见 §40。2026-12-10 OMS 退货出库页 real 列表接线净 +2（静态 +3 −1）：ReturnOutboundView 19 → 21（仓库筛选/创建时间窗/分页 3 入、列表缺口注记 1 退役），见 §42。2026-12-10 换标工作记录落点包增 +22（静态 +17 + 动态 +5）：WMS RelabelView 新建 +17（静态 13 + 动态 4）、OMS RelabelView 新建 +5（静态 4 + 动态 1），见 §44。2026-12-10 公告前端接线包增 +36（静态 +26 + 动态 +10）：OMP AnnouncementsView 新建 +28（静态 21 + 动态 7）、OMS HomeView 1 → 4（静态 +2 + 动态 +1，公告区）、OMS ShellView 10 → 15（静态 +3 + 动态 +2，登录弹窗），见 §45。2026-12-10 费用项标量字段编辑面补齐包增 +5（静态 +5）：PricingView 88 → 93（费用项五标量编辑控件），见 §46。2026-12-10 OMS 出库多行建单包净 +3（静态 −1 + 动态 +4）：OutboundView 27 → 30（静态 23 → 22：单行产品/数量两 testid 退役、多行「添加一行」入；动态 4 → 8：逐行产品/数量/删行/行错误四模式，动态段为行序），见 §50。2026-12-11 P0011 员工责任面前端包增 +63（静态 +55 + 动态 +8）：EmployeesView 32 → 84（静态 30 → 75 + 动态 2 → 9，上级/兜底/停用预览/紧急停用/真空待办全套）、CustomerView 46 → 57（静态 39 → 49 + 动态 7 → 8，负责员工列/筛选/绑定弹窗），见 §51。2026-12-12 D-48-01 修复增 +3（静态 +3）：OMS OutboundView/InboundView/ClaimsView 各 +1 无权限提示（`oms-outbound-forbidden` / `oms-inbound-forbidden` / `oms-claims-forbidden`），见 §52。2026-12-12 D-49-01/D-49-02 修复增 +11（静态 +11）：WMS TransferView 新建 +9（移库源行/目标库位/数量/单号/执行/重试完成/错误/结果/库存表）、OMP BillsView 15 → 17（生成日期选择器 + 错误区），见 §53。2026-12-12 D-50-01 修复增 +4（静态 +4）：OMS HomeView 4 → 8（余额预警红标/弹窗/确认 + 仪表盘错误区），见 §54。2026-12-12 D0003 通用费用记录前端面增 +26（静态 +24 + 动态 +2）：OMP FeeDocumentsView 19 → 43（静态 16 → 38 + 动态 3 → 5，通用费用记录列表/创建/详情/作废全套）、BillsView 17 → 19（静态 +2，可出账通用费用勾选表 + 详情内含记录区），见 §55。2026-12-13 首页统计卡补标增 +15（静态 +15）：OMS HomeView 8 → 16（资产/库存/异常三卡 + 在库总数/在途/可用 SKU/口径注/异常计数五行）、OMP HomeView 新建 +4（四张统计卡）、WMS HomeView 新建 +3（三张概览卡），见 §57。）
+- 未打标 6 个文件均为纯展示页：OMP Profile/Placeholder、OMS Profile/Placeholder、WMS Profile/Placeholder（无按钮/输入/表格/弹窗；三端 Home 已于 §57 补卡级标记）。
 
 ### 13.3 逐页清单（按文件，源码审计生成）
 
@@ -971,6 +971,13 @@ QA 待接：第 5 波覆盖复核 + S3-1 正式销项；后续待总控派单：
 - `omp-global-orders-table`
 - `omp-global-orders-dialog`
 - 动态模式 `omp-global-orders-row-view-${row.code}`
+
+### apps/omp/src/views/HomeView.vue（静态 4 + 动态 0 = 4，§57 首页统计卡补标新建）
+
+- `omp-home-customer-card`（§57 新增：客户总数统计卡）
+- `omp-home-warehouse-card`（§57 新增：仓库/库区/库位统计卡）
+- `omp-home-pending-review-card`（§57 新增：待审核产品统计卡）
+- `omp-home-employee-card`（§57 新增：员工账号统计卡）
 
 ### apps/omp/src/views/LoginView.vue（静态 5 + 动态 1 = 6）
 
@@ -1425,12 +1432,20 @@ QA 待接：第 5 波覆盖复核 + S3-1 正式销项；后续待总控派单：
 - `oms-exception-parcels-detail-actions-table`
 - 动态模式 `oms-exception-parcels-row-detail-${row.docNo}`
 
-### apps/oms/src/views/HomeView.vue（静态 7 + 动态 1 = 8，§45 公告前端接线包增 +3；§54 D-50-01 修复增 +4）
+### apps/oms/src/views/HomeView.vue（静态 15 + 动态 1 = 16，§45 公告前端接线包增 +3；§54 D-50-01 修复增 +4；§57 首页统计卡补标增 +8）
 
 - `oms-home-balance-warning`（§54 新增：余额预警红标，文案带阈值原文）
 - `oms-home-balance-warning-dialog`（§54 新增：余额预警弹窗）
 - `oms-home-balance-warning-confirm`（§54 新增：预警弹窗确认钮）
 - `oms-home-dashboard-error`（§54 新增：仪表盘 real 供数错误区）
+- `oms-home-asset-card`（§57 新增：账号资产卡）
+- `oms-home-stock-card`（§57 新增：库存概览卡，OMS 口径）
+- `oms-home-stock-total`（§57 新增：在库总数行，mock/real 双分支同名）
+- `oms-home-stock-in-transit`（§57 新增：在途行，mock/real 双分支同名）
+- `oms-home-stock-available-sku`（§57 新增：可用 SKU 行，仅 mock 呈现，real 无数据源不出现）
+- `oms-home-stock-caliber-note`（§57 新增：库存口径注）
+- `oms-home-exceptions-card`（§57 新增：异常订单卡）
+- `oms-home-exceptions-count`（§57 新增：待处置异常计数行）
 - `oms-home-exceptions-button`
 - `oms-home-announcements`（§45 新增：首页公告区）
 - `oms-home-announcements-error`（§45 新增：公告区加载错误区）
@@ -1811,6 +1826,12 @@ QA 待接：第 5 波覆盖复核 + S3-1 正式销项；后续待总控派单：
 - 动态模式 `wms-exceptions-row-reject-destruction-${row.key}`
 - 动态模式 `wms-exceptions-row-goto-${row.key}`（认领/差异两跳转按钮共用同一模式，行内只出现其一）
 - 动态模式 `wms-exceptions-disposition-option-${s.code}`（§31 新增，确认处置选项按配置集状态逐个渲染）
+
+### apps/wms/src/views/HomeView.vue（静态 3 + 动态 0 = 3，§57 首页统计卡补标新建）
+
+- `wms-home-warehouse-card`（§57 新增：当前仓库概览卡）
+- `wms-home-queue-card`（§57 新增：待处理队列概览卡）
+- `wms-home-progress-card`（§57 新增：建设进度概览卡）
 
 ### apps/wms/src/views/InterceptionView.vue（静态 6 + 动态 2 = 8）
 
@@ -2917,3 +2938,34 @@ P0010 定案（2026-12-10 Justin 批准）的前端落面：OMP 发布面（契�
 - **testid**：无增减，总数维持 **1319**（静态 1118 + 动态 201；OMS 346），§13 无需同步。
 - **测试数字**：全量回归 shared 539 + OMP 226 + OMS 135 + WMS 134 = **1034 例全绿**（基线 1032，只增不减：+2 = shared `balanceWarningStateForRows` 逐币种聚合 1 例 + OMS `home-balance-warning.test.ts` real 触发 1 例，既有 real 供数例改走 balance-warning/report-stock 端点并钉库存卡数字与未触发无红标）；lint 0 error（3 warning 为 §45 既有 v-html 知悉项，零新增）/ typecheck 三端过 / prettier check 过。
 - **接续**：总控集成；QA 去 `qa/e2e/tests/oms-b10-g5.spec.ts` fixme 真浏览器复跑验收 TC-WP07-023 页面腿（阈值 999999 触发红标/弹窗、清除后消失）。
+
+## 57. 首页统计卡补 data-testid（2026-12-13，分支 feat/frontend-home-stat-testid）——B10 收尾补标
+
+背景：QA 第 51 轮报告 §3 登记——TC-WP10-004（可用 SKU 口径）/ TC-WP10-006（首页统计）/ TC-WP10-007（OMS 产品库存 = 在库 + 在途口径标注）页面腿因首页统计卡无 data-testid、QA 定位纪律只用 testid 而未转化。本包给三端首页统计/概览卡补稳定 testid（端-页面-元素命名，§13.1），不改任何呈现口径与供数。**落档证据**：本节 + §13.1 例外注记订正 + §13.2 总览 + §13.3 三页清单同步，与 QA 第 51 轮报告 §3/§5 互引。
+
+- **OMS HomeView（+8 静态，8 → 16）**：资产/库存/异常三卡 `oms-home-asset-card` / `oms-home-stock-card` / `oms-home-exceptions-card`；库存关键行 `oms-home-stock-total`（在库总数，mock/real 双分支同名）/ `oms-home-stock-in-transit`（在途，双分支同名）/ `oms-home-stock-available-sku`（可用 SKU，仅 mock 呈现——real 无数据源不出现，§56 登记不变）/ `oms-home-stock-caliber-note`（口径注）；异常计数行 `oms-home-exceptions-count`。mock/real 同名同义，QA 可只用 testid 断言在库总数 = 在库 + 在途、可用 SKU 口径文案与口径注。
+- **OMP HomeView（新建 +4 静态）**：四张统计卡 `omp-home-customer-card` / `omp-home-warehouse-card` / `omp-home-pending-review-card` / `omp-home-employee-card`（卡内标签/数值/分项文案随卡断言）。
+- **WMS HomeView（新建 +3 静态）**：三张概览卡 `wms-home-warehouse-card` / `wms-home-queue-card` / `wms-home-progress-card`（WMS 首页暂无数值统计卡，先给概览卡稳定锚点）。
+- **testid**：新增 15 处静态，总数 1319 → **1334**（静态 1118 → 1133 + 动态 201；OMP 610 → 614、OMS 346 → 354、WMS 363 → 366），已打标文件 74/82 → **76/82**（未打标剩三端 Profile/Placeholder 6 个纯展示页）；§13.2 总览与 §13.3 三节清单已同步（HEAD↔本包逐文件唯一值机械复核：OMS HomeView 静态 7 → 15、OMP/WMS HomeView 0 → 4/3）。
+- **测试数字**：全量回归 shared 539 + OMP 227 + OMS 137 + WMS 135 = **1038 例全绿**（基线 1034，只增不减：+4 = OMP `home.test.ts` 四卡定位 1 例 + OMS 新文件 `home-stat-cards.test.ts` 2 例——mock 三卡/库存行/口径注/异常计数定位、real 库存回读数字定位且可用 SKU 行不冒充 + WMS 新文件 `home.test.ts` 三卡定位 1 例）；lint 0 error（3 warning 为 §45 既有 v-html 知悉项，零新增）/ typecheck 三端过 / format:check 过。
+- **接续**：总控集成；**QA 接力**——补标后转 TC-WP10-004/006/007 页面腿（OMS 库存卡 testid 见 §13.3；real 可用 SKU 无数据源，004 的 real 腿断言形态由 QA 按 §56 登记定夺，不冒充覆盖）。
+
+## 58. D-53-02 前端腿：空/非法时区安全兜底（2026-12-13，分支 fix/frontend-d53-timezone-guard）
+
+背景：QA 第 53 轮真浏览器实证——real WMS 首页当前仓库卡因会话装配空时区 `RangeError: Invalid time zone specified` 渲染抛错整卡消失（D-53-02，S2）。后端包并行补 /me 仓库时区下发（正解）；本包做前端防御，时区缺失/非法时整卡不消失且明示口径。**落档证据**：本节与 QA 第 53 轮报告 D-53-02 互引。
+
+- **shared 统一收口（`time.ts`）**：新增 `isValidTimeZone` / `resolveDisplayTimeZone`——有效时区原样返回 `configured=true`；空串/null/非法 IANA 名回落 UTC 且 `configured=false`。`partsInTimeZone` 内部统一经解析，`formatDateTimeInTimeZone` / `dateInTimeZone`（及经其的到期判定）对空/非法时区不再抛错。同类点排查：三端共 19 个视图文件调用时区格式化，其中 14 处已有 `|| 'UTC'` / `?? 'UTC'` 局部兜底（`??` 挡不住空串、两者都挡不住非法名）——本次 shared 层收口后全部同批安全，局部兜底保留无害。
+- **三端首页明示标注**：WMS 当前仓库卡、OMP 当前仓库卡、OMS 资产卡当地时间——时区有效照常呈现时区名/「当地时间」；未配置呈现「时区未配置，按 UTC 显示」，不以 UTC 冒充仓库本地时间。WMS 卡文案保留「作业时间按仓库时区记录展示（规格 §2.3）」口径句。
+- **testid**：无增减，总数维持 **1334**。
+- **测试数字**：全量回归 shared 541 + OMP 227 + OMS 137 + WMS 137 = **1042 例全绿**（基线 1038，只增不减：+4 = shared `time.test.ts` 空/非法/正常三态 2 例 + WMS `home.test.ts` 空时区/非法时区整卡不消失明示兜底 2 例）；lint 0 error（3 warning 为 §45 既有 v-html 知悉项，零新增）/ prettier check 过。
+- **接续**：总控集成；Backend /me 时区下发落地后首页自动呈现真实仓库时区（configured 路径），QA 去 `wms-b10-g7-home-cards.spec.ts` D-53-02 fixme 复跑销项。
+
+## 59. 装配映射消费 /me warehouses.timezone（2026-12-13，分支 fix/frontend-me-timezone-consume）——D-53-02 收尾腿
+
+背景：后端 §75 已三端 /me 逐仓下发仓库实体时区（契约 OMS/OMP v1.0.25、WMS v1.0.21），§58 前端防御兜底已就位；本包接正解——装配映射消费下发时区，首页走 configured 路径呈现真实仓库时区。**落档证据**：本节与 backend/README §75、frontend §58、QA 第 53 轮报告 D-53-02 互引。
+
+- **DTO 与映射**：shared `MeWarehouseDto` 新增 `timezone: string`（与契约逐字对齐）；`buildLoginResultFromEmployeeMe`（OMP/WMS 员工装配）与 `buildLoginResultFromOmsMe`（OMS 账号装配）仓库映射 `timeZone: w.timezone ?? ''`——下发原值直落 `WarehouseOption.timeZone`，退役空串置空；旧载荷缺字段防御性置空串，呈现层 §58 兜底明示「时区未配置，按 UTC 显示」不抛错。`currency` 仍不在装配口径内，维持空串不臆造（backend §75 登记待总控定夺）。
+- **呈现**：三端首页（WMS 当前仓库卡/OMP 当前仓库卡/OMS 资产卡当地时间）零改动——装配时区有效即 `resolveDisplayTimeZone` configured=true，呈现真实仓库时区名与当地时间；mock 装配仓库本带真实时区（America/Los_Angeles / Europe/Berlin），mock/real 同语义。
+- **testid**：无增减，总数维持 **1334**。
+- **测试数字**：全量回归 shared 541 + OMP 227 + OMS 137 + WMS 137 = **1042 例全绿**（基线 1042 只增不减；本包在既有装配例内增断言不增例数：shared `mock.test.ts` 员工装配 timeZone=America/Los_Angeles + currency 仍空、WMS 两仓逐仓时区透传、OMS 装配 timeZone=Europe/Berlin；三端 auth-real-api 与 shared api.test 的 /me stub 载荷对齐契约补 timezone；configured 呈现既有 WMS home.test.ts 真实时区例 + §58 空/非法兜底例同守）；lint 0 error（3 warning 为 §45 既有 v-html 知悉项，零新增）/ typecheck 三端过 / prettier check 过。
+- **接续**：总控集成；QA 去 `wms-b10-g7-home-cards.spec.ts` D-53-02 fixme 原断言真浏览器复跑销项（real 首页当前仓库卡呈现真实时区）。

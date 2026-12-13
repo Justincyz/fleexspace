@@ -188,7 +188,7 @@ describe('OMP 安全轮 · real 模式登录', { timeout: 30000 }, () => {
             roleId: 1,
             roleName: '运营角色',
             permissions: ['OMP-1.1'],
-            warehouses: [{ id: 1, code: 'WH01', name: '一仓' }],
+            warehouses: [{ id: 1, code: 'WH01', name: '一仓', timezone: 'America/Los_Angeles' }],
             customers: [{ id: 11, code: '5PAE001', name: '客户一' }],
           }),
         )
@@ -260,7 +260,7 @@ describe('OMP 安全轮 · real 模式登录', { timeout: 30000 }, () => {
             roleId: 1,
             roleName: '运营角色',
             permissions: ['OMP-1.1'],
-            warehouses: [{ id: 1, code: 'WH01', name: '一仓' }],
+            warehouses: [{ id: 1, code: 'WH01', name: '一仓', timezone: 'America/Los_Angeles' }],
             customers: [{ id: 11, code: '5PAE001', name: '客户一' }],
           }),
         )
@@ -382,7 +382,7 @@ describe('OMP 安全轮 · real 模式登录', { timeout: 30000 }, () => {
             roleId: 1,
             roleName: '运营角色',
             permissions: ['OMP-15'],
-            warehouses: [{ id: 1, code: 'WH01', name: '一仓' }],
+            warehouses: [{ id: 1, code: 'WH01', name: '一仓', timezone: 'America/Los_Angeles' }],
             customers: [],
           }),
         )

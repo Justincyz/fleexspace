@@ -23,6 +23,18 @@ describe('OMP 首页看板（第 1 波 #4）', () => {
     expect(text).toContain('库区 4 · 库位 4')
   })
 
+  it('四张统计卡可按 data-testid 定位（B10 收尾补标）', async () => {
+    await mountPage(HomeView)
+    const byTestId = (id: string) =>
+      document.body.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+    expect(byTestId('omp-home-customer-card')?.textContent).toContain('客户总数')
+    expect(byTestId('omp-home-customer-card')?.textContent).toContain('可用 3')
+    expect(byTestId('omp-home-warehouse-card')?.textContent).toContain('仓库 / 库区 / 库位')
+    expect(byTestId('omp-home-warehouse-card')?.textContent).toContain('启用仓库')
+    expect(byTestId('omp-home-pending-review-card')?.textContent).toContain('待审核产品')
+    expect(byTestId('omp-home-employee-card')?.textContent).toContain('员工账号')
+  })
+
   it('待办清单含待审核与待激活事项，并标注停用不冻结在途口径', async () => {
     const wrapper = await mountPage(HomeView)
     const text = wrapper.text()
