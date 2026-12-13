@@ -144,7 +144,7 @@ WITH_E2E=1 ./run-all.sh  # 全量 + 追加浏览器 E2E（qa/e2e B10 页面卷�
 | `regression/FEATURE-MAP.md` | 用例库 182 条 → feature 文件的映射规划与已落地清单 |
 | `regression/ts-bootstrap.cjs` | ts-node 进程级注册引导（见「选型」） |
 | `fixtures/` | 本工程测试数据与场景坐标（`scenarios.ts`：D0007 演示坐标 + 演示凭据口径，出处 = `database/seed/dev-demo-dataset.md`；与 `database/fixtures/` 隔离） |
-| `e2e/` | 浏览器 E2E（`qa/e2e/` 独立套件：冒烟 3 + B10 G1–G7 第一批转化落地，25 例 22 绿 3 fixme（D-49-01/D-49-02/D-50-01；D-48-01 第 50 轮销项）；run-all 默认不含，`WITH_E2E=1` 追加调用（第 49 轮接入，默认关）） |
+| `e2e/` | 浏览器 E2E（`qa/e2e/` 独立套件：冒烟 3 + B10 G1–G7 转化落地，32 例全绿 skipped 0（D-53-01/D-53-02 第 54 轮销项；第 53 轮首页卡批）；run-all 默认不含，`WITH_E2E=1` 追加调用（第 49 轮接入，默认关）） |
 | `playwright.config.ts` / `cucumber.mjs` | 两套运行器配置（报告口径在此） |
 
 ## 覆盖（本轮）
@@ -485,3 +485,36 @@ WITH_E2E=1 ./run-all.sh  # 全量 + 追加浏览器 E2E（qa/e2e B10 页面卷�
   其余条目可行性登记见第 51 轮报告。现行基线（第 51 轮
   从零严格模式实测）：Playwright **21 passed** + Cucumber
   **343 场景 / 3826 步**，`AUTOMATION ALL PASS`。
+- **登记小项清扫与剩余用例转化（第 52 轮）**：新增
+  `round52-sweep.feature` 4 场景——TC-WP01-004 聚合腿补转
+  （/report/stock 收窄归零、客户级口径不变）与 TC-WP01-016
+  收口（统一维度同码跨类型 409 订正口径 + ext_attrs +
+  保险库引用双面不回显），WP-01 卷部分转/未转清零；
+  TC-WP10-001 日期腿与 TC-WP10-018 对齐腿转化绿，WP-10
+  余项逐条登记维持。登记清扫逐项复核见第 52 轮报告。
+  现行基线（第 52 轮从零严格模式实测）：Playwright
+  **21 passed** + Cucumber **347 场景 / 3843 步**，
+  `AUTOMATION ALL PASS`。
+- **TC-WP10-004/006/007 首页卡页面腿（第 53 轮）**：三端
+  新增 `*-b10-g7-home-cards.spec.ts` 共 6 例（4 绿 + 2 fixme）——
+  OMS 首页三卡/库存公式/资产逐币种/口径注、real 可用 SKU
+  行缺席不冒充、出库选品只列正品可用 SKU，OMP 四卡与 WMS
+  队列/进度卡范围明确且无 OMS 同名库存指标。发现
+  **D-53-01（S2）** 审核通过入库预报不计入 OMS 首页在途、
+  **D-53-02（S2）** real WMS 首页当前仓库卡因空时区整卡
+  消失，两例按正确行为保留并 fixme。004/006/007 均部分转，
+  剩余缺口逐项登记见第 53 轮报告。E2E 现行 32 例
+  30 passed / 2 skipped；收尾门从零严格模式实测
+  Playwright API **21 passed (6.8s)** + Cucumber
+  **347 scenarios (347 passed) / 3843 steps (3843 passed)**，
+  `AUTOMATION ALL PASS`，零回退。
+- **D-53-01/D-53-02 销项复核（第 54 轮）**：两缺陷修复
+  全链合入后去 fixme 原断言真浏览器复跑全绿——TC-WP10-007
+  在途增量腿、TC-WP10-004/006/007 WMS 当前仓库卡腿；
+  E2E **32 passed / skipped 0**（首跑在途例暴露同 hash
+  goto 不重挂载的套件口径，按 G5 先例 reload 后断言，
+  断言值不变）。004/006/007 仍部分转，余项登记见第 53
+  轮报告。收尾门从零严格模式实测 Playwright API
+  **21 passed (6.2s)** + Cucumber
+  **347 scenarios (347 passed) / 3843 steps (3843 passed)**，
+  `AUTOMATION ALL PASS`，零回退。

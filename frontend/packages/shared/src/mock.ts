@@ -689,8 +689,10 @@ export async function mockLogin(
  *   后端按当前账号权限集装配，OMS 管理员全量亦由后端直通下发），前端只做 DTO →
  *   MenuNode 规范化映射（menuNodesFromDto），不再本地过滤——本地 menu-catalog.ts
  *   与 APP_MENUS 退出 real 装配路径（仅 mock 模式与基线断言在用）；
- * - warehouses / customers 用 /me 下发清单（{id, code, name}）：WarehouseOption 的
- *   timeZone / currency 不在装配口径内，置空串不臆造；permissions 原样保存目录码集。
+ * - warehouses / customers 用 /me 下发清单（{id, code, name, timezone}）：
+ *   WarehouseOption.timeZone 消费下发 timezone 原值（D-53-02 装配消费包，
+ *   退役空串置空；旧载荷缺字段防御性置空串，呈现层 §58 兜底明示）；
+ *   currency 仍不在装配口径内，置空串不臆造；permissions 原样保存目录码集。
  * 装配只是呈现层：授权边界仍在服务端各业务端点（规格 §8.2）。
  */
 export function buildLoginResultFromEmployeeMe(
@@ -719,7 +721,7 @@ export function buildLoginResultFromEmployeeMe(
       id: w.id,
       code: w.code,
       name: w.name,
-      timeZone: '',
+      timeZone: w.timezone ?? '',
       currency: '',
     })),
     customers: me.customers.map((c) => ({ code: c.code, name: c.name })),
@@ -756,7 +758,7 @@ export function buildLoginResultFromOmsMe(
       id: w.id,
       code: w.code,
       name: w.name,
-      timeZone: '',
+      timeZone: w.timezone ?? '',
       currency: '',
     })),
     customers: [],

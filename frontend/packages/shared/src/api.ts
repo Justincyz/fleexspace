@@ -584,6 +584,8 @@ export interface MeWarehouseDto {
   id: number
   code: string
   name: string
+  /** 仓库实体时区原值（D-53-02 后端腿：三端 /me 逐仓下发，契约 OMS/OMP v1.0.25、WMS v1.0.21） */
+  timezone: string
 }
 
 export interface MeCustomerDto {

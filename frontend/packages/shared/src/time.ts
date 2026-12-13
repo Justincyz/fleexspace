@@ -16,9 +16,35 @@ interface DateParts {
   second: string
 }
 
+/**
+ * 时区是否可用（D-53-02 防御）：会话装配曾把仓库 timeZone 置空串，
+ * Intl 对空串/非法 IANA 名抛 RangeError 使整卡渲染消失。
+ * 缺失/非法一律判定为「未配置」，展示层须明示并按 UTC 兜底，
+ * 不得把 UTC 时间冒充仓库本地时间（后端 /me 时区下发为正解）。
+ */
+export function isValidTimeZone(timeZone: string | null | undefined): boolean {
+  if (!timeZone) return false
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 展示用时区解析：有效原样返回；缺失/非法回落 UTC 且 configured=false 供页面明示。 */
+export function resolveDisplayTimeZone(timeZone: string | null | undefined): {
+  timeZone: string
+  configured: boolean
+} {
+  return isValidTimeZone(timeZone)
+    ? { timeZone: timeZone as string, configured: true }
+    : { timeZone: 'UTC', configured: false }
+}
+
 function partsInTimeZone(instant: Date, timeZone: string): DateParts {
   const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone,
+    timeZone: resolveDisplayTimeZone(timeZone).timeZone,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
