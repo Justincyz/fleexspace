@@ -1,9 +1,17 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMP 管理后台 API
-  version: 1.0.24
+  version: 1.0.25
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.25（2026-12-13，D-53-01/D-53-02 后端修复包）无操作
+    增减（158 个不变），2 处既有操作口径/回读变更：① GET
+    /api/omp/auth/me 的 warehouses 逐仓新增 timezone（仓库实体时区原值），
+    供前端 real 装配呈现仓库当地时间（QA 第 53 轮 D-53-02 后端腿）；
+    ② 库存汇总 StockSummary.inTransit 改入库单据口径（规格 §6.1：已预报
+    未收货 + 已收货未上架，逐行超收钳制，审核通过起计），不再汇总无生产
+    写入方的账本 qty_in_transit 列（D-53-01，与 OMS/WMS 同源）。需知会
+    Frontend 与 QA（实现与测试见 backend/README §75）。
     变更记录：1.0.24（2026-12-12，D0003 通用费用记录后端包）新增
     6 个操作，OMP 操作数 152 → 158，落地决策 D0003 + P0012 项三 c +
     规格 §7.8（Justin 2026-12-12 批准 P0012 全部照并、D0003 另派实现包）：
@@ -439,7 +447,7 @@ paths:
   /api/omp/auth/me:
     get:
       tags: [auth]
-      summary: 当前会话装配（凭令牌回身份/角色与 OMP 权限节点集/OMP 可见仓/可见客户清单）
+      summary: 当前会话装配（凭令牌回身份/角色与 OMP 权限节点集/OMP 可见仓/可见客户清单，warehouses 逐仓带 timezone，v1.0.25）
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '401': {$ref: '#/components/responses/Error'}
@@ -1116,7 +1124,7 @@ paths:
   /api/omp/inventory/stock:
     get:
       tags: [inventory]
-      summary: 库存汇总查询（总=可用+锁定，不含在途；三端同源）
+      summary: 库存汇总查询（总=可用+锁定，不含在途；inTransit 为入库单据口径，规格 §6.1，v1.0.25；三端同源）
       parameters:
         - $ref: '#/components/parameters/TenantId'
         - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}

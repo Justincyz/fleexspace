@@ -1,9 +1,20 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMS 客户端 API
-  version: 1.0.24
+  version: 1.0.25
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.25（2026-12-13，D-53-01/D-53-02 后端修复包）无操作
+    增减（86 个不变），2 处既有操作口径/回读变更：① GET
+    /api/oms/report/stock 的 stockInTransit 改入库单据口径（规格 §6.1：
+    已预报未收货 + 已收货未上架，逐行超收钳制；审核通过 SUBMITTED 起计，
+    草稿/待审/驳回/取消中/已取消/已完成不计），不再汇总无生产写入方的
+    账本 qty_in_transit 列（QA 第 53 轮 D-53-01）；仓库范围收窄口径不变。
+    ② GET /api/oms/auth/me 的 warehouses 逐仓新增 timezone（仓库实体时区
+    原值，如 America/Los_Angeles），供前端 real 装配呈现仓库当地时间
+    （D-53-02 后端腿）。需知会 Frontend（装配映射消费 timezone、库存卡
+    在途数口径已正）与 QA（去两处 fixme 原断言复跑销项；实现与测试见
+    backend/README §75）。
     变更记录：1.0.24（2026-12-12，OMS 余额预警读面补齐包 D-50-01 后端腿）
     新增 1 个操作，OMS 操作数 85 → 86：GET /api/oms/billing/balance-warning
     余额预警读面（TC-WP07-023 OMS 实时比对数据源，补 frontend/README §54
@@ -418,7 +429,7 @@ paths:
   /api/oms/auth/me:
     get:
       tags: [auth]
-      summary: 当前会话装配（凭令牌回账号本人信息/所属客户/角色菜单权限/有效仓库范围）
+      summary: 当前会话装配（凭令牌回账号本人信息/所属客户/角色菜单权限/有效仓库范围，warehouses 逐仓带 timezone，v1.0.25）
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '401': {$ref: '#/components/responses/Error'}
@@ -689,7 +700,7 @@ paths:
   /api/oms/report/stock:
     get:
       tags: [product]
-      summary: 库存报表（服务端权限拦截：无权限返回 403，不靠菜单隐藏；v1.0.24 补数据面 stockInWarehouse/stockInTransit/stockTotalOmsCaliber，OMS 口径在库含锁定+在途）
+      summary: 库存报表（服务端权限拦截：无权限返回 403，不靠菜单隐藏；v1.0.24 补数据面 stockInWarehouse/stockInTransit/stockTotalOmsCaliber，OMS 口径在库含锁定+在途；v1.0.25 stockInTransit 改入库单据口径，规格 §6.1）
       parameters: [$ref: '#/components/parameters/TenantId']
       responses:
         '200': {$ref: '#/components/responses/Ok'}

@@ -41,7 +41,12 @@ import java.util.Set;
 @Service
 public class SessionAssemblyService {
 
-    public record WarehouseView(Long id, String code, String name) {
+    /**
+     * 仓库装配视图：timezone 为仓库实体时区原值（D-53-02 后端腿）——
+     * 前端 real 装配以此呈现仓库当地时间，此前不下发致前端置空时区、
+     * WMS 首页格式化抛错整卡消失。currency 仍不在装配口径内（登记待定夺）。
+     */
+    public record WarehouseView(Long id, String code, String name, String timezone) {
     }
 
     public record CustomerView(Long id, String code, String name) {
@@ -258,7 +263,7 @@ public class SessionAssemblyService {
         }
         return warehouses.stream()
                 .sorted(Comparator.comparing(Warehouse::getId))
-                .map(w -> new WarehouseView(w.getId(), w.getCode(), w.getName()))
+                .map(w -> new WarehouseView(w.getId(), w.getCode(), w.getName(), w.getTimezone()))
                 .toList();
     }
 

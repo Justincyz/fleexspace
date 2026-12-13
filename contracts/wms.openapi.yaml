@@ -1,9 +1,19 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · WMS 仓库作业端 API
-  version: 1.0.20
+  version: 1.0.21
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.21（2026-12-13，D-53-01/D-53-02 后端修复包）无操作
+    增减（103 个不变），2 处既有操作口径/回读变更：① GET
+    /api/wms/auth/me 的 warehouses 逐仓新增 timezone（仓库实体时区原值），
+    供前端 real 装配呈现仓库当地时间——此前装配空时区致 WMS 首页当前仓库
+    卡渲染抛错整卡消失（QA 第 53 轮 D-53-02 后端腿）；② 库存汇总
+    StockSummary.inTransit 改入库单据口径（规格 §6.1：已预报未收货 +
+    已收货未上架，逐行超收钳制，审核通过起计），不再汇总无生产写入方的
+    账本 qty_in_transit 列（D-53-01，与 OMS/OMP 同源）。需知会 Frontend
+    （装配映射消费 timezone）与 QA（去 fixme 原断言复跑销项；实现与测试
+    见 backend/README §75）。
     变更记录：1.0.20（2026-12-10，换标工作记录落点包）新增 7 个操作，WMS 操作数
     96 → 103：换标作业记录（RelabelWorkRecord）落点——① GET /api/wms/relabel-work-records
     换标服务队列（warehouseId 必填 + status 页签筛选）；② POST /api/wms/relabel-work-records
@@ -326,7 +336,7 @@ paths:
   /api/wms/auth/me:
     get:
       tags: [auth]
-      summary: 当前会话装配（凭令牌回身份/角色与 WMS 权限节点集/WMS 可见仓/可见客户清单）
+      summary: 当前会话装配（凭令牌回身份/角色与 WMS 权限节点集/WMS 可见仓/可见客户清单，warehouses 逐仓带 timezone，v1.0.21）
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '401': {$ref: '#/components/responses/Error'}
@@ -1466,7 +1476,7 @@ paths:
   /api/wms/inventory/stock:
     get:
       tags: [inventory]
-      summary: 库存汇总查询（与 OMP 同源；total/available/locked/inTransit 为全质量汇总，另带 positive*/defective* 分质量字段，见 info 1.0.10 变更记录）
+      summary: 库存汇总查询（与 OMP 同源；total/available/locked 为全质量汇总，inTransit 为入库单据口径，规格 §6.1，v1.0.21；另带 positive*/defective* 分质量字段，见 info 1.0.10 变更记录）
       parameters:
         - $ref: '#/components/parameters/TenantId'
         - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
