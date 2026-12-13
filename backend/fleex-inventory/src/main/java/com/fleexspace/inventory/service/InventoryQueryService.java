@@ -29,22 +29,28 @@ public class InventoryQueryService {
     private final InventoryTransactionRepository txRepository;
     private final StocktakeOrderRepository stocktakeOrderRepository;
     private final StocktakeLineRepository stocktakeLineRepository;
+    private final org.springframework.beans.factory.ObjectProvider<InTransitQtyPort> inTransitQtyPort;
 
     public InventoryQueryService(InventoryRepository inventoryRepository,
                                  InventoryTransactionRepository txRepository,
                                  StocktakeOrderRepository stocktakeOrderRepository,
-                                 StocktakeLineRepository stocktakeLineRepository) {
+                                 StocktakeLineRepository stocktakeLineRepository,
+                                 org.springframework.beans.factory.ObjectProvider<InTransitQtyPort> inTransitQtyPort) {
         this.inventoryRepository = inventoryRepository;
         this.txRepository = txRepository;
         this.stocktakeOrderRepository = stocktakeOrderRepository;
         this.stocktakeLineRepository = stocktakeLineRepository;
+        this.inTransitQtyPort = inTransitQtyPort;
     }
 
     /**
-     * 库存汇总：total / available / locked / inTransit 为全质量汇总（既有口径不变）；
-     * 另带分质量呈现（O-23-01 总控裁定）——positive* / defective* 分别汇总正品行与次品行，
-     * 其中 positiveAvailable 与出库链的正品可用口径（availablePositiveQty）同源，
-     * 消费方不得再以全质量 available 推断可出库量。分项之和恒等于全质量汇总。
+     * 库存汇总：total / available / locked 为账本全质量汇总；inTransit 以入库
+     * 单据为源（D-53-01，规格 §6.1，经 {@link InTransitQtyPort} 与 OMS 首页
+     * 同源），不再汇总无生产写入方的账本 qty_in_transit 列，未装配入库域时
+     * 本部署内无入库单据、在途恒 0。另带分质量呈现（O-23-01 总控裁定）——
+     * positive* / defective* 分别汇总正品行与次品行，其中 positiveAvailable
+     * 与出库链的正品可用口径（availablePositiveQty）同源，消费方不得再以
+     * 全质量 available 推断可出库量。分项之和恒等于全质量汇总。
      */
     public record StockSummary(int total, int available, int locked, int inTransit,
                                int positiveTotal, int positiveAvailable, int positiveLocked,
@@ -55,14 +61,16 @@ public class InventoryQueryService {
     public StockSummary stockOf(Long tenantId, Long customerId, Long warehouseId, Long productId) {
         List<Inventory> rows = inventoryRepository
                 .findByTenantIdAndCustomerIdAndWarehouseIdAndProductId(tenantId, customerId, warehouseId, productId);
-        int total = 0, available = 0, locked = 0, inTransit = 0;
+        int total = 0, available = 0, locked = 0;
+        InTransitQtyPort port = inTransitQtyPort.getIfAvailable();
+        int inTransit = port == null ? 0
+                : (int) port.inTransitQty(tenantId, customerId, warehouseId, productId);
         int posTotal = 0, posAvailable = 0, posLocked = 0;
         int defTotal = 0, defAvailable = 0, defLocked = 0;
         for (Inventory row : rows) {
             total += row.getQtyTotal();
             available += row.getQtyAvailable();
             locked += row.getQtyLocked();
-            inTransit += row.getQtyInTransit();
             if (row.getQuality() == Inventory.Quality.DEFECTIVE) {
                 defTotal += row.getQtyTotal();
                 defAvailable += row.getQtyAvailable();

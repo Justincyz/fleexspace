@@ -24,13 +24,16 @@ public class OmsScopedStockService {
     private final InventoryRepository inventoryRepository;
     private final ProductRepository productRepository;
     private final CustomerService customerService;
+    private final org.springframework.beans.factory.ObjectProvider<InTransitQtyPort> inTransitQtyPort;
 
     public OmsScopedStockService(InventoryRepository inventoryRepository,
                                  ProductRepository productRepository,
-                                 CustomerService customerService) {
+                                 CustomerService customerService,
+                                 org.springframework.beans.factory.ObjectProvider<InTransitQtyPort> inTransitQtyPort) {
         this.inventoryRepository = inventoryRepository;
         this.productRepository = productRepository;
         this.customerService = customerService;
+        this.inTransitQtyPort = inTransitQtyPort;
     }
 
     /**
@@ -69,24 +72,27 @@ public class OmsScopedStockService {
     public record StockSummary(long stockInWarehouse, long stockInTransit, long stockTotalOmsCaliber) {
     }
 
-    /** 库存汇总（仓库维度口径）：在库与在途均按账号生效仓库集合汇总。 */
+    /**
+     * 库存汇总（仓库维度口径）：在库与在途均按账号生效仓库集合汇总。
+     * 在途以入库单据为源（D-53-01，规格 §6.1，经 {@link InTransitQtyPort}
+     * 消费入库域口径），不再汇总无生产写入方的账本 qty_in_transit 列；
+     * 未装配入库域时本部署内无入库单据、在途恒 0（模块隔离上下文）。
+     */
     @Transactional(readOnly = true)
     public StockSummary stockSummaryForAccount(Long tenantId, OmsAccount account) {
         Set<Long> effective = effectiveWarehouseIds(tenantId, account);
         long inWarehouse;
-        long inTransit;
         if (effective == null) {
             inWarehouse = inventoryRepository.sumQtyTotalByCustomer(tenantId, account.getCustomerId());
-            inTransit = inventoryRepository.sumQtyInTransitByCustomer(tenantId, account.getCustomerId());
         } else if (effective.isEmpty()) {
             inWarehouse = 0L;
-            inTransit = 0L;
         } else {
             inWarehouse = inventoryRepository.sumQtyTotalByCustomerAndWarehouses(
                     tenantId, account.getCustomerId(), effective);
-            inTransit = inventoryRepository.sumQtyInTransitByCustomerAndWarehouses(
-                    tenantId, account.getCustomerId(), effective);
         }
+        InTransitQtyPort port = inTransitQtyPort.getIfAvailable();
+        long inTransit = port == null ? 0L
+                : port.inTransitQtyForCustomer(tenantId, account.getCustomerId(), effective);
         return new StockSummary(inWarehouse, inTransit, inWarehouse + inTransit);
     }
 

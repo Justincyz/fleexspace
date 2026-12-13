@@ -59,18 +59,8 @@ public interface InventoryRepository extends JpaRepository<Inventory, Long> {
                                             @Param("customerId") Long customerId,
                                             @Param("warehouseIds") java.util.Collection<Long> warehouseIds);
 
-
-    /** 客户全部仓库的在途总量（OMS 首页库存卡在途数，TC-WP10-007 OMS 口径） */
-    @Query("select coalesce(sum(i.qtyInTransit), 0) from Inventory i"
-            + " where i.tenantId = :tenantId and i.customerId = :customerId")
-    long sumQtyInTransitByCustomer(@Param("tenantId") Long tenantId, @Param("customerId") Long customerId);
-
-    /** 客户在指定仓库集合内的在途总量（仓库数据范围收窄后的口径，TC-WP01-004） */
-    @Query("select coalesce(sum(i.qtyInTransit), 0) from Inventory i"
-            + " where i.tenantId = :tenantId and i.customerId = :customerId and i.warehouseId in :warehouseIds")
-    long sumQtyInTransitByCustomerAndWarehouses(@Param("tenantId") Long tenantId,
-                                                @Param("customerId") Long customerId,
-                                                @Param("warehouseIds") java.util.Collection<Long> warehouseIds);
+    // 在途总量不再经账本 qty_in_transit 聚合（D-53-01：该列无生产写入方，
+    // 在途以入库单据为源，见 InTransitQtyPort / InboundQueryService）。
 
     /** 客户名下全部账本行（WP-04 取消零影响等断言与跨仓汇总用） */
     List<Inventory> findByTenantIdAndCustomerId(Long tenantId, Long customerId);

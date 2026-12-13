@@ -172,6 +172,25 @@ public class InboundQueryService {
                 .getStatus();
     }
 
+    /**
+     * 客户在途总量（D-53-01）：与逐产品 {@link #inTransitQty} 同一单据口径
+     * （状态集 + 逐行超收钳制），供 OMS 首页/库存报表汇总消费；
+     * warehouseIds 为 null = 不限仓库，非空 = 仅集合内（账号仓库范围收窄），
+     * 空集 = 0。
+     */
+    @Transactional(readOnly = true)
+    public long inTransitQtyForCustomer(Long tenantId, Long customerId,
+                                        java.util.Collection<Long> warehouseIds) {
+        if (warehouseIds == null) {
+            return lineRepository.sumInTransitQtyByCustomer(tenantId, customerId, IN_TRANSIT_STATUSES);
+        }
+        if (warehouseIds.isEmpty()) {
+            return 0L;
+        }
+        return lineRepository.sumInTransitQtyByCustomerAndWarehouses(
+                tenantId, customerId, IN_TRANSIT_STATUSES, warehouseIds);
+    }
+
     @Transactional(readOnly = true)
     public int inTransitQty(Long tenantId, Long customerId, Long warehouseId, Long productId) {
         int total = 0;
