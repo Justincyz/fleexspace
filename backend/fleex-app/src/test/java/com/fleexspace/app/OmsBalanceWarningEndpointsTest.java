@@ -2,6 +2,10 @@ package com.fleexspace.app;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fleexspace.inbound.domain.InboundLine;
+import com.fleexspace.inbound.domain.InboundOrder;
+import com.fleexspace.inbound.repo.InboundLineRepository;
+import com.fleexspace.inbound.repo.InboundOrderRepository;
 import com.fleexspace.inventory.domain.Inventory;
 import com.fleexspace.inventory.repo.InventoryRepository;
 import com.fleexspace.masterdata.domain.Customer;
@@ -47,6 +51,8 @@ class OmsBalanceWarningEndpointsTest extends AbstractIntegrationTest {
     @Autowired OmsAccountService accountService;
     @Autowired OmsRoleService roleService;
     @Autowired InventoryRepository inventoryRepository;
+    @Autowired InboundOrderRepository inboundOrderRepository;
+    @Autowired InboundLineRepository inboundLineRepository;
 
     private static final AtomicInteger SEQ = new AtomicInteger();
     private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -176,8 +182,27 @@ class OmsBalanceWarningEndpointsTest extends AbstractIntegrationTest {
         row.setQtyTotal(10);
         row.setQtyAvailable(7);
         row.setQtyLocked(3);
-        row.setQtyInTransit(4);
+        // D-53-01：账本 qty_in_transit 无生产写入方、不得再作在途真源——
+        // 置诱饵值 77，在途期望 4 只能来自下方审核通过的入库预报单据口径
+        row.setQtyInTransit(77);
         inventoryRepository.save(row);
+
+        InboundOrder inbound = new InboundOrder();
+        inbound.setTenantId(tid);
+        inbound.setDocNo("BW4-IT-" + n);
+        inbound.setCustomerId(c.getId());
+        inbound.setWarehouseId(91001L);
+        inbound.setArrivalType(InboundOrder.ArrivalType.EXPRESS_PARCEL);
+        inbound.setStatus(InboundOrder.Status.SUBMITTED);
+        inbound = inboundOrderRepository.save(inbound);
+        InboundLine inboundLine = new InboundLine();
+        inboundLine.setTenantId(tid);
+        inboundLine.setInboundOrderId(inbound.getId());
+        inboundLine.setProductId(92001L);
+        inboundLine.setForecastQty(4);
+        inboundLine.setReceivedQty(0);
+        inboundLine.setPutawayQty(0);
+        inboundLineRepository.save(inboundLine);
 
         Inventory otherRow = new Inventory();
         otherRow.setTenantId(tid);

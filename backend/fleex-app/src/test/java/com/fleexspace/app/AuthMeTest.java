@@ -85,20 +85,20 @@ class AuthMeTest extends AbstractIntegrationTest {
     private Fx scenario() {
         int n = SEQ.incrementAndGet();
         long tid = tenantService.createTenant("T-ME-" + n, "装配租户" + n, "5PAE").getId();
-        Warehouse w1 = saveWarehouse(tid, "MEWH1-" + n, "装配一仓" + n);
-        Warehouse w2 = saveWarehouse(tid, "MEWH2-" + n, "装配二仓" + n);
+        Warehouse w1 = saveWarehouse(tid, "MEWH1-" + n, "装配一仓" + n, "America/Los_Angeles");
+        Warehouse w2 = saveWarehouse(tid, "MEWH2-" + n, "装配二仓" + n, "Europe/Berlin");
         Customer c1 = activeCustomer(tid, "mecust1-" + n, Set.of(w1.getId(), w2.getId()));
         Customer c2 = activeCustomer(tid, "mecust2-" + n, Set.of(w2.getId()));
         return new Fx(tid, w1, w2, c1, c2);
     }
 
-    private Warehouse saveWarehouse(long tid, String code, String name) {
+    private Warehouse saveWarehouse(long tid, String code, String name, String timezone) {
         Warehouse w = new Warehouse();
         w.setTenantId(tid);
         w.setCode(code);
         w.setName(name);
         w.setCurrency("USD");
-        w.setTimezone("America/Los_Angeles");
+        w.setTimezone(timezone);
         w.setEnabled(true);
         return warehouseRepository.save(w);
     }
@@ -290,6 +290,43 @@ class AuthMeTest extends AbstractIntegrationTest {
         org.assertj.core.api.Assertions.assertThat(data.path("warehouses").size()).isEqualTo(1);
         org.assertj.core.api.Assertions.assertThat(data.path("warehouses").get(0).path("code").asText())
                 .isEqualTo(fx.w2().getCode());
+    }
+
+    /**
+     * D-53-02 后端腿（QA 第 53 轮，S2）：/me 装配仓库清单须下发仓库时区——
+     * 此前 WarehouseView 只有 id/code/name，前端 real 装配只能置空时区，
+     * WMS 首页以空时区格式化当地时间抛 RangeError 整卡消失。
+     * 三端同源：员工 OMP/WMS 与 OMS 账号的 warehouses 逐仓带实体 timezone 原值。
+     */
+    @Test
+    void me_warehousesCarryWarehouseTimezoneOnAllEnds() throws Exception {
+        Fx fx = scenario();
+        int n = SEQ.incrementAndGet();
+        Employee emp = employee(fx.tenantId(), "metz" + n, Set.of("ME-O"), Set.of("ME-W"));
+        String empToken = login("/api/omp/auth/login", fx.tenantId(), emp.getAccount(), EMP_PW);
+
+        for (String path : new String[]{"/api/omp/auth/me", "/api/wms/auth/me"}) {
+            JsonNode warehouses = me(path, empToken).path("warehouses");
+            org.assertj.core.api.Assertions.assertThat(warehouses.size()).isEqualTo(2);
+            // 按 id 排序下发：W1 美西、W2 柏林，逐仓时区与实体原值一致、非空
+            org.assertj.core.api.Assertions.assertThat(warehouses.get(0).path("code").asText())
+                    .isEqualTo(fx.w1().getCode());
+            org.assertj.core.api.Assertions.assertThat(warehouses.get(0).path("timezone").asText())
+                    .isEqualTo("America/Los_Angeles");
+            org.assertj.core.api.Assertions.assertThat(warehouses.get(1).path("code").asText())
+                    .isEqualTo(fx.w2().getCode());
+            org.assertj.core.api.Assertions.assertThat(warehouses.get(1).path("timezone").asText())
+                    .isEqualTo("Europe/Berlin");
+        }
+
+        String omsToken = login("/api/oms/auth/login", fx.tenantId(),
+                fx.c1().getAdminAccount(), CUST_PW);
+        JsonNode omsWarehouses = me("/api/oms/auth/me", omsToken).path("warehouses");
+        org.assertj.core.api.Assertions.assertThat(omsWarehouses.size()).isEqualTo(2);
+        org.assertj.core.api.Assertions.assertThat(omsWarehouses.get(0).path("timezone").asText())
+                .isEqualTo("America/Los_Angeles");
+        org.assertj.core.api.Assertions.assertThat(omsWarehouses.get(1).path("timezone").asText())
+                .isEqualTo("Europe/Berlin");
     }
 
     // ---------------------------------------------------------- 鉴权边界
