@@ -986,7 +986,7 @@ describe('安全轮 · 令牌鉴权接线（契约形状 stub）', () => {
           roleId: 3,
           roleName: '运营角色',
           permissions: ['OMP-1.1'],
-          warehouses: [{ id: 1, code: 'WH01', name: '一仓' }],
+          warehouses: [{ id: 1, code: 'WH01', name: '一仓', timezone: 'America/Los_Angeles' }],
           customers: [{ id: 11, code: '5PAE001', name: '客户一' }],
         }),
       ),
@@ -1008,7 +1008,7 @@ describe('安全轮 · 令牌鉴权接线（契约形状 stub）', () => {
           roleName: null,
           permissions: [],
           customer: { id: 11, code: '5PAE001', name: '客户一', status: 'ENABLED' },
-          warehouses: [{ id: 1, code: 'WH01', name: '一仓' }],
+          warehouses: [{ id: 1, code: 'WH01', name: '一仓', timezone: 'America/Los_Angeles' }],
         }),
       ),
     )

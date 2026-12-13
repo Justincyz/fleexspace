@@ -7,6 +7,7 @@ import {
   balanceWarningStateForRows,
   formatAttachmentSize,
   formatDateTimeInTimeZone,
+  resolveDisplayTimeZone,
   formatMoney,
   getApiClient,
   getOmsStockSummary,
@@ -57,9 +58,10 @@ const customer = computed(() => MOCK_CUSTOMERS.find((c) => c.code === customerCo
 const warehouse = computed(() =>
   session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode),
 )
+const warehouseTz = computed(() => resolveDisplayTimeZone(warehouse.value?.timeZone))
 const nowInWarehouseTz = computed(() =>
   warehouse.value
-    ? formatDateTimeInTimeZone(new Date().toISOString(), warehouse.value.timeZone)
+    ? formatDateTimeInTimeZone(new Date().toISOString(), warehouseTz.value.timeZone)
     : '-',
 )
 const dash = computed(() => omsDashboard(customerCode.value, MOCK_OUTBOUND_EXCEPTIONS))
@@ -189,7 +191,7 @@ onMounted(async () => {
     />
     <el-row :gutter="16">
       <el-col :span="8">
-        <el-card header="账号资产">
+        <el-card header="账号资产" data-testid="oms-home-asset-card">
           <template v-if="realMode">
             <template v-if="realWarningRows?.length">
               <p v-for="row in realWarningRows" :key="row.currency">
@@ -206,35 +208,38 @@ onMounted(async () => {
             <p>可下单金额：{{ formatMoney(dash.orderable) }}（余额 + 授信，授信按币种）</p>
           </template>
           <p>
-            当前仓库：{{ warehouse?.name }}（{{ warehouse?.code }}）· 当地时间
+            当前仓库：{{ warehouse?.name }}（{{ warehouse?.code }}）·
+            {{ warehouseTz.configured ? '当地时间' : '当前时间（时区未配置，按 UTC 显示）' }}
             {{ nowInWarehouseTz }}
           </p>
         </el-card>
       </el-col>
       <el-col :span="8">
-        <el-card header="库存概览（OMS 口径）">
+        <el-card header="库存概览（OMS 口径）" data-testid="oms-home-stock-card">
           <template v-if="!realMode">
-            <p>
+            <p data-testid="oms-home-stock-total">
               在库总数：{{ dash.stockTotalOmsCaliber }}（OMS 口径 = 在库
               {{ dash.stockInWarehouse }} + 在途）
             </p>
-            <p>在途：{{ dash.stockInTransit }}</p>
-            <p>
+            <p data-testid="oms-home-stock-in-transit">在途：{{ dash.stockInTransit }}</p>
+            <p data-testid="oms-home-stock-available-sku">
               可用 SKU：{{ dash.availableSkuOmsCaliber }}（在册已审核产品数，含系统自动生成产品）
             </p>
           </template>
           <template v-else>
-            <p>
+            <p data-testid="oms-home-stock-total">
               在库总数：{{ realStock?.stockTotalOmsCaliber ?? '—' }}（OMS 口径 = 在库
               {{ realStock?.stockInWarehouse ?? '—' }} + 在途）
             </p>
-            <p>在途：{{ realStock?.stockInTransit ?? '—' }}</p>
+            <p data-testid="oms-home-stock-in-transit">
+              在途：{{ realStock?.stockInTransit ?? '—' }}
+            </p>
           </template>
         </el-card>
       </el-col>
       <el-col :span="8">
-        <el-card header="异常订单">
-          <p>待处置异常：{{ openExceptionCount }} 单</p>
+        <el-card header="异常订单" data-testid="oms-home-exceptions-card">
+          <p data-testid="oms-home-exceptions-count">待处置异常：{{ openExceptionCount }} 单</p>
           <el-button
             type="primary"
             data-testid="oms-home-exceptions-button"
@@ -245,7 +250,7 @@ onMounted(async () => {
         </el-card>
       </el-col>
     </el-row>
-    <p class="note">
+    <p class="note" data-testid="oms-home-stock-caliber-note">
       口径注：OMS 在库总数含在途（批次 G 证据），与 WMS 在库口径不同；可用 SKU 按在册已审核产品数
       （批次 S 证据，仓库权限只收窄数据、不收窄产品主数据口径）。
     </p>

@@ -157,7 +157,9 @@ describe('WMS 安全轮 · real 模式登录', { timeout: 30000 }, () => {
             roleId: 2,
             roleName: '仓库角色',
             permissions: ['WMS-1.1', 'WMS-1.2'],
-            warehouses: [{ id: 1, code: 'MUSEZIYING', name: '自营仓' }],
+            warehouses: [
+              { id: 1, code: 'MUSEZIYING', name: '自营仓', timezone: 'America/Los_Angeles' },
+            ],
             customers: [{ id: 11, code: '5PAE001', name: '客户一' }],
           }),
         )
@@ -211,7 +213,9 @@ describe('WMS 安全轮 · real 模式登录', { timeout: 30000 }, () => {
             roleId: 2,
             roleName: '仓库角色',
             permissions: ['WMS-1.1'],
-            warehouses: [{ id: 1, code: 'MUSEZIYING', name: '自营仓' }],
+            warehouses: [
+              { id: 1, code: 'MUSEZIYING', name: '自营仓', timezone: 'America/Los_Angeles' },
+            ],
             customers: [],
           }),
         )

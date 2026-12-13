@@ -247,7 +247,7 @@ describe('real 模式会话装配（安全轮 · /auth/me + /auth/menus 双下�
       roleId: 5,
       roleName: '运营角色',
       permissions: [],
-      warehouses: [{ id: 1, code: 'WH01', name: '一仓' }],
+      warehouses: [{ id: 1, code: 'WH01', name: '一仓', timezone: 'America/Los_Angeles' }],
       customers: [{ id: 11, code: '5PAE001', name: '客户一' }],
       ...partial,
     }
@@ -332,6 +332,10 @@ describe('real 模式会话装配（安全轮 · /auth/me + /auth/menus 双下�
     // 仓库数字 ID 随装配透传（换标队列仓库切换面补齐包：按仓调真实端点的
     // 页面以会话当前仓 ID 为真源，不再恒用联调静态上下文）
     expect(result.warehouses.map((w) => w.id)).toEqual([1])
+    // D-53-02 装配消费：/me timezone 原值落 WarehouseOption.timeZone（退役空串置空），
+    // currency 仍不在装配口径内置空串
+    expect(result.warehouses.map((w) => w.timeZone)).toEqual(['America/Los_Angeles'])
+    expect(result.warehouses.map((w) => w.currency)).toEqual([''])
     expect(result.customers.map((c) => c.code)).toEqual(['5PAE001'])
     // 菜单 = 下发树的规范化映射（分组无 path 不落字段、锁定仅 true 落字段）
     expect(result.menus).toEqual([
@@ -380,8 +384,8 @@ describe('real 模式会话装配（安全轮 · /auth/me + /auth/menus 双下�
         // 两仓带 ID：WMS 各页 real 定仓真源（仓库上下文统一包）——ID 须逐项
         // 按下发序透传，页面以 code 命中当前仓后取其 id 定仓
         warehouses: [
-          { id: 21, code: 'WH-A', name: '甲仓' },
-          { id: 22, code: 'WH-B', name: '乙仓' },
+          { id: 21, code: 'WH-A', name: '甲仓', timezone: 'America/Los_Angeles' },
+          { id: 22, code: 'WH-B', name: '乙仓', timezone: 'Europe/Berlin' },
         ],
       }),
       authMenus('WMS', [
@@ -413,6 +417,11 @@ describe('real 模式会话装配（安全轮 · /auth/me + /auth/menus 双下�
     expect(result.menus[1]?.placement).toBe('topbar')
     expect(result.warehouses.map((w) => w.id)).toEqual([21, 22])
     expect(result.warehouses.map((w) => w.code)).toEqual(['WH-A', 'WH-B'])
+    // 逐仓时区按下发序原样透传（首页 configured 路径呈现真实仓库时区）
+    expect(result.warehouses.map((w) => w.timeZone)).toEqual([
+      'America/Los_Angeles',
+      'Europe/Berlin',
+    ])
   })
 
   function omsMe(partial: Partial<OmsMeDto>): OmsMeDto {
@@ -425,7 +434,7 @@ describe('real 模式会话装配（安全轮 · /auth/me + /auth/menus 双下�
       roleName: null,
       permissions: [],
       customer: { id: 11, code: '5PAE001', name: '客户一', status: 'ENABLED' },
-      warehouses: [{ id: 1, code: 'WH01', name: '一仓' }],
+      warehouses: [{ id: 1, code: 'WH01', name: '一仓', timezone: 'Europe/Berlin' }],
       ...partial,
     }
   }
@@ -465,6 +474,8 @@ describe('real 模式会话装配（安全轮 · /auth/me + /auth/menus 双下�
     expect(result.warehouses.map((w) => w.code)).toEqual(['WH01'])
     // OMS 装配同透传仓库数字 ID（与员工装配同口径，防单边漂移）
     expect(result.warehouses.map((w) => w.id)).toEqual([1])
+    // OMS 装配同样消费 /me timezone（D-53-02 三端同口径）
+    expect(result.warehouses.map((w) => w.timeZone)).toEqual(['Europe/Berlin'])
     expect(result.customers).toEqual([])
   })
 

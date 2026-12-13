@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { dateInTimeZone, formatDateTimeInTimeZone, isExpiredOnWarehouseDate } from '../time'
+import {
+  dateInTimeZone,
+  formatDateTimeInTimeZone,
+  isExpiredOnWarehouseDate,
+  isValidTimeZone,
+  resolveDisplayTimeZone,
+} from '../time'
 
 const LA = 'America/Los_Angeles'
 const SHANGHAI = 'Asia/Shanghai'
@@ -28,6 +34,23 @@ describe('时区渲染（规格 §2.3）', () => {
     expect(isExpiredOnWarehouseDate('2026-12-30', '2026-12-30T20:00:00Z', LA)).toBe(false)
     // 洛杉矶进入 12-31（UTC 12-31 08:00 = LA 12-31 00:00）
     expect(isExpiredOnWarehouseDate('2026-12-30', '2026-12-31T08:00:00Z', LA)).toBe(true)
+  })
+
+  it('D-53-02：空/非法时区不抛错，安全兜底 UTC 且明示未配置', () => {
+    for (const bad of ['', 'Not/AZone', null, undefined]) {
+      expect(isValidTimeZone(bad)).toBe(false)
+      expect(resolveDisplayTimeZone(bad)).toEqual({ timeZone: 'UTC', configured: false })
+    }
+    expect(formatDateTimeInTimeZone('2026-01-01T00:00:00Z', '')).toBe('2026-01-01 00:00:00')
+    expect(formatDateTimeInTimeZone('2026-01-01T00:00:00Z', 'Not/AZone')).toBe(
+      '2026-01-01 00:00:00',
+    )
+    expect(dateInTimeZone('2026-01-01T00:00:00Z', '')).toBe('2026-01-01')
+  })
+
+  it('D-53-02：正常时区原样解析 configured=true', () => {
+    expect(isValidTimeZone(LA)).toBe(true)
+    expect(resolveDisplayTimeZone(LA)).toEqual({ timeZone: LA, configured: true })
   })
 
   it('非法输入抛错', () => {
