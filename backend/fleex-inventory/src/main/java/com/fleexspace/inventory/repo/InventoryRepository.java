@@ -63,6 +63,22 @@ public interface InventoryRepository extends JpaRepository<Inventory, Long> {
     // 在途以入库单据为源，见 InTransitQtyPort / InboundQueryService）。
 
     /** 客户名下全部账本行（WP-04 取消零影响等断言与跨仓汇总用） */
+    /**
+     * 首页汇总（WP-10 盘点 #2/#3，规格 §6.1/§9.2）：有可用库存的 SKU 数——
+     * 按产品汇总可用量 > 0 的产品集合（warehouseId null = 全租户，OMP 口径；
+     * 非 null = 当前仓库，WMS 口径）。与 OMS「已审核在册产品数」同名不同义。
+     */
+    @Query("select i.productId from Inventory i where i.tenantId = :tenantId"
+            + " and (:warehouseId is null or i.warehouseId = :warehouseId)"
+            + " group by i.productId having sum(i.qtyAvailable) > 0")
+    List<Long> productIdsWithAvailableStock(@Param("tenantId") Long tenantId,
+                                            @Param("warehouseId") Long warehouseId);
+
+    /** 首页在库总数（WP-10 盘点 #3）：在库总量（可用+锁定，含次品），不含在途。 */
+    @Query("select coalesce(sum(i.qtyTotal), 0) from Inventory i where i.tenantId = :tenantId"
+            + " and (:warehouseId is null or i.warehouseId = :warehouseId)")
+    long sumQtyTotal(@Param("tenantId") Long tenantId, @Param("warehouseId") Long warehouseId);
+
     List<Inventory> findByTenantIdAndCustomerId(Long tenantId, Long customerId);
 
     List<Inventory> findByTenantIdAndCustomerIdAndWarehouseIdAndProductIdAndQuality(

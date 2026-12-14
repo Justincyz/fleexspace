@@ -21,8 +21,9 @@ import java.util.Set;
  * 受众：全部客户 / 指定客户（targetCustomerIds 取自客户主数据）；推送系统固定 oms
  * （由发布面页签决定、不可改）；永久展示者常驻 OMS 首页公告区，非永久者亦在
  * 公告区列表内（展示期限细则为开放项挂账，见 P0010 开放项 2）。
- * 附件只存元数据（文件名 / 扩展名 / 大小，规格见 AnnouncementService 校验），
- * 文件本体存储不在本实体范围。
+ * 附件为独立子资源实体 AnnouncementAttachment（文件体落存储抽象，
+ * Justin 2026-12-13 批准本地持久卷首发）；本实体 attachments JSON 列为
+ * 存量元数据只读遗留，迁移回填为 LEGACY_UNAVAILABLE 附件行后不再写入。
  */
 @Entity
 @Table(name = "platform_announcement")
@@ -68,7 +69,7 @@ public class Announcement extends BaseEntity {
     @Column(nullable = false)
     private boolean permanent = false;
 
-    /** 附件元数据 JSON：[{fileName, extension, sizeBytes}]，编解码见 AnnouncementAttachmentsCodec。 */
+    /** 存量附件元数据 JSON（只读遗留）：[{fileName, extension, sizeBytes}]，新写入走附件子资源。 */
     @Column(name = "attachments", columnDefinition = "text")
     private String attachmentsJson;
 

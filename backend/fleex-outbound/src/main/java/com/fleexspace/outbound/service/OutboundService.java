@@ -214,6 +214,23 @@ public class OutboundService {
         if (!account.getCustomerId().equals(cmd.customerId())) {
             throw new BizException(ErrorCode.FORBIDDEN, "账号与单据客户不一致，不可代下单");
         }
+        return createInternal(tenantId, cmd, operator);
+    }
+
+    /**
+     * 外部来源建单（对接一期 ERP 推单放行，架构设计 2026-12-13 §4.1）：
+     * 身份守卫由对接管道层完成（连接凭证 + 客户/仓库范围配对，推单不能伪造 OMS
+     * 账号操作，§2.9），本入口不走 OMS 账号守卫；其余校验（停用仓、行数、
+     * 产品归属、重复行拦截）与 OMS 建单同源同口径，提交校验（余额授信/分区/
+     * 试算 D0007）不绕过——放行方随后调 {@link #submit}。
+     */
+    @Transactional
+    public OutboundOrder createOrderForExternalSource(Long tenantId, CreateOutboundCommand cmd,
+                                                      String operator) {
+        return createInternal(tenantId, cmd, operator);
+    }
+
+    private OutboundOrder createInternal(Long tenantId, CreateOutboundCommand cmd, String operator) {
         // 停用仓服务端守卫（TC-WP02-001 服务端腿，与入库建单同簇同口径）
         warehouseService.assertWarehouseEnabled(tenantId, cmd.warehouseId());
         if (cmd.lines() == null || cmd.lines().isEmpty()) {

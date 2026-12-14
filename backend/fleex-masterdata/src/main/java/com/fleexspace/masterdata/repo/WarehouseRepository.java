@@ -11,4 +11,8 @@ public interface WarehouseRepository extends JpaRepository<Warehouse, Long> {
     Optional<Warehouse> findByTenantIdAndCode(Long tenantId, String code);
     boolean existsByTenantIdAndCode(Long tenantId, String code);
     List<Warehouse> findByTenantId(Long tenantId);
+
+    // 首页汇总计数（WP-10 盘点 #4）
+    long countByTenantId(Long tenantId);
+    long countByTenantIdAndEnabledTrue(Long tenantId);
 }

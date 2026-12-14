@@ -132,6 +132,29 @@ public class OutboundOrder extends BaseEntity {
     /** 当前所属波次（移出波次/波次消散时清空）。 */
     private Long waveId;
 
+    /**
+     * 来源/执行双标记结构位（对接架构设计 2026-12-13 §1.3/§3.1 预留）：
+     * sourceType 来源类型（OMS_MANUAL/OMS_API/CHANNEL_STORE/ERP_CONNECTION，
+     * 存量回填 OMS_MANUAL）；executionType 执行类型（SELF_OPERATED_WAREHOUSE/
+     * THIRD_PARTY_WAREHOUSE，存量回填自营）；settlementMode 结算模式快照
+     * （PLATFORM_SETTLED/CUSTOMER_DIRECT，一期恒平台结算）。
+     * 字符串列而非枚举：canonical 词汇归对接管道层，核心域不依赖对接模块。
+     */
+    @Column(name = "source_type", nullable = false, length = 24)
+    private String sourceType = "OMS_MANUAL";
+
+    @Column(name = "source_connection_id")
+    private Long sourceConnectionId;
+
+    @Column(name = "external_order_no", length = 128)
+    private String externalOrderNo;
+
+    @Column(name = "execution_type", nullable = false, length = 32)
+    private String executionType = "SELF_OPERATED_WAREHOUSE";
+
+    @Column(name = "settlement_mode", nullable = false, length = 24)
+    private String settlementMode = "PLATFORM_SETTLED";
+
     public String getDocNo() { return docNo; }
     public void setDocNo(String v) { this.docNo = v; }
     public Long getCustomerId() { return customerId; }
@@ -180,4 +203,14 @@ public class OutboundOrder extends BaseEntity {
     public void setLabelFileRef(String v) { this.labelFileRef = v; }
     public Long getWaveId() { return waveId; }
     public void setWaveId(Long v) { this.waveId = v; }
+    public String getSourceType() { return sourceType; }
+    public void setSourceType(String v) { this.sourceType = v; }
+    public Long getSourceConnectionId() { return sourceConnectionId; }
+    public void setSourceConnectionId(Long v) { this.sourceConnectionId = v; }
+    public String getExternalOrderNo() { return externalOrderNo; }
+    public void setExternalOrderNo(String v) { this.externalOrderNo = v; }
+    public String getExecutionType() { return executionType; }
+    public void setExecutionType(String v) { this.executionType = v; }
+    public String getSettlementMode() { return settlementMode; }
+    public void setSettlementMode(String v) { this.settlementMode = v; }
 }

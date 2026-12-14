@@ -846,3 +846,114 @@ Backend 在分支 `feat/backend-p0005-billing-weights` @ 63697ae 交付 P0005 �
 
 - 任一其他环境如曾以草案形态应用过第二十一支，落定后校验和变化（头注 + 状态形状 CHECK 一处），须 `scripts/dev-db.sh reset` 后重跑全链（QA run-all 自带 reset，不受影响）；本机共享 dev 库经实查未应用（见上），无此处置。
 - 既有待办不变。
+
+## 2026-12-13 · 公告附件文件体第二十二支迁移 Infra 审核与落定 + 附件持久卷落位（Infra Owner，分支 feat/infra-mig22-finalize）
+
+### 审核结论：通过，落定（含两项 CHECK 兜底修正，登记于下）
+
+- **衔接与版本**：`V20261213150000__add_announcement_attachment.sql` 时间戳版本全目录唯一，衔接第二十一支 `V20261212133000` 之后；新表 `platform_announcement_attachment`（公告附件子资源独立实体，D0014）+ 1 条索引 + 存量 `platform_announcement.attachments` JSON 元数据回填 `LEGACY_UNAVAILABLE` 行（JSON 列保留只读遗留、不删列）。回滚口径（drop 新表；JSON 列未动、回填行随表消失）成立；既有 21 支迁移原文一字未动。
+- **逐列对齐**：新表 21 列与 `AnnouncementAttachment` 实体（含 BaseEntity 六列）逐项一致——announcement_id bigint 非空；sort_order integer 非空；file_name varchar(256) 非空；extension varchar(16) 非空；content_type varchar(128) 可空；size_bytes bigint 非空；sha256 varchar(64) 可空；storage_provider varchar(32) 可空；storage_key varchar(128) 可空且唯一约束名 `uq_platform_announcement_attachment_storage_key` 与实体 `@UniqueConstraint` 逐字相符；status varchar(24) 非空、四值 READY/QUARANTINED/REMOVED/LEGACY_UNAVAILABLE 与 `Status` 枚举逐字相符；scan_status varchar(16) 非空、三值 PASSED/INFECTED/NOT_SCANNED 与 `ScanStatus` 枚举逐字相符；scan_detail varchar(256) 可空；uploaded_by varchar(64) 可空；removed_at timestamptz / removed_by varchar(64) 可空。跨表引用一律 id 列、无 FK，合全仓约定；实体侧零改动。
+- **CHECK 口径审查**：状态/扫描枚举域；size_bytes 非负（服务层流式计数、≤10MB 上限在服务层）；状态形状与服务层全部写入形态逐一对应（上传 READY/QUARANTINED 带存储三列、移除 REMOVED 成对留痕且存储字段保留移除前形态、存量回填 LEGACY 四列全空）。扩展名白名单、内容探测、大小上限、附件数上限为服务层语义，维持服务层。存量 JSON 回填：声明文件名/扩展名/大小原样保留，缺字段 coalesce 空串/0，空数组/null/空白不产生行；JSON 由服务层校验写入（数组形态、大小非负），回填 cast 口径与之对应。
+- **存量口径认可**：存量元数据回填为 LEGACY_UNAVAILABLE（无文件体、不可下载、不伪造下载入口，D0014 定案）；新写入只走附件表。新增列不落 DB DEFAULT，合全仓先例。
+- **落定修正两项**：① 状态形状 CHECK 收紧——草案只约束「READY/QUARANTINED 有落点、LEGACY 无 storage_key、REMOVED 有移除时刻」，补齐服务层形态：READY 扫描须 PASSED/NOT_SCANNED、QUARANTINED 须 INFECTED、LEGACY 存储/校验/内容类型四列全空且扫描 NOT_SCANNED、上三者移除留痕均空、REMOVED 移除时刻/移除人成对非空白；枚举域外值放行形状 CHECK、与枚举 CHECK 正交（非法值由枚举 CHECK 按名拦截，同第二十一支先例——首轮探针实证不正交时非法状态被形状 CHECK 抢先拦截，修正后复跑全符）。② 补 `sort_order` 非负 CHECK（服务层上传序与回填 ordinality 均非负）。除此两项外 DDL 与草案一字未动。
+
+### 独立复验（一次性 PG 16.4 实例，端口 15499，与共享 dev 15457 错峰隔离；应用端口 18099，种子坐标走独立文件）
+
+- **空库全链（库 fleex_mig22）**：dev+devseed profile、`SPRING_JPA_HIBERNATE_DDL_AUTO=validate`。Flyway 日志原文：`Successfully applied 22 migrations to schema "public", now at version v20261213150000`。巡检原文：flyway success 计数 = **22**；public BASE TABLE 计数 = **115**（114 实体/集合表 + 历史表）。validate 启动健康检查 UP、日志无 SchemaManagementException。种子装载日志原文：`[devseed] 装载完成：tenant=1 customer=5PAE001(1) customer2=5PAE002(2) customer3=5PAE003(3) warehouse=1 plan=DEV-QS-001 inbound=1 defect=3`。`scripts/dev-smoke.sh`（BASE 指向 18099）：尾行原文 `SMOKE ALL PASS`。
+- **pg_catalog 实建核对**：新表 21 列（名/类型/列宽/可空）与落定文件逐项相符；约束 7 条回读在册（主键、storage_key 唯一、状态/扫描/大小非负/排序非负/状态形状五 CHECK）；命名索引 `idx_platform_announcement_attachment_announcement` 在册。
+- **约束探针（直插实测，20 路全符）**：放行 6——READY+NOT_SCANNED、READY+PASSED、QUARANTINED+INFECTED、LEGACY 全空、REMOVED 带存储字段成对留痕、REMOVED 存量行移除（无存储字段）。按名拦截 14——非法状态被 `ck_platform_announcement_attachment_status` 拦截；非法扫描态被 `ck_platform_announcement_attachment_scan_status` 拦截；负大小/负排序被两非负 CHECK 拦截；READY 缺 storage_key、READY+INFECTED、QUARANTINED+PASSED、READY 带移除留痕、LEGACY 带 storage_key、LEGACY 带 sha256、LEGACY+PASSED、REMOVED 缺 removed_by、REMOVED removed_by 空白被 `ck_platform_announcement_attachment_shape` 拦截；storage_key 双插被 `uq_platform_announcement_attachment_storage_key` 拦截。探针全程事务回滚、零残留。
+- **存量升级路径（库 fleex_mig22_stock）**：先以 `--spring.flyway.target=20261212133000` 仅应用 21 支（ddl-auto=none），直插存量公告 5 条（附件 JSON 两条/空数组/null/空白/缺字段一条）；回读基线 `flyway=21 tables=114 announcements=5`。再全链启动（validate 口径），日志原文：`Migrating schema "public" to version "20261213150000 - add announcement attachment"`、`Successfully applied 1 migration`，validate 冷启通过、应用启动 UP；回读 `flyway=22 tables=115 announcements=5 attachments=3 legacy_ok=3`——回填恰 3 行（两条声明值原样 sort 0/1、缺字段一条 file_name 空串/size 0），空数组/null/空白公告不产生行，存量公告完好。
+- 复验后已停应用；隔离实例数据目录 `/tmp/fleex-mig22-pgdata` 随运行时重启已回收，共享 dev 环境与共享种子坐标文件未动；未动 ~/.m2 的 zonky PG 16.4.0。
+- **共享 dev 库处置实查（只读）**：落定当日实查本机共享 dev（15457）未运行、数据目录 `/tmp/fleex-dev-pgdata` 不存在——第二十二支未曾以草案形态应用到共享 dev，**无校验和冲突、无需 reset**，下次 dev 启动将以落定版全链应用。
+- **后端全量回归**：后端根 `mvn -B -ntp -DforkCount=1 test`（跑前查并行 surefire 错峰；首轮全量因运行时重启中断于 fleex-app 295/359、零失败，待并行包窗口清后整轮重跑）→ inventory 28 / inbound 58 / outbound 53 / billing 133 / fleex-app 359 = **631 全绿**（基线 631 只增不减），`BUILD SUCCESS`，`Total time: 30:15 min`。
+
+### 附件持久卷落位（D0014 本地持久卷首发）
+
+- **dev 目录落位**：持久卷根目录定为 `$HOME/workspace/fleexspace-data/announcement-attachments`（workspace 内持久目录、不入 git、不在代码目录/临时层），已建目录；`scripts/dev-up.sh` 启动时默认注入 `FLEEX_ANNOUNCEMENT_ATTACHMENT_ROOT` 指向该目录并确保存在（环境变量可覆盖），启动日志明示路径。`application.yml` 兜底 `./data/announcement-attachments` 保留，`.gitignore` 补 `/data/` 防误入库。
+- **备份与 DB 协调口径**：持久卷必须与数据库同备份窗口协调备份——先停写或先快照卷再备份库，恢复时库与卷同点回滚；只备库不备卷将产生 READY 行指向缺失文件体的孤儿引用，只备卷不备库将产生无行文件。生产部署的备份工具与频率随部署口径定，本条为协调原则登记。
+- **磁盘水位监控登记**：新增 `scripts/dev-attachment-volume-check.sh` 只读巡检（文件数/占用字节/文件系统使用率，默认阈值 80% 非零退出，`ATTACHMENT_VOLUME_WARN_PERCENT` 可覆盖），已实跑验证正常与告警两路退出码；无自动扩容、无自动清理（废弃附件随记录保留，D0014），告警后 Infra 人工处置（扩卷或迁对象存储，触发条件见 D0014）。定时巡检挂载随部署口径定，当前为人工/脚本调用形态，如实登记不伪造监控平台。
+
+### 落定处置（本批同批完成）
+
+- 迁移文件头改为落定版并注明审核结论、两项落定修正与复验摘要。
+- `database/migrations/README.md` 第二十二支条目改为已落定：「22 支覆盖全部 114 实体/集合表」。
+- `database/schema/platform-extension-tables.md` 公告附件节去草案注、补形状 CHECK 收紧与持久卷口径，文件头迁移清单补第二十二支；`database/schema/README.md` 状态行同步第二十二支落定、覆盖 114 表。
+- `backend/fleex-app/src/main/resources/application-dev.yml` 头注迁移口径同步为「22 支，114 表」（仅头注文字，未动任何配置项）。
+- `scripts/dev-up.sh` 注入附件持久卷根目录；新增 `scripts/dev-attachment-volume-check.sh` 并在 `scripts/README.md` 登记；`.gitignore` 补 `/data/`。
+
+### 遗留（转总控）
+
+- 任一其他环境如曾以草案形态应用过第二十二支，落定后校验和变化（头注 + 状态形状 CHECK 收紧 + sort_order 非负 CHECK），须 reset 后重跑全链；本机共享 dev 经实查未应用（见上），无此处置。
+- 病毒扫描服务（ClamAV）部署、租户总容量阈值数值、生产备份工具与水位定时巡检挂载随部署口径定（D0014 默认定案，Infra 实现形态待部署批）。
+- 既有待办不变。
+
+## 2026-12-13 · 外部对接一期第二十三支迁移 Infra 审核与落定 + 凭证/出口部署面登记（Infra Owner，分支 feat/infra-mig23-finalize）
+
+### 审核结论：通过，落定（含四项 CHECK 兜底修正，登记于下）
+
+- **衔接与版本**：`V20261213180000__add_integration_pipeline_tables.sql` 时间戳版本全目录唯一，衔接第二十二支 `V20261213150000` 之后；新表 7 张（连接注册表/连接仓库范围/配对中心/订单池/池明细/inbox-outbox/接口异常队列）+ 6 条命名索引 + 存量 `out_outbound_order` 双标记五列（回填 OMS_MANUAL/SELF_OPERATED_WAREHOUSE/PLATFORM_SETTLED 后三列置 NOT NULL + 值域 CHECK）。回滚口径（drop 七新表 + 出库单五列；存量单据本体不动）成立；既有 22 支迁移原文一字未动。
+- **逐列对齐**：七表与实体（含 BaseEntity 六列）逐项一致——`int_connection` 23 列（customer_id/source_system_code/adapter_id 非空，role/auth_type/environment/status/settlement_mode 枚举值域与 `IntegrationCanonical` 及 `Status` 逐字相符，app_key/secret_cipher/callback_url/callback_secret_cipher varchar(64/512/512/512) 可空，direct_release boolean 非空，capability_json varchar(2048)，approved_by/approved_at/remark；唯一约束名 `uq_int_connection_app_key`/`uq_int_connection_customer_source` 与实体 `@UniqueConstraint` 逐字相符，app_key 唯一对 NULL 不冲突、待审核多行并存成立）；`int_connection_warehouse` 8 列（connection_id/warehouse_id 非空，`uq_int_conn_warehouse`）；`int_pairing` 15 列（pairing_type/mapping_type/status 三枚举值域相符，external_code varchar(128) 非空，internal_ref_id/internal_code 可空，生效期 timestamptz 可空，`uq_int_pairing_external`）；`int_order_pool` 39 列（doc_no/connection_id/customer_id/external_order_no/business_identity_key 非空，status 七值/source_type 四值/execution_type 两值/settlement_mode 两值相符，金额三元组 numeric(19,4)+币种 varchar(8)+fx_rate_ref，payload_fingerprint varchar(64) 非空、payload_json varchar(8192)，三唯一 `uq_int_pool_doc_no`/`uq_int_pool_connection_external`/`uq_int_pool_business_identity`）；`int_order_pool_line` 18 列（pool_entry_id/external_sku/qty/sku_status 非空，申报尺寸 numeric(10,2)/重量 numeric(10,3)/单价 numeric(19,4)）；`int_message` 21 列（direction/status 枚举相符，dedup_key varchar(256) 非空唯一 `uq_int_message_dedup`，attempts integer 非空）；`int_exception` 16 列（type 八值/status 两值相符，reason varchar(1024) 非空）。出库单五列与 `OutboundOrder` 字段（source_type varchar(24) 非空默认 OMS_MANUAL、source_connection_id bigint、external_order_no varchar(128)、execution_type varchar(32) 非空、settlement_mode varchar(24) 非空）逐项相符。跨表引用一律 id 列、无 FK，合全仓约定；实体侧零改动。
+- **CHECK 口径审查**：各枚举域；池明细 qty > 0、消息 attempts ≥ 0；连接/订单池/异常状态形状与服务层全部写入形态逐一对应（连接待审核→开通发凭证→暂停/停用；池单待放行→放行转出库→出库确认，放行受阻/取消保留已建出库关联；异常出清成对留痕）。签名校验、限流、重试退避、配对解析为服务层语义，维持服务层。申报金额/尺寸无非负 CHECK——ERP 申报值如实留痕、校验在摄入面结构化拒绝，不以 DB 约束改写申报轨（双轨口径，架构设计 §3.7）。
+- **存量口径认可**：存量出库单回填 OMS_MANUAL/SELF_OPERATED_WAREHOUSE/PLATFORM_SETTLED（存量单据确为 OMS 手工单、自营仓执行、平台结算口径，不伪造来源）；新表空起步、无回填。新增列不落 DB DEFAULT（回填后置 NOT NULL），合全仓先例。
+- **落定修正四项**：① 连接状态形状 CHECK 收紧——草案停用态无约束，补审核人/时刻成对（待审核均空、开通/暂停均非空）与停用双形态（待审核直接停用=无凭证无审核留痕；开通后停用=凭证与审核留痕保留），半成品形态拦截。② 订单池形状 CHECK 收紧——已放行/已出库补 released_at 非空、未出库各态 shipped_at 均空（RELEASE_HELD/CANCELLED 已建出库关联形态保留放行，服务层实证）。③ 消息新增方向/状态形状 CHECK——入站仅 RECEIVED/PROCESSED、出站仅回传五态、sent_at 与 SENT 同有同无。④ 配对补生效期 CHECK（effective_from ≤ effective_to）。四项均与枚举 CHECK 正交（域外值放行形状、由枚举 CHECK 按名拦截，同第二十一/二十二支先例）。除此四项外 DDL 与草案一字未动。
+
+### 独立复验（一次性 PG 16.4 实例，端口 15500，与共享 dev 15457 错峰隔离；应用端口 18100，种子坐标走独立文件）
+
+- **空库全链（库 fleex_mig23）**：dev+devseed profile、`SPRING_JPA_HIBERNATE_DDL_AUTO=validate`。Flyway 日志原文：`Successfully applied 23 migrations to schema "public", now at version v20261213180000`。巡检原文：flyway success 计数 = **23**；public BASE TABLE 计数 = **122**（121 实体/集合表 + 历史表）。validate 启动健康检查 UP、日志无 SchemaManagementException。种子装载日志原文：`[devseed] 装载完成：tenant=1 customer=5PAE001(1) customer2=5PAE002(2) customer3=5PAE003(3) warehouse=1 plan=DEV-QS-001 inbound=1 defect=3`。`scripts/dev-smoke.sh`（BASE 指向 18100）：尾行原文 `SMOKE ALL PASS`。
+- **pg_catalog 实建核对**：七表列数 connection 23 / connection_warehouse 8 / pairing 15 / order_pool 39 / order_pool_line 18 / message 21 / exception 16 与落定文件逐项相符；约束回读在册（主键 7、唯一 8、CHECK 22）；6 条命名索引（连接租户客户、池状态、池连接、池明细条目、消息调度、异常队列）全数在册；出库单五列类型/列宽/可空回读相符。
+- **约束探针（直插实测，42 路全符）**：放行 15——连接待审核/开通/停用双形态、池单待放行/已放行/已出库/放行受阻带出库关联、池明细、入站已处理、出站已发送/待端点、配对生效期、异常开放/出清。按名拦截 27——连接形状三形（开通缺 secret、待审核带 key、停用半成品）被 `ck_int_connection_shape` 拦截；非法连接状态被 `ck_int_connection_status` 拦截；同客户同来源同环境双插被 `uq_int_connection_customer_source`、同 app_key 双插被 `uq_int_connection_app_key` 拦截；池单已放行缺 released_at、已出库缺 shipped_at、待放行带 shipped_at 被 `ck_int_pool_shape` 拦截；非法池状态被 `ck_int_pool_status` 拦截；同连接同外部单号双插被 `uq_int_pool_connection_external`、同客户同业务身份键双插被 `uq_int_pool_business_identity`、同 doc_no 双插被 `uq_int_pool_doc_no` 拦截（双键幂等最终防线实证）；池明细 qty=0/非法 sku_status 被两 CHECK 拦截；入站 SENT、出站 SENT 缺 sent_at、出站 RECEIVED 被 `ck_int_message_shape` 拦截；非法消息状态/负 attempts 被两 CHECK 拦截；同 dedup_key 双插被 `uq_int_message_dedup` 拦截；配对生效期倒置被 `ck_int_pairing_effective_period`、同外部编码双插被 `uq_int_pairing_external` 拦截；异常出清缺出清人被 `ck_int_exception_shape`、非法类型被 `ck_int_exception_type` 拦截；存量出库单改非法 source_type/settlement_mode 被两值域 CHECK 拦截。探针全程事务回滚、零残留。
+- **存量升级路径（库 fleex_mig23_stock）**：先以 `--spring.flyway.target=20261213150000` 仅应用 22 支（ddl-auto=none），直插旧口径出库单 2 行（待提交/已出库各一）；回读基线 `flyway=22 tables=115`。再全链启动（validate 口径），日志原文：`Migrating schema "public" to version "20261213180000 - add integration pipeline tables"`、`Successfully applied 1 migration`，validate 冷启通过、应用启动 UP；回读 `flyway=23 tables=122 outbound=2 backfilled=2 int_rows=0`——存量出库单双标记回填正确、七新表空起步。
+- 复验后已停应用、停隔离实例并删除其数据目录；共享 dev 环境与共享种子坐标文件未动（本轮种子坐标走独立文件）；未动 ~/.m2 的 zonky PG 16.4.0。
+- **共享 dev 库处置实查（只读）**：落定当日实查本机共享 dev（15457）未运行、数据目录 `/tmp/fleex-dev-pgdata` 不存在——第二十三支未曾以草案形态应用到共享 dev，**无校验和冲突、无需 reset**，下次 dev 启动将以落定版全链应用。
+- **后端全量回归**：后端根 `mvn -B -ntp -DforkCount=1 test`（跑前查无并行 surefire）→ inventory 28 / inbound 58 / outbound 53 / billing 134 / integration 4 / integration-adapters 2 / fleex-app 362 = **641 全绿**（基线 641 只增不减，Failures 0 / Errors 0 / Skipped 0），`BUILD SUCCESS`，`Total time: 25:27 min`。
+
+### 凭证密钥生产注入与固定出口 IP 部署面登记（架构设计 §2.9）
+
+- **凭证加密密钥**：连接 secret/callback_secret 以 AES-256-GCM 密文落 `int_connection`，加密密钥来自配置 `fleex.integration.credential-key`，生产必须经环境变量 `FLEEX_INTEGRATION_CREDENTIAL_KEY` 注入（base64 编码 32 字节），注入通道走部署平台的密钥管理（环境变量/密钥文件挂载），**不入 git、不入镜像、不写配置文件明文**。当前形态如实登记：未配置时代码使用开发占位密钥并告警（`CredentialCipher`），仅供本地联调；**生产上线前必须注入真实密钥**，且占位密钥加密过的存量凭证在换钥后无法解密、须逐连接轮换凭证（开通/轮换面已具备）。密钥轮换口径：换钥与凭证轮换同批进行，旧钥保留至全部连接轮换完成；未来接外部保险库只替换 `CredentialCipher` 组件，表结构不变。
+- **固定出口 IP**：架构设计 §2.9 定对接层出站流量走固定出口 IP 池（厂商 IP 白名单要求，如领星 ERP/店小秘）。当前形态如实登记：**尚未部署**——一期无具体厂商适配器、无出站厂商调用（回传走对方回调端点/状态回查），出口 IP 池随首个真实厂商适配器（二期/真实对象出现时）同批落位：部署面预留独立出口（NAT 网关固定 EIP 或代理池）、IP 变更走受控运维动作（提前通知各厂商加白、双 IP 并行过渡）、入站回调面与三端业务面隔离（独立域名/路径+独立限流）。本条为部署前置登记，不伪造已具备。
+- **回调端点与签名**：对方 callback_url 未配置时回传停 WAITING_ENDPOINT 不丢弃（已实现）；生产回调须 HTTPS，签名密钥同凭证口径加密落库。
+
+### 落定处置（本批同批完成）
+
+- 迁移文件头改为落定版并注明审核结论、四项落定修正与复验摘要。
+- `database/migrations/README.md` 第二十三支条目改为已落定：「23 支覆盖全部 121 实体/集合表」。
+- `database/schema/integration-tables.md` 去草案注、补落定修正与凭证注入注记；`database/schema/README.md` 状态行同步第二十三支落定、覆盖 121 表。
+- `backend/fleex-app/src/main/resources/application-dev.yml` 头注迁移口径同步为「23 支，121 表」（仅头注文字，未动任何配置项）。
+
+### 遗留（转总控）
+
+- 任一其他环境如曾以草案形态应用过第二十三支，落定后校验和变化（头注 + 四项 CHECK 修正），须 reset 后重跑全链；本机共享 dev 经实查未应用（见上），无此处置。
+- 生产凭证密钥注入（`FLEEX_INTEGRATION_CREDENTIAL_KEY`）与固定出口 IP 池随部署口径/首个厂商适配器落位（见上登记）；占位密钥形态不得带入生产。
+- 既有待办不变。
+
+## 2026-12-13 · 账单生成日期第二十四支迁移 Infra 审核与落定（Infra Owner，分支 feat/infra-mig24-finalize）
+
+### 审核结论：通过，落定（无落定修正）
+
+- **衔接与版本**：`V20261213210000__add_bill_generate_date.sql` 时间戳版本全目录唯一，衔接第二十三支 `V20261213180000` 之后；存量表 `bl_bill` 新增 `generate_date` 一列并回填存量行，无新表、无索引、无约束变更。回滚口径（drop `generate_date` 列，存量账单本体不动）成立；既有 23 支迁移原文一字未动。
+- **实体对齐**：`generate_date` 为 `date`、可空、无 DB DEFAULT，与 `Bill.generateDate`（`LocalDate`，`@Column` 未声明 `nullable=false`、无默认值）逐项相符；新生成账单由 `BillService` 恒落运营选定日期或服务端当日，列可空仅为存量兼容。实体侧零改动。
+- **口径审查**：运营选定日期允许选今日、未来日由服务层拒绝，DB 层不新增未来日 CHECK（与草案及契约 OMP v1.0.29 口径一致）；存量回填 `cast(created_at as date)`，是生成时点业务日期的最接近存量口径，不追溯修正运营当时可能选定的其他日期。`created_at` 为 `timestamptz`，日期截取按数据库会话时区解释；本轮复验库 `TimeZone=Etc/UTC`，回填结果按 UTC 日期核对。
+- **落定修正：无**。机械 diff 核对：迁移文件全部修改仅限注释头注，非注释行差异为 0，`alter table` 加列与存量回填 `update` 与草案逐字一致。
+
+### 独立复验（一次性 PG 16.4 实例，端口 15501，与共享 dev 15457 错峰隔离；应用端口 18101，种子坐标走独立文件）
+
+- **空库全链（库 fleex_mig24）**：dev+devseed profile、`SPRING_JPA_HIBERNATE_DDL_AUTO=validate`。Flyway 日志原文：`Successfully applied 24 migrations to schema "public", now at version v20261213210000`。巡检原文：`flyway=24 max=20261213210000 tables=122 timezone=Etc/UTC`（121 实体/集合表 + 历史表，本支无新表）。validate 启动健康检查 UP、日志无 SchemaManagementException。种子装载日志原文：`[devseed] 装载完成：tenant=1 customer=5PAE001(1) customer2=5PAE002(2) customer3=5PAE003(3) warehouse=1 plan=DEV-QS-001 inbound=1 defect=3`。`scripts/dev-smoke.sh`（BASE 指向 18101）：尾行原文 `SMOKE ALL PASS`。
+- **pg_catalog 实建核对**：`generate_date | date | YES | <null>`（类型 date、可空、无默认值）与落定文件及实体逐项相符；`bl_bill` 约束回读仅主键 `bl_bill_pkey`、状态 CHECK `ck_bl_bill_status`、唯一约束 `uq_bl_bill_doc_no`，无 generate_date CHECK，与「未来日服务层拦截」口径相符。
+- **约束/类型探针（直插实测，6 路全符）**：放行 3——过去日、null、未来日直插均可落库（未来日拦截在服务层，DB 层不设 CHECK）；拦截 3——非法日历日 `2026-02-30` 被 date 类型拒绝（SQLSTATE 22008）、同租户同 doc_no 双插被 `uq_bl_bill_doc_no` 拦截（23505）、非法状态被 `ck_bl_bill_status` 拦截（23514）。探针全程事务回滚，`probe_residue=0`。
+- **存量升级路径（库 fleex_mig24_stock）**：先以 `--spring.flyway.target=20261213180000` 仅应用 23 支（ddl-auto=none），直插旧口径账单 3 行（created_at 分别为 2026-12-01 12:34:56+00、2026-12-12 23:30:00+00、2026-12-13 00:30:00+00）；回读基线 `flyway=23 tables=122 bills=3 generate_date_exists=false timezone=Etc/UTC`。再全链启动（validate 口径），日志原文：`Migrating schema "public" to version "20261213210000 - add bill generate date"`、`Successfully applied 1 migration`，validate 冷启通过、应用启动 UP；逐行回读 generate_date 为 2026-12-01 / 2026-12-12 / 2026-12-13，汇总 `flyway=24 tables=122 bills=3 backfilled=3 nulls=0 mismatches=0`——存量回填全数落值且与 `cast(created_at as date)` 逐行一致。
+- 复验后已停应用、停隔离实例并删除其数据目录；共享 dev 环境与共享种子坐标文件未动（本轮种子坐标走独立文件）；未动 ~/.m2 的 zonky PG 16.4.0。
+- **共享 dev 库处置实查（只读）**：落定当日实查本机共享 dev（15457，库 fleex_dev）Flyway success 计数 23、最大版本 `20261213180000`，且 `bl_bill.generate_date` 列不存在——第二十四支未曾以草案形态应用到共享 dev，**无校验和冲突、无需 reset**，下次 dev 启动将以落定版全链应用。
+- **后端全量回归**：后端根 `mvn -B -ntp -DforkCount=1 test`（与 QA 并行真服务/Cucumber 错峰，跑前查无并行 surefire）→ inventory 28 / inbound 58 / outbound 53 / billing 135 / integration 4 / integration-adapters 2 / fleex-app 363 = **643 全绿**（基线 643 只增不减，Failures 0 / Errors 0 / Skipped 0；surefire 报告逐模块求和复核一致），`BUILD SUCCESS`，`Total time: 29:38 min`。
+
+### 落定处置（本批同批完成）
+
+- 迁移文件头改为落定版并注明审核结论、无落定修正与复验摘要。
+- `database/migrations/README.md` 第二十四支条目改为已落定：「24 支覆盖全部 121 实体/集合表（本支无新表，表数不变）」。
+- `database/schema/closeout-tables.md` 文件头补第二十四支迁移引用，bl_bill 节 generate_date 行去草案注并补回填时区与无 DB CHECK/DEFAULT 口径；`database/schema/README.md` 状态行同步第二十四支落定、覆盖表数不变。
+- `backend/fleex-app/src/main/resources/application-dev.yml` 头注迁移口径同步为「24 支，121 表」（仅头注文字，未动任何配置项）。
+
+### 遗留（转总控）
+
+- 任一其他环境如曾以草案形态应用过第二十四支，落定后校验和变化（仅头注），须 reset 后重跑全链；本机共享 dev 经实查未应用（见上），无此处置。
+- 存量账单 generate_date 为 `created_at` 日期回填值，与运营当时选定日期可能有差（Backend §80 已登记），不追溯修正。
+- 既有待办不变。

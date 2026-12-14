@@ -16,4 +16,7 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
     /** 产品目录（仓库可见客户集合）：同上排序口径 */
     List<Product> findByTenantIdAndCustomerIdInOrderByCustomerIdAscSkuAsc(Long tenantId,
                                                                           Collection<Long> customerIds);
+
+    // 首页汇总计数（WP-10 盘点 #4）
+    long countByTenantIdAndStatus(Long tenantId, com.fleexspace.masterdata.domain.Product.Status status);
 }

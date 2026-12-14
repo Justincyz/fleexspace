@@ -34,9 +34,11 @@ import java.util.Set;
  * 确认后不再弹窗；永久展示者常驻公告区、弹窗同样只出现一次）。一期不做已读
  * 回执（开放项 3）：ack 只支撑弹窗去重，OMP 侧不呈现已读数。
  *
- * <p>附件边界：本服务只落附件**元数据**（文件名/扩展名/大小）与规格校验
- * （扩展名白名单、单个 ≤10MB、每条 ≤10 个，批次Y §五实测）；文件本体上传与
- * 存储不在本包范围，前端上传通道与对象存储另行排包。
+ * <p>附件边界：附件文件体走独立子资源（AnnouncementAttachmentService，
+ * Justin 2026-12-13 批准本地持久卷首发 + 存储抽象）；公告保存不再接收
+ * 客户端声明的附件元数据（双写口径退役），附件规格常量（扩展名白名单、
+ * 单个 ≤10MB、每条 ≤10 个，批次Y §五实测）仍在本类统一定义。发布时
+ * 经附件服务复检（数量/隔离/对象存在/扫描门）。
  *
  * <p>与 SystemSettingService 的分工：其公告方法为 TC-WP01-014 服务层旧口径
  * （仅标题/正文/发布），本服务是 P0010 定案后的完整口径（受众/附件/状态机/
@@ -53,28 +55,26 @@ public class AnnouncementService {
     /** 每条公告附件个数上限。 */
     public static final int ATTACHMENT_MAX_COUNT = 10;
 
-    /** 附件元数据（文件本体不在本包范围，见类注）。 */
-    public record Attachment(String fileName, String extension, long sizeBytes) {
-    }
-
     public record SaveCommand(String title, String contentHtml, Announcement.Audience audience,
-                              Set<Long> targetCustomerIds, boolean permanent,
-                              List<Attachment> attachments) {
+                              Set<Long> targetCustomerIds, boolean permanent) {
     }
 
     private final AnnouncementRepository announcementRepository;
     private final AnnouncementAckRepository ackRepository;
     private final OmsAccountService omsAccountService;
     private final AuditService auditService;
+    private final AnnouncementAttachmentService attachmentService;
 
     public AnnouncementService(AnnouncementRepository announcementRepository,
                                AnnouncementAckRepository ackRepository,
                                OmsAccountService omsAccountService,
-                               AuditService auditService) {
+                               AuditService auditService,
+                               AnnouncementAttachmentService attachmentService) {
         this.announcementRepository = announcementRepository;
         this.ackRepository = ackRepository;
         this.omsAccountService = omsAccountService;
         this.auditService = auditService;
+        this.attachmentService = attachmentService;
     }
 
     // ---------- OMP 发布面 ----------
@@ -121,6 +121,8 @@ public class AnnouncementService {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
                     "只有草稿公告可发布，当前: " + a.getStatus());
         }
+        // 发布复检：附件数量/隔离/对象存在/扫描门（文件体通道口径）
+        attachmentService.validatePublishable(tenantId, announcementId);
         a.setStatus(Announcement.Status.PUBLISHED);
         a.setPublishedAt(Instant.now());
         a.setUpdatedBy(operator);
@@ -169,10 +171,6 @@ public class AnnouncementService {
                 .filter(a -> createdFrom == null || !a.getCreatedAt().isBefore(createdFrom))
                 .filter(a -> createdTo == null || !a.getCreatedAt().isAfter(createdTo))
                 .toList();
-    }
-
-    public List<Attachment> attachmentsOf(Announcement announcement) {
-        return AnnouncementAttachmentsCodec.decode(announcement.getAttachmentsJson());
     }
 
     // ---------- OMS 展示面 ----------
@@ -240,8 +238,7 @@ public class AnnouncementService {
 
     // ---------- 校验 ----------
 
-    private record Validated(Announcement.Audience audience, Set<Long> targetCustomerIds,
-                             List<Attachment> attachments) {
+    private record Validated(Announcement.Audience audience, Set<Long> targetCustomerIds) {
     }
 
     private Validated validate(SaveCommand cmd) {
@@ -254,28 +251,7 @@ public class AnnouncementService {
             // 全部客户口径下目标集无意义，落库恒为空集（防旧目标集残留串面）
             targets = Set.of();
         }
-        List<Attachment> attachments = cmd.attachments() == null ? List.of() : cmd.attachments();
-        if (attachments.size() > ATTACHMENT_MAX_COUNT) {
-            throw new BizException(ErrorCode.VALIDATION_FAILED,
-                    "附件最多 " + ATTACHMENT_MAX_COUNT + " 个，当前: " + attachments.size());
-        }
-        for (Attachment att : attachments) {
-            if (att.fileName() == null || att.fileName().isBlank()) {
-                throw new BizException(ErrorCode.VALIDATION_FAILED, "附件文件名不能为空");
-            }
-            String ext = att.extension() == null ? "" : att.extension().toLowerCase(Locale.ROOT);
-            if (!ATTACHMENT_EXTENSIONS.contains(ext)) {
-                throw new BizException(ErrorCode.VALIDATION_FAILED, "附件扩展名不支持: " + att.extension());
-            }
-            if (att.sizeBytes() < 0) {
-                throw new BizException(ErrorCode.VALIDATION_FAILED, "附件大小非法: " + att.fileName());
-            }
-            if (att.sizeBytes() > ATTACHMENT_MAX_BYTES) {
-                throw new BizException(ErrorCode.VALIDATION_FAILED,
-                        "附件大小超过上限 10MB: " + att.fileName());
-            }
-        }
-        return new Validated(audience, targets, attachments);
+        return new Validated(audience, targets);
     }
 
     private void apply(Announcement a, SaveCommand cmd, Validated validated) {
@@ -286,6 +262,6 @@ public class AnnouncementService {
         a.setAudience(validated.audience());
         // 防御性拷贝：不可变集合落实体集合字段会在 merge 时炸（同 OmsAccountService 口径）
         a.setTargetCustomerIds(new HashSet<>(validated.targetCustomerIds()));
-        a.setAttachmentsJson(AnnouncementAttachmentsCodec.encode(validated.attachments()));
+        // attachments JSON 列退役为存量只读（迁移回填 LEGACY_UNAVAILABLE 行后不再写入）
     }
 }

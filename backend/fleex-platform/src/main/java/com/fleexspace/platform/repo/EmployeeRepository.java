@@ -14,4 +14,8 @@ public interface EmployeeRepository extends JpaRepository<Employee, Long>, JpaSp
     Optional<Employee> findByTenantIdAndId(Long tenantId, Long id);
     long countByTenantIdAndSuperiorEmployeeId(Long tenantId, Long superiorEmployeeId);
     List<Employee> findByTenantIdAndSuperiorEmployeeId(Long tenantId, Long superiorEmployeeId);
+
+    // 首页汇总计数（WP-10 盘点 #4）
+    long countByTenantId(Long tenantId);
+    long countByTenantIdAndStatus(Long tenantId, com.fleexspace.platform.domain.Employee.Status status);
 }

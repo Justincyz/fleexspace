@@ -26,6 +26,8 @@
         <module>fleex-inbound</module>
         <module>fleex-outbound</module>
         <module>fleex-billing</module>
+        <module>fleex-integration</module>
+        <module>fleex-integration-adapters</module>
         <module>fleex-api-omp</module>
         <module>fleex-api-oms</module>
         <module>fleex-api-wms</module>
@@ -76,6 +78,16 @@
             <dependency>
                 <groupId>com.fleexspace</groupId>
                 <artifactId>fleex-billing</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.fleexspace</groupId>
+                <artifactId>fleex-integration</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.fleexspace</groupId>
+                <artifactId>fleex-integration-adapters</artifactId>
                 <version>${project.version}</version>
             </dependency>
             <dependency>

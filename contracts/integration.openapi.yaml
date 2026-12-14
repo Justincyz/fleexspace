@@ -1,0 +1,223 @@
+openapi: 3.0.3
+info:
+  title: 飞思博物流管理体系 · 外部对接推单 API（ERP 推单摄入面）
+  version: 1.0.0
+  description: |
+    对接一期（Justin 2026-12-13 批准五项推荐默认）：卖家 ERP 把飞思博仓
+    授权为第三方仓库后主动推单，我方回传状态/跟踪号、供库存查询。
+    厂商不锁定：本契约是通用管道面，任何 ERP 按此契约对接；
+    具体厂商适配器二期起逐个加（架构设计 2026-12-13 §1.4/§4.1）。
+    变更记录：1.0.0（2026-12-13，对接一期后端包）首版 4 个操作：
+    推单摄入/取消请求/状态回查/库存查询。定案口径：① 推单先进销售
+    订单池、规则可配直通（接单 ≠ 已提交仓库，回执 status 明示）；
+    ② 未知 SKU 自动建档待审核、整单挂起 HELD_SKU_REVIEW；
+    ③ 凭证由运营审核开通签发（AppKey/Secret，不自助注册）；
+    ⑤ businessIdentityKey 契约必填（平台订单填平台单号、建议含店铺
+    标识，非平台订单填 ERP 稳定订单身份），跨来源双通道同单去重。
+    幂等：同连接同 externalOrderNo 重复推单返回原单 duplicate=true，
+    内容不一致回 DUPLICATE_CONFLICT 且不覆盖原单。校验失败结构化
+    回执（outcome=REJECTED + errors 逐项），不整批回滚。
+    回传双通道：webhook 推送（连接配置 callbackUrl 后启用，事件
+    ORDER_ACCEPTED_TO_POOL/ORDER_HELD/ORDER_RELEASED/ORDER_REJECTED/
+    ORDER_CANCELLED/ORDER_SHIPPED，签名同推单口径）+ 本契约状态回查拉取。
+    兼容承诺：加字段不删字段、枚举只增不改义；破坏性变更升大版本
+    并保留旧版本公告期（架构设计 §2.8）。实现与测试见 backend/README §78。
+servers:
+  - url: /
+security:
+  - appKeySignature: []
+paths:
+  /openapi/v1/orders:
+    post:
+      tags: [orders]
+      summary: 推单摄入（进订单池；直通连接自动放行转出库）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PushOrderRequest'}
+      responses:
+        '200':
+          description: 结构化回执（接单/挂起/拒绝/重复均在此明示）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PushReceiptEnvelope'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+  /openapi/v1/orders/{externalOrderNo}/cancel:
+    post:
+      tags: [orders]
+      summary: 取消请求（已提交仓库拒绝并明示走截单）
+      parameters:
+        - name: externalOrderNo
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: 取消回执
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PushReceiptEnvelope'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /openapi/v1/orders/{externalOrderNo}:
+    get:
+      tags: [orders]
+      summary: 状态回查（只报已确认事实；含出库状态与跟踪号）
+      parameters:
+        - name: externalOrderNo
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: 订单状态
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/OrderStatusEnvelope'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /openapi/v1/inventory:
+    get:
+      tags: [inventory]
+      summary: 库存查询（正品可用口径 + 数据时间标注）
+      parameters:
+        - name: warehouseCode
+          in: query
+          required: true
+          description: 仓库编码（配对外部仓码或我方仓码，须在连接范围内）
+          schema: {type: string}
+        - name: skus
+          in: query
+          required: true
+          description: 外部 SKU 列表（逗号分隔或重复参数）
+          schema: {type: array, items: {type: string}}
+      responses:
+        '200':
+          description: 库存视图列表（SKU 不存在逐项标 SKU_NOT_FOUND，不整批失败）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/InventoryEnvelope'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    appKeySignature:
+      type: apiKey
+      in: header
+      name: X-App-Key
+      description: |
+        三头鉴权：X-App-Key（运营开通签发）+ X-Timestamp（epoch 秒，
+        ±5 分钟新鲜度）+ X-Signature（HMAC-SHA256 hex，签名串 =
+        timestamp + "." + body，GET 时 body 为空串，密钥为开通签发的 Secret）。
+  responses:
+    Error:
+      description: 统一错误信封 {code, message, data:null}
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              code: {type: string}
+              message: {type: string}
+              data: {nullable: true}
+  schemas:
+    PushOrderRequest:
+      type: object
+      required: [externalOrderNo, businessIdentityKey, externalWarehouseCode, lines]
+      properties:
+        externalOrderNo: {type: string, description: ERP 订单号（摄入幂等键）}
+        businessIdentityKey:
+          type: string
+          description: 业务身份键（必填，定案⑤；平台订单填平台单号，非平台订单填 ERP 稳定订单身份）
+        platformOrderNo: {type: string, description: 平台单号（如有）}
+        storeCode: {type: string, description: 店铺标识（如有）}
+        externalWarehouseCode: {type: string, description: 仓库编码（配对外部仓码或我方仓码）}
+        externalChannelCode: {type: string, description: 物流渠道编码（配对或直达）}
+        recipientName: {type: string}
+        recipientCountry: {type: string}
+        recipientState: {type: string}
+        recipientCity: {type: string}
+        recipientAddress: {type: string}
+        recipientZip: {type: string}
+        declaredAmount: {type: number, description: 申报金额（原币种）}
+        declaredCurrency: {type: string, description: 申报币种}
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: {$ref: '#/components/schemas/PushLine'}
+    PushLine:
+      type: object
+      required: [externalSku, qty]
+      properties:
+        externalSku: {type: string, description: ERP SKU（配对或系统 SKU 直达；未知自动建档待审核）}
+        qty: {type: integer, minimum: 1}
+        declaredName: {type: string, description: 申报品名}
+        declaredLengthCm: {type: number, description: 申报长 cm（申报轨，计费取实测）}
+        declaredWidthCm: {type: number}
+        declaredHeightCm: {type: number}
+        declaredWeightKg: {type: number}
+        declaredUnitPrice: {type: number}
+    PushReceipt:
+      type: object
+      properties:
+        outcome:
+          type: string
+          enum: [ACCEPTED, ACCEPTED_HELD, REJECTED, DUPLICATE, DUPLICATE_CONFLICT,
+                 CANCELLED, CANCEL_REJECTED]
+        poolDocNo: {type: string, nullable: true, description: 订单池单号}
+        externalOrderNo: {type: string}
+        status:
+          type: string
+          enum: [PENDING_RELEASE, HELD_SKU_REVIEW, RELEASE_HELD, RELEASED, SHIPPED,
+                 REJECTED, CANCELLED]
+        duplicate: {type: boolean}
+        errors: {type: array, items: {type: string}}
+        outboundDocNo: {type: string, nullable: true, description: 放行后出库单号}
+    PushReceiptEnvelope:
+      type: object
+      properties:
+        code: {type: string, example: '0'}
+        message: {type: string}
+        data: {$ref: '#/components/schemas/PushReceipt'}
+    OrderStatus:
+      type: object
+      properties:
+        poolDocNo: {type: string}
+        externalOrderNo: {type: string}
+        poolStatus: {type: string}
+        outboundDocNo: {type: string, nullable: true}
+        outboundOmsStatus: {type: string, nullable: true}
+        outboundWmsStatus: {type: string, nullable: true}
+        trackingNos: {type: array, items: {type: string}}
+        holdReason: {type: string, nullable: true}
+    OrderStatusEnvelope:
+      type: object
+      properties:
+        code: {type: string, example: '0'}
+        message: {type: string}
+        data: {$ref: '#/components/schemas/OrderStatus'}
+    InventoryView:
+      type: object
+      properties:
+        warehouseCode: {type: string}
+        externalSku: {type: string}
+        systemSku: {type: string, nullable: true}
+        positiveAvailable: {type: integer, description: 正品可用}
+        positiveLocked: {type: integer}
+        positiveTotal: {type: integer}
+        inTransit: {type: integer}
+        caliber: {type: string, enum: [POSITIVE_AVAILABLE, SKU_NOT_FOUND]}
+        dataTime: {type: string, format: date-time}
+    InventoryEnvelope:
+      type: object
+      properties:
+        code: {type: string, example: '0'}
+        message: {type: string}
+        data: {type: array, items: {$ref: '#/components/schemas/InventoryView'}}

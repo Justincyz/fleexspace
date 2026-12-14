@@ -41,4 +41,8 @@ public interface OutboundOrderRepository extends JpaRepository<OutboundOrder, Lo
     List<OutboundOrder> findByTenantIdAndInterceptionStatusInAndUpdatedAtBefore(
             Long tenantId, java.util.Collection<OutboundOrder.InterceptionStatus> statuses,
             java.time.Instant cutoff);
+
+    // WMS 首页队列计数（WP-10 盘点 #5）
+    long countByTenantIdAndWarehouseIdAndWmsStatusIn(Long tenantId, Long warehouseId,
+            java.util.Collection<com.fleexspace.outbound.domain.OutboundOrder.WmsStatus> statuses);
 }

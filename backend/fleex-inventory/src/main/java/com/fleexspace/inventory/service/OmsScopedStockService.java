@@ -96,11 +96,14 @@ public class OmsScopedStockService {
         return new StockSummary(inWarehouse, inTransit, inWarehouse + inTransit);
     }
 
-    /** 可用 SKU（产品主数据口径）：客户在册已审核产品数，与仓库范围无关（批次 S 定论）。 */
+    /**
+     * 可用 SKU（产品主数据口径）：客户在册已审核产品数，与仓库范围无关（批次 S 定论）；
+     * 退役不计（WP-10 盘点 #1，与 ProductService 可售口径同源）。
+     */
     @Transactional(readOnly = true)
     public long approvedSkuCount(Long tenantId, Long customerId) {
         return productRepository.findByTenantIdAndCustomerId(tenantId, customerId).stream()
-                .filter(p -> p.getStatus() == Product.Status.APPROVED)
+                .filter(p -> p.getStatus() == Product.Status.APPROVED && !p.isRetired())
                 .count();
     }
 }

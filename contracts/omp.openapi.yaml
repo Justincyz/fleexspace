@@ -1,9 +1,84 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMP 管理后台 API
-  version: 1.0.25
+  version: 1.0.30
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.30（2026-12-13，首页汇总读面后端包 WP-10 盘点
+    #2/#3/#4）新增 1 个操作，OMP 操作数 181 → 182：GET
+    /api/omp/home/summary 首页汇总一次下发——四卡真实数（客户总数/
+    可用/待激活/停用，不含软删；仓库/库区/库位总数与启用数；待审核
+    产品数；员工总数/启用数）+ availableSkuCount（有可用库存的 SKU
+    数）+ stockInWarehouseTotal（在库总数不含在途），口径名字段
+    availableSkuCaliber/stockInWarehouseCaliber 随响应下发（与 OMS
+    同名不同义分开命名，规格 §6.1/§9.2）；范围 scope=ALL_TENANT
+    全租户单点（OMP 无仓库切换壳，卡上须标注范围）。Backend 按
+    AGENTS.md §6 升版，需知会 Frontend（OMP 首页四卡+两值接线与
+    口径命名）与 QA（TC-WP10-004/006/007 页面腿扩断言；实现与测试
+    见 backend/README §81）。
+    变更记录：1.0.29（2026-12-13，登记小项清理包（二））无操作增减
+    （181 个不变），2 处字段口径变更：① EmployeeDisablePreview 移除
+    clearedInterceptions 冗余字段（QA 第 47 轮 S3 登记：唯一可见判定中
+    otherEnabled 含转交目标、随转交解除分支不可达、字段恒空；结果口径
+    不变，客户维命中随转交解除时不进 interceptions；前端「随转交解除」
+    分区同批退役）；② POST /api/omp/bills 请求新增可选 generateDate
+    （账单生成日期，规格 §9.1 允许选今日、未来日服务端拒绝；省略 =
+    服务端当日），落 bl_bill.generate_date 持久化、账单读面回读
+    generateDate（存量行迁移回填 created_at 日期；frontend/README §53
+    登记缺口销项，前端 real 生成面同批发送该字段）。迁移第二十四支
+    草案待 Infra 落定。Backend 按 AGENTS.md §6 升版，需知会 Frontend
+    （本包内同批对齐）与 QA（p0011 卷 clearedInterceptions 断言与账单
+    生成日期腿转化；实现与测试见 backend/README §80）。
+    变更记录：1.0.28（2026-12-13，订单池运营拒绝端点补齐）新增 1 个操作，
+    OMP 操作数 180 → 181（frontend/README §62 登记缺口：REJECTED 原为摄入侧
+    状态、无运营拒绝端点）：POST /api/omp/integration/order-pool/{id}/reject
+    运营拒绝（权限挂点 OMP-11.7；待放行 PENDING_RELEASE/挂起待审
+    HELD_SKU_REVIEW/放行受阻 RELEASE_HELD 可拒绝，body {reason} 必填
+    ≤512 字、留痕 holdReason「运营拒绝: …」；放行受阻已建出库草稿连带
+    取消；名下 OPEN 接口异常随单出清；回传标准事件 ORDER_REJECTED 经
+    outbox；已放行/已出库/已拒绝/已取消回 409 ILLEGAL_STATE_TRANSITION，
+    REJECTED 终态不可逆、拒绝后不可再放行）。Backend 按 AGENTS.md §6
+    升版，需知会 Frontend（订单池拒绝动作接）与 QA（对接卷一并转化；
+    实现与测试见 backend/README §79）。
+    变更记录：1.0.27（2026-12-13，对接一期后端包）新增 19 个操作，
+    OMP 操作数 161 → 180（Justin 2026-12-13 批准五项推荐默认派一期；
+    架构设计 2026-12-13 §4.1 运维面，权限挂点接口推送记录 OMP-11.7）：
+    ① 连接管理：POST/GET /api/omp/integration/connections 登记（待审核）
+    与列表、POST /connections/{id}/approve 运营审核开通签发凭证
+    （secret 明文仅响应一次）、rotate-secret 轮换、suspend/activate/
+    disable 状态流转、PUT /connections/{id} 直通规则/回调地址/仓库范围；
+    ② 配对中心：PUT/GET /connections/{id}/pairings（仓库/渠道/SKU 三件套）；
+    ③ 订单池：GET /order-pool 列表（status 过滤）、GET /order-pool/{id}
+    详情含行、POST /order-pool/{id}/release 放行转出库（校验不绕过）；
+    ④ 接口异常队列 GET /exceptions、POST /exceptions/{id}/resolve 出清；
+    ⑤ inbox/outbox 记录 GET /messages、POST /messages/{id}/replay 死信
+    重放、abandon 确认放弃、POST /dispatch 手动冲刷回传+出库状态同步。
+    对外推单面独立契约 contracts/integration.openapi.yaml v1.0.0。
+    迁移第二十三支草案待 Infra 落定。Backend 按 AGENTS.md §6 升版，
+    需知会 Frontend（订单池/连接管理面另包）与 QA（对接卷；
+    实现与测试见 backend/README §78）。
+    变更记录：1.0.26（2026-12-13，公告附件文件体后端包）新增 3 个操作，
+    OMP 操作数 158 → 161（评估 2026-12-13 + Justin 批准本地持久卷首发 +
+    存储抽象）：公告附件独立子资源，文件体落本地持久卷、storage_key 不出
+    服务端。① POST /api/omp/announcements/{id}/attachments 草稿附件上传
+    （multipart 单文件 file；流式接收实际字节 ≤10MB、扩展名白名单
+    zip/rar/xlsx/docx/pdf/png/jpeg/jpg/mp4、文件头校验防改名伪装、
+    双扩展名拒绝、xlsx/docx 须 OOXML 容器、加密 zip 拒绝、每条 ≤10 个；
+    权限 = 公告编辑 OMP-7.2.3 或新建 7.2.6；仅草稿可上传，已发布/已废弃
+    回 409）；② DELETE /api/omp/announcements/{id}/attachments/{attachmentId}
+    草稿附件移除（行留痕 REMOVED + 文件体删除；权限同上传；公告本体仍无
+    删除操作）；③ GET /api/omp/announcements/{id}/attachments/{attachmentId}/download
+    追溯下载（草稿/已发布/已废弃均可，权限 = 公告详情 OMP-7.2.1；后端
+    鉴权代理流式二进制，Content-Disposition attachment + nosniff +
+    private no-store；仅 READY 可下载，隔离/移除/存量不可用回 404）。
+    AnnouncementAttachment schema 扩 id/contentType/status（READY/
+    QUARANTINED/LEGACY_UNAVAILABLE）/scanStatus（PASSED/INFECTED/
+    NOT_SCANNED，首发未配置扫描服务如实 NOT_SCANNED）/downloadable；
+    SaveAnnouncementRequest 移除 attachments 字段（元数据双写退役，附件
+    走子资源上传）；发布动作新增附件复检（数量/隔离/对象存在/扫描门）。
+    迁移第二十二支草案待 Infra 落定。Backend 按 AGENTS.md §6 升版，需知会
+    Frontend（OMP 上传/移除/下载面另包）与 QA（附件全链与安全腿；实现与
+    测试见 backend/README §76）。
     变更记录：1.0.25（2026-12-13，D-53-01/D-53-02 后端修复包）无操作
     增减（158 个不变），2 处既有操作口径/回读变更：① GET
     /api/omp/auth/me 的 warehouses 逐仓新增 timezone（仓库实体时区原值），
@@ -1825,6 +1900,7 @@ paths:
                 customerId: {type: integer, format: int64}
                 feeDocIds: {type: array, items: {type: integer, format: int64}, description: 可出账费用单 id 集（与 genericFeeRecordIds 至少一项非空）}
                 genericFeeRecordIds: {type: array, items: {type: integer, format: int64}, description: 通用费用记录 id 集（D0003；可与费用单混合汇集，也可只含通用费用）}
+                generateDate: {type: string, format: date, description: 账单生成日期（可选，省略 = 服务端当日；允许选今日，未来日拒绝 400；落库持久化，账单读面回读 generateDate，规格 §9.1）}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
@@ -2147,6 +2223,65 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ApiResponse'}
+  /api/omp/announcements/{id}/attachments:
+    post:
+      tags: [platform]
+      summary: 草稿附件上传（multipart 单文件；流式实际字节 ≤10MB、文件头校验、扫描落状态；权限公告编辑 OMP-7.2.3 或新建 7.2.6；v1.0.26 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, format: binary, description: '附件文件体（扩展名白名单 zip/rar/xlsx/docx/pdf/png/jpeg/jpg/mp4，实际字节 ≤10485760，每条公告 ≤10 个）'}
+      responses:
+        '200':
+          description: '上传后 AnnouncementAttachment（status=READY 或扫描命中 QUARANTINED）'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/omp/announcements/{id}/attachments/{attachmentId}:
+    delete:
+      tags: [platform]
+      summary: 草稿附件移除（行留痕 REMOVED + 文件体删除；已发布/已废弃回 409；权限同上传；v1.0.26 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+        - {name: attachmentId, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200':
+          description: '移除后 AnnouncementAttachment（status=REMOVED）'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/omp/announcements/{id}/attachments/{attachmentId}/download:
+    get:
+      tags: [platform]
+      summary: 附件追溯下载（草稿/已发布/已废弃均可，权限公告详情 OMP-7.2.1；后端鉴权代理二进制流；v1.0.26 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+        - {name: attachmentId, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200':
+          description: '文件体二进制流（Content-Disposition attachment、服务端探测 Content-Type、nosniff、private no-store）'
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/omp/warning-rules:
     get:
       tags: [system]
@@ -2327,6 +2462,256 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+  /api/omp/integration/connections:
+    post:
+      tags: [integration]
+      summary: 登记对接连接（待运营审核，不发凭证；客户×来源系统×仓库范围，定案③）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [customerId, sourceSystemCode]
+              properties:
+                customerId: {type: integer, format: int64}
+                sourceSystemCode: {type: string, description: 来源系统编码（自由编码，非厂商枚举）}
+                environment: {type: string, enum: [PRODUCTION, SANDBOX]}
+                warehouseIds: {type: array, items: {type: integer, format: int64}, description: 仓库范围（至少一个）}
+                directRelease: {type: boolean, description: 规则可配直通（推单进池自动放行）}
+                callbackUrl: {type: string, nullable: true, description: 回传回调地址（未定可空，走状态回查）}
+                remark: {type: string, nullable: true}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [integration]
+      summary: 对接连接列表（secret 永不回显）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
+  /api/omp/integration/connections/{id}/approve:
+    post:
+      tags: [integration]
+      summary: 运营审核开通并签发凭证（secret 明文仅本响应出现一次）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/omp/integration/connections/{id}/rotate-secret:
+    post:
+      tags: [integration]
+      summary: 轮换凭证（旧 secret 立即失效，明文仅本响应出现一次）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/omp/integration/connections/{id}/suspend:
+    post:
+      tags: [integration]
+      summary: 暂停连接（拒绝新推单，存量照常）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/omp/integration/connections/{id}/activate:
+    post:
+      tags: [integration]
+      summary: 恢复连接
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/omp/integration/connections/{id}/disable:
+    post:
+      tags: [integration]
+      summary: 停用连接（终态，凭证失效，存量可查可举证）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/omp/integration/connections/{id}:
+    put:
+      tags: [integration]
+      summary: 调整直通规则/回调地址/仓库范围
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                directRelease: {type: boolean, nullable: true}
+                callbackUrl: {type: string, nullable: true}
+                warehouseIds: {type: array, items: {type: integer, format: int64}, nullable: true}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+  /api/omp/integration/connections/{id}/pairings:
+    put:
+      tags: [integration]
+      summary: 配对维护（仓库/渠道/SKU 三件套 upsert）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pairingType, externalCode]
+              properties:
+                pairingType: {type: string, enum: [WAREHOUSE, CHANNEL, SKU]}
+                externalCode: {type: string, description: 对方标识}
+                internalRefId: {type: integer, format: int64, nullable: true, description: 我方仓库/产品 ID}
+                internalCode: {type: string, nullable: true, description: 我方仓码/渠道码/系统 SKU}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [integration]
+      summary: 连接配对列表
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
+  /api/omp/integration/order-pool:
+    get:
+      tags: [integration]
+      summary: 订单池列表（status 过滤：PENDING_RELEASE/HELD_SKU_REVIEW/RELEASE_HELD/RELEASED/SHIPPED/REJECTED/CANCELLED）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - name: status
+          in: query
+          schema: {type: string}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
+  /api/omp/integration/order-pool/{id}:
+    get:
+      tags: [integration]
+      summary: 订单池详情（含明细行与 SKU 解析状态）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/integration/order-pool/{id}/release:
+    post:
+      tags: [integration]
+      summary: 放行转出库（SKU 复检→建单→提交，余额授信/分区/试算校验不绕过；受阻明示）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/omp/integration/order-pool/{id}/reject:
+    post:
+      tags: [integration]
+      summary: 订单池运营拒绝（待放行/挂起待审/放行受阻可拒绝，原因必填留痕；终态不可逆，已放行回 409）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: {type: string, maxLength: 512, description: 拒绝原因（必填，留痕并随 ORDER_REJECTED 回传）}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/omp/integration/exceptions:
+    get:
+      tags: [integration]
+      summary: 接口异常队列（status 过滤 OPEN/RESOLVED）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - name: status
+          in: query
+          schema: {type: string, enum: [OPEN, RESOLVED]}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
+  /api/omp/integration/exceptions/{id}/resolve:
+    post:
+      tags: [integration]
+      summary: 接口异常出清（留痕）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                resolution: {type: string, nullable: true}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/omp/integration/messages:
+    get:
+      tags: [integration]
+      summary: inbox/outbox 交互记录列表
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
+  /api/omp/integration/messages/{id}/replay:
+    post:
+      tags: [integration]
+      summary: 死信/失败消息重放（幂等键保护）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/omp/integration/messages/{id}/abandon:
+    post:
+      tags: [integration]
+      summary: 确认放弃消息（死信出清，留痕不删行）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/omp/integration/dispatch:
+    post:
+      tags: [integration]
+      summary: 手动冲刷回传 + 出库状态同步（调度未开启时的运营触发面）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
+  /api/omp/home/summary:
+    get:
+      tags: [dashboard]
+      summary: OMP 首页汇总（全租户：客户/仓库/库区/库位/待审核产品/员工四卡 + 有可用库存SKU数 + 在库总数不含在途，口径名随响应下发；v1.0.30 新增，WP-10 盘点 #2/#3/#4）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
 components:
   securitySchemes:
     BearerAuth:
@@ -2460,11 +2845,16 @@ components:
         enabled: {type: boolean, nullable: true, description: '新建默认 true；更新时 null = 不改'}
     AnnouncementAttachment:
       type: object
-      description: 公告附件元数据（只存元数据，文件本体存储不在本包范围）
+      description: 公告附件子资源（文件体落存储抽象，storage_key 不出服务端；v1.0.26 扩形）
       properties:
-        fileName: {type: string}
-        extension: {type: string, description: '扩展名（小写比对），白名单 zip/rar/xlsx/docx/pdf/png/jpeg/jpg/mp4'}
-        sizeBytes: {type: integer, format: int64, description: '单个 ≤ 10485760（10MB）'}
+        id: {type: integer, format: int64}
+        fileName: {type: string, description: 原始文件名（仅展示）}
+        extension: {type: string, description: '规范化扩展名（小写），白名单 zip/rar/xlsx/docx/pdf/png/jpeg/jpg/mp4'}
+        contentType: {type: string, nullable: true, description: '服务端文件头探测的内容类型；存量回填行为 null'}
+        sizeBytes: {type: integer, format: int64, description: '实际字节数，单个 ≤ 10485760（10MB）'}
+        status: {type: string, enum: [READY, QUARANTINED, REMOVED, LEGACY_UNAVAILABLE], description: 'READY 可下载 / QUARANTINED 扫描隔离 / REMOVED 草稿移除留痕（清单不呈现）/ LEGACY_UNAVAILABLE 存量元数据无文件体'}
+        scanStatus: {type: string, enum: [PASSED, INFECTED, NOT_SCANNED], description: '病毒扫描结论；首发未配置扫描服务如实 NOT_SCANNED'}
+        downloadable: {type: boolean, description: '是否可下载（仅 READY 为 true）'}
     SaveAnnouncementRequest:
       type: object
       required: [title, contentHtml]
@@ -2474,7 +2864,6 @@ components:
         audience: {type: string, enum: [ALL, SPECIFIC], description: '受众：ALL 全部客户（缺省）/ SPECIFIC 指定客户'}
         targetCustomerIds: {type: array, items: {type: integer, format: int64}, description: '指定客户目标集（SPECIFIC 时必填非空，逐个校验客户存在）'}
         permanent: {type: boolean, description: 是否永久展示（常驻 OMS 首页公告区）}
-        attachments: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/AnnouncementAttachment'}}
     AnnouncementView:
       type: object
       properties:
@@ -2925,7 +3314,6 @@ components:
         transferTarget: {allOf: [{$ref: '#/components/schemas/EmployeeDisableTransferTarget'}], nullable: true}
         transferCustomers: {type: array, items: {$ref: '#/components/schemas/EmployeeDisableTransferCustomer'}}
         interceptions: {type: array, items: {$ref: '#/components/schemas/EmployeeDisableInterception'}, description: 转交后仍成立的唯一可见人拦截项}
-        clearedInterceptions: {type: array, items: {$ref: '#/components/schemas/EmployeeDisableInterception'}, description: 客户维命中且随绑定转交解除的项（仅呈现，不拦截）}
         blockers: {type: array, items: {$ref: '#/components/schemas/EmployeeDisableBlocker'}}
         warnings: {type: array, items: {type: string}}
         canDisable: {type: boolean}

@@ -1,9 +1,28 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMS 客户端 API
-  version: 1.0.25
+  version: 1.0.27
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.27（2026-12-13，首页汇总读面后端包 WP-10 盘点 #1）
+    无操作增减（87 个不变）：GET /api/oms/report/stock 响应新增
+    approvedProductCount（OMS 可用 SKU = 已审核在册产品数，规格
+    §6.1/§9.2；客户口径、待审核/驳回不计、子账号仓库权限不收窄产品
+    主数据口径）；同路径参数补登记既有必填 account（与实现对齐，
+    此前契约漏登记）。Backend 按 AGENTS.md §6 升版，需知会 Frontend
+    （OMS real 首页可用 SKU 接线）与 QA（TC-WP10-004 real 腿转数值
+    断言；实现与测试见 backend/README §81）。
+    变更记录：1.0.26（2026-12-13，公告附件文件体后端包）新增 1 个操作，
+    OMS 操作数 86 → 87：GET /api/oms/announcements/{id}/attachments/{attachmentId}/download
+    附件下载（account 定归属客户，每次复检公告已发布 + 受众可见 + 附件
+    READY；草稿/已废弃/受众外/存量不可用统一 404 不泄露存在性，废弃后
+    立即失权；后端鉴权代理流式二进制，不暴露存储路径/公开直链；
+    Content-Disposition attachment + nosniff + private no-store，首发
+    只下载不预览）。OmsAnnouncementAttachment schema 扩 id/contentType/
+    status（READY/LEGACY_UNAVAILABLE）/downloadable（存量元数据
+    downloadable=false 明示，不伪造下载入口）。Backend 按 AGENTS.md §6
+    升版，需知会 Frontend（OMS 公告区/弹窗下载接线另包）与 QA（受众与
+    状态鉴权腿；实现与测试见 backend/README §76）。
     变更记录：1.0.25（2026-12-13，D-53-01/D-53-02 后端修复包）无操作
     增减（86 个不变），2 处既有操作口径/回读变更：① GET
     /api/oms/report/stock 的 stockInTransit 改入库单据口径（规格 §6.1：
@@ -700,8 +719,10 @@ paths:
   /api/oms/report/stock:
     get:
       tags: [product]
-      summary: 库存报表（服务端权限拦截：无权限返回 403，不靠菜单隐藏；v1.0.24 补数据面 stockInWarehouse/stockInTransit/stockTotalOmsCaliber，OMS 口径在库含锁定+在途；v1.0.25 stockInTransit 改入库单据口径，规格 §6.1）
-      parameters: [$ref: '#/components/parameters/TenantId']
+      summary: 库存报表（服务端权限拦截：无权限返回 403，不靠菜单隐藏；v1.0.24 补数据面 stockInWarehouse/stockInTransit/stockTotalOmsCaliber，OMS 口径在库含锁定+在途；v1.0.25 stockInTransit 改入库单据口径，规格 §6.1；v1.0.27 新增 approvedProductCount 已审核在册产品数）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '403': {$ref: '#/components/responses/Error'}
@@ -920,6 +941,22 @@ paths:
       parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id', $ref: '#/components/parameters/Account']
       responses:
         '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/announcements/{id}/attachments/{attachmentId}/download:
+    get:
+      tags: [platform]
+      summary: 公告附件下载（account 定归属客户复检已发布+受众可见+READY；不可见统一 404；后端鉴权代理二进制流；v1.0.26 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+        - {name: attachmentId, in: path, required: true, schema: {type: integer, format: int64}}
+        - $ref: '#/components/parameters/Account'
+      responses:
+        '200':
+          description: '文件体二进制流（Content-Disposition attachment、服务端探测 Content-Type、nosniff、private no-store）'
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
         '404': {$ref: '#/components/responses/Error'}
   /api/oms/disposition-states:
     get:
@@ -1803,11 +1840,15 @@ components:
         updatedAt: {type: string, format: date-time}
     OmsAnnouncementAttachment:
       type: object
-      description: 公告附件元数据（客户展示子集，与 OMP 面 AnnouncementAttachment 同形）
+      description: 公告附件客户展示子集（v1.0.26 扩形；扫描/存储字段不出客户面）
       properties:
+        id: {type: integer, format: int64}
         fileName: {type: string}
         extension: {type: string}
+        contentType: {type: string, nullable: true, description: '服务端探测内容类型；存量回填行为 null'}
         sizeBytes: {type: integer, format: int64}
+        status: {type: string, enum: [READY, LEGACY_UNAVAILABLE], description: 'READY 可下载 / LEGACY_UNAVAILABLE 存量元数据无文件体'}
+        downloadable: {type: boolean, description: '是否可下载（仅 READY 为 true）'}
     OmsAnnouncementView:
       type: object
       description: OMS 公告回读视图（只出展示字段，运营侧字段不出客户面）

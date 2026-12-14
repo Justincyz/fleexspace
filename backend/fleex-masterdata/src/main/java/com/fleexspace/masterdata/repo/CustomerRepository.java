@@ -23,4 +23,8 @@ public interface CustomerRepository extends JpaRepository<Customer, Long> {
     List<Customer> findByTenantIdAndStatusNot(Long tenantId, Customer.Status status);
     /** WMS 筛选口径：排除软删 + 按状态过滤 */
     List<Customer> findByTenantIdAndDeletedFalseAndStatusNot(Long tenantId, Customer.Status status);
+
+    // 首页汇总计数（WP-10 盘点 #4）
+    long countByTenantIdAndDeletedFalse(Long tenantId);
+    long countByTenantIdAndDeletedFalseAndStatus(Long tenantId, com.fleexspace.masterdata.domain.Customer.Status status);
 }

@@ -1,9 +1,24 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · WMS 仓库作业端 API
-  version: 1.0.21
+  version: 1.0.22
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.22（2026-12-13，首页汇总读面后端包 WP-10 盘点
+    #2/#3/#5）新增 1 个操作，WMS 操作数 103 → 104：GET
+    /api/wms/home/summary?warehouseId= 当前仓库首页汇总一次下发——
+    availableSkuCount（有可用库存的 SKU 数）+ stockInWarehouseTotal
+    （在库总数不含在途，口径名随响应下发，规格 §6.1/§9.2）+ 队列
+    真实数值 pendingReceivingCount（入库 SUBMITTED+RECEIVING）/
+    pendingPutawayCount（上架 PENDING+IN_PROGRESS，经入库单定界）/
+    pendingOutboundCount（出库 WMS 状态 PENDING/PICKING/
+    PENDING_REVIEW/PENDING_OUTBOUND，与 processing-queue 同义）/
+    pendingInterceptionCount（截单 REQUESTED）/pendingRelabelCount
+    （换标 PENDING/TO_PICK/PROCESSING）；队列状态集合后端单点定义，
+    scope=WAREHOUSE + warehouseId 明示。Backend 按 AGENTS.md §6
+    升版，需知会 Frontend（WMS 首页队列卡接线）与 QA
+    （TC-WP10-004/006/007 页面腿扩断言；实现与测试见
+    backend/README §81）。
     变更记录：1.0.21（2026-12-13，D-53-01/D-53-02 后端修复包）无操作
     增减（103 个不变），2 处既有操作口径/回读变更：① GET
     /api/wms/auth/me 的 warehouses 逐仓新增 timezone（仓库实体时区原值），
@@ -1762,6 +1777,15 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ApiResponse'}
+  /api/wms/home/summary:
+    get:
+      tags: [dashboard]
+      summary: WMS 首页汇总（当前仓库：有可用库存SKU数 + 在库总数不含在途 + 待收货/待上架/待出库/截单待处理/换标待处理队列计数；v1.0.22 新增，WP-10 盘点 #2/#3/#5）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
 components:
   securitySchemes:
     BearerAuth:

@@ -19,4 +19,8 @@ public interface InterceptionRequestRepository extends JpaRepository<Interceptio
     /** 订单当前打开的截单单（防重复发起）。 */
     Optional<InterceptionRequest> findByTenantIdAndOutboundOrderIdAndStatus(
             Long tenantId, Long outboundOrderId, InterceptionRequest.Status status);
+
+    // WMS 首页队列计数（WP-10 盘点 #5）
+    long countByTenantIdAndWarehouseIdAndStatus(Long tenantId, Long warehouseId,
+            com.fleexspace.outbound.domain.InterceptionRequest.Status status);
 }
