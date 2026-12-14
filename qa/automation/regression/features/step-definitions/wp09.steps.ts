@@ -416,6 +416,75 @@ When(
   },
 );
 
+// 账单生成日期腿（QA 第 57 轮转化，契约 OMP v1.0.29 / backend §80 /
+// 规格 §9.1）：generateDate 选今日/过去日落库、详情与列表双读面回读
+// 一致；未来日 400 拒绝且不生成。日期按服务端 LocalDate.now() 同机
+// 本地日计算（与后端同口径，不用 UTC 日）。
+const localIsoOffset = (n: number) => {
+  const d = new Date();
+  d.setDate(d.getDate() + n);
+  const p = (x: number) => String(x).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+};
+
+When(
+  '运营按最近出库费用单以生成日期偏移 {int} 天生成账单并记为 {string}',
+  async function (this: FleexWorld, offset: number, alias: string) {
+    const doc = this.wp09OutboundFeeDoc;
+    assert.ok(doc, '应先生成出库费用单');
+    const res = await this.client.createBill(CID, [doc.id], localIsoOffset(offset));
+    mustOk(res, '带生成日期生成账单');
+    this.wp09Bills[alias] = (res.body.data as any).id as number;
+    assert.equal(
+      (res.body.data as any).generateDate,
+      localIsoOffset(offset),
+      `生成响应 generateDate 实际 ${(res.body.data as any).generateDate}`,
+    );
+  },
+);
+
+When(
+  '运营尝试按最近出库费用单以生成日期偏移 {int} 天生成账单',
+  async function (this: FleexWorld, offset: number) {
+    const doc = this.wp09OutboundFeeDoc;
+    assert.ok(doc, '应先生成出库费用单');
+    this.wp09BillResult = await this.client.createBill(CID, [doc.id], localIsoOffset(offset));
+  },
+);
+
+Then(
+  '账单 {string} 生成日期为偏移 {int} 天且列表回读一致',
+  async function (this: FleexWorld, alias: string, offset: number) {
+    const expected = localIsoOffset(offset);
+    const detail = await this.client.getBill(this.wp09Bills[alias]);
+    mustOk(detail, '账单详情');
+    assert.equal(
+      (detail.body.data as any).generateDate,
+      expected,
+      `详情 generateDate 实际 ${(detail.body.data as any).generateDate}，期望 ${expected}`,
+    );
+    const list = await this.client.listBillsOmp(CID);
+    mustOk(list, 'OMP 账单列表');
+    const row = ((list.body.data as any).items ?? list.body.data).find(
+      (b: any) => b.id === this.wp09Bills[alias],
+    );
+    assert.ok(row, 'OMP 账单列表应含该账单');
+    assert.equal(row.generateDate, expected, `列表 generateDate 实际 ${row.generateDate}`);
+  },
+);
+
+Then(
+  '该账单生成被拒，HTTP 状态码为 {int} 且文案含 {string}',
+  function (this: FleexWorld, status: number, text: string) {
+    assert.ok(this.wp09BillResult, '应先有账单生成尝试结果');
+    assert.equal(this.wp09BillResult.status, status, JSON.stringify(this.wp09BillResult.body));
+    assert.ok(
+      String(this.wp09BillResult.body.message ?? '').includes(text),
+      `文案实际 ${this.wp09BillResult.body.message}`,
+    );
+  },
+);
+
 Then(
   '最近出库费用单出账状态为 {string}',
   async function (this: FleexWorld, status: string) {

@@ -519,8 +519,16 @@ Then('预览唯一可见拦截仅剩 WMS 仓维种子仓', function (this: Fleex
   assert.deepEqual(hits, [`WMS_WAREHOUSE:${WH}`], `唯一可见拦截实际 ${JSON.stringify(hits)}`);
 });
 
-Then('预览随转交解除项为空', function (this: FleexWorld) {
-  assert.deepEqual(this.p11Preview?.clearedInterceptions, []);
+// QA 第 57 轮转化：clearedInterceptions 已随契约 OMP v1.0.29 移除
+// （第 47 轮 S3 恒空字段冗余销项，backend/README §80）——断言字段
+// 不存在而非恒空；客户维随转交解除的结果口径由 interceptions 命中
+// 集合本身钉住（解除即不进 interceptions，见 R47-07 前后两段）。
+Then('预览不含 clearedInterceptions 字段', function (this: FleexWorld) {
+  assert.ok(this.p11Preview, '应先有停用预览');
+  assert.ok(
+    !('clearedInterceptions' in this.p11Preview),
+    `预览不应再含 clearedInterceptions，实际字段 ${Object.keys(this.p11Preview)}`,
+  );
 });
 
 Then('预览唯一可见拦截为空且可停用', function (this: FleexWorld) {

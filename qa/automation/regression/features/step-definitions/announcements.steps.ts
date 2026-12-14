@@ -14,7 +14,8 @@ import { mustOk } from './wp07.steps';
  * 不引用两 Owner 自报数字下结论。
  * 口径钉：状态机全腿原文（已发布编辑 409 / 废弃终态双拦 / 重复
  * 发布 409）、DELETE 集合与单条均 405（无删除面）、废弃后 OMP
- * 可回读；附件规格四拦原文（文件名空 / 扩展名 / 10MB / 10 个）；
+ * 可回读；附件元数据双写退役（第 55 轮改写：保存携带元数据不落
+ * 附件，文件体全链见 announcement-attachments 卷）；
  * 受众定界（ALL 全见、SPECIFIC 目标外不可见、草稿与废弃不可见、
  * 子账号同见）；OMS 回读恰六展示字段（最小披露）；弹窗确认按
  * 账号维度（主/子互不代偿）、幂等（confirmedAt 毫秒级不变）、
@@ -105,14 +106,32 @@ function assertAttempt(
 
 // ------------------------------------------------------------ 建单/发布/废弃
 
-When('新建公告（全员、常驻、带一个附件）标签 {string}', async function (this: FleexWorld, tag: string) {
-  await createAnn(this, tag, {
-    contentHtml: '<p>R41 状态机全腿公告</p>',
-    audience: 'ALL',
-    permanent: true,
-    attachments: [{ fileName: '截单表.xlsx', extension: 'xlsx', sizeBytes: 2048 }],
-  });
-});
+When(
+  '新建公告（全员、常驻、保存携带附件元数据）标签 {string}',
+  async function (this: FleexWorld, tag: string) {
+    // D0014 双写退役（第 55 轮改写）：保存携带 attachments 元数据
+    // 不再落附件——回读附件应为空，文件体走子资源上传（新卷）。
+    await createAnn(this, tag, {
+      contentHtml: '<p>R41 状态机全腿公告</p>',
+      audience: 'ALL',
+      permanent: true,
+      attachments: [{ fileName: '截单表.xlsx', extension: 'xlsx', sizeBytes: 2048 }],
+    });
+  },
+);
+
+When(
+  '新建公告（全员、保存携带白名单外附件元数据）标签 {string}',
+  async function (this: FleexWorld, tag: string) {
+    // 双写退役后保存面不再校验附件元数据：白名单外扩展名携带亦
+    // 建单成功且不落附件（校验移至文件体上传面，见新卷安全腿）。
+    await createAnn(this, tag, {
+      contentHtml: '<p>R41 双写退役</p>',
+      audience: 'ALL',
+      attachments: [{ fileName: 'a.exe', extension: 'exe', sizeBytes: 10 }],
+    });
+  },
+);
 
 When('新建公告（全员）标签 {string}', async function (this: FleexWorld, tag: string) {
   await createAnn(this, tag, { contentHtml: '<p>R41 公告</p>', audience: 'ALL' });
@@ -220,24 +239,6 @@ const CREATE_ATTEMPTS: Record<string, Record<string, unknown>> = {
     audience: 'SPECIFIC',
     targetCustomerIds: [999999],
   },
-  附件扩展名在白名单外: {
-    title: 'R41校验',
-    contentHtml: '<p>x</p>',
-    audience: 'ALL',
-    attachments: [{ fileName: 'a.exe', extension: 'exe', sizeBytes: 10 }],
-  },
-  附件单个超过: {
-    title: 'R41校验',
-    contentHtml: '<p>x</p>',
-    audience: 'ALL',
-    attachments: [{ fileName: 'big.pdf', extension: 'pdf', sizeBytes: 10485761 }],
-  },
-  附件文件名为空: {
-    title: 'R41校验',
-    contentHtml: '<p>x</p>',
-    audience: 'ALL',
-    attachments: [{ fileName: '', extension: 'pdf', sizeBytes: 10 }],
-  },
 };
 
 When('尝试新建公告：名称为空', async function (this: FleexWorld) {
@@ -256,32 +257,6 @@ When('尝试新建公告：目标客户不存在', async function (this: FleexWo
   this.r41Attempt = await this.client.createAnnouncement(CREATE_ATTEMPTS['目标客户不存在']);
 });
 
-When('尝试新建公告：附件扩展名在白名单外', async function (this: FleexWorld) {
-  this.r41Attempt = await this.client.createAnnouncement(CREATE_ATTEMPTS['附件扩展名在白名单外']);
-});
-
-When('尝试新建公告：附件单个超过 10MB', async function (this: FleexWorld) {
-  this.r41Attempt = await this.client.createAnnouncement(CREATE_ATTEMPTS['附件单个超过']);
-});
-
-When('尝试新建公告：附件 11 个', async function (this: FleexWorld) {
-  const attachments = Array.from({ length: 11 }, (_, i) => ({
-    fileName: `f${i}.pdf`,
-    extension: 'pdf',
-    sizeBytes: 1,
-  }));
-  this.r41Attempt = await this.client.createAnnouncement({
-    title: 'R41校验',
-    contentHtml: '<p>x</p>',
-    audience: 'ALL',
-    attachments,
-  });
-});
-
-When('尝试新建公告：附件文件名为空', async function (this: FleexWorld) {
-  this.r41Attempt = await this.client.createAnnouncement(CREATE_ATTEMPTS['附件文件名为空']);
-});
-
 When('以倒置创建时间窗搜索公告', async function (this: FleexWorld) {
   this.r41Attempt = await this.client.listAnnouncements({
     createdFrom: '2027-01-02T00:00:00Z',
@@ -293,7 +268,9 @@ When('以倒置创建时间窗搜索公告', async function (this: FleexWorld) {
 
 let subSeq = 0;
 
-When('为客户一新建子账号并登录', async function (this: FleexWorld) {
+// DbTool 设备信任夹具需起 JVM 进程，并行负载下可超默认 5s 步超时
+// （第 55 轮全量实证）——显式放宽步时限，断言不变（同 DB_TIMEOUT 先例）。
+When('为客户一新建子账号并登录', { timeout: 60_000 }, async function (this: FleexWorld) {
   // 角色名/账号名须逐次唯一：RUN 为模块加载时刻、同轮多场景共用，
   // 仅以 RUN 命名会同客户重名 409（本轮首跑实证，QA 侧夹具缺陷、
   // 非产品问题）——追加进程内序号区分每次建号。
@@ -367,10 +344,14 @@ Then('公告回读为草稿且字段集与建单一致', function (this: FleexWo
   assert.equal(v.permanent, true, '常驻标记应落值');
   assert.equal(v.publishedAt ?? null, null, '草稿无发布时间');
   assert.equal(v.createdBy, 'omp-operator', '创建人落痕（REST 过渡口径）');
+  assert.deepEqual(v.attachments, [], '保存携带附件元数据不落附件（D0014 双写退役）');
+});
+
+Then('公告回读附件为空（元数据双写退役）', function (this: FleexWorld) {
   assert.deepEqual(
-    v.attachments,
-    [{ fileName: '截单表.xlsx', extension: 'xlsx', sizeBytes: 2048 }],
-    '附件元数据回读应与建单一致',
+    this.r41AnnView?.attachments,
+    [],
+    '保存携带附件元数据（白名单外亦然）不应落附件、不应校验',
   );
 });
 

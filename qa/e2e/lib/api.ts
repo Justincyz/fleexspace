@@ -11,6 +11,7 @@ import {
   SEED_CUSTOMER_ID,
   SEED_PRODUCT_ID,
   SEED_TENANT_ID,
+  SEED_WAREHOUSE_CODE,
   SEED_WAREHOUSE_ID,
 } from './env';
 
@@ -291,6 +292,7 @@ export interface SeedStockSummary {
   stockInWarehouse: number;
   stockInTransit: number;
   stockTotalOmsCaliber: number;
+  approvedProductCount: number;
 }
 
 /** 种子主客户 OMS 首页库存汇总 REST 真源（TC-WP10-007 页面回读对照）。 */
@@ -426,3 +428,247 @@ export async function createApprovedSeedInboundForecast(
 }
 
 export { SEED_CUSTOMER_ID };
+
+// ---- 第 55 轮公告附件页面腿夹具（D0014） ----
+// qaauto 角色无 OMP-7 节点，附件上传/移除/追溯下载服务端真校验
+// （OMP-7.2.3/7.2.6、7.2.1）——经 REST 建具公告权限员工为页面
+// 主体（同 Cucumber 第 55 轮身份造景口径）；公告本体六操作维持
+// 过渡口径。OMS 腿的已发布带附件公告经 REST 预置、收尾废弃，
+// 断言全走页面下载。
+
+export interface AnnouncementAdminFixture {
+  account: string;
+  password: string;
+  token: string;
+}
+
+let annAdminCache: AnnouncementAdminFixture | null = null;
+
+/** 具公告详情/编辑/新建三节点的员工（进程内缓存，RUN 后缀隔离）。 */
+export async function announcementAdminFixture(): Promise<AnnouncementAdminFixture> {
+  if (annAdminCache) return annAdminCache;
+  const token = await employeeToken();
+  const suffix = Date.now().toString(36);
+  const role = await api<{ id: number }>('POST', '/api/omp/roles', {
+    token,
+    body: {
+      name: `R55公告管理员角色-${suffix}`,
+      ompPermissions: ['OMP-7.2.1', 'OMP-7.2.3', 'OMP-7.2.6'],
+      wmsPermissions: [],
+    },
+  });
+  const account = `r55ann${suffix}`;
+  const password = 'R55Ann!2345';
+  await api('POST', '/api/omp/employees', {
+    token,
+    body: { account, name: 'R55公告管理员', password, roleId: role.id },
+  });
+  const data = await api<{ token?: string }>('POST', '/api/omp/auth/login', {
+    body: { account, password },
+  });
+  if (!data.token) throw new Error('公告管理员夹具登录未回令牌');
+  annAdminCache = { account, password, token: data.token };
+  return annAdminCache;
+}
+
+export interface PublishedAnnouncementFixture {
+  announcementId: number;
+  attachmentId: number;
+  title: string;
+}
+
+/** 预置一条已发布（全员）带 PDF 附件公告；bytes 由调用方钉下载一致。 */
+export async function publishAnnouncementWithAttachmentFixture(
+  fileName: string,
+  bytes: Buffer,
+): Promise<PublishedAnnouncementFixture> {
+  const admin = await announcementAdminFixture();
+  const title = `R55附件公告-${Date.now().toString(36)}`;
+  const ann = await api<{ id: number }>('POST', '/api/omp/announcements', {
+    token: admin.token,
+    body: { title, contentHtml: '<p>R55 附件页面腿</p>', audience: 'ALL', permanent: true },
+  });
+  const form = new FormData();
+  form.append('file', new Blob([new Uint8Array(bytes)]), fileName);
+  const resp = await fetch(`${BACKEND_BASE}/api/omp/announcements/${ann.id}/attachments`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${admin.token}` },
+    body: form,
+  });
+  const body = (await resp.json().catch(() => ({}))) as ApiBody<{ id: number }>;
+  if (resp.status !== 200 || body.code !== '0') {
+    throw new Error(`夹具附件上传失败：HTTP ${resp.status} ${JSON.stringify(body)}`);
+  }
+  await api('POST', `/api/omp/announcements/${ann.id}/publish`, { token: admin.token });
+  return { announcementId: ann.id, attachmentId: body.data.id, title };
+}
+
+/** 废弃夹具公告至终态（OMS 不再可见，避免污染后续页面腿）。 */
+export async function discardAnnouncementFixture(announcementId: number): Promise<void> {
+  const admin = await announcementAdminFixture();
+  await api('POST', `/api/omp/announcements/${announcementId}/discard`, { token: admin.token });
+}
+
+// ---- 第 56 轮外部对接一期页面腿夹具（D0015，frontend/README §62/§63） ----
+
+export interface IntegrationAdminFixture {
+  account: string;
+  password: string;
+  token: string;
+}
+
+let intAdminCache: IntegrationAdminFixture | null = null;
+
+/** 具 OMP-11.7 对接管理权限员工夹具（qaauto 无此节点，服务端真校验）。 */
+export async function integrationAdminFixture(): Promise<IntegrationAdminFixture> {
+  if (intAdminCache) return intAdminCache;
+  const token = await employeeToken();
+  const suffix = Date.now().toString(36);
+  const role = await api<{ id: number }>('POST', '/api/omp/roles', {
+    token,
+    body: {
+      name: `R56对接管理员角色-${suffix}`,
+      ompPermissions: ['OMP-11.7'],
+      wmsPermissions: [],
+    },
+  });
+  const account = `r56int${suffix}`;
+  const password = 'R56Int!2345';
+  await api('POST', '/api/omp/employees', {
+    token,
+    body: { account, name: 'R56对接管理员', password, roleId: role.id },
+  });
+  const data = await api<{ token?: string }>('POST', '/api/omp/auth/login', {
+    body: { account, password },
+  });
+  if (!data.token) throw new Error('对接管理员夹具登录未回令牌');
+  intAdminCache = { account, password, token: data.token };
+  return intAdminCache;
+}
+
+export interface IntegrationConnectionFixture {
+  connectionId: number;
+  sourceSystemCode: string;
+  appKey: string;
+  secret: string;
+}
+
+/** REST 预置已开通连接（页面腿二造景；连接开通本身的页面覆盖在腿一）。 */
+export async function openIntegrationConnectionFixture(
+  callbackUrl?: string,
+): Promise<IntegrationConnectionFixture> {
+  const admin = await integrationAdminFixture();
+  const sourceSystemCode = `R56E2E-${Date.now().toString(36).toUpperCase()}`;
+  const conn = await api<{ id: number }>('POST', '/api/omp/integration/connections', {
+    token: admin.token,
+    body: {
+      customerId: SEED_CUSTOMER_ID,
+      sourceSystemCode,
+      environment: 'PRODUCTION',
+      warehouseIds: [SEED_WAREHOUSE_ID],
+      directRelease: false,
+      ...(callbackUrl ? { callbackUrl } : {}),
+    },
+  });
+  const issued = await api<{ appKey: string; secret: string }>(
+    'POST',
+    `/api/omp/integration/connections/${conn.id}/approve`,
+    { token: admin.token },
+  );
+  return { connectionId: conn.id, sourceSystemCode, appKey: issued.appKey, secret: issued.secret };
+}
+
+/** 以连接凭证签名推一单（外部 ERP 角色；断言仍走页面）。 */
+export async function pushSignedOrderFixture(
+  appKey: string,
+  secret: string,
+  externalOrderNo: string,
+  lines: Array<Record<string, unknown>>,
+): Promise<{ outcome: string; status: string; poolDocNo?: string }> {
+  const { createHmac } = await import('node:crypto');
+  const body = JSON.stringify({
+    externalOrderNo,
+    businessIdentityKey: `PLAT-${externalOrderNo}`,
+    platformOrderNo: `PLAT-${externalOrderNo}`,
+    externalWarehouseCode: SEED_WAREHOUSE_CODE,
+    externalChannelCode: 'USPS',
+    recipientName: 'Buyer',
+    recipientCountry: 'US',
+    recipientState: 'CA',
+    recipientCity: 'Los Angeles',
+    recipientAddress: '1 Main St',
+    recipientZip: '90210',
+    lines,
+  });
+  const ts = String(Math.floor(Date.now() / 1000));
+  const signature = createHmac('sha256', secret).update(`${ts}.${body}`).digest('hex');
+  const resp = await fetch(`${BACKEND_BASE}/openapi/v1/orders`, {
+    method: 'POST',
+    headers: {
+      'X-App-Key': appKey,
+      'X-Timestamp': ts,
+      'X-Signature': signature,
+      'Content-Type': 'application/json',
+    },
+    body,
+  });
+  const parsed = (await resp.json().catch(() => ({}))) as ApiBody<{
+    outcome: string;
+    status: string;
+    poolDocNo?: string;
+  }>;
+  if (resp.status !== 200 || parsed.code !== '0' || !parsed.data) {
+    throw new Error(`夹具推单失败：HTTP ${resp.status} ${JSON.stringify(parsed)}`);
+  }
+  return parsed.data;
+}
+
+
+// ---- 第 58 轮三端首页真实数据页面腿真源（WP-10 盘点 #1–#5） ----
+
+export interface OmpHomeSummary {
+  scope: string;
+  customerTotal: number;
+  customerActive: number;
+  customerPending: number;
+  customerDisabled: number;
+  warehouseTotal: number;
+  warehouseEnabled: number;
+  zoneTotal: number;
+  zoneEnabled: number;
+  locationTotal: number;
+  locationEnabled: number;
+  pendingReviewProductCount: number;
+  employeeTotal: number;
+  employeeEnabled: number;
+  availableSkuCount: number;
+  availableSkuCaliber: string;
+  stockInWarehouseTotal: number;
+  stockInWarehouseCaliber: string;
+}
+
+/** OMP 首页汇总 REST 真源（全租户范围；页面数值/口径名对照）。 */
+export async function ompHomeSummary(): Promise<OmpHomeSummary> {
+  const token = await employeeToken();
+  return api('GET', '/api/omp/home/summary', { token });
+}
+
+export interface WmsHomeSummary {
+  scope: string;
+  warehouseId: number;
+  availableSkuCount: number;
+  availableSkuCaliber: string;
+  stockInWarehouseTotal: number;
+  stockInWarehouseCaliber: string;
+  pendingReceivingCount: number;
+  pendingPutawayCount: number;
+  pendingOutboundCount: number;
+  pendingInterceptionCount: number;
+  pendingRelabelCount: number;
+}
+
+/** WMS 首页汇总 REST 真源（当前种子仓库；五队列/两值页面对照）。 */
+export async function wmsHomeSummary(): Promise<WmsHomeSummary> {
+  const token = await employeeToken();
+  return api('GET', `/api/wms/home/summary?warehouseId=${SEED_WAREHOUSE_ID}`, { token });
+}

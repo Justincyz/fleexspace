@@ -176,6 +176,43 @@ export class FleexWorld extends World {
   /** 草稿编辑步写入的新标题（回读断言复算用）。 */
   r41EditedTitle?: string;
 
+  // ---- 第 55 轮公告附件文件体场景状态（announcement-attachments.steps.ts） ----
+  /** 本场景附件公告 id 集（After 废弃至终态清理；与 r41 隔离不串扰）。 */
+  r55AnnIds: number[] = [];
+  /** 当前附件公告 id 与最近一次上传回读（附件子资源视图）。 */
+  r55AnnId?: number;
+  r55AttView?: any;
+  /** 本场景主附件 id 与上传字节原文（下载字节一致断言复算用）。 */
+  r55AttId?: number;
+  r55AttBytes?: Buffer;
+  /** 最近一次附件面尝试结果（状态/错误码/原文断言面；下载尝试另存原始响应）。 */
+  r55Attempt?: ApiResult;
+  r55Download?: { status: number; headers: Record<string, string>; bytes: Buffer; body?: any };
+  /** 本场景所建公告权限员工（别名 → 账号/令牌；权限门身份造景）。 */
+  r55Employees: Record<string, { account: string; token?: string }> = {};
+  /** 存量 LEGACY 夹具行 id（DbTool 造景，After 删除夹具行）。 */
+  r55LegacyAttId?: number;
+
+  // ---- 第 56 轮外部对接一期场景状态（integration-phase1.steps.ts） ----
+  /** 对接管理员工令牌（OMP-11.7；qaauto 无此节点，REST 建具权限员工）。 */
+  r56Token?: string;
+  /** 本场景连接：别名 → id/appKey/secret/callbackSecret（secret 仅内存断言用，绝不打印）。 */
+  r56Conns: Record<
+    string,
+    { id: number; appKey?: string; secret?: string; callbackSecret?: string; source: string }
+  > = {};
+  /** 最近一次推单回执 data 与池单坐标（别名 → pool id/docNo）。 */
+  r56Receipt?: any;
+  r56Pools: Record<string, { id?: number; docNo: string }> = {};
+  /** 最近一次对接面尝试结果（状态/错误码/原文断言面）。 */
+  r56Attempt?: ApiResult;
+  /** 最近一次 dispatch 冲刷回执与死信消息 id。 */
+  r56Dispatch?: any;
+  r56DeadMsgId?: number;
+  /** 未知 SKU 自动建档产品 id（审核+上架解除挂起用）。 */
+  r56NewProductId?: number;
+  r56NewSku?: string;
+
   // ---- 第 43 轮仓库隔离 + 转运建单门场景状态（warehouse-isolation.steps.ts） ----
   /** 本场景自建两隔离仓坐标（甲/乙：仓库 id + 正品库位 id；场景自建、互不引用种子仓）。 */
   r43WhA?: { id: number; locationId: number };
@@ -587,6 +624,16 @@ export class FleexWorld extends World {
   r52Bill?: any;
   r52OmpBalanceBefore?: number;
   r52OmsBalanceBefore?: number;
+
+  // ---- 第 58 轮三端首页真实数据场景状态（home-summary.steps.ts） ----
+  r58OmpBase?: any;
+  r58WmsBase?: any;
+  r58OmsBase?: any;
+  r58CustomerId?: number;
+  r58Admin?: string;
+  r58ProductId?: number;
+  r58InboundId?: number;
+  r58TrustedAccountIds: number[] = [];
 
   constructor(options: IWorldOptions) {
     super(options);

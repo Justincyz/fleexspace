@@ -71,7 +71,7 @@ async function makeCustomer(
   return { customerId, admin };
 }
 
-After(async function (this: FleexWorld) {
+After({ timeout: 60_000 }, async function (this: FleexWorld) {
   for (const id of this.r52TrustedAccountIds) {
     await deleteTrustedDeviceFixture(id).catch(() => undefined);
   }
