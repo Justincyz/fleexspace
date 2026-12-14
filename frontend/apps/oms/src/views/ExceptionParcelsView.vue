@@ -337,15 +337,17 @@ async function openDetail(row: ExceptionQueueRow) {
       >
         <el-option v-for="w in mockWarehouses" :key="w.code" :value="w.code" :label="w.code" />
       </el-select>
-      <el-date-picker
-        v-model="filterCreatedRange"
-        type="daterange"
-        value-format="YYYY-MM-DD"
-        start-placeholder="登记开始"
-        end-placeholder="登记结束"
-        class="filter-range"
-        data-testid="oms-exception-parcels-filter-created-range"
-      />
+      <!-- el-date-picker 不透传 data-testid 到根元素，外包 div 承载标记（§53 口径） -->
+      <div data-testid="oms-exception-parcels-filter-created-range">
+        <el-date-picker
+          v-model="filterCreatedRange"
+          type="daterange"
+          value-format="YYYY-MM-DD"
+          start-placeholder="登记开始"
+          end-placeholder="登记结束"
+          class="filter-range"
+        />
+      </div>
       <el-button type="primary" data-testid="oms-exception-parcels-query" @click="onQuery">
         查询
       </el-button>

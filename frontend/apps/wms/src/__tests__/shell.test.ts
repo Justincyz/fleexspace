@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
+import { elementPlusOptions } from '../element-plus'
 import { defineComponent } from 'vue'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { mockLogin } from '@fleex/shared'
@@ -30,7 +31,7 @@ async function mountShell(account: string): Promise<VueWrapper> {
   if (session.result) session.result.menus = login.menus
   const router = makeRouter()
   const wrapper = mount(ShellView, {
-    global: { plugins: [ElementPlus, router] },
+    global: { plugins: [[ElementPlus, elementPlusOptions], router] },
     attachTo: document.body,
   })
   await router.push('/home')

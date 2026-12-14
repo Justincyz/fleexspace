@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
+import { elementPlusOptions } from '../element-plus'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { configureApi, resetApiConfig } from '@fleex/shared'
 import HomeView from '../views/HomeView.vue'
@@ -9,19 +10,20 @@ import ShellView from '../views/ShellView.vue'
 import { mountPage, seedSession } from './helpers'
 
 afterEach(() => {
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
   resetApiConfig()
   document.body.innerHTML = ''
 })
 
 /**
- * OMS 公告展示面（P0010 / 规格 §10.4，契约 OMS v1.0.22；后端 §67）：
+ * OMS 公告展示面（P0010 / D0014，契约 OMS v1.0.26；后端 §67/§76）：
  * - 首页公告区（mock）：本客户（5PAE001）可见集 = 全员公告 + 定向己方，
  *   定向他方/草稿/已废弃不呈现；永久展示带「常驻」标记；
  * - 登录弹窗（mock）：壳层挂载拉待确认集聚合呈现，逐条确认后移出、
  *   全部确认弹窗关闭；「稍后」仅关闭不落确认（待确认集仍在）；
- * - real 模式：公告区与待确认集由服务端供数（account 逐字下发），
- *   确认回写 POST /{id}/ack 带 account。
+ * - 附件 downloadable 才出下载入口，存量行明示不可用；real 下载带
+ *   account 且错误信封原文呈现，确认回写 POST /{id}/ack 带 account。
  */
 
 async function settle() {
@@ -43,6 +45,14 @@ function byTestId(id: string): HTMLElement {
   return el
 }
 
+function stubBrowserDownload() {
+  const createObjectURL = vi.fn(() => 'blob:announcement-attachment')
+  Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectURL })
+  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: vi.fn() })
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+  return { createObjectURL, click }
+}
+
 function maybeTestId(id: string): HTMLElement | null {
   return document.body.querySelector<HTMLElement>(`[data-testid="${id}"]`)
 }
@@ -53,7 +63,7 @@ async function mountShell() {
     routes: [{ path: '/', component: { template: '<div>home-stub</div>' } }],
   })
   const wrapper = mount(ShellView, {
-    global: { plugins: [ElementPlus, router] },
+    global: { plugins: [[ElementPlus, elementPlusOptions], router] },
     attachTo: document.body,
   })
   await router.push('/')
@@ -80,6 +90,14 @@ describe('OMS 首页公告区 · mock 模式', () => {
     expect(maybeTestId('oms-home-announcement-item-1')).toBeTruthy()
     expect(maybeTestId('oms-home-announcement-item-2')).toBeTruthy()
     expect(maybeTestId('oms-home-announcement-item-3')).toBeNull()
+    expect(byTestId('oms-home-announcement-attachment-unavailable-102').textContent).toContain(
+      '存量附件不可用',
+    )
+    const download = stubBrowserDownload()
+    byTestId('oms-home-announcement-attachment-download-101').click()
+    await settle()
+    expect(download.createObjectURL).toHaveBeenCalled()
+    expect(download.click).toHaveBeenCalled()
   })
 })
 
@@ -93,6 +111,11 @@ describe('OMS 登录弹窗 · mock 模式', () => {
     const popup = byTestId('oms-announcement-popup')
     expect(popup.textContent).toContain('入库预约通道升级通知')
     expect(popup.textContent).toContain('2026 年春节假期仓库作业安排')
+    expect(byTestId('oms-announcement-popup-attachment-unavailable-102')).toBeTruthy()
+    const download = stubBrowserDownload()
+    byTestId('oms-announcement-popup-attachment-download-101').click()
+    await settle()
+    expect(download.click).toHaveBeenCalled()
     byTestId('oms-announcement-popup-ack-2').click()
     await settle()
     expect(maybeTestId('oms-announcement-popup-item-2')).toBeNull()
@@ -139,13 +162,53 @@ const OMS_VIEW = {
   title: '服务端公告',
   contentHtml: '<p>服务端正文</p>',
   permanent: true,
-  attachments: [{ fileName: '附件.pdf', extension: 'pdf', sizeBytes: 1024 }],
+  attachments: [
+    {
+      id: 41,
+      fileName: '附件.pdf',
+      extension: 'pdf',
+      contentType: 'application/pdf',
+      sizeBytes: 1024,
+      status: 'READY',
+      downloadable: true,
+    },
+    {
+      id: 42,
+      fileName: '已失效附件.pdf',
+      extension: 'pdf',
+      contentType: 'application/pdf',
+      sizeBytes: 1024,
+      status: 'READY',
+      downloadable: true,
+    },
+    {
+      id: 43,
+      fileName: '历史附件.pdf',
+      extension: 'pdf',
+      contentType: null,
+      sizeBytes: 2048,
+      status: 'LEGACY_UNAVAILABLE',
+      downloadable: false,
+    },
+  ],
   publishedAt: '2026-12-10T01:00:00Z',
 }
 
 function stubFetch() {
   const fetchFn = vi.fn(async (input: string, init?: RequestInit) => {
     const url = String(input)
+    if (url.includes('/attachments/41/download')) {
+      return new Response('%PDF-1.4\nbody', {
+        status: 200,
+        headers: {
+          'Content-Type': 'application/pdf',
+          'Content-Disposition': "attachment; filename*=UTF-8''%E9%99%84%E4%BB%B6.pdf",
+        },
+      })
+    }
+    if (url.includes('/attachments/42/download')) {
+      return jsonResponse({ code: 'NOT_FOUND', message: '附件不存在: 42', data: null }, 404)
+    }
     if (url.includes('/api/oms/announcements/popup-pending')) return jsonResponse(ok([OMS_VIEW]))
     if (url.includes('/ack')) {
       return jsonResponse(
@@ -177,6 +240,19 @@ describe('OMS 公告展示面 · real 模式', () => {
     const area = byTestId('oms-home-announcements')
     expect(area.textContent).toContain('服务端公告')
     expect(area.textContent).toContain('附件.pdf')
+    expect(byTestId('oms-home-announcement-attachment-unavailable-43')).toBeTruthy()
+    const download = stubBrowserDownload()
+    byTestId('oms-home-announcement-attachment-download-41').click()
+    await settle()
+    expect(fetchFn.mock.calls.map((c) => String(c[0]))).toContain(
+      'http://api.test/api/oms/announcements/31/attachments/41/download?account=musetest',
+    )
+    expect(download.click).toHaveBeenCalled()
+    byTestId('oms-home-announcement-attachment-download-42').click()
+    await settle()
+    expect(byTestId('oms-home-announcement-attachment-error').textContent).toContain(
+      '[NOT_FOUND] 附件不存在: 42',
+    )
   })
 
   it('弹窗待确认集由服务端供数，确认回写 POST ack 带 account', async () => {
@@ -194,5 +270,19 @@ describe('OMS 公告展示面 · real 模式', () => {
       urls().some((u) => u === 'http://api.test/api/oms/announcements/31/ack?account=musetest'),
     ).toBe(true)
     expect(maybeTestId('oms-announcement-popup-item-31')).toBeNull()
+  })
+
+  it('弹窗附件下载带 account，存量附件无下载入口', async () => {
+    const fetchFn = stubFetch()
+    await mountShell()
+    expect(byTestId('oms-announcement-popup-attachment-unavailable-43')).toBeTruthy()
+    expect(maybeTestId('oms-announcement-popup-attachment-download-43')).toBeNull()
+    const download = stubBrowserDownload()
+    byTestId('oms-announcement-popup-attachment-download-41').click()
+    await settle()
+    expect(fetchFn.mock.calls.map((c) => String(c[0]))).toContain(
+      'http://api.test/api/oms/announcements/31/attachments/41/download?account=musetest',
+    )
+    expect(download.click).toHaveBeenCalled()
   })
 })

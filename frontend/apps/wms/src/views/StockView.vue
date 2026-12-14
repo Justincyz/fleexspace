@@ -1673,15 +1673,17 @@ onMounted(() => {
             </el-select>
           </el-form-item>
           <el-form-item label="创建时间">
-            <el-date-picker
-              v-model="stocktakeCreatedRange"
-              type="daterange"
-              value-format="YYYY-MM-DD"
-              range-separator="至"
-              start-placeholder="创建起"
-              end-placeholder="创建止"
-              data-testid="wms-stocktake-list-created-range"
-            />
+            <!-- el-date-picker 不透传 data-testid 到根元素，外包 div 承载标记（§53 口径） -->
+            <div data-testid="wms-stocktake-list-created-range">
+              <el-date-picker
+                v-model="stocktakeCreatedRange"
+                type="daterange"
+                value-format="YYYY-MM-DD"
+                range-separator="至"
+                start-placeholder="创建起"
+                end-placeholder="创建止"
+              />
+            </div>
           </el-form-item>
           <el-form-item>
             <el-button

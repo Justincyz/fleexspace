@@ -4,6 +4,9 @@ import { useRouter } from 'vue-router'
 import {
   ApiError,
   balanceWarningState,
+  createLocalAnnouncementAttachmentStore,
+  downloadOmsAnnouncementAttachment,
+  downloadOmsAnnouncementAttachmentLocal,
   balanceWarningStateForRows,
   formatAttachmentSize,
   formatDateTimeInTimeZone,
@@ -22,7 +25,9 @@ import {
   MOCK_OUTBOUND_EXCEPTIONS,
   omsAnnouncementFromDto,
   omsDashboard,
+  saveBlobAsDownload,
   resolveApiConfig,
+  type AnnouncementAttachment,
   type BalanceWarningRow,
   type BalanceWarningState,
   type OmsAnnouncementRecord,
@@ -40,7 +45,9 @@ import { session } from '../session'
  *   GET /api/oms/billing/balance-warning?account=（账号定界，backend
  *   README §74），任一币种可下单 < 预警余额即红标/弹窗（文案带触发
  *   币种与阈值原文，判定收口 balanceWarningStateForRows）；库存卡走
- *   GET /api/oms/report/stock 新字段（在库含锁定/在途/OMS 口径合计）；
+ *   GET /api/oms/report/stock 新字段（在库含锁定/在途/OMS 口径合计/
+ *   approvedProductCount 已审核在册数 = 可用 SKU，契约 OMS v1.0.27，
+ *   WP-10 盘点 #1）；
  *   异常计数走 GET /api/oms/outbound-orders/exceptions（customerId 取
  *   /me 装配下发的所属客户数值 ID）。供数失败错误原文落
  *   oms-home-dashboard-error，不回落演示数据（frontend/README §54
@@ -123,6 +130,8 @@ async function loadDashboard() {
 
 const announcements = ref<OmsAnnouncementRecord[]>([])
 const announcementsError = ref('')
+const announcementAttachmentError = ref('')
+const mockAttachmentStore = createLocalAnnouncementAttachmentStore()
 const fmtPublished = (iso: string) =>
   iso && warehouse.value ? formatDateTimeInTimeZone(iso, warehouse.value.timeZone) : iso || '—'
 
@@ -139,6 +148,44 @@ async function loadAnnouncements() {
     }
   } catch (error) {
     announcementsError.value =
+      error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  }
+}
+
+async function downloadAnnouncementAttachment(
+  item: OmsAnnouncementRecord,
+  attachment: AnnouncementAttachment,
+) {
+  if (!attachment.downloadable) return
+  announcementAttachmentError.value = ''
+  try {
+    let download
+    if (realMode) {
+      const account = session.result?.profile.account ?? ''
+      download = await downloadOmsAnnouncementAttachment(
+        getApiClient(),
+        account,
+        item.id,
+        attachment.id,
+      )
+    } else {
+      const customerId = mockAnnouncementCustomerId(customerCode.value)
+      const result =
+        customerId == null
+          ? { ok: false, code: 'NOT_FOUND', message: `公告不存在: ${item.id}` }
+          : downloadOmsAnnouncementAttachmentLocal(
+              MOCK_ANNOUNCEMENTS,
+              mockAttachmentStore,
+              customerId,
+              item.id,
+              attachment.id,
+            )
+      if (!result.ok || !result.value) throw new ApiError(result.code, result.message, 0)
+      download = result.value
+    }
+    saveBlobAsDownload(download)
+  } catch (error) {
+    announcementAttachmentError.value =
       error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
   }
 }
@@ -234,6 +281,11 @@ onMounted(async () => {
             <p data-testid="oms-home-stock-in-transit">
               在途：{{ realStock?.stockInTransit ?? '—' }}
             </p>
+            <p data-testid="oms-home-stock-available-sku">
+              可用 SKU：{{
+                realStock?.approvedProductCount ?? '—'
+              }}（在册已审核产品数，含系统自动生成产品）
+            </p>
           </template>
         </el-card>
       </el-col>
@@ -266,6 +318,13 @@ onMounted(async () => {
         show-icon
         data-testid="oms-home-announcements-error"
       />
+      <el-alert
+        v-if="announcementAttachmentError"
+        :title="announcementAttachmentError"
+        type="error"
+        show-icon
+        data-testid="oms-home-announcement-attachment-error"
+      />
       <p v-if="!announcementsError && !announcements.length" class="note">暂无公告。</p>
       <div
         v-for="item in announcements"
@@ -281,8 +340,23 @@ onMounted(async () => {
         <!-- 公告正文为运营录入的富文本 HTML，按原文呈现（OmsAnnouncementView 展示字段） -->
         <div class="announcement-content" v-html="item.contentHtml" />
         <ul v-if="item.attachments.length" class="announcement-attachments">
-          <li v-for="att in item.attachments" :key="att.fileName">
-            附件：{{ att.fileName }}（{{ formatAttachmentSize(att.sizeBytes) }}）
+          <li v-for="att in item.attachments" :key="att.id" class="announcement-attachment-item">
+            <span>附件：{{ att.fileName }}（{{ formatAttachmentSize(att.sizeBytes) }}）</span>
+            <el-button
+              v-if="att.downloadable"
+              size="small"
+              :data-testid="`oms-home-announcement-attachment-download-${att.id}`"
+              @click="downloadAnnouncementAttachment(item, att)"
+            >
+              下载
+            </el-button>
+            <span
+              v-else
+              class="attachment-unavailable"
+              :data-testid="`oms-home-announcement-attachment-unavailable-${att.id}`"
+            >
+              存量附件不可用
+            </span>
           </li>
         </ul>
       </div>
@@ -340,5 +414,16 @@ onMounted(async () => {
   padding-left: 18px;
   color: #606266;
   font-size: 13px;
+}
+.announcement-attachment-item {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 3px 0;
+}
+.attachment-unavailable {
+  color: var(--el-color-warning);
+  font-size: 12px;
 }
 </style>

@@ -381,23 +381,27 @@ const JOB_TIME_FIELDS: { key: keyof WarningMessageDto; label: string }[] = [
         />
       </el-form-item>
       <el-form-item label="预警时间">
-        <el-date-picker
-          v-model="filterInput.warnedFrom"
-          type="datetime"
-          placeholder="起（含）"
-          value-format="YYYY-MM-DDTHH:mm:ssZ"
-          style="width: 200px"
-          data-testid="omp-warning-queue-from-picker"
-        />
+        <!-- el-date-picker 不透传 data-testid 到根元素，外包 div 承载标记（§53 口径） -->
+        <div data-testid="omp-warning-queue-from-picker">
+          <el-date-picker
+            v-model="filterInput.warnedFrom"
+            type="datetime"
+            placeholder="起（含）"
+            value-format="YYYY-MM-DDTHH:mm:ssZ"
+            style="width: 200px"
+          />
+        </div>
         <span class="range-sep">至</span>
-        <el-date-picker
-          v-model="filterInput.warnedTo"
-          type="datetime"
-          placeholder="止（不含）"
-          value-format="YYYY-MM-DDTHH:mm:ssZ"
-          style="width: 200px"
-          data-testid="omp-warning-queue-to-picker"
-        />
+        <!-- el-date-picker 不透传 data-testid 到根元素，外包 div 承载标记（§53 口径） -->
+        <div data-testid="omp-warning-queue-to-picker">
+          <el-date-picker
+            v-model="filterInput.warnedTo"
+            type="datetime"
+            placeholder="止（不含）"
+            value-format="YYYY-MM-DDTHH:mm:ssZ"
+            style="width: 200px"
+          />
+        </div>
       </el-form-item>
       <el-form-item>
         <el-button type="primary" data-testid="omp-warning-queue-query" @click="applyFilters">

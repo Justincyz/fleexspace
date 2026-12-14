@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
+import { elementPlusOptions } from '../element-plus'
 import { defineComponent, nextTick } from 'vue'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import {
@@ -125,7 +126,7 @@ async function mountLogin(): Promise<{ wrapper: VueWrapper; router: Router }> {
     ],
   })
   const wrapper = mount(LoginView, {
-    global: { plugins: [ElementPlus, router] },
+    global: { plugins: [[ElementPlus, elementPlusOptions], router] },
     attachTo: document.body,
   })
   await router.push('/login')

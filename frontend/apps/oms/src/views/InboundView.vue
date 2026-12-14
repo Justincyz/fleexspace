@@ -661,15 +661,17 @@ async function submitCreate() {
           class="filter-item filter-keyword"
           data-testid="oms-inbound-filter-keyword"
         />
-        <el-date-picker
-          v-model="filterCreatedRange"
-          type="daterange"
-          value-format="YYYY-MM-DD"
-          range-separator="至"
-          start-placeholder="创建起"
-          end-placeholder="创建止"
-          data-testid="oms-inbound-filter-created-range"
-        />
+        <!-- el-date-picker 不透传 data-testid 到根元素，外包 div 承载标记（§53 口径） -->
+        <div data-testid="oms-inbound-filter-created-range">
+          <el-date-picker
+            v-model="filterCreatedRange"
+            type="daterange"
+            value-format="YYYY-MM-DD"
+            range-separator="至"
+            start-placeholder="创建起"
+            end-placeholder="创建止"
+          />
+        </div>
         <el-button data-testid="oms-inbound-filter-reset" @click="resetFilters">重置</el-button>
       </div>
       <el-table
@@ -876,12 +878,14 @@ async function submitCreate() {
             ><el-input v-model="form.boxMark" data-testid="oms-inbound-box-mark-input"
           /></el-form-item>
           <el-form-item label="预计到达">
-            <el-date-picker
-              v-model="form.expectedArrivalDate"
-              type="date"
-              value-format="YYYY-MM-DD"
-              data-testid="oms-inbound-expected-arrival-picker"
-            />
+            <!-- el-date-picker 不透传 data-testid 到根元素，外包 div 承载标记（§53 口径） -->
+            <div data-testid="oms-inbound-expected-arrival-picker">
+              <el-date-picker
+                v-model="form.expectedArrivalDate"
+                type="date"
+                value-format="YYYY-MM-DD"
+              />
+            </div>
           </el-form-item>
           <el-form-item label="产品">
             <el-select

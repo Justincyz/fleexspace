@@ -111,7 +111,7 @@ describe('OMS 产品页 · real 模式', () => {
       expect(document.body.querySelector('.el-message-box')).toBeTruthy()
     })
     const confirmBtn = Array.from(document.body.querySelectorAll('.el-message-box button')).find(
-      (b) => b.textContent?.trim() === 'OK',
+      (b) => b.textContent?.trim() === '确定',
     ) as HTMLButtonElement
     confirmBtn.click()
     await vi.waitFor(() => {

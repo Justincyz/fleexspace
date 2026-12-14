@@ -109,7 +109,12 @@ describe('OMS 首页仪表盘 · real 模式', () => {
       }
       if (url.includes('/api/oms/report/stock')) {
         return jsonResponse(
-          ok({ stockInWarehouse: 10, stockInTransit: 4, stockTotalOmsCaliber: 14 }),
+          ok({
+            stockInWarehouse: 10,
+            stockInTransit: 4,
+            stockTotalOmsCaliber: 14,
+            approvedProductCount: 6,
+          }),
         )
       }
       if (url.includes('/api/oms/outbound-orders/exceptions')) {
@@ -189,7 +194,14 @@ describe('OMS 首页仪表盘 · real 模式', () => {
         )
       }
       if (url.includes('/api/oms/report/stock')) {
-        return jsonResponse(ok({ stockInWarehouse: 0, stockInTransit: 0, stockTotalOmsCaliber: 0 }))
+        return jsonResponse(
+          ok({
+            stockInWarehouse: 0,
+            stockInTransit: 0,
+            stockTotalOmsCaliber: 0,
+            approvedProductCount: 0,
+          }),
+        )
       }
       if (url.includes('/api/oms/outbound-orders/exceptions')) return jsonResponse(ok([]))
       if (url.includes('/api/oms/announcements')) return jsonResponse(ok([]))

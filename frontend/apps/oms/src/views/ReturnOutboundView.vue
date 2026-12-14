@@ -407,15 +407,17 @@ onMounted(async () => {
         data-testid="oms-return-outbound-keyword-input"
         @keyup.enter="onQuery"
       />
-      <el-date-picker
-        v-model="filterCreatedRange"
-        type="daterange"
-        value-format="YYYY-MM-DD"
-        start-placeholder="创建开始"
-        end-placeholder="创建结束"
-        class="filter-range"
-        data-testid="oms-return-outbound-filter-created-range"
-      />
+      <!-- el-date-picker 不透传 data-testid 到根元素，外包 div 承载标记（§53 口径） -->
+      <div data-testid="oms-return-outbound-filter-created-range">
+        <el-date-picker
+          v-model="filterCreatedRange"
+          type="daterange"
+          value-format="YYYY-MM-DD"
+          start-placeholder="创建开始"
+          end-placeholder="创建结束"
+          class="filter-range"
+        />
+      </div>
       <el-button type="primary" data-testid="oms-return-outbound-query" @click="onQuery">
         查询
       </el-button>

@@ -299,13 +299,15 @@ const CANCEL_STATUS_LABELS: Record<string, string> = {
       </p>
       <el-form inline>
         <el-form-item label="仓租日">
-          <el-date-picker
-            v-model="rentDateInput"
-            type="date"
-            value-format="YYYY-MM-DD"
-            placeholder="省略 = 前一日"
-            data-testid="omp-ops-rent-date-picker"
-          />
+          <!-- el-date-picker 不透传 data-testid 到根元素，外包 div 承载标记（§53 口径） -->
+          <div data-testid="omp-ops-rent-date-picker">
+            <el-date-picker
+              v-model="rentDateInput"
+              type="date"
+              value-format="YYYY-MM-DD"
+              placeholder="省略 = 前一日"
+            />
+          </div>
         </el-form-item>
         <el-form-item>
           <el-button

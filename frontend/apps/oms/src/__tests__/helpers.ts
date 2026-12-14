@@ -1,5 +1,6 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
+import { elementPlusOptions } from '../element-plus'
 import { nextTick, type Component } from 'vue'
 import type { LoginResult } from '@fleex/shared'
 import { session } from '../session'
@@ -46,7 +47,7 @@ export async function mountPage(
 ): Promise<VueWrapper> {
   const wrapper = mount(component, {
     props,
-    global: { plugins: [ElementPlus] },
+    global: { plugins: [[ElementPlus, elementPlusOptions]] },
     attachTo: document.body,
   })
   await flushPromises()

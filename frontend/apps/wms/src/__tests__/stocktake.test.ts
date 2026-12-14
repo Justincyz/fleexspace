@@ -64,7 +64,7 @@ async function openTab(label: string) {
   await settle()
 }
 
-/** 分页总数文本（el-pagination total 段；默认英文 locale 呈 Total N） */
+/** 分页总数文本（el-pagination total 段；中文 locale 呈「共 N 条」） */
 function listTotalText(): string {
   return (
     byTestId('wms-stocktake-list-pagination').querySelector('.el-pagination__total')?.textContent ??

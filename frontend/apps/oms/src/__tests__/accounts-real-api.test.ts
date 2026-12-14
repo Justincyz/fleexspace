@@ -212,7 +212,7 @@ describe('OMS 账号管理 real 模式（契约 v1.0.12）', () => {
     await settle()
     const box = document.body.querySelector<HTMLElement>('.el-message-box')
     const confirmBtn = Array.from(box?.querySelectorAll('button') ?? []).find(
-      (b) => b.textContent?.trim() === 'OK',
+      (b) => b.textContent?.trim() === '确定',
     ) as HTMLButtonElement
     confirmBtn.click()
     await settle()

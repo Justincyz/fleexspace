@@ -7,6 +7,7 @@ import {
   createOmsSubAccount,
   deleteOmpCustomer,
   disableOmpEmployee,
+  employeeStatusLabel,
   emergencyDisableOmpEmployee,
   getOmpCustomerResponsibleEmployee,
   getOmpEmployee,
@@ -379,5 +380,13 @@ describe('P0011 员工责任面端点（契约 OMP v1.0.23 新增 11 操作）',
       code: 'EMPLOYEE_DISABLE_BLOCKED',
       message: '员工停用被拦截：唯一可见',
     } satisfies Partial<ApiError>)
+  })
+})
+
+describe('员工状态回读枚举标签（契约 ENABLED/DISABLED）', () => {
+  it('两值映射启用/停用，未登记值回落原文不硬套停用', () => {
+    expect(employeeStatusLabel('ENABLED')).toBe('启用')
+    expect(employeeStatusLabel('DISABLED')).toBe('停用')
+    expect(employeeStatusLabel('SUSPENDED')).toBe('SUSPENDED')
   })
 })

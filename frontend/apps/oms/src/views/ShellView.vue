@@ -6,6 +6,9 @@ import {
   ackOmsAnnouncement,
   ackOmsAnnouncementLocal,
   ApiError,
+  createLocalAnnouncementAttachmentStore,
+  downloadOmsAnnouncementAttachment,
+  downloadOmsAnnouncementAttachmentLocal,
   formatAttachmentSize,
   getApiClient,
   isRealApiMode,
@@ -15,6 +18,8 @@ import {
   MOCK_ANNOUNCEMENTS,
   omsAnnouncementFromDto,
   logoutFromServer,
+  saveBlobAsDownload,
+  type AnnouncementAttachment,
   type MenuNode,
   type OmsAnnouncementRecord,
 } from '@fleex/shared'
@@ -49,6 +54,8 @@ const announcementRealMode = isRealApiMode()
 const popupPending = ref<OmsAnnouncementRecord[]>([])
 const popupVisible = ref(false)
 const popupError = ref('')
+const popupAttachmentError = ref('')
+const mockAttachmentStore = createLocalAnnouncementAttachmentStore()
 const mockAckedIds = ref<Set<number>>(new Set())
 
 async function loadPopupPending() {
@@ -98,6 +105,44 @@ async function ackAnnouncement(item: OmsAnnouncementRecord) {
     }
   } catch (error) {
     popupError.value =
+      error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  }
+}
+
+async function downloadPopupAttachment(
+  item: OmsAnnouncementRecord,
+  attachment: AnnouncementAttachment,
+) {
+  if (!attachment.downloadable) return
+  popupAttachmentError.value = ''
+  try {
+    let download
+    if (announcementRealMode) {
+      const account = session.result?.profile.account ?? ''
+      download = await downloadOmsAnnouncementAttachment(
+        getApiClient(),
+        account,
+        item.id,
+        attachment.id,
+      )
+    } else {
+      const customerId = mockAnnouncementCustomerId(session.result?.profile.customerCode ?? '')
+      const result =
+        customerId == null
+          ? { ok: false, code: 'NOT_FOUND', message: `公告不存在: ${item.id}` }
+          : downloadOmsAnnouncementAttachmentLocal(
+              MOCK_ANNOUNCEMENTS,
+              mockAttachmentStore,
+              customerId,
+              item.id,
+              attachment.id,
+            )
+      if (!result.ok || !result.value) throw new ApiError(result.code, result.message, 0)
+      download = result.value
+    }
+    saveBlobAsDownload(download)
+  } catch (error) {
+    popupAttachmentError.value =
       error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
   }
 }
@@ -225,6 +270,14 @@ function onCommand(command: string) {
       class="popup-error"
       data-testid="oms-announcement-popup-error"
     />
+    <el-alert
+      v-if="popupAttachmentError"
+      :title="popupAttachmentError"
+      type="error"
+      show-icon
+      class="popup-error"
+      data-testid="oms-announcement-popup-attachment-error"
+    />
     <div
       v-for="item in popupPending"
       :key="item.id"
@@ -238,8 +291,23 @@ function onCommand(command: string) {
       <!-- 公告正文为运营录入的富文本 HTML，按原文呈现（OmsAnnouncementView 展示字段） -->
       <div class="popup-item-content" v-html="item.contentHtml" />
       <ul v-if="item.attachments.length" class="popup-item-attachments">
-        <li v-for="att in item.attachments" :key="att.fileName">
-          附件：{{ att.fileName }}（{{ formatAttachmentSize(att.sizeBytes) }}）
+        <li v-for="att in item.attachments" :key="att.id" class="popup-attachment-item">
+          <span>附件：{{ att.fileName }}（{{ formatAttachmentSize(att.sizeBytes) }}）</span>
+          <el-button
+            v-if="att.downloadable"
+            size="small"
+            :data-testid="`oms-announcement-popup-attachment-download-${att.id}`"
+            @click="downloadPopupAttachment(item, att)"
+          >
+            下载
+          </el-button>
+          <span
+            v-else
+            class="attachment-unavailable"
+            :data-testid="`oms-announcement-popup-attachment-unavailable-${att.id}`"
+          >
+            存量附件不可用
+          </span>
         </li>
       </ul>
       <div class="popup-item-actions">
@@ -337,6 +405,17 @@ function onCommand(command: string) {
   padding-left: 18px;
   color: #606266;
   font-size: 13px;
+}
+.popup-attachment-item {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 3px 0;
+}
+.attachment-unavailable {
+  color: var(--el-color-warning);
+  font-size: 12px;
 }
 .popup-item-actions {
   margin-top: 8px;

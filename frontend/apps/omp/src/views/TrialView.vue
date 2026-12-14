@@ -166,12 +166,10 @@ function runTrial() {
         <el-input-number v-model="form.qty" :min="1" data-testid="omp-trial-qty-input" />
       </el-form-item>
       <el-form-item label="计费日期">
-        <el-date-picker
-          v-model="form.date"
-          type="date"
-          value-format="YYYY-MM-DD"
-          data-testid="omp-trial-date-picker"
-        />
+        <!-- el-date-picker 不透传 data-testid 到根元素，外包 div 承载标记（§53 口径） -->
+        <div data-testid="omp-trial-date-picker">
+          <el-date-picker v-model="form.date" type="date" value-format="YYYY-MM-DD" />
+        </div>
       </el-form-item>
       <el-form-item>
         <el-button type="primary" data-testid="omp-trial-submit" @click="runTrial">试算</el-button>

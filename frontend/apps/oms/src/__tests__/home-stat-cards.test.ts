@@ -73,7 +73,7 @@ describe('OMS 首页统计卡 testid · real 模式', () => {
     if (session.result) session.result.profile.customerId = 11
   })
 
-  it('库存卡 testid 呈现服务端回读数字，可用 SKU 行不冒充呈现', async () => {
+  it('库存卡 testid 呈现服务端回读数字，可用 SKU 接 approvedProductCount（盘点 #1）', async () => {
     const fetchFn = vi.fn(async (input: string) => {
       const url = String(input)
       if (url.includes('/api/oms/billing/balance-warning')) {
@@ -91,7 +91,12 @@ describe('OMS 首页统计卡 testid · real 模式', () => {
       }
       if (url.includes('/api/oms/report/stock')) {
         return jsonResponse(
-          ok({ stockInWarehouse: 10, stockInTransit: 4, stockTotalOmsCaliber: 14 }),
+          ok({
+            stockInWarehouse: 10,
+            stockInTransit: 4,
+            stockTotalOmsCaliber: 14,
+            approvedProductCount: 6,
+          }),
         )
       }
       if (url.includes('/api/oms/outbound-orders/exceptions')) return jsonResponse(ok([]))
@@ -105,8 +110,9 @@ describe('OMS 首页统计卡 testid · real 模式', () => {
     expect(byTestId('oms-home-stock-total')?.textContent).toContain('在库总数：14')
     expect(byTestId('oms-home-stock-total')?.textContent).toContain('OMS 口径 = 在库 10 + 在途')
     expect(byTestId('oms-home-stock-in-transit')?.textContent).toContain('在途：4')
-    // real 无可用 SKU 数据源：行不呈现、testid 不出现（§56 登记，不拿演示数冒充）
-    expect(byTestId('oms-home-stock-available-sku')).toBeNull()
+    // real 可用 SKU 接 /report/stock approvedProductCount（已审核在册，盘点 #1）
+    expect(byTestId('oms-home-stock-available-sku')?.textContent).toContain('可用 SKU：6')
+    expect(byTestId('oms-home-stock-available-sku')?.textContent).toContain('含系统自动生成产品')
     expect(byTestId('oms-home-stock-caliber-note')?.textContent).toContain('OMS 在库总数含在途')
     expect(byTestId('oms-home-exceptions-count')?.textContent).toContain('待处置异常：0 单')
   })

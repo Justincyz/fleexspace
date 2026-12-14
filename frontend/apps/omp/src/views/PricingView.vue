@@ -1406,21 +1406,25 @@ onMounted(() => {
           </el-select>
         </el-form-item>
         <el-form-item label="有效期">
-          <el-date-picker
-            v-model="planForm.validFrom"
-            data-testid="omp-pricing-plan-valid-from-picker"
-            type="date"
-            value-format="YYYY-MM-DD"
-            placeholder="起"
-          />
+          <!-- el-date-picker 不透传 data-testid 到根元素，外包 div 承载标记（§53 口径） -->
+          <div data-testid="omp-pricing-plan-valid-from-picker">
+            <el-date-picker
+              v-model="planForm.validFrom"
+              type="date"
+              value-format="YYYY-MM-DD"
+              placeholder="起"
+            />
+          </div>
           <span class="sep">~</span>
-          <el-date-picker
-            v-model="planForm.validTo"
-            data-testid="omp-pricing-plan-valid-to-picker"
-            type="date"
-            value-format="YYYY-MM-DD"
-            placeholder="止"
-          />
+          <!-- el-date-picker 不透传 data-testid 到根元素，外包 div 承载标记（§53 口径） -->
+          <div data-testid="omp-pricing-plan-valid-to-picker">
+            <el-date-picker
+              v-model="planForm.validTo"
+              type="date"
+              value-format="YYYY-MM-DD"
+              placeholder="止"
+            />
+          </div>
         </el-form-item>
         <el-form-item label="费用项">
           <el-select

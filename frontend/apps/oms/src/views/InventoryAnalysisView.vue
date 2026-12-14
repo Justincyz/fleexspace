@@ -263,15 +263,17 @@ function warehouseText(row: PeriodRowDto): string {
       >
         <el-option v-for="p in productOptions" :key="p.id" :value="p.id" :label="p.label" />
       </el-select>
-      <el-date-picker
-        v-model="filterRange"
-        type="daterange"
-        value-format="YYYY-MM-DD"
-        start-placeholder="统计开始"
-        end-placeholder="统计结束"
-        class="filter-range"
-        data-testid="oms-statistics-inventory-filter-range"
-      />
+      <!-- el-date-picker 不透传 data-testid 到根元素，外包 div 承载标记（§53 口径） -->
+      <div data-testid="oms-statistics-inventory-filter-range">
+        <el-date-picker
+          v-model="filterRange"
+          type="daterange"
+          value-format="YYYY-MM-DD"
+          start-placeholder="统计开始"
+          end-placeholder="统计结束"
+          class="filter-range"
+        />
+      </div>
       <el-button type="primary" data-testid="oms-statistics-inventory-query" @click="onQuery">
         查询
       </el-button>
