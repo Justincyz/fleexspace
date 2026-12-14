@@ -1,0 +1,178 @@
+import { beforeEach, describe, expect, it } from 'vitest'
+import {
+  abandonIntegrationMessageLocal,
+  approveIntegrationConnectionLocal,
+  changeIntegrationConnectionStatusLocal,
+  createIntegrationConnectionLocal,
+  dispatchIntegrationLocal,
+  integrationMockState,
+  listIntegrationExceptionsLocal,
+  listIntegrationMessagesLocal,
+  listOrderPoolLocal,
+  orderPoolRejectKindLabel,
+  rejectOrderPoolLocal,
+  releaseOrderPoolLocal,
+  replayIntegrationMessageLocal,
+  resetIntegrationMockState,
+  resolveIntegrationExceptionLocal,
+  rotateIntegrationSecretLocal,
+  updateIntegrationConnectionLocal,
+  upsertIntegrationPairingLocal,
+  listIntegrationPairingsLocal,
+} from '../integration'
+
+/**
+ * 对接管理 mock 引擎（对接一期 D0015/P0015，契约 OMP v1.0.28）：
+ * 与后端 IntegrationConnectionService / OrderPoolService /
+ * IntegrationSupportService / IntegrationOutboxService 同语义——
+ * 登记待审核不发凭证、审核开通明文仅回执一次且不落连接状态、
+ * 状态流转守卫、订单池放行复检、异常出清、死信重放/放弃。
+ */
+describe('对接管理 mock 引擎', () => {
+  beforeEach(() => resetIntegrationMockState())
+
+  it('登记连接待审核且不签发 AppKey；同客户同来源同环境重复登记拒绝', () => {
+    const conn = createIntegrationConnectionLocal({
+      customerId: 3,
+      sourceSystemCode: 'TONGTU',
+      warehouseIds: [1],
+      directRelease: false,
+    })
+    expect(conn.status).toBe('PENDING_REVIEW')
+    expect(conn.appKey).toBeNull()
+    expect(() =>
+      createIntegrationConnectionLocal({
+        customerId: 3,
+        sourceSystemCode: 'TONGTU',
+        warehouseIds: [1],
+        directRelease: false,
+      }),
+    ).toThrow('该客户在此来源系统下已有连接（同环境）: TONGTU')
+    expect(() =>
+      createIntegrationConnectionLocal({
+        customerId: 3,
+        sourceSystemCode: 'SAIHE',
+        warehouseIds: [],
+        directRelease: false,
+      }),
+    ).toThrow('连接必须声明仓库范围（至少一个仓库）')
+  })
+
+  it('审核开通签发凭证：secret 仅回执形状、连接状态不含 secret；重复开通拒绝', () => {
+    const receipt = approveIntegrationConnectionLocal(2, 'admin')
+    expect(receipt.connection.status).toBe('ACTIVE')
+    expect(receipt.appKey).toBeTruthy()
+    expect(receipt.secret).toBeTruthy()
+    expect(receipt.callbackSecret).toBeTruthy()
+    expect(JSON.stringify(integrationMockState().connections)).not.toContain(receipt.secret)
+    expect(JSON.stringify(integrationMockState().connections)).not.toContain(receipt.callbackSecret)
+    expect(() => approveIntegrationConnectionLocal(2, 'admin')).toThrow(
+      '只有待审核连接可开通，当前状态: ACTIVE',
+    )
+  })
+
+  it('轮换与状态流转守卫：待审核不可轮换、停用终态不可恢复', () => {
+    expect(() => rotateIntegrationSecretLocal(2)).toThrow('当前状态不可轮换凭证: PENDING_REVIEW')
+    const receipt = rotateIntegrationSecretLocal(1)
+    expect(receipt.appKey).toBe('ak_mock_lingxing_001')
+    expect(changeIntegrationConnectionStatusLocal(1, 'SUSPENDED').status).toBe('SUSPENDED')
+    expect(changeIntegrationConnectionStatusLocal(1, 'ACTIVE').status).toBe('ACTIVE')
+    expect(changeIntegrationConnectionStatusLocal(1, 'DISABLED').status).toBe('DISABLED')
+    expect(() => changeIntegrationConnectionStatusLocal(1, 'ACTIVE')).toThrow(
+      '连接状态不可由 DISABLED 转为 ACTIVE',
+    )
+  })
+
+  it('连接设置更新仓库范围不能为空；配对 upsert 同键更新', () => {
+    expect(() => updateIntegrationConnectionLocal(1, { warehouseIds: [] })).toThrow(
+      '仓库范围不能为空',
+    )
+    const updated = updateIntegrationConnectionLocal(1, {
+      directRelease: true,
+      callbackUrl: '',
+      warehouseIds: [1, 2],
+    })
+    expect(updated.directRelease).toBe(true)
+    expect(updated.callbackUrl).toBeNull()
+    upsertIntegrationPairingLocal(1, {
+      pairingType: 'WAREHOUSE',
+      externalCode: 'LX-WH-LA',
+      internalCode: 'DEVWH01',
+    })
+    const pairings = listIntegrationPairingsLocal(1)
+    expect(pairings.filter((p) => p.externalCode === 'LX-WH-LA')).toHaveLength(1)
+    expect(pairings.find((p) => p.externalCode === 'LX-WH-LA')?.internalCode).toBe('DEVWH01')
+    expect(() =>
+      upsertIntegrationPairingLocal(1, { pairingType: 'SKU', externalCode: ' ' }),
+    ).toThrow('配对外部编码不能为空')
+  })
+
+  it('订单池放行：待放行转出库回填单号、重复放行幂等、SKU 待审挂起拒绝', () => {
+    const released = releaseOrderPoolLocal(1)
+    expect(released.status).toBe('RELEASED')
+    expect(released.outboundDocNo).toBeTruthy()
+    expect(releaseOrderPoolLocal(1).status).toBe('RELEASED')
+    expect(() => releaseOrderPoolLocal(2)).toThrow('SKU 待审核挂起，不可放行')
+    expect(listOrderPoolLocal('HELD_SKU_REVIEW').map((e) => e.id)).toContain(2)
+  })
+
+  it('订单池运营拒绝：原因必填、挂起待审可拒、异常随单出清、回传入队、终态不可逆', () => {
+    expect(() => rejectOrderPoolLocal(1, '  ', 'admin')).toThrow('拒绝原因不能为空')
+    expect(() => rejectOrderPoolLocal(1, 'x'.repeat(513), 'admin')).toThrow(
+      '拒绝原因不能超过 512 字',
+    )
+    const rejected = rejectOrderPoolLocal(2, '客户确认取消该单', 'admin')
+    expect(rejected.status).toBe('REJECTED')
+    expect(rejected.holdReason).toBe('运营拒绝: 客户确认取消该单')
+    expect(orderPoolRejectKindLabel(rejected)).toBe('运营拒绝')
+    // 名下 OPEN 接口异常随单出清，不留无主 OPEN 行
+    const cleared = listIntegrationExceptionsLocal().find((e) => e.id === 1)
+    expect(cleared?.status).toBe('RESOLVED')
+    expect(cleared?.resolution).toBe('订单池运营拒绝出清: 客户确认取消该单')
+    expect(cleared?.resolvedBy).toBe('admin')
+    // 回传标准事件 ORDER_REJECTED 经 outbox（连接已配回调地址 → 待发送）
+    const callback = listIntegrationMessagesLocal().find(
+      (m) => m.messageType === 'ORDER_REJECTED' && m.poolEntryId === 2,
+    )
+    expect(callback?.direction).toBe('OUTBOUND')
+    expect(callback?.status).toBe('PENDING')
+    // 终态不可逆：重复拒绝、拒绝后放行均拒；已放行不可拒绝
+    expect(() => rejectOrderPoolLocal(2, '再拒一次', 'admin')).toThrow(
+      '当前状态不可拒绝: REJECTED（已放行/已出库请走截单，已拒绝/已取消为终态不可逆）',
+    )
+    expect(() => releaseOrderPoolLocal(2)).toThrow('当前状态不可放行: REJECTED')
+    expect(() => rejectOrderPoolLocal(4, '已放行还想拒', 'admin')).toThrow(
+      '当前状态不可拒绝: RELEASED（已放行/已出库请走截单，已拒绝/已取消为终态不可逆）',
+    )
+    // 摄入侧拒绝（无运营前缀）与运营拒绝呈现可区分；非拒绝单无分类
+    const ingestion = listOrderPoolLocal('REJECTED').find((e) => e.id === 5)
+    expect(ingestion?.holdReason).not.toContain('运营拒绝')
+    expect(ingestion && orderPoolRejectKindLabel(ingestion)).toBe('摄入拒绝')
+    const pending = listOrderPoolLocal('PENDING_RELEASE')[0]
+    expect(orderPoolRejectKindLabel(pending)).toBeNull()
+  })
+
+  it('接口异常出清留痕且不可重复出清', () => {
+    const resolved = resolveIntegrationExceptionLocal(1, 'SKU 已审核通过', 'admin')
+    expect(resolved.status).toBe('RESOLVED')
+    expect(resolved.resolution).toBe('SKU 已审核通过')
+    expect(() => resolveIntegrationExceptionLocal(1, null, 'admin')).toThrow(
+      '接口异常已出清，不可重复出清',
+    )
+    expect(listIntegrationExceptionsLocal('OPEN').map((e) => e.id)).not.toContain(1)
+  })
+
+  it('回传消息：死信重放回待发送清尝试、已送达不可重放/放弃、冲刷送达', () => {
+    const replayed = replayIntegrationMessageLocal(4)
+    expect(replayed.status).toBe('PENDING')
+    expect(replayed.attempts).toBe(0)
+    expect(() => replayIntegrationMessageLocal(2)).toThrow(
+      '仅未发送成功的出站消息可重放，当前状态: SENT',
+    )
+    expect(() => abandonIntegrationMessageLocal(2)).toThrow('已发送消息不可放弃')
+    const result = dispatchIntegrationLocal()
+    expect(result.sent).toBe(1)
+    expect(result.waiting).toBe(1)
+    expect(abandonIntegrationMessageLocal(3).status).toBe('ABANDONED')
+  })
+})

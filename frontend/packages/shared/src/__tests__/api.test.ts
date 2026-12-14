@@ -192,6 +192,87 @@ describe('ApiClient 信封解析与错误透传', () => {
   })
 })
 
+describe('ApiClient multipart/blob（公告附件 D0014）', () => {
+  it('XHR 上传：真实进度、Bearer 头、不手写 multipart Content-Type', async () => {
+    configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '7' })
+    setAuthToken({ token: 'tok-upload', expiresAt: null, account: 'admin', end: 'omp' })
+    const instances: Array<Record<string, unknown>> = []
+    class FakeXMLHttpRequest {
+      upload: { onprogress: ((event: ProgressEvent) => void) | null } = { onprogress: null }
+      status = 0
+      responseText = ''
+      onload: (() => void) | null = null
+      onerror: (() => void) | null = null
+      onabort: (() => void) | null = null
+      method = ''
+      url = ''
+      headers: Record<string, string> = {}
+      body: unknown = null
+      constructor() {
+        instances.push(this as unknown as Record<string, unknown>)
+      }
+      open(method: string, url: string) {
+        this.method = method
+        this.url = url
+      }
+      setRequestHeader(name: string, value: string) {
+        this.headers[name] = value
+      }
+      send(body: unknown) {
+        this.body = body
+        this.upload.onprogress?.({
+          lengthComputable: true,
+          loaded: 5,
+          total: 10,
+        } as ProgressEvent)
+        this.status = 200
+        this.responseText = JSON.stringify(ok({ id: 7 }))
+        this.onload?.()
+      }
+    }
+    vi.stubGlobal('XMLHttpRequest', FakeXMLHttpRequest)
+    const progress: number[] = []
+    const formData = new FormData()
+    formData.append('file', new File(['%PDF-1.4'], '说明.pdf'), '说明.pdf')
+    const data = await createApiClient().upload<{ id: number }>(
+      '/api/omp/announcements/42/attachments',
+      formData,
+      { onProgress: (p) => progress.push(p.percent) },
+    )
+    expect(data).toEqual({ id: 7 })
+    expect(progress).toEqual([0, 50, 100])
+    expect(instances[0]).toMatchObject({
+      method: 'POST',
+      url: 'http://api.test/api/omp/announcements/42/attachments',
+      headers: { Authorization: 'Bearer tok-upload' },
+    })
+    expect(instances[0]?.headers).not.toHaveProperty('Content-Type')
+    expect(instances[0]?.headers).not.toHaveProperty('X-Tenant-Id')
+    clearAuthToken()
+  })
+
+  it('blob 下载失败解析错误信封；OMS account 按令牌归一', async () => {
+    configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '7' })
+    setAuthToken({ token: 'tok-oms', expiresAt: null, account: 'devcust', end: 'oms' })
+    const fetchFn = vi.fn<FetchFn>(async () =>
+      jsonResponse({ code: 'NOT_FOUND', message: '附件不存在: 7', data: null }, 404),
+    )
+    const client = createApiClient({ fetchFn })
+    await expect(
+      client.download('/api/oms/announcements/42/attachments/7/download', {
+        account: 'someone-else',
+      }),
+    ).rejects.toMatchObject({ code: 'NOT_FOUND', message: '附件不存在: 7', status: 404 })
+    expect(fetchFn.mock.calls[0]![0]).toBe(
+      'http://api.test/api/oms/announcements/42/attachments/7/download?account=devcust',
+    )
+    expect((fetchFn.mock.calls[0]![1]?.headers as Record<string, string>)['Authorization']).toBe(
+      'Bearer tok-oms',
+    )
+    clearAuthToken()
+  })
+})
+
 describe('端点路径与参数（契约对齐）', () => {
   it('预警列表带筛选参数、处理动作走 POST /{id}/handle', async () => {
     const fetchFn = vi.fn<FetchFn>(async () => jsonResponse(ok([])))

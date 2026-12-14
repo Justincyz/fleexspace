@@ -93,7 +93,6 @@ export interface EmployeeDisablePreviewDto {
   transferTarget: EmployeeDisableTransferTargetDto | null
   transferCustomers: EmployeeDisableTransferCustomerDto[]
   interceptions: EmployeeDisableInterceptionDto[]
-  clearedInterceptions: EmployeeDisableInterceptionDto[]
   blockers: EmployeeDisableBlockerDto[]
   warnings: string[]
   canDisable: boolean
@@ -687,7 +686,6 @@ interface PreviewComputation {
   effectiveFallbackId: number | null
   transferCustomers: EmployeeDisableTransferCustomerDto[]
   interceptions: EmployeeDisableInterceptionDto[]
-  clearedInterceptions: EmployeeDisableInterceptionDto[]
   blockers: EmployeeDisableBlockerDto[]
   warnings: string[]
   directSubordinateCount: number
@@ -841,7 +839,6 @@ function computePreview(
   const otherEnabled = state.employees.filter((e) => e.status === 'ENABLED' && e.id !== employeeId)
   const selfEnabled = employee.status === 'ENABLED'
   const interceptions: EmployeeDisableInterceptionDto[] = []
-  const clearedInterceptions: EmployeeDisableInterceptionDto[] = []
   if (selfEnabled) {
     for (const warehouse of state.warehouses.filter((w) => w.enabled).sort((a, b) => a.id - b.id)) {
       if (
@@ -869,7 +866,6 @@ function computePreview(
         })
       }
     }
-    const boundCustomerIds = new Set(bindings.map((b) => b.customerId))
     for (const customer of state.customers
       .filter((c) => !c.deleted && c.status !== 'DISABLED')
       .sort((a, b) => a.id - b.id)) {
@@ -877,21 +873,16 @@ function computePreview(
         canAccessCustomer(employee, customer.id) &&
         !otherEnabled.some((e) => canAccessCustomer(e, customer.id))
       ) {
-        const hit: EmployeeDisableInterceptionDto = {
+        // 客户维命中随绑定转交解除不拦截（P0011 §六.2）：转交目标计入
+        // otherEnabled，目标可达时本判定不命中；原 clearedInterceptions
+        // 恒空（QA 第 47 轮 S3），契约 OMP v1.0.29 移除，结果口径不变。
+        interceptions.push({
           dimension: 'VISIBLE_CUSTOMER',
           objectId: customer.id,
           objectCode: customer.code,
           objectName: customer.name,
           message: `客户 ${customer.code}（${customer.name}）仅 ${employee.account} 可见，请先扩可见客户范围给接替人`,
-        }
-        if (boundCustomerIds.has(customer.id) && target && canAccessCustomer(target, customer.id)) {
-          clearedInterceptions.push({
-            ...hit,
-            message: `客户 ${customer.code}（${customer.name}）唯一可见命中随绑定转交至 ${target.account} 解除`,
-          })
-        } else {
-          interceptions.push(hit)
-        }
+        })
       }
     }
   }
@@ -976,7 +967,6 @@ function computePreview(
     effectiveFallbackId,
     transferCustomers,
     interceptions,
-    clearedInterceptions,
     blockers,
     warnings,
     directSubordinateCount,
@@ -1030,7 +1020,6 @@ export function previewDisableLocal(
         : null,
     transferCustomers: data.transferCustomers,
     interceptions: data.interceptions,
-    clearedInterceptions: data.clearedInterceptions,
     blockers: data.blockers,
     warnings: data.warnings,
     canDisable: !alreadyDisabled && data.blockers.length === 0,

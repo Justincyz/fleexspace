@@ -1292,7 +1292,8 @@ export function filterEmployeesLocal(
     .filter(
       (row) =>
         !filter.status ||
-        (filter.status === 'ENABLED' ? row.status === '启用' : row.status === '停用'),
+        (filter.status === 'ENABLED' && row.status === '启用') ||
+        (filter.status === 'DISABLED' && row.status === '停用'),
     )
   return { items: matched.slice(page * size, page * size + size), total: matched.length }
 }

@@ -742,7 +742,13 @@ export async function deleteOrphanTxFixture(docNo: string): Promise<void> {
 // 自有产品，提交后即为真实业务单据，不删除清理（零跨卷影响）。
 // ---------------------------------------------------------------------------
 
-/** 直落同品多行出库单（单头 + 按入参顺序的同品行），返回订单 id。 */
+/**
+ * 直落同品多行出库单（单头 + 按入参顺序的同品行），返回订单 id。
+ * 第 56 轮适配迁移第二十三支双标记列（source_type/execution_type/
+ * settlement_mode NOT NULL 无默认值）：夹具按存量回填口径落
+ * OMS_MANUAL/SELF_OPERATED_WAREHOUSE/PLATFORM_SETTLED（与迁移
+ * 回填值一致），断言口径不变。
+ */
 export async function insertDirectOutboundOrderFixture(args: {
   tenantId: number;
   customerId: number;
@@ -757,11 +763,13 @@ export async function insertDirectOutboundOrderFixture(args: {
     `INSERT INTO out_outbound_order (tenant_id, created_at, updated_at, created_by, updated_by, doc_no, ` +
       `customer_id, warehouse_id, channel_code, channel_type, recipient_name, recipient_country, ` +
       `recipient_state, recipient_city, recipient_address, recipient_zip, currency, oms_status, ` +
-      `wms_status, interception_status, reviewed, truncation_confirmed) VALUES ` +
+      `wms_status, interception_status, reviewed, truncation_confirmed, ` +
+      `source_type, execution_type, settlement_mode) VALUES ` +
       `(${args.tenantId}, now(), now(), 'qa-automation-fixture', 'qa-automation-fixture', '${args.docNo}', ` +
       `${args.customerId}, ${args.warehouseId}, 'USPS', 'WAREHOUSE_LABEL', 'Tom', 'US', ` +
       `'CA', 'Los Angeles', '1 Main St', '90210', 'USD', 'PENDING_SUBMIT', ` +
-      `'NOT_SYNCED', 'NONE', false, false) RETURNING id`,
+      `'NOT_SYNCED', 'NONE', false, false, ` +
+      `'OMS_MANUAL', 'SELF_OPERATED_WAREHOUSE', 'PLATFORM_SETTLED') RETURNING id`,
   );
   const orderId = Number(lines[0]);
   if (!orderId) throw new Error(`直造出库单夹具失败：${lines.join('; ')}`);

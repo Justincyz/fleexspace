@@ -56,7 +56,12 @@ import type {
 } from './pricing'
 import type { DefectiveDisposalRecord } from './disposition'
 import type {
-  AnnouncementAttachmentMeta,
+  AnnouncementAttachment,
+  AnnouncementAttachmentDownload,
+  AnnouncementAttachmentScanStatus,
+  AnnouncementAttachmentStatus,
+  AnnouncementAttachmentUploadFile,
+  AnnouncementAttachmentUploadProgress,
   AnnouncementRecord,
   AnnouncementSaveInput,
   OmsAnnouncementRecord,
@@ -67,6 +72,23 @@ import type {
   GenericFeeRecordStatus,
   GenericFeeRelatedDocType,
 } from './generic-fee'
+import type {
+  IntegrationConnection,
+  IntegrationConnectionStatus,
+  IntegrationCredentialReceipt,
+  IntegrationDispatchResult,
+  IntegrationEnvironment,
+  IntegrationExceptionRecord,
+  IntegrationExceptionStatus,
+  IntegrationExceptionType,
+  IntegrationMessage,
+  IntegrationMessageDirection,
+  IntegrationMessageStatus,
+  IntegrationPairingStatus,
+  IntegrationPairingType,
+  OrderPoolEntry,
+  OrderPoolStatus,
+} from './integration'
 import type {
   CustomerResponsibleEmployeeDto,
   EmployeeDisablePreviewDto,
@@ -308,6 +330,11 @@ function handleSessionInvalid(): void {
 
 export type FetchFn = (input: string, init?: RequestInit) => Promise<Response>
 
+export interface ApiUploadOptions {
+  query?: Record<string, QueryValue>
+  onProgress?: (progress: AnnouncementAttachmentUploadProgress) => void
+}
+
 export interface ApiClient {
   get<T>(path: string, query?: Record<string, QueryValue>): Promise<T>
   post<T>(path: string, body?: unknown, query?: Record<string, QueryValue>): Promise<T>
@@ -315,6 +342,13 @@ export interface ApiClient {
   put<T>(path: string, body?: unknown, query?: Record<string, QueryValue>): Promise<T>
   /** DELETE 动词（账号簇接线包新增：OMP 客户软删 DELETE /api/omp/customers/{id} 为首个消费方） */
   del<T>(path: string, query?: Record<string, QueryValue>): Promise<T>
+  /** multipart 单文件上传；浏览器走 XHR 取得真实上传进度，响应仍是统一 JSON 信封。 */
+  upload<T>(path: string, formData: FormData, options?: ApiUploadOptions): Promise<T>
+  /** 鉴权代理二进制下载；成功回 Blob，失败仍解析统一 JSON 错误信封。 */
+  download(
+    path: string,
+    query?: Record<string, QueryValue>,
+  ): Promise<AnnouncementAttachmentDownload>
 }
 
 type QueryValue = string | number | boolean | null | undefined
@@ -343,12 +377,10 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
   // fetch 在调用时点解析（测试以 stubGlobal 注入、浏览器用原生 fetch），不在构造时捕获
   const fetchFn: FetchFn = options.fetchFn ?? ((input, init) => globalThis.fetch(input, init))
 
-  async function request<T>(
-    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+  function prepareRequest(
     path: string,
-    body?: unknown,
     query?: Record<string, QueryValue>,
-  ): Promise<T> {
+  ): { url: string; headers: Record<string, string>; isAuthPath: boolean } {
     // 鉴权口径（安全轮）：登录/登出端点不走会话失效处置；real 模式业务请求以令牌为身份。
     // OMS 多阶段续走端点（change-password / verify）与 /login 同为公开端点：带租户头
     // 定位、不带令牌（阶段间未签发令牌）、错码等 400 不触发会话失效处置。
@@ -372,10 +404,55 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         }
       }
     }
+    return { url: buildUrl(baseUrl, path, effectiveQuery), headers, isAuthPath }
+  }
+
+  function throwEnvelopeError<T>(
+    status: number,
+    envelope: ApiResponseEnvelope<T> | null,
+    isAuthPath: boolean,
+  ): never {
+    if (!envelope) {
+      throw new ApiError(`HTTP_${status}`, `服务返回不可解析响应（HTTP ${status}）`, status)
+    }
+    // 401 SESSION_INVALID（令牌无/伪造/过期/已吊销）：先清令牌并触发应用处置
+    // （清会话 + 跳登录页），原始错误仍以 ApiError 透传调用方。
+    if (status === 401 && envelope.code === 'SESSION_INVALID' && !isAuthPath) {
+      handleSessionInvalid()
+    }
+    throw new ApiError(
+      envelope.code || `HTTP_${status}`,
+      envelope.message || `请求失败（HTTP ${status}）`,
+      status,
+      envelope.data,
+    )
+  }
+
+  function parseEnvelope<T>(status: number, text: string, isAuthPath: boolean): T {
+    let envelope: ApiResponseEnvelope<T> | null = null
+    try {
+      envelope = JSON.parse(text) as ApiResponseEnvelope<T>
+    } catch {
+      envelope = null
+    }
+    if (!envelope || status < 200 || status >= 300 || envelope.code !== '0') {
+      return throwEnvelopeError(status, envelope, isAuthPath)
+    }
+    return envelope.data as T
+  }
+
+  async function request<T>(
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    path: string,
+    body?: unknown,
+    query?: Record<string, QueryValue>,
+  ): Promise<T> {
+    const prepared = prepareRequest(path, query)
+    const headers = { ...prepared.headers }
     if (method === 'POST' || method === 'PUT') headers['Content-Type'] = 'application/json'
     let response: Response
     try {
-      response = await fetchFn(buildUrl(baseUrl, path, effectiveQuery), {
+      response = await fetchFn(prepared.url, {
         method,
         headers,
         ...(method === 'POST' || method === 'PUT' ? { body: JSON.stringify(body ?? {}) } : {}),
@@ -387,33 +464,116 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
         0,
       )
     }
-    let envelope: ApiResponseEnvelope<T> | null = null
+    return parseEnvelope<T>(response.status, await response.text(), prepared.isAuthPath)
+  }
+
+  async function upload<T>(
+    path: string,
+    formData: FormData,
+    uploadOptions: ApiUploadOptions = {},
+  ): Promise<T> {
+    const prepared = prepareRequest(path, uploadOptions.query)
+    const file = formData.get('file')
+    const fileSize =
+      file && typeof file === 'object' && 'size' in file && typeof file.size === 'number'
+        ? file.size
+        : 0
+    uploadOptions.onProgress?.({ loaded: 0, total: fileSize, percent: 0 })
+
+    // fetch 没有上传进度事件；浏览器环境用 XHR，鉴权头与错误信封仍走同一收口。
+    // 不手写 multipart Content-Type，boundary 必须由浏览器生成。
+    if (typeof XMLHttpRequest !== 'undefined' && !options.fetchFn) {
+      return new Promise<T>((resolve, reject) => {
+        const xhr = new XMLHttpRequest()
+        xhr.open('POST', prepared.url)
+        for (const [name, value] of Object.entries(prepared.headers)) {
+          xhr.setRequestHeader(name, value)
+        }
+        xhr.upload.onprogress = (event) => {
+          const total = event.lengthComputable && event.total > 0 ? event.total : fileSize
+          const percent = total > 0 ? Math.min(100, Math.floor((event.loaded / total) * 100)) : 0
+          uploadOptions.onProgress?.({ loaded: event.loaded, total, percent })
+        }
+        xhr.onload = () => {
+          try {
+            const data = parseEnvelope<T>(xhr.status, xhr.responseText, prepared.isAuthPath)
+            uploadOptions.onProgress?.({
+              loaded: fileSize,
+              total: fileSize,
+              percent: 100,
+            })
+            resolve(data)
+          } catch (error) {
+            reject(error)
+          }
+        }
+        xhr.onerror = () =>
+          reject(new ApiError('NETWORK_ERROR', '网络请求失败：附件上传连接中断', 0))
+        xhr.onabort = () => reject(new ApiError('NETWORK_ERROR', '网络请求失败：附件上传已取消', 0))
+        xhr.send(formData)
+      })
+    }
+
+    let response: Response
     try {
-      envelope = (await response.json()) as ApiResponseEnvelope<T>
+      response = await fetchFn(prepared.url, {
+        method: 'POST',
+        headers: prepared.headers,
+        body: formData,
+      })
+    } catch (cause) {
+      throw new ApiError(
+        'NETWORK_ERROR',
+        `网络请求失败：${cause instanceof Error ? cause.message : String(cause)}`,
+        0,
+      )
+    }
+    const data = parseEnvelope<T>(response.status, await response.text(), prepared.isAuthPath)
+    uploadOptions.onProgress?.({ loaded: fileSize, total: fileSize, percent: 100 })
+    return data
+  }
+
+  async function download(
+    path: string,
+    query?: Record<string, QueryValue>,
+  ): Promise<AnnouncementAttachmentDownload> {
+    const prepared = prepareRequest(path, query)
+    let response: Response
+    try {
+      response = await fetchFn(prepared.url, { method: 'GET', headers: prepared.headers })
+    } catch (cause) {
+      throw new ApiError(
+        'NETWORK_ERROR',
+        `网络请求失败：${cause instanceof Error ? cause.message : String(cause)}`,
+        0,
+      )
+    }
+    if (!response.ok) {
+      return throwEnvelopeError(
+        response.status,
+        await readErrorEnvelope(response),
+        prepared.isAuthPath,
+      )
+    }
+    const blob = await response.blob()
+    const contentType =
+      response.headers.get('content-type') || blob.type || 'application/octet-stream'
+    return {
+      fileName: fileNameFromContentDisposition(response.headers.get('content-disposition')),
+      contentType,
+      sizeBytes: blob.size,
+      blob,
+    }
+  }
+
+  async function readErrorEnvelope(
+    response: Response,
+  ): Promise<ApiResponseEnvelope<unknown> | null> {
+    try {
+      return (await response.json()) as ApiResponseEnvelope<unknown>
     } catch {
-      envelope = null
+      return null
     }
-    if (!envelope) {
-      throw new ApiError(
-        `HTTP_${response.status}`,
-        `服务返回不可解析响应（HTTP ${response.status}）`,
-        response.status,
-      )
-    }
-    if (!response.ok || envelope.code !== '0') {
-      // 401 SESSION_INVALID（令牌无/伪造/过期/已吊销）：先清令牌并触发应用处置
-      // （清会话 + 跳登录页），原始错误仍以 ApiError 透传调用方。
-      if (response.status === 401 && envelope.code === 'SESSION_INVALID' && !isAuthPath) {
-        handleSessionInvalid()
-      }
-      throw new ApiError(
-        envelope.code || `HTTP_${response.status}`,
-        envelope.message || `请求失败（HTTP ${response.status}）`,
-        response.status,
-        envelope.data,
-      )
-    }
-    return envelope.data as T
   }
 
   return {
@@ -425,7 +585,39 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       request<T>('PUT', path, body, query),
     del: <T>(path: string, query?: Record<string, QueryValue>) =>
       request<T>('DELETE', path, undefined, query),
+    upload,
+    download,
   }
+}
+
+function fileNameFromContentDisposition(header: string | null): string {
+  if (!header) return 'attachment'
+  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(header)?.[1]
+  if (encoded) {
+    try {
+      return decodeURIComponent(encoded.replace(/^"|"$/g, ''))
+    } catch {
+      return encoded
+    }
+  }
+  const plain = /filename="?([^";]+)"?/i.exec(header)?.[1]
+  return plain ? plain.trim() : 'attachment'
+}
+
+/**
+ * 把鉴权代理下载得到的 Blob 交给浏览器保存。对象 URL 只在本次点击内
+ * 短暂存在，不形成可分享的公开直链；文件名优先用服务端回执。
+ */
+export function saveBlobAsDownload(download: AnnouncementAttachmentDownload): void {
+  const url = URL.createObjectURL(download.blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = download.fileName
+  anchor.rel = 'noopener'
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 /** 按当前配置（模式/基地址/租户）现取客户端；页面统一入口。 */
@@ -1082,6 +1274,11 @@ export interface OmsStockSummary {
   stockInTransit: number
   /** OMS 口径合计 = 在库（含锁定）+ 在途（TC-WP10-007） */
   stockTotalOmsCaliber: number
+  /**
+   * OMS 可用 SKU = 已审核在册产品数（规格 §6.1，客户口径、退役不计，
+   * 子账号仓库权限不收窄；契约 OMS v1.0.27，WP-10 盘点 #1）
+   */
+  approvedProductCount: number
 }
 
 /**
@@ -1097,7 +1294,66 @@ export async function getOmsStockSummary(
     stockInWarehouse: dto.stockInWarehouse,
     stockInTransit: dto.stockInTransit,
     stockTotalOmsCaliber: dto.stockTotalOmsCaliber,
+    approvedProductCount: dto.approvedProductCount,
   }
+}
+
+/**
+ * OMP 首页汇总（契约 OMP v1.0.30 GET /api/omp/home/summary，WP-10 盘点
+ * #2/#3/#4，backend/README §81）：全租户范围单点（scope=ALL_TENANT，
+ * OMP 无仓库切换壳），四卡真实数 + 库存两值，口径名随响应下发与 OMS
+ * 同名不同义分开命名（可用 SKU = 有可用库存的 SKU 数；在库总数不含在途）。
+ */
+export interface OmpHomeSummary {
+  scope: string
+  customerTotal: number
+  customerActive: number
+  customerPending: number
+  customerDisabled: number
+  warehouseTotal: number
+  warehouseEnabled: number
+  zoneTotal: number
+  zoneEnabled: number
+  locationTotal: number
+  locationEnabled: number
+  pendingReviewProductCount: number
+  employeeTotal: number
+  employeeEnabled: number
+  availableSkuCount: number
+  availableSkuCaliber: string
+  stockInWarehouseTotal: number
+  stockInWarehouseCaliber: string
+}
+
+export async function getOmpHomeSummary(client: ApiClient): Promise<OmpHomeSummary> {
+  return client.get<OmpHomeSummary>('/api/omp/home/summary')
+}
+
+/**
+ * WMS 首页汇总（契约 WMS v1.0.22 GET /api/wms/home/summary?warehouseId=，
+ * WP-10 盘点 #2/#3/#5，backend/README §81）：当前仓库范围
+ * （scope=WAREHOUSE），库存两值（口径名随响应）+ 五队列真实计数，
+ * 队列状态集合后端单点定义。
+ */
+export interface WmsHomeSummary {
+  scope: string
+  warehouseId: number
+  availableSkuCount: number
+  availableSkuCaliber: string
+  stockInWarehouseTotal: number
+  stockInWarehouseCaliber: string
+  pendingReceivingCount: number
+  pendingPutawayCount: number
+  pendingOutboundCount: number
+  pendingInterceptionCount: number
+  pendingRelabelCount: number
+}
+
+export async function getWmsHomeSummary(
+  client: ApiClient,
+  warehouseId: number,
+): Promise<WmsHomeSummary> {
+  return client.get<WmsHomeSummary>('/api/wms/home/summary', { warehouseId })
 }
 
 export const OMS_STATUS_FROM_API: Record<string, OmsOutboundStatus> = {
@@ -2765,6 +3021,8 @@ export interface BillDto {
   totalAmount: number | string
   status: string
   writtenOffAmount: number | string
+  /** 账单生成日期（契约 OMP v1.0.29 持久化回读；存量回填 created_at 日期） */
+  generateDate?: string | null
   createdAt?: string
 }
 
@@ -2814,7 +3072,13 @@ export function listOmpBillableDocuments(
  */
 export function generateOmpBill(
   client: ApiClient,
-  payload: { customerId: number; feeDocIds?: number[]; genericFeeRecordIds?: number[] },
+  payload: {
+    customerId: number
+    feeDocIds?: number[]
+    genericFeeRecordIds?: number[]
+    /** 账单生成日期（契约 OMP v1.0.29；省略 = 服务端当日，未来日拒绝） */
+    generateDate?: string
+  },
 ): Promise<BillDto> {
   return client.post<BillDto>('/api/omp/bills', payload)
 }
@@ -2875,7 +3139,9 @@ export function billFromDto(
     writtenOffAmount: moneyString(dto.writtenOffAmount),
     feeDocNos: ctx.feeDocNos ?? [],
     genericFeeDocNos: ctx.genericFeeDocNos ?? [],
-    createdAtIso: dto.createdAt ?? '',
+    // 生成日期为账单业务日期面（mock 同口径落 createdAtIso）；存量无
+    // generateDate 时回落服务端 createdAt，不臆造。
+    createdAtIso: dto.generateDate ? `${dto.generateDate}T00:00:00.000Z` : (dto.createdAt ?? ''),
   }
 }
 
@@ -4194,13 +4460,26 @@ export function listOmsBusinessWarehouses(client: ApiClient): Promise<OmsBusines
 // 过渡面随列表端点落地退役，见前端进度 §25）
 // ---------------------------------------------------------------------------
 
+/** 员工状态枚举（契约 OMP EmployeeView.status / 状态筛选 / 启停请求同集） */
+export type EmployeeStatus = 'ENABLED' | 'DISABLED'
+
+/** 员工状态呈现标签（real 回读与 mock 本地状态同文：启用 / 停用，不作「禁用」） */
+export const EMPLOYEE_STATUS_LABELS: Record<EmployeeStatus, string> = {
+  ENABLED: '启用',
+  DISABLED: '停用',
+}
+
+/** 回读状态标签：契约两值映射中文，未登记值回落原文（不硬套停用冒充已知态） */
+export function employeeStatusLabel(status: string): string {
+  return EMPLOYEE_STATUS_LABELS[status as EmployeeStatus] ?? status
+}
+
 /** 与后端 EmployeeController.EmployeeView 逐字对齐（不回 passwordHash；P0011 字段 v1.0.23） */
 export interface EmployeeDto {
   id: number
   account: string
   name: string
-  /** ENABLED / DISABLED */
-  status: string
+  status: EmployeeStatus
   roleId: number | null
   wmsVisibleWarehouseIds: number[]
   ompVisibleWarehouseIds: number[]
@@ -4224,8 +4503,7 @@ export interface EmployeePageDto {
 export interface EmployeeListFilter {
   /** 账号或姓名包含匹配（大小写不敏感），空白不过滤 */
   keyword?: string
-  /** ENABLED / DISABLED */
-  status?: string
+  status?: EmployeeStatus
   /** true = 仅未设上级员工（P0011 未设上级清单） */
   withoutSuperior?: boolean
   /** 仅该员工的直属下属 */
@@ -4282,14 +4560,14 @@ export function setOmpEmployeeDataScope(
 }
 
 /**
- * 员工启用/禁用：ENABLED 直接启用且不拉回已转交客户；DISABLED 自契约 v1.0.23
+ * 员工启用/停用：ENABLED 直接启用且不拉回已转交客户；DISABLED 自契约 v1.0.23
  * 起改走 P0011 停用确认逻辑（拦截回 409 EMPLOYEE_DISABLE_BLOCKED 不变更状态）。
  * 页面停用一律走预览两步（disable-preview + disable），本函数只供启用腿。
  */
 export function setOmpEmployeeStatus(
   client: ApiClient,
   id: number,
-  status: 'ENABLED' | 'DISABLED',
+  status: EmployeeStatus,
 ): Promise<EmployeeDto> {
   return client.post<EmployeeDto>(`/api/omp/employees/${id}/status`, { status })
 }
@@ -5998,16 +6276,34 @@ export function getOmsRelabelWorkRecord(
 //   已发布回 409「已发布公告不可直接编辑，请废弃后新建: {id}」、已废弃回
 //   409 终态原文；发布仅草稿、发布时间 = 发布动作时刻（仅立即发布）。
 // - 指定客户目标集在控制器逐个校验存在（不存在回 404「客户不存在: {id}」）；
-//   附件只收元数据（扩展名白名单 / 单个 ≤10MB / 每条 ≤10 个，超限 400 原文）。
-// - OMS 展示面 3 操作：公告区列表 / 弹窗待确认集 / 确认回写（account 定
-//   归属客户，ack 按账号维度落痕、幂等）；回读视图只出展示字段。
+//   附件为独立子资源（D0014 / 契约 v1.0.26）：草稿 multipart 逐个上传、
+//   草稿移除、OMP 追溯下载；保存请求不再携带附件元数据（双写退役）。
+// - OMS 展示面 4 操作：公告区列表 / 弹窗待确认集 / 确认回写 / 附件下载
+//   （account 定归属客户，ack 按账号维度落痕、幂等；下载每次复检已发布
+//   + 受众可见 + READY）；回读视图只出展示字段。
 // ---------------------------------------------------------------------------
 
-/** 与后端 AnnouncementController.AttachmentDto 逐字对齐 */
+/** 与契约 OMP AnnouncementAttachment 逐字对齐 */
 export interface AnnouncementAttachmentDto {
+  id: number
   fileName: string
   extension: string
+  contentType: string | null
   sizeBytes: number
+  status: AnnouncementAttachmentStatus
+  scanStatus: AnnouncementAttachmentScanStatus
+  downloadable: boolean
+}
+
+/** 与契约 OMS OmsAnnouncementAttachment 逐字对齐（扫描字段不出客户面） */
+export interface OmsAnnouncementAttachmentDto {
+  id: number
+  fileName: string
+  extension: string
+  contentType: string | null
+  sizeBytes: number
+  status: 'READY' | 'LEGACY_UNAVAILABLE'
+  downloadable: boolean
 }
 
 /** 与后端 AnnouncementController.AnnouncementView 逐字对齐 */
@@ -6034,7 +6330,6 @@ export interface SaveAnnouncementPayload {
   audience: string
   targetCustomerIds: number[]
   permanent: boolean
-  attachments: AnnouncementAttachmentDto[]
 }
 
 /** 公告搜索筛选（状态/名称/创建时间窗，与契约参数逐项对齐；时间窗双闭） */
@@ -6081,13 +6376,51 @@ export function discardOmpAnnouncement(client: ApiClient, id: number): Promise<A
   return client.post<AnnouncementDto>(`/api/omp/announcements/${id}/discard`)
 }
 
+/** 草稿附件上传（multipart 单文件 file；进度由 shared XHR 客户端回传） */
+export function uploadOmpAnnouncementAttachment(
+  client: ApiClient,
+  announcementId: number,
+  file: AnnouncementAttachmentUploadFile,
+  onProgress?: (progress: AnnouncementAttachmentUploadProgress) => void,
+): Promise<AnnouncementAttachmentDto> {
+  const formData = new FormData()
+  formData.append('file', file as unknown as Blob, file.name)
+  return client.upload<AnnouncementAttachmentDto>(
+    `/api/omp/announcements/${announcementId}/attachments`,
+    formData,
+    { onProgress },
+  )
+}
+
+/** 草稿附件移除（回执 status=REMOVED；已发布/已废弃后端回 409） */
+export function removeOmpAnnouncementAttachment(
+  client: ApiClient,
+  announcementId: number,
+  attachmentId: number,
+): Promise<AnnouncementAttachmentDto> {
+  return client.del<AnnouncementAttachmentDto>(
+    `/api/omp/announcements/${announcementId}/attachments/${attachmentId}`,
+  )
+}
+
+/** OMP 追溯下载（草稿/已发布/已废弃均可；二进制经后端鉴权代理） */
+export function downloadOmpAnnouncementAttachment(
+  client: ApiClient,
+  announcementId: number,
+  attachmentId: number,
+): Promise<AnnouncementAttachmentDownload> {
+  return client.download(
+    `/api/omp/announcements/${announcementId}/attachments/${attachmentId}/download`,
+  )
+}
+
 /** 与后端 OmsAnnouncementController.OmsAnnouncementView 逐字对齐（只出展示字段） */
 export interface OmsAnnouncementDto {
   id: number
   title: string
   contentHtml: string
   permanent: boolean
-  attachments: AnnouncementAttachmentDto[]
+  attachments: OmsAnnouncementAttachmentDto[]
   publishedAt: string
 }
 
@@ -6123,10 +6456,49 @@ export function ackOmsAnnouncement(
   return client.post<AnnouncementAckDto>(`/api/oms/announcements/${id}/ack`, undefined, { account })
 }
 
+/** OMS 附件下载（account 定归属客户；不可见/存量不可用统一 404） */
+export function downloadOmsAnnouncementAttachment(
+  client: ApiClient,
+  account: string,
+  announcementId: number,
+  attachmentId: number,
+): Promise<AnnouncementAttachmentDownload> {
+  return client.download(
+    `/api/oms/announcements/${announcementId}/attachments/${attachmentId}/download`,
+    { account },
+  )
+}
+
 // ---------- DTO → 页面记录映射（映射动作在本层收口，页面不直接消费 DTO） ----------
 
-function announcementAttachmentFromDto(dto: AnnouncementAttachmentDto): AnnouncementAttachmentMeta {
-  return { fileName: dto.fileName, extension: dto.extension, sizeBytes: dto.sizeBytes }
+export function announcementAttachmentFromDto(
+  dto: AnnouncementAttachmentDto,
+): AnnouncementAttachment {
+  return {
+    id: dto.id,
+    fileName: dto.fileName,
+    extension: dto.extension,
+    contentType: dto.contentType ?? null,
+    sizeBytes: dto.sizeBytes,
+    status: dto.status,
+    scanStatus: dto.scanStatus ?? null,
+    downloadable: dto.downloadable,
+  }
+}
+
+function omsAnnouncementAttachmentFromDto(
+  dto: OmsAnnouncementAttachmentDto,
+): AnnouncementAttachment {
+  return {
+    id: dto.id,
+    fileName: dto.fileName,
+    extension: dto.extension,
+    contentType: dto.contentType ?? null,
+    sizeBytes: dto.sizeBytes,
+    status: dto.status,
+    scanStatus: null,
+    downloadable: dto.downloadable,
+  }
 }
 
 /** OMP 公告 DTO → 页面记录（状态/受众枚举在本层收口为页面联合类型） */
@@ -6156,7 +6528,7 @@ export function omsAnnouncementFromDto(dto: OmsAnnouncementDto): OmsAnnouncement
     title: dto.title,
     contentHtml: dto.contentHtml,
     permanent: dto.permanent,
-    attachments: (dto.attachments ?? []).map(announcementAttachmentFromDto),
+    attachments: (dto.attachments ?? []).map(omsAnnouncementAttachmentFromDto),
     publishedAtIso: dto.publishedAt,
   }
 }
@@ -6169,10 +6541,384 @@ export function announcementSavePayload(input: AnnouncementSaveInput): SaveAnnou
     audience: input.audience,
     targetCustomerIds: [...input.targetCustomerIds],
     permanent: input.permanent,
-    attachments: input.attachments.map((att) => ({
-      fileName: att.fileName,
-      extension: att.extension,
-      sizeBytes: att.sizeBytes,
-    })),
   }
+}
+
+// ---------------------------------------------------------------------------
+// 外部系统对接管理（对接一期，契约 OMP v1.0.27 新增 19 操作、v1.0.28
+// 补订单池运营拒绝，权限 OMP-11.7；backend/README §78/§79）：
+// 连接/配对/订单池/接口异常/回传消息。
+// DTO 与后端 OmpIntegrationController 视图逐字对齐；secret 明文仅开通/
+// 轮换回执形状出现一次，连接列表形状无 secret 字段（永不回显）。
+// ---------------------------------------------------------------------------
+
+export interface IntegrationConnectionDto {
+  id: number
+  customerId: number
+  sourceSystemCode: string
+  adapterId: string | null
+  role: string
+  authType: string
+  environment: IntegrationEnvironment
+  status: IntegrationConnectionStatus
+  settlementMode: string
+  appKey: string | null
+  callbackUrl: string | null
+  directRelease: boolean
+  warehouseIds: number[]
+  capabilityJson: string | null
+  approvedBy: string | null
+  approvedAt: string | null
+  remark: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface IntegrationCredentialDto {
+  connection: IntegrationConnectionDto
+  appKey: string
+  secret: string
+  callbackSecret: string
+}
+
+export interface IntegrationPairingDto {
+  id: number
+  connectionId: number
+  pairingType: IntegrationPairingType
+  externalCode: string
+  internalRefId: number | null
+  internalCode: string | null
+  mappingType: string
+  status: IntegrationPairingStatus
+}
+
+export interface OrderPoolEntryDto {
+  id: number
+  docNo: string
+  connectionId: number
+  customerId: number
+  warehouseId: number | null
+  externalOrderNo: string
+  businessIdentityKey: string
+  platformOrderNo: string | null
+  storeCode: string | null
+  status: OrderPoolStatus
+  sourceType: string
+  executionType: string
+  settlementMode: string
+  channelCode: string | null
+  outboundDocNo: string | null
+  holdReason: string | null
+  releasedAt: string | null
+  shippedAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface OrderPoolLineDto {
+  id: number
+  externalSku: string
+  productId: number | null
+  systemSku: string | null
+  qty: number
+  skuStatus: string
+}
+
+export interface IntegrationExceptionDto {
+  id: number
+  connectionId: number
+  poolEntryId: number | null
+  warehouseId: number | null
+  type: IntegrationExceptionType
+  reason: string
+  status: IntegrationExceptionStatus
+  ownerAccount: string | null
+  resolvedBy: string | null
+  resolvedAt: string | null
+  resolution: string | null
+  createdAt: string
+}
+
+export interface IntegrationMessageDto {
+  id: number
+  direction: IntegrationMessageDirection
+  connectionId: number
+  messageType: string
+  poolEntryId: number | null
+  externalRef: string | null
+  status: IntegrationMessageStatus
+  outcome: string | null
+  attempts: number
+  nextRetryAt: string | null
+  lastError: string | null
+  ownerAccount: string | null
+  sentAt: string | null
+  createdAt: string
+}
+
+export function integrationConnectionFromDto(dto: IntegrationConnectionDto): IntegrationConnection {
+  return {
+    id: dto.id,
+    customerId: dto.customerId,
+    sourceSystemCode: dto.sourceSystemCode,
+    adapterId: dto.adapterId,
+    role: dto.role,
+    authType: dto.authType,
+    environment: dto.environment,
+    status: dto.status,
+    settlementMode: dto.settlementMode,
+    appKey: dto.appKey,
+    callbackUrl: dto.callbackUrl,
+    directRelease: dto.directRelease,
+    warehouseIds: [...(dto.warehouseIds ?? [])],
+    capabilityJson: dto.capabilityJson,
+    approvedBy: dto.approvedBy,
+    approvedAtIso: dto.approvedAt,
+    remark: dto.remark,
+    createdAtIso: dto.createdAt,
+    updatedAtIso: dto.updatedAt,
+  }
+}
+
+export function integrationCredentialFromDto(
+  dto: IntegrationCredentialDto,
+): IntegrationCredentialReceipt {
+  return {
+    connection: integrationConnectionFromDto(dto.connection),
+    appKey: dto.appKey,
+    secret: dto.secret,
+    callbackSecret: dto.callbackSecret,
+  }
+}
+
+export function orderPoolEntryFromDto(dto: OrderPoolEntryDto): OrderPoolEntry {
+  return {
+    id: dto.id,
+    docNo: dto.docNo,
+    connectionId: dto.connectionId,
+    customerId: dto.customerId,
+    warehouseId: dto.warehouseId,
+    externalOrderNo: dto.externalOrderNo,
+    businessIdentityKey: dto.businessIdentityKey,
+    platformOrderNo: dto.platformOrderNo,
+    storeCode: dto.storeCode,
+    status: dto.status,
+    sourceType: dto.sourceType,
+    executionType: dto.executionType,
+    settlementMode: dto.settlementMode,
+    channelCode: dto.channelCode,
+    outboundDocNo: dto.outboundDocNo,
+    holdReason: dto.holdReason,
+    releasedAtIso: dto.releasedAt,
+    shippedAtIso: dto.shippedAt,
+    createdAtIso: dto.createdAt,
+    updatedAtIso: dto.updatedAt,
+  }
+}
+
+export function integrationExceptionFromDto(
+  dto: IntegrationExceptionDto,
+): IntegrationExceptionRecord {
+  return {
+    id: dto.id,
+    connectionId: dto.connectionId,
+    poolEntryId: dto.poolEntryId,
+    warehouseId: dto.warehouseId,
+    type: dto.type,
+    reason: dto.reason,
+    status: dto.status,
+    ownerAccount: dto.ownerAccount,
+    resolvedBy: dto.resolvedBy,
+    resolvedAtIso: dto.resolvedAt,
+    resolution: dto.resolution,
+    createdAtIso: dto.createdAt,
+  }
+}
+
+export function integrationMessageFromDto(dto: IntegrationMessageDto): IntegrationMessage {
+  return {
+    id: dto.id,
+    direction: dto.direction,
+    connectionId: dto.connectionId,
+    messageType: dto.messageType,
+    poolEntryId: dto.poolEntryId,
+    externalRef: dto.externalRef,
+    status: dto.status,
+    outcome: dto.outcome,
+    attempts: dto.attempts,
+    nextRetryAtIso: dto.nextRetryAt,
+    lastError: dto.lastError,
+    ownerAccount: dto.ownerAccount,
+    sentAtIso: dto.sentAt,
+    createdAtIso: dto.createdAt,
+  }
+}
+
+export interface CreateIntegrationConnectionPayload {
+  customerId: number
+  sourceSystemCode: string
+  environment?: IntegrationEnvironment
+  warehouseIds: number[]
+  directRelease: boolean
+  callbackUrl?: string | null
+  remark?: string | null
+}
+
+export function createOmpIntegrationConnection(
+  client: ApiClient,
+  payload: CreateIntegrationConnectionPayload,
+): Promise<IntegrationConnectionDto> {
+  return client.post<IntegrationConnectionDto>('/api/omp/integration/connections', payload)
+}
+
+export function listOmpIntegrationConnections(
+  client: ApiClient,
+): Promise<IntegrationConnectionDto[]> {
+  return client.get<IntegrationConnectionDto[]>('/api/omp/integration/connections')
+}
+
+/** 运营审核开通：secret 明文仅本响应出现一次 */
+export function approveOmpIntegrationConnection(
+  client: ApiClient,
+  id: number,
+): Promise<IntegrationCredentialDto> {
+  return client.post<IntegrationCredentialDto>(`/api/omp/integration/connections/${id}/approve`, {})
+}
+
+export function rotateOmpIntegrationSecret(
+  client: ApiClient,
+  id: number,
+): Promise<IntegrationCredentialDto> {
+  return client.post<IntegrationCredentialDto>(
+    `/api/omp/integration/connections/${id}/rotate-secret`,
+    {},
+  )
+}
+
+export function suspendOmpIntegrationConnection(
+  client: ApiClient,
+  id: number,
+): Promise<IntegrationConnectionDto> {
+  return client.post<IntegrationConnectionDto>(`/api/omp/integration/connections/${id}/suspend`, {})
+}
+
+export function activateOmpIntegrationConnection(
+  client: ApiClient,
+  id: number,
+): Promise<IntegrationConnectionDto> {
+  return client.post<IntegrationConnectionDto>(
+    `/api/omp/integration/connections/${id}/activate`,
+    {},
+  )
+}
+
+export function disableOmpIntegrationConnection(
+  client: ApiClient,
+  id: number,
+): Promise<IntegrationConnectionDto> {
+  return client.post<IntegrationConnectionDto>(`/api/omp/integration/connections/${id}/disable`, {})
+}
+
+export function updateOmpIntegrationConnection(
+  client: ApiClient,
+  id: number,
+  payload: { directRelease?: boolean; callbackUrl?: string | null; warehouseIds?: number[] },
+): Promise<IntegrationConnectionDto> {
+  return client.put<IntegrationConnectionDto>(`/api/omp/integration/connections/${id}`, payload)
+}
+
+export function listOmpIntegrationPairings(
+  client: ApiClient,
+  connectionId: number,
+): Promise<IntegrationPairingDto[]> {
+  return client.get<IntegrationPairingDto[]>(
+    `/api/omp/integration/connections/${connectionId}/pairings`,
+  )
+}
+
+export function upsertOmpIntegrationPairing(
+  client: ApiClient,
+  connectionId: number,
+  payload: {
+    pairingType: IntegrationPairingType
+    externalCode: string
+    internalRefId?: number | null
+    internalCode?: string | null
+  },
+): Promise<IntegrationPairingDto> {
+  return client.put<IntegrationPairingDto>(
+    `/api/omp/integration/connections/${connectionId}/pairings`,
+    payload,
+  )
+}
+
+export function listOmpOrderPool(
+  client: ApiClient,
+  status?: OrderPoolStatus,
+): Promise<OrderPoolEntryDto[]> {
+  return client.get<OrderPoolEntryDto[]>('/api/omp/integration/order-pool', { status })
+}
+
+export function getOmpOrderPoolDetail(
+  client: ApiClient,
+  id: number,
+): Promise<{ entry: OrderPoolEntryDto; lines: OrderPoolLineDto[] }> {
+  return client.get<{ entry: OrderPoolEntryDto; lines: OrderPoolLineDto[] }>(
+    `/api/omp/integration/order-pool/${id}`,
+  )
+}
+
+export function releaseOmpOrderPool(client: ApiClient, id: number): Promise<OrderPoolEntryDto> {
+  return client.post<OrderPoolEntryDto>(`/api/omp/integration/order-pool/${id}/release`, {})
+}
+
+/** 运营拒绝（契约 OMP v1.0.28）：原因必填 ≤512 字，终态不可逆 */
+export function rejectOmpOrderPool(
+  client: ApiClient,
+  id: number,
+  reason: string,
+): Promise<OrderPoolEntryDto> {
+  return client.post<OrderPoolEntryDto>(`/api/omp/integration/order-pool/${id}/reject`, {
+    reason,
+  })
+}
+
+export function listOmpIntegrationExceptions(
+  client: ApiClient,
+  status?: IntegrationExceptionStatus,
+): Promise<IntegrationExceptionDto[]> {
+  return client.get<IntegrationExceptionDto[]>('/api/omp/integration/exceptions', { status })
+}
+
+export function resolveOmpIntegrationException(
+  client: ApiClient,
+  id: number,
+  resolution?: string | null,
+): Promise<IntegrationExceptionDto> {
+  return client.post<IntegrationExceptionDto>(`/api/omp/integration/exceptions/${id}/resolve`, {
+    resolution: resolution ?? null,
+  })
+}
+
+export function listOmpIntegrationMessages(client: ApiClient): Promise<IntegrationMessageDto[]> {
+  return client.get<IntegrationMessageDto[]>('/api/omp/integration/messages')
+}
+
+export function replayOmpIntegrationMessage(
+  client: ApiClient,
+  id: number,
+): Promise<IntegrationMessageDto> {
+  return client.post<IntegrationMessageDto>(`/api/omp/integration/messages/${id}/replay`, {})
+}
+
+export function abandonOmpIntegrationMessage(
+  client: ApiClient,
+  id: number,
+): Promise<IntegrationMessageDto> {
+  return client.post<IntegrationMessageDto>(`/api/omp/integration/messages/${id}/abandon`, {})
+}
+
+/** 手动冲刷回传 + 出库状态同步 */
+export function dispatchOmpIntegration(client: ApiClient): Promise<IntegrationDispatchResult> {
+  return client.post<IntegrationDispatchResult>('/api/omp/integration/dispatch', {})
 }

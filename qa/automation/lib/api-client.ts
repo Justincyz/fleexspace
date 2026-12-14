@@ -1061,6 +1061,70 @@ export class FleexClient {
     return this.get(`/api/oms/announcements?account=${encodeURIComponent(account)}`);
   }
 
+  // ----- 公告附件文件体（D0014，契约 OMP/OMS v1.0.26；第 55 轮转化） -----
+  // 上传/移除/追溯下载为服务端真权限校验面（OMP-7.2.3/7.2.6、7.2.1），
+  // qaauto 角色无 OMP-7 节点——调用方须显式传具公告权限员工令牌。
+
+  /** OMP 草稿附件上传（multipart 单文件 file；token 缺省 qaauto）。 */
+  async uploadAnnouncementAttachment(
+    announcementId: number,
+    fileName: string,
+    bytes: Buffer,
+    token?: string,
+  ): Promise<ApiResult> {
+    const form = new FormData();
+    form.append('file', new Blob([new Uint8Array(bytes)]), fileName);
+    const resp = await fetch(`${this.base}/api/omp/announcements/${announcementId}/attachments`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token ?? (await employeeToken())}` },
+      body: form,
+    });
+    const text = await resp.text();
+    let body: ApiResult['body'];
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = { message: text };
+    }
+    return { status: resp.status, body };
+  }
+
+  /** OMP 草稿附件移除（行留痕 REMOVED；已发布/已废弃 409）。 */
+  async removeAnnouncementAttachment(
+    announcementId: number,
+    attachmentId: number,
+    token?: string,
+  ): Promise<ApiResult> {
+    return this.request(
+      'DELETE',
+      `/api/omp/announcements/${announcementId}/attachments/${attachmentId}`,
+      undefined,
+      token ?? (await employeeToken()),
+    );
+  }
+
+  /** 附件下载原始响应（OMP 追溯 / OMS 受众面共用；二进制不走信封）。 */
+  async downloadAnnouncementAttachmentRaw(
+    path: string,
+    token: string,
+  ): Promise<{ status: number; headers: Record<string, string>; bytes: Buffer; body?: any }> {
+    const resp = await fetch(`${this.base}${path}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const bytes = Buffer.from(await resp.arrayBuffer());
+    const headers: Record<string, string> = {};
+    resp.headers.forEach((v, k) => {
+      headers[k.toLowerCase()] = v;
+    });
+    let body: any;
+    try {
+      body = JSON.parse(bytes.toString('utf8'));
+    } catch {
+      body = undefined;
+    }
+    return { status: resp.status, headers, bytes, body };
+  }
+
   // ----- 换标工作记录（TC-WP07-013，backend/README §66，契约 WMS v1.0.20 / OMS v1.0.21；第 40 轮转化） -----
 
   /** WMS 建立换标作业记录（退件单须 COUNTED；守卫原文见 §66）。 */
@@ -1663,9 +1727,15 @@ export class FleexClient {
     return this.empGet(`/api/omp/bills/billable-documents?customerId=${customerId}`);
   }
 
-  /** 生成账单（生成即费用单转 POSTED 出账；调整金额在此时合并过账）。 */
-  createBill(customerId: number, feeDocIds: number[]) {
-    return this.empPost('/api/omp/bills', { customerId, feeDocIds });
+  /** 生成账单（生成即费用单转 POSTED 出账；调整金额在此时合并过账）。
+   * generateDate 可选（契约 OMP v1.0.29，规格 §9.1）：省略 = 服务端
+   * 当日，允许选今日，未来日 400；落库后读面回读。 */
+  createBill(customerId: number, feeDocIds: number[], generateDate?: string) {
+    return this.empPost('/api/omp/bills', {
+      customerId,
+      feeDocIds,
+      ...(generateDate ? { generateDate } : {}),
+    });
   }
 
   /** OMP 账单列表（含未审核，运营口径）。 */

@@ -144,7 +144,7 @@ WITH_E2E=1 ./run-all.sh  # 全量 + 追加浏览器 E2E（qa/e2e B10 页面卷�
 | `regression/FEATURE-MAP.md` | 用例库 182 条 → feature 文件的映射规划与已落地清单 |
 | `regression/ts-bootstrap.cjs` | ts-node 进程级注册引导（见「选型」） |
 | `fixtures/` | 本工程测试数据与场景坐标（`scenarios.ts`：D0007 演示坐标 + 演示凭据口径，出处 = `database/seed/dev-demo-dataset.md`；与 `database/fixtures/` 隔离） |
-| `e2e/` | 浏览器 E2E（`qa/e2e/` 独立套件：冒烟 3 + B10 G1–G7 转化落地，32 例全绿 skipped 0（D-53-01/D-53-02 第 54 轮销项；第 53 轮首页卡批）；run-all 默认不含，`WITH_E2E=1` 追加调用（第 49 轮接入，默认关）） |
+| `e2e/` | 浏览器 E2E（`qa/e2e/` 独立套件：冒烟 3 + B10 G1–G7 转化落地，36 例全绿 skipped 0（第 58 轮三端首页真实数据扩断言；D-53-01/D-53-02 第 54 轮销项）；run-all 默认不含，`WITH_E2E=1` 追加调用（第 49 轮接入，默认关）） |
 | `playwright.config.ts` / `cucumber.mjs` | 两套运行器配置（报告口径在此） |
 
 ## 覆盖（本轮）
@@ -518,3 +518,40 @@ WITH_E2E=1 ./run-all.sh  # 全量 + 追加浏览器 E2E（qa/e2e B10 页面卷�
   **21 passed (6.2s)** + Cucumber
   **347 scenarios (347 passed) / 3843 steps (3843 passed)**，
   `AUTOMATION ALL PASS`，零回退。
+- **公告附件全链核验与转化（第 55 轮）**：announcements 卷
+  附件元数据腿随 D0014 双写退役改写；新卷
+  announcement-attachments 5 场景（全链/安全腿/数量移除/
+  存量 LEGACY/权限门）；E2E 公告附件页面腿 2 例。收尾门
+  Playwright API **21 passed** + Cucumber
+  **352 scenarios (352 passed) / 3897 steps (3897 passed)**
+  + E2E **34 passed / skipped 0**，零回退；首跑超时与
+  弹窗 overlay 污染链定性见第 55 轮报告。
+- **外部对接一期全链核验与转化（第 56 轮）**：新卷
+  integration-phase1 6 场景（连接开通凭证一次呈现/双键幂等/
+  身份键去重/直通/未知 SKU 挂起/拒绝三态/降级死信重放/
+  凭证生命周期/配对中心，回调替身签名复算）；E2E 对接管理
+  四页签页面腿 2 例。迁移 23 双标记列打破 outbound-multiline
+  DbTool 夹具已按回填口径适配。收尾门 Playwright API
+  **21 passed** + Cucumber
+  **358 scenarios (358 passed) / 3996 steps (3996 passed)**
+  + E2E **36 passed / skipped 0**，零回退；首跑失败定性见
+  第 56 轮报告。
+- **登记小项转化（第 57 轮）**：p0011 卷 clearedInterceptions
+  恒空断言随契约 OMP v1.0.29 字段移除改字段不存在；wp09 卷
+  新增 R57-01 账单生成日期腿（未来日拒绝/过去日与今日落库
+  双读面回读/省略默认当日）。收尾门 Playwright API
+  **21 passed** + Cucumber
+  **359 scenarios (359 passed) / 4018 steps (4018 passed)**
+  + E2E **36 passed / skipped 0**，零回退；首跑步超时定性
+  见第 57 轮报告。
+- **三端首页真实数据核验（第 58 轮）**：新卷 home-summary
+  1 场景（隔离客户产品审核 + 入库上架链驱动 OMS
+  approvedProductCount、OMP 全租户四卡/两值、WMS 五队列/
+  两值相对基线增量）；E2E 三端 home-cards 页面腿扩数值断言
+  （OMS 可用 SKU 缺席转数值、OMP 全租户标注+四卡+两值口径名、
+  WMS 五队列+两值+建设进度卡退役）。TC-WP10-004/007 转全转、
+  006 部分转（C 类 #6–#8 待拍板）。收尾门 Playwright API
+  **21 passed** + Cucumber
+  **360 scenarios (360 passed) / 4033 steps (4033 passed)**
+  + E2E **36 passed / skipped 0**，零回退；首跑 OMP 卡片文本
+  解析口径定性见第 58 轮报告。

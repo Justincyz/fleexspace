@@ -245,8 +245,8 @@ describe('P0011 目标不可达与唯一可见人', () => {
   it('客户维并拢：绑定客户目标可达不拦截；未绑唯一可见保留拦截', () => {
     const state = fresh()
     // admin（转交目标）能看见绑定客户 5PAE001 → 该客户不构成唯一可见拦截
-    // （后端判定 otherEnabled 含转交目标，clearedInterceptions 实际恒空，
-    // 前端仍渲染该字段；口径登记见前端进度 §51）
+    // （判定 otherEnabled 含转交目标，命中随转交解除不进 interceptions；
+    // 原 clearedInterceptions 恒空字段契约 OMP v1.0.29 已移除）
     const adminEmp = state.employees.find((e) => e.id === 1)!
     adminEmp.visibleCustomerIds = [1, 2]
     const wmsEmp = state.employees.find((e) => e.id === 3)!
@@ -259,7 +259,7 @@ describe('P0011 目标不可达与唯一可见人', () => {
     opsEmp.visibleCustomerIds = [1, 3]
     const preview = previewDisableLocal(state, 2, admin)
     expect(preview.value?.interceptions.map((i) => i.objectCode)).not.toContain('5PAE001')
-    expect(preview.value?.clearedInterceptions).toEqual([])
+    expect(preview.value).not.toHaveProperty('clearedInterceptions')
     // 未绑的 5PAE003 仅 omp.ops 可见 → 保留拦截
     expect(preview.value?.interceptions.map((i) => i.objectCode)).toContain('5PAE003')
     expect(preview.value?.canDisable).toBe(false)

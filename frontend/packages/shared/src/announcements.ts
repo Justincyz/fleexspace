@@ -11,9 +11,13 @@
  * - OMS 展示：公告区 = 本客户可见的已发布公告（发布时间倒序，永久展示者
  *   常驻于此）；弹窗待确认集 = 可见集 − 本账号已确认集（ack 按账号维度
  *   落痕、幂等，确认后不再弹窗；ack 不是已读回执，一期不做已读回执）。
- * - 附件只落元数据（文件名 / 扩展名 / 大小）：扩展名白名单
- *   zip/rar/xlsx/docx/pdf/png/jpeg/jpg/mp4、单个 ≤10MB、每条 ≤10 个；
- *   文件本体上传与存储不在本面包范围。
+ * - 附件为独立子资源（D0014，契约 OMP/OMS v1.0.26、backend/README §76）：
+ *   先保存草稿，再逐个上传文件体；扩展名白名单
+ *   zip/rar/xlsx/docx/pdf/png/jpeg/jpg/mp4、实际字节单个 ≤10MB、每条
+ *   ≤10 个，文件头与容器校验防改名伪装。已发布不可增删；存量元数据行
+ *   LEGACY_UNAVAILABLE 明示不可用、不伪造下载入口；下载一律经后端鉴权
+ *   代理（mock 以本地附件引擎同语义保存字节）。保存公告不再发送附件
+ *   元数据，旧双写已退役。
  * - 本地规则（mock 模式）与后端 AnnouncementService 逐条同源：校验顺序、
  *   错误码与明示文案照原文（见各函数注释），页面以 `[code] message`
  *   呈现，与 real 模式 ApiError 透传同形。
@@ -27,11 +31,50 @@ import { MOCK_CUSTOMERS } from './masterdata'
 export type AnnouncementStatusCode = 'DRAFT' | 'PUBLISHED' | 'DISCARDED'
 export type AnnouncementAudienceCode = 'ALL' | 'SPECIFIC'
 
-export interface AnnouncementAttachmentMeta {
+export type AnnouncementAttachmentStatus =
+  'READY' | 'QUARANTINED' | 'REMOVED' | 'LEGACY_UNAVAILABLE'
+export type AnnouncementAttachmentScanStatus = 'PASSED' | 'INFECTED' | 'NOT_SCANNED'
+
+/** 公告附件子资源页面形（OMP AnnouncementAttachment / OMS 子集同形；OMS 不下发 scanStatus） */
+export interface AnnouncementAttachment {
+  id: number
   fileName: string
-  /** 扩展名（小写比对），白名单见 ANNOUNCEMENT_ATTACHMENT_EXTENSIONS */
+  /** 扩展名（服务端规范化小写），白名单见 ANNOUNCEMENT_ATTACHMENT_EXTENSIONS */
   extension: string
+  /** 服务端文件头探测内容类型；存量元数据行为 null */
+  contentType: string | null
+  /** 实际字节数 */
   sizeBytes: number
+  status: AnnouncementAttachmentStatus
+  /** OMP 追溯面扫描结论；OMS 客户面不下发时为 null */
+  scanStatus: AnnouncementAttachmentScanStatus | null
+  /** 仅 READY 为 true；页面不得仅凭状态自行伪造下载入口 */
+  downloadable: boolean
+}
+
+/** 旧名称兼容别名；新代码统一使用 AnnouncementAttachment。 */
+export type AnnouncementAttachmentMeta = AnnouncementAttachment
+
+/** 上传文件最小形状（浏览器 File 天然满足；单测可构造同形对象） */
+export interface AnnouncementAttachmentUploadFile {
+  name: string
+  size: number
+  type?: string
+  arrayBuffer?: () => Promise<ArrayBuffer>
+}
+
+export interface AnnouncementAttachmentUploadProgress {
+  loaded: number
+  total: number
+  /** 0–100 整数百分比；total 未知时按已传字节与文件大小估算后钳制 */
+  percent: number
+}
+
+export interface AnnouncementAttachmentDownload {
+  fileName: string
+  contentType: string
+  sizeBytes: number
+  blob: Blob
 }
 
 /** OMP 发布面回读记录（AnnouncementView 页面形，时刻为 ISO 字符串） */
@@ -44,7 +87,7 @@ export interface AnnouncementRecord {
   audience: AnnouncementAudienceCode
   targetCustomerIds: number[]
   permanent: boolean
-  attachments: AnnouncementAttachmentMeta[]
+  attachments: AnnouncementAttachment[]
   status: AnnouncementStatusCode
   publishedAtIso: string | null
   createdBy: string
@@ -58,18 +101,17 @@ export interface OmsAnnouncementRecord {
   title: string
   contentHtml: string
   permanent: boolean
-  attachments: AnnouncementAttachmentMeta[]
+  attachments: AnnouncementAttachment[]
   publishedAtIso: string
 }
 
-/** 保存入参（SaveAnnouncementRequest 页面形；附件 sizeBytes 可空 = 页面未录入大小，后端按 0 落） */
+/** 保存入参（SaveAnnouncementRequest 页面形；附件走独立子资源，保存不携带附件元数据） */
 export interface AnnouncementSaveInput {
   title: string
   contentHtml: string
   audience: AnnouncementAudienceCode
   targetCustomerIds: number[]
   permanent: boolean
-  attachments: AnnouncementAttachmentMeta[]
 }
 
 export const ANNOUNCEMENT_STATUS_LABELS: Record<AnnouncementStatusCode, string> = {
@@ -113,6 +155,59 @@ export function formatAttachmentSize(sizeBytes: number): string {
   return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
+export const ANNOUNCEMENT_ATTACHMENT_STATUS_LABELS: Record<AnnouncementAttachmentStatus, string> = {
+  READY: '可下载',
+  QUARANTINED: '已隔离',
+  REMOVED: '已移除',
+  LEGACY_UNAVAILABLE: '存量附件不可用',
+}
+
+export const ANNOUNCEMENT_ATTACHMENT_SCAN_LABELS: Record<AnnouncementAttachmentScanStatus, string> =
+  {
+    PASSED: '扫描通过',
+    INFECTED: '扫描命中',
+    NOT_SCANNED: '未扫描',
+  }
+
+/** 扩展名 → 服务端探测内容类型（与 AttachmentContentValidator.contentTypeOf 同表） */
+export function announcementAttachmentContentType(extension: string): string {
+  switch (extension.toLowerCase()) {
+    case 'zip':
+      return 'application/zip'
+    case 'rar':
+      return 'application/vnd.rar'
+    case 'xlsx':
+      return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    case 'docx':
+      return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    case 'pdf':
+      return 'application/pdf'
+    case 'png':
+      return 'image/png'
+    case 'jpeg':
+    case 'jpg':
+      return 'image/jpeg'
+    case 'mp4':
+      return 'video/mp4'
+    default:
+      return 'application/octet-stream'
+  }
+}
+
+export function cloneAnnouncementAttachment(
+  attachment: AnnouncementAttachment,
+): AnnouncementAttachment {
+  return { ...attachment }
+}
+
+export function cloneAnnouncementRecord(row: AnnouncementRecord): AnnouncementRecord {
+  return {
+    ...row,
+    targetCustomerIds: [...row.targetCustomerIds],
+    attachments: row.attachments.map(cloneAnnouncementAttachment),
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 本地规则结果（与 ExchangeRateLocalResult / WarningLocalResult 同形）
 // ---------------------------------------------------------------------------
@@ -133,8 +228,294 @@ function announcementOk<T>(value: T): AnnouncementLocalResult<T> {
 }
 
 // ---------------------------------------------------------------------------
+// 附件内容校验（mock 与后端 AttachmentContentValidator 同序同文）：
+// 文件名规范化/双扩展名 → 数量（上传函数）→ 实际字节上限 → 空文件 →
+// 文件头签名 → zip/xlsx/docx 容器与加密条目。扩展名只是第一道门，
+// mock 不采信 File.type，real 仍以后端回执为最终判定。
+// ---------------------------------------------------------------------------
+
+const ANNOUNCEMENT_ATTACHMENT_DANGEROUS_INNER_EXTENSIONS = new Set([
+  'exe',
+  'dll',
+  'com',
+  'bat',
+  'cmd',
+  'sh',
+  'ps1',
+  'msi',
+  'jar',
+  'class',
+  'js',
+  'vbs',
+  'scr',
+  'html',
+  'htm',
+  'svg',
+  'php',
+  'jsp',
+  'asp',
+  'aspx',
+])
+
+export interface AnnouncementAttachmentFileNameCheck {
+  fileName: string
+  extension: string
+}
+
+export function checkAnnouncementAttachmentFileName(
+  rawFileName: string,
+): AnnouncementLocalResult<AnnouncementAttachmentFileNameCheck> {
+  if (!rawFileName || !rawFileName.trim())
+    return announcementFail('VALIDATION_FAILED', '附件文件名不能为空')
+  const normalized = rawFileName.replace(/\\/g, '/')
+  const fileName = normalized.slice(normalized.lastIndexOf('/') + 1).trim()
+  if (
+    !fileName ||
+    fileName.length > 256 ||
+    [...fileName].some((char) => char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f)
+  ) {
+    return announcementFail('VALIDATION_FAILED', `附件文件名非法: ${rawFileName}`)
+  }
+  const dot = fileName.lastIndexOf('.')
+  if (dot <= 0 || dot === fileName.length - 1)
+    return announcementFail('VALIDATION_FAILED', `附件文件名缺少扩展名: ${fileName}`)
+  const extension = fileName.slice(dot + 1).toLowerCase()
+  if (!ANNOUNCEMENT_ATTACHMENT_EXTENSIONS.has(extension))
+    return announcementFail('VALIDATION_FAILED', `附件扩展名不支持: ${extension}`)
+  const stem = fileName.slice(0, dot)
+  const innerDot = stem.lastIndexOf('.')
+  if (innerDot > 0) {
+    const inner = stem.slice(innerDot + 1).toLowerCase()
+    if (ANNOUNCEMENT_ATTACHMENT_DANGEROUS_INNER_EXTENSIONS.has(inner)) {
+      return announcementFail('VALIDATION_FAILED', `附件文件名疑似双扩展名伪装: ${fileName}`)
+    }
+  }
+  return announcementOk({ fileName, extension })
+}
+
+function announcementBytesStartWith(bytes: Uint8Array, signature: number[]): boolean {
+  return (
+    bytes.length >= signature.length && signature.every((value, index) => bytes[index] === value)
+  )
+}
+
+function announcementAttachmentSignatureMatches(extension: string, bytes: Uint8Array): boolean {
+  switch (extension) {
+    case 'zip':
+    case 'xlsx':
+    case 'docx':
+      return (
+        announcementBytesStartWith(bytes, [0x50, 0x4b, 0x03, 0x04]) ||
+        announcementBytesStartWith(bytes, [0x50, 0x4b, 0x05, 0x06]) ||
+        announcementBytesStartWith(bytes, [0x50, 0x4b, 0x07, 0x08])
+      )
+    case 'rar':
+      return announcementBytesStartWith(bytes, [0x52, 0x61, 0x72, 0x21, 0x1a, 0x07])
+    case 'pdf':
+      return announcementBytesStartWith(bytes, [0x25, 0x50, 0x44, 0x46, 0x2d])
+    case 'png':
+      return announcementBytesStartWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    case 'jpeg':
+    case 'jpg':
+      return announcementBytesStartWith(bytes, [0xff, 0xd8, 0xff])
+    case 'mp4':
+      return (
+        bytes.length >= 8 &&
+        bytes[4] === 0x66 &&
+        bytes[5] === 0x74 &&
+        bytes[6] === 0x79 &&
+        bytes[7] === 0x70
+      )
+    default:
+      return false
+  }
+}
+
+function validateAnnouncementZipContainer(
+  extension: string,
+  bytes: Uint8Array,
+): AnnouncementLocalResult<true> {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const u16 = (offset: number) => view.getUint16(offset, true)
+  const u32 = (offset: number) => view.getUint32(offset, true)
+  let eocd = -1
+  const min = Math.max(0, bytes.length - 22 - 0xffff)
+  for (let offset = bytes.length - 22; offset >= min; offset -= 1) {
+    if (u32(offset) === 0x06054b50 && offset + 22 + u16(offset + 20) === bytes.length) {
+      eocd = offset
+      break
+    }
+  }
+  if (eocd < 0)
+    return announcementFail('VALIDATION_FAILED', `附件压缩容器损坏或不可读: ${extension}`)
+  const entries = u16(eocd + 10)
+  let position = u32(eocd + 16)
+  let hasContentTypes = false
+  let hasOfficeDir = false
+  const decoder = new TextDecoder()
+  for (let index = 0; index < Math.min(entries, 1024); index += 1) {
+    if (position + 46 > bytes.length || u32(position) !== 0x02014b50) {
+      return announcementFail('VALIDATION_FAILED', `附件压缩容器损坏或不可读: ${extension}`)
+    }
+    const flags = u16(position + 8)
+    if ((flags & 0x0001) !== 0) {
+      return announcementFail(
+        'VALIDATION_FAILED',
+        `加密压缩包无法完整扫描，首发不支持: ${extension}`,
+      )
+    }
+    const nameLength = u16(position + 28)
+    const extraLength = u16(position + 30)
+    const commentLength = u16(position + 32)
+    if (position + 46 + nameLength > bytes.length) {
+      return announcementFail('VALIDATION_FAILED', `附件压缩容器损坏或不可读: ${extension}`)
+    }
+    const entryName = decoder.decode(bytes.slice(position + 46, position + 46 + nameLength))
+    if (entryName === '[Content_Types].xml') hasContentTypes = true
+    if (extension === 'xlsx' && entryName.startsWith('xl/')) hasOfficeDir = true
+    if (extension === 'docx' && entryName.startsWith('word/')) hasOfficeDir = true
+    position += 46 + nameLength + extraLength + commentLength
+  }
+  if ((extension === 'xlsx' || extension === 'docx') && !(hasContentTypes && hasOfficeDir)) {
+    return announcementFail(
+      'VALIDATION_FAILED',
+      `附件内容与扩展名不一致（非 Office Open XML 容器）: ${extension}`,
+    )
+  }
+  return announcementOk(true)
+}
+
+export interface ValidatedAnnouncementAttachmentFile extends AnnouncementAttachmentFileNameCheck {
+  contentType: string
+  sizeBytes: number
+  bytes: Uint8Array
+}
+
+/** 校验已读入的实际字节；调用方先做文件名与数量检查时可复用同一判定。 */
+export function validateAnnouncementAttachmentBytes(
+  checkedName: AnnouncementAttachmentFileNameCheck,
+  bytes: Uint8Array,
+): AnnouncementLocalResult<ValidatedAnnouncementAttachmentFile> {
+  if (bytes.length > ANNOUNCEMENT_ATTACHMENT_MAX_BYTES) {
+    return announcementFail('VALIDATION_FAILED', `附件大小超过上限 10MB: ${checkedName.fileName}`)
+  }
+  if (bytes.length <= 0) return announcementFail('VALIDATION_FAILED', '附件文件为空')
+  if (!announcementAttachmentSignatureMatches(checkedName.extension, bytes)) {
+    return announcementFail(
+      'VALIDATION_FAILED',
+      `附件内容与扩展名不一致（疑似改名伪装）: ${checkedName.extension}`,
+    )
+  }
+  if (['zip', 'xlsx', 'docx'].includes(checkedName.extension)) {
+    const container = validateAnnouncementZipContainer(checkedName.extension, bytes)
+    if (!container.ok) return announcementFail(container.code, container.message)
+  }
+  return announcementOk({
+    ...checkedName,
+    contentType: announcementAttachmentContentType(checkedName.extension),
+    sizeBytes: bytes.length,
+    bytes,
+  })
+}
+
+/** 读取并校验一个待上传文件（不检查公告状态与已有数量）。 */
+export async function readAnnouncementAttachmentFileBytes(
+  file: AnnouncementAttachmentUploadFile,
+): Promise<Uint8Array> {
+  if (typeof file.arrayBuffer === 'function') {
+    return new Uint8Array(await file.arrayBuffer())
+  }
+  // 旧浏览器/jsdom File 无 arrayBuffer 时走 FileReader，不改变校验口径。
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer))
+    reader.onerror = () => reject(reader.error ?? new Error('附件文件读取失败'))
+    reader.readAsArrayBuffer(file as unknown as Blob)
+  })
+}
+
+export async function validateAnnouncementAttachmentFile(
+  file: AnnouncementAttachmentUploadFile,
+): Promise<AnnouncementLocalResult<ValidatedAnnouncementAttachmentFile>> {
+  const checkedName = checkAnnouncementAttachmentFileName(file.name)
+  if (!checkedName.ok || !checkedName.value)
+    return announcementFail(checkedName.code, checkedName.message)
+  const bytes = await readAnnouncementAttachmentFileBytes(file)
+  return validateAnnouncementAttachmentBytes(checkedName.value, bytes)
+}
+
+/**
+ * 生成无压缩 stored zip 字节。仅供 mock 种子与单测构造真实 OOXML 容器，
+ * 不承担通用压缩职责；条目名与内容均按 UTF-8 落盘且 CRC 正确。
+ */
+export function buildStoredZipBytes(entries: Array<{ name: string; content: string }>): Uint8Array {
+  const encoder = new TextEncoder()
+  const crcTable = Array.from({ length: 256 }, (_, index) => {
+    let value = index
+    for (let bit = 0; bit < 8; bit += 1)
+      value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1
+    return value >>> 0
+  })
+  const crc32 = (bytes: Uint8Array) => {
+    let crc = 0xffffffff
+    for (const byte of bytes) crc = crcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8)
+    return (crc ^ 0xffffffff) >>> 0
+  }
+  const localParts: Uint8Array[] = []
+  const centralParts: Uint8Array[] = []
+  let localOffset = 0
+  for (const entry of entries) {
+    const name = encoder.encode(entry.name)
+    const content = encoder.encode(entry.content)
+    const crc = crc32(content)
+    const local = new Uint8Array(30 + name.length + content.length)
+    const localView = new DataView(local.buffer)
+    localView.setUint32(0, 0x04034b50, true)
+    localView.setUint16(4, 20, true)
+    localView.setUint16(8, 0, true)
+    localView.setUint32(14, crc, true)
+    localView.setUint32(18, content.length, true)
+    localView.setUint32(22, content.length, true)
+    localView.setUint16(26, name.length, true)
+    local.set(name, 30)
+    local.set(content, 30 + name.length)
+    localParts.push(local)
+
+    const central = new Uint8Array(46 + name.length)
+    const centralView = new DataView(central.buffer)
+    centralView.setUint32(0, 0x02014b50, true)
+    centralView.setUint16(4, 20, true)
+    centralView.setUint16(6, 20, true)
+    centralView.setUint16(10, 0, true)
+    centralView.setUint32(16, crc, true)
+    centralView.setUint32(20, content.length, true)
+    centralView.setUint32(24, content.length, true)
+    centralView.setUint16(28, name.length, true)
+    centralView.setUint32(42, localOffset, true)
+    central.set(name, 46)
+    centralParts.push(central)
+    localOffset += local.length
+  }
+  const centralSize = centralParts.reduce((sum, part) => sum + part.length, 0)
+  const end = new Uint8Array(22)
+  const endView = new DataView(end.buffer)
+  endView.setUint32(0, 0x06054b50, true)
+  endView.setUint16(8, entries.length, true)
+  endView.setUint16(10, entries.length, true)
+  endView.setUint32(12, centralSize, true)
+  endView.setUint32(16, localOffset, true)
+  const all = new Uint8Array(localOffset + centralSize + end.length)
+  let offset = 0
+  for (const part of [...localParts, ...centralParts, end]) {
+    all.set(part, offset)
+    offset += part.length
+  }
+  return all
+}
+
+// ---------------------------------------------------------------------------
 // 保存校验（与后端 AnnouncementService.validate + 控制器 BV 同序同文）
-// 顺序：名称 BV → 正文 BV → 受众目标集 → 附件个数 → 附件逐个（名/扩展名/大小）
+// 顺序：名称 BV → 正文 BV → 受众目标集；附件不在保存载荷内，见子资源规则
 // ---------------------------------------------------------------------------
 
 function validateAnnouncementSaveLocal(
@@ -149,23 +530,6 @@ function validateAnnouncementSaveLocal(
   if (audience === 'SPECIFIC' && targets.length === 0)
     return announcementFail('VALIDATION_FAILED', '指定客户时目标客户集不能为空')
   if (audience === 'ALL') targets = []
-  const attachments = input.attachments ?? []
-  if (attachments.length > ANNOUNCEMENT_ATTACHMENT_MAX_COUNT)
-    return announcementFail(
-      'VALIDATION_FAILED',
-      `附件最多 ${ANNOUNCEMENT_ATTACHMENT_MAX_COUNT} 个，当前: ${attachments.length}`,
-    )
-  for (const att of attachments) {
-    if (!att.fileName || !att.fileName.trim())
-      return announcementFail('VALIDATION_FAILED', '附件文件名不能为空')
-    const ext = (att.extension ?? '').toLowerCase()
-    if (!ANNOUNCEMENT_ATTACHMENT_EXTENSIONS.has(ext))
-      return announcementFail('VALIDATION_FAILED', `附件扩展名不支持: ${att.extension}`)
-    if (att.sizeBytes < 0)
-      return announcementFail('VALIDATION_FAILED', `附件大小非法: ${att.fileName}`)
-    if (att.sizeBytes > ANNOUNCEMENT_ATTACHMENT_MAX_BYTES)
-      return announcementFail('VALIDATION_FAILED', `附件大小超过上限 10MB: ${att.fileName}`)
-  }
   return announcementOk({ audience, targetCustomerIds: targets })
 }
 
@@ -197,6 +561,12 @@ export function listOmpAnnouncementsLocal(
     .filter((row) => !filter.createdFromIso || row.createdAtIso >= filter.createdFromIso)
     .filter((row) => !filter.createdToIso || row.createdAtIso <= filter.createdToIso)
     .sort((a, b) => b.createdAtIso.localeCompare(a.createdAtIso) || b.id - a.id)
+    .map((row) => ({
+      ...cloneAnnouncementRecord(row),
+      attachments: row.attachments
+        .filter((att) => att.status !== 'REMOVED')
+        .map(cloneAnnouncementAttachment),
+    }))
   return announcementOk(list)
 }
 
@@ -216,7 +586,7 @@ export function createAnnouncementLocal(
     audience: validated.value.audience,
     targetCustomerIds: validated.value.targetCustomerIds,
     permanent: input.permanent,
-    attachments: (input.attachments ?? []).map((att) => ({ ...att })),
+    attachments: [],
     status: 'DRAFT',
     publishedAtIso: null,
     createdBy: ctx.operator,
@@ -251,7 +621,7 @@ export function updateAnnouncementLocal(
     audience: validated.value.audience,
     targetCustomerIds: validated.value.targetCustomerIds,
     permanent: input.permanent,
-    attachments: (input.attachments ?? []).map((att) => ({ ...att })),
+    attachments: existing.attachments.map(cloneAnnouncementAttachment),
     updatedAtIso: ctx.nowIso,
   }
   return announcementOk({
@@ -264,7 +634,7 @@ export function updateAnnouncementLocal(
 export function publishAnnouncementLocal(
   rows: AnnouncementRecord[],
   id: number,
-  ctx: { nowIso: string },
+  ctx: { nowIso: string; attachmentBodies: ReadonlyMap<string, Blob> },
 ): AnnouncementLocalResult<{ rows: AnnouncementRecord[]; saved: AnnouncementRecord }> {
   const existing = rows.find((row) => row.id === id)
   if (!existing) return announcementFail('NOT_FOUND', `公告不存在: ${id}`)
@@ -273,8 +643,27 @@ export function publishAnnouncementLocal(
       'ILLEGAL_STATE_TRANSITION',
       `只有草稿公告可发布，当前: ${existing.status}`,
     )
+  const attachments = existing.attachments.filter((att) => att.status !== 'REMOVED')
+  if (attachments.length > ANNOUNCEMENT_ATTACHMENT_MAX_COUNT) {
+    return announcementFail(
+      'VALIDATION_FAILED',
+      `附件最多 ${ANNOUNCEMENT_ATTACHMENT_MAX_COUNT} 个，当前: ${attachments.length}`,
+    )
+  }
+  for (const att of attachments) {
+    if (att.status === 'QUARANTINED') {
+      return announcementFail('VALIDATION_FAILED', `附件扫描未通过，不可发布: ${att.fileName}`)
+    }
+    if (
+      att.status === 'READY' &&
+      !ctx.attachmentBodies.has(announcementAttachmentBodyKey(id, att.id))
+    ) {
+      return announcementFail('VALIDATION_FAILED', `附件文件体缺失，不可发布: ${att.fileName}`)
+    }
+  }
   const saved: AnnouncementRecord = {
-    ...existing,
+    ...cloneAnnouncementRecord(existing),
+    attachments: attachments.map(cloneAnnouncementAttachment),
     status: 'PUBLISHED',
     publishedAtIso: ctx.nowIso,
     updatedAtIso: ctx.nowIso,
@@ -296,7 +685,7 @@ export function discardAnnouncementLocal(
   if (existing.status === 'DISCARDED')
     return announcementFail('ILLEGAL_STATE_TRANSITION', `已废弃公告为终态，不可重复废弃: ${id}`)
   const saved: AnnouncementRecord = {
-    ...existing,
+    ...cloneAnnouncementRecord(existing),
     status: 'DISCARDED',
     updatedAtIso: ctx.nowIso,
   }
@@ -304,6 +693,237 @@ export function discardAnnouncementLocal(
     rows: rows.map((row) => (row.id === id ? saved : row)),
     saved,
   })
+}
+
+// ---------------------------------------------------------------------------
+// 本地附件引擎（mock 同语义）：文件体只存在页面持有的 Blob Map，不进公告
+// 记录形状；上传/移除/下载/发布复检与后端 AnnouncementAttachmentService
+// 同状态、同错误码、同文案。扫描服务首发未配置，mock 如实落 NOT_SCANNED，
+// 不伪造 PASSED；因此 mock 不产生 QUARANTINED（隔离呈现由 DTO/种子行覆盖）。
+// ---------------------------------------------------------------------------
+
+export interface LocalAnnouncementAttachmentStore {
+  bodies: Map<string, Blob>
+  nextAttachmentId: number
+}
+
+export function announcementAttachmentBodyKey(
+  announcementId: number,
+  attachmentId: number,
+): string {
+  return `${announcementId}:${attachmentId}`
+}
+
+const MOCK_ANNOUNCEMENT_PDF_BYTES = new TextEncoder().encode(
+  '%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n',
+)
+const MOCK_ANNOUNCEMENT_DRAFT_PDF_BYTES = new TextEncoder().encode(
+  '%PDF-1.4\n% Fleexspace mock draft attachment\n%%EOF\n',
+)
+const MOCK_ANNOUNCEMENT_XLSX_BYTES = buildStoredZipBytes([
+  {
+    name: '[Content_Types].xml',
+    content:
+      '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>',
+  },
+  {
+    name: 'xl/workbook.xml',
+    content:
+      '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheets/></workbook>',
+  },
+])
+
+function mockSeedAnnouncementAttachmentBody(
+  announcementId: number,
+  attachment: AnnouncementAttachment,
+): Blob | null {
+  if (attachment.status !== 'READY') return null
+  const key = announcementAttachmentBodyKey(announcementId, attachment.id)
+  const bytes =
+    key === '1:101'
+      ? MOCK_ANNOUNCEMENT_PDF_BYTES
+      : key === '3:301'
+        ? MOCK_ANNOUNCEMENT_XLSX_BYTES
+        : key === '4:401'
+          ? MOCK_ANNOUNCEMENT_DRAFT_PDF_BYTES
+          : null
+  return bytes
+    ? new Blob([bytes.slice().buffer], {
+        type: attachment.contentType ?? announcementAttachmentContentType(attachment.extension),
+      })
+    : null
+}
+
+/** 为 mock 页面创建附件体仓库；只为已知种子 READY 行注入演示字节。 */
+export function createLocalAnnouncementAttachmentStore(
+  rows: AnnouncementRecord[] = MOCK_ANNOUNCEMENTS,
+): LocalAnnouncementAttachmentStore {
+  const bodies = new Map<string, Blob>()
+  let maxAttachmentId = 0
+  for (const row of rows) {
+    for (const attachment of row.attachments) {
+      maxAttachmentId = Math.max(maxAttachmentId, attachment.id)
+      const body = mockSeedAnnouncementAttachmentBody(row.id, attachment)
+      if (body) bodies.set(announcementAttachmentBodyKey(row.id, attachment.id), body)
+    }
+  }
+  return { bodies, nextAttachmentId: maxAttachmentId + 1 }
+}
+
+function requireDraftAnnouncementLocal(
+  rows: AnnouncementRecord[],
+  announcementId: number,
+  action: string,
+): AnnouncementLocalResult<AnnouncementRecord> {
+  const row = rows.find((item) => item.id === announcementId)
+  if (!row) return announcementFail('NOT_FOUND', `公告不存在: ${announcementId}`)
+  if (row.status !== 'DRAFT') {
+    return announcementFail(
+      'ILLEGAL_STATE_TRANSITION',
+      `只有草稿公告可${action}，当前: ${row.status}`,
+    )
+  }
+  return announcementOk(row)
+}
+
+/**
+ * 草稿附件上传：公告/草稿 → 文件名 → 数量 → 实际字节与内容校验。
+ * 成功后附件 READY + NOT_SCANNED，文件体进入本地仓库；失败不留行、不留体。
+ */
+export async function uploadAnnouncementAttachmentLocal(
+  rows: AnnouncementRecord[],
+  store: LocalAnnouncementAttachmentStore,
+  announcementId: number,
+  file: AnnouncementAttachmentUploadFile,
+  onProgress?: (progress: AnnouncementAttachmentUploadProgress) => void,
+): Promise<
+  AnnouncementLocalResult<{ rows: AnnouncementRecord[]; attachment: AnnouncementAttachment }>
+> {
+  const target = requireDraftAnnouncementLocal(rows, announcementId, '上传附件')
+  if (!target.ok || !target.value) return announcementFail(target.code, target.message)
+  const checkedName = checkAnnouncementAttachmentFileName(file.name)
+  if (!checkedName.ok || !checkedName.value)
+    return announcementFail(checkedName.code, checkedName.message)
+  const existing = target.value.attachments.filter((att) => att.status !== 'REMOVED')
+  if (existing.length >= ANNOUNCEMENT_ATTACHMENT_MAX_COUNT) {
+    return announcementFail('VALIDATION_FAILED', `附件最多 ${ANNOUNCEMENT_ATTACHMENT_MAX_COUNT} 个`)
+  }
+  onProgress?.({ loaded: 0, total: file.size, percent: 0 })
+  const bytes = await readAnnouncementAttachmentFileBytes(file)
+  const validated = validateAnnouncementAttachmentBytes(checkedName.value, bytes)
+  if (!validated.ok || !validated.value) return announcementFail(validated.code, validated.message)
+  const chunkSize = 256 * 1024
+  for (let loaded = chunkSize; loaded < bytes.length; loaded += chunkSize) {
+    onProgress?.({
+      loaded,
+      total: bytes.length,
+      percent: Math.min(99, Math.floor((loaded / bytes.length) * 100)),
+    })
+    await Promise.resolve()
+  }
+  const attachment: AnnouncementAttachment = {
+    id: store.nextAttachmentId,
+    fileName: validated.value.fileName,
+    extension: validated.value.extension,
+    contentType: validated.value.contentType,
+    sizeBytes: validated.value.sizeBytes,
+    status: 'READY',
+    scanStatus: 'NOT_SCANNED',
+    downloadable: true,
+  }
+  store.nextAttachmentId += 1
+  store.bodies.set(
+    announcementAttachmentBodyKey(announcementId, attachment.id),
+    new Blob([bytes.slice().buffer], { type: attachment.contentType ?? undefined }),
+  )
+  const saved = cloneAnnouncementRecord(target.value)
+  saved.attachments = [
+    ...existing.map(cloneAnnouncementAttachment),
+    cloneAnnouncementAttachment(attachment),
+  ]
+  onProgress?.({ loaded: bytes.length, total: bytes.length, percent: 100 })
+  return announcementOk({
+    rows: rows.map((row) => (row.id === announcementId ? saved : row)),
+    attachment,
+  })
+}
+
+/** 草稿附件移除：呈现清单移除该行、删除文件体，回执状态 REMOVED。 */
+export function removeAnnouncementAttachmentLocal(
+  rows: AnnouncementRecord[],
+  store: LocalAnnouncementAttachmentStore,
+  announcementId: number,
+  attachmentId: number,
+): AnnouncementLocalResult<{ rows: AnnouncementRecord[]; attachment: AnnouncementAttachment }> {
+  const target = requireDraftAnnouncementLocal(rows, announcementId, '移除附件')
+  if (!target.ok || !target.value) return announcementFail(target.code, target.message)
+  const existing = target.value.attachments.find(
+    (att) => att.id === attachmentId && att.status !== 'REMOVED',
+  )
+  if (!existing) return announcementFail('NOT_FOUND', `附件不存在: ${attachmentId}`)
+  const attachment: AnnouncementAttachment = {
+    ...cloneAnnouncementAttachment(existing),
+    status: 'REMOVED',
+    downloadable: false,
+  }
+  store.bodies.delete(announcementAttachmentBodyKey(announcementId, attachmentId))
+  const saved = cloneAnnouncementRecord(target.value)
+  saved.attachments = target.value.attachments
+    .filter((att) => att.id !== attachmentId && att.status !== 'REMOVED')
+    .map(cloneAnnouncementAttachment)
+  return announcementOk({
+    rows: rows.map((row) => (row.id === announcementId ? saved : row)),
+    attachment,
+  })
+}
+
+function downloadAnnouncementAttachmentLocal(
+  row: AnnouncementRecord | undefined,
+  store: LocalAnnouncementAttachmentStore,
+  announcementId: number,
+  attachmentId: number,
+): AnnouncementLocalResult<AnnouncementAttachmentDownload> {
+  const attachment = row?.attachments.find((att) => att.id === attachmentId)
+  const body = store.bodies.get(announcementAttachmentBodyKey(announcementId, attachmentId))
+  if (!row || !attachment || !attachment.downloadable || attachment.status !== 'READY' || !body) {
+    return announcementFail('NOT_FOUND', `附件不存在: ${attachmentId}`)
+  }
+  return announcementOk({
+    fileName: attachment.fileName,
+    contentType: attachment.contentType ?? announcementAttachmentContentType(attachment.extension),
+    sizeBytes: body.size,
+    blob: body,
+  })
+}
+
+/** OMP 追溯下载：草稿/已发布/已废弃均可，仅 READY 且文件体存在。 */
+export function downloadOmpAnnouncementAttachmentLocal(
+  rows: AnnouncementRecord[],
+  store: LocalAnnouncementAttachmentStore,
+  announcementId: number,
+  attachmentId: number,
+): AnnouncementLocalResult<AnnouncementAttachmentDownload> {
+  const row = rows.find((item) => item.id === announcementId)
+  if (!row) return announcementFail('NOT_FOUND', `公告不存在: ${announcementId}`)
+  return downloadAnnouncementAttachmentLocal(row, store, announcementId, attachmentId)
+}
+
+/** OMS 下载：每次复检已发布 + 受众可见 + READY；任一不满足统一 404。 */
+export function downloadOmsAnnouncementAttachmentLocal(
+  rows: AnnouncementRecord[],
+  store: LocalAnnouncementAttachmentStore,
+  customerId: number,
+  announcementId: number,
+  attachmentId: number,
+): AnnouncementLocalResult<AnnouncementAttachmentDownload> {
+  const row = rows.find(
+    (item) =>
+      item.id === announcementId &&
+      item.status === 'PUBLISHED' &&
+      announcementVisibleTo(item, customerId),
+  )
+  if (!row) return announcementFail('NOT_FOUND', `公告不存在: ${announcementId}`)
+  return downloadAnnouncementAttachmentLocal(row, store, announcementId, attachmentId)
 }
 
 // ---------------------------------------------------------------------------
@@ -320,7 +940,9 @@ function toOmsRecord(row: AnnouncementRecord): OmsAnnouncementRecord {
     title: row.title,
     contentHtml: row.contentHtml,
     permanent: row.permanent,
-    attachments: row.attachments.map((att) => ({ ...att })),
+    attachments: row.attachments
+      .filter((att) => att.status === 'READY' || att.status === 'LEGACY_UNAVAILABLE')
+      .map((att) => ({ ...cloneAnnouncementAttachment(att), scanStatus: null })),
     publishedAtIso: row.publishedAtIso ?? '',
   }
 }
@@ -396,7 +1018,28 @@ export const MOCK_ANNOUNCEMENTS: AnnouncementRecord[] = [
     audience: 'ALL',
     targetCustomerIds: [],
     permanent: true,
-    attachments: [{ fileName: '春节假期作业安排.pdf', extension: 'pdf', sizeBytes: 245760 }],
+    attachments: [
+      {
+        id: 101,
+        fileName: '春节假期作业安排.pdf',
+        extension: 'pdf',
+        contentType: 'application/pdf',
+        sizeBytes: MOCK_ANNOUNCEMENT_PDF_BYTES.length,
+        status: 'READY',
+        scanStatus: 'NOT_SCANNED',
+        downloadable: true,
+      },
+      {
+        id: 102,
+        fileName: '历史假期安排.pdf',
+        extension: 'pdf',
+        contentType: null,
+        sizeBytes: 245760,
+        status: 'LEGACY_UNAVAILABLE',
+        scanStatus: 'NOT_SCANNED',
+        downloadable: false,
+      },
+    ],
     status: 'PUBLISHED',
     publishedAtIso: '2026-12-08T02:00:00.000Z',
     createdBy: 'omp-operator',
@@ -427,7 +1070,18 @@ export const MOCK_ANNOUNCEMENTS: AnnouncementRecord[] = [
     audience: 'SPECIFIC',
     targetCustomerIds: [2],
     permanent: false,
-    attachments: [{ fileName: '尾程价目表-2026-12.xlsx', extension: 'xlsx', sizeBytes: 53248 }],
+    attachments: [
+      {
+        id: 301,
+        fileName: '尾程价目表-2026-12.xlsx',
+        extension: 'xlsx',
+        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        sizeBytes: MOCK_ANNOUNCEMENT_XLSX_BYTES.length,
+        status: 'READY',
+        scanStatus: 'NOT_SCANNED',
+        downloadable: true,
+      },
+    ],
     status: 'PUBLISHED',
     publishedAtIso: '2026-12-09T05:00:00.000Z',
     createdBy: 'omp-operator',
@@ -442,7 +1096,28 @@ export const MOCK_ANNOUNCEMENTS: AnnouncementRecord[] = [
     audience: 'ALL',
     targetCustomerIds: [],
     permanent: false,
-    attachments: [],
+    attachments: [
+      {
+        id: 401,
+        fileName: '旺季时效说明.pdf',
+        extension: 'pdf',
+        contentType: 'application/pdf',
+        sizeBytes: MOCK_ANNOUNCEMENT_DRAFT_PDF_BYTES.length,
+        status: 'READY',
+        scanStatus: 'NOT_SCANNED',
+        downloadable: true,
+      },
+      {
+        id: 402,
+        fileName: '历史旺季说明.pdf',
+        extension: 'pdf',
+        contentType: null,
+        sizeBytes: 53248,
+        status: 'LEGACY_UNAVAILABLE',
+        scanStatus: 'NOT_SCANNED',
+        downloadable: false,
+      },
+    ],
     status: 'DRAFT',
     publishedAtIso: null,
     createdBy: 'omp-operator',
