@@ -7,7 +7,7 @@ import { mountPage } from './helpers'
 /**
  * 账号簇接线包 · OMP 客户行入口 mock 模式：软删（二次确认 → 列表不可见 +
  * 不复用口径文案）、SSO 发起结果区（stage 如实呈现）、停用客户 SSO 拦截。
- * 注：未配置中文语言包，ElMessageBox 默认按钮文案为 OK / Cancel。
+ * 注：已配置中文语言包，ElMessageBox 默认按钮文案为确定 / 取消。
  * real 模式见 customer-account-actions-real-api.test.ts。
  */
 
@@ -46,7 +46,7 @@ describe('OMP 客户软删与 SSO 入口（mock）', () => {
     const box = document.body.querySelector<HTMLElement>('.el-message-box')
     expect(box?.textContent).toContain('业务列表不可见')
     expect(box?.textContent).toContain('永久保留、不再复用')
-    await clickMessageBoxButton('OK')
+    await clickMessageBoxButton('确定')
     const rows = wrapper.findAll('[data-testid="omp-customer-table"] tbody tr')
     expect(rows.some((r) => r.text().includes('5PAE001'))).toBe(false)
   })
@@ -55,7 +55,7 @@ describe('OMP 客户软删与 SSO 入口（mock）', () => {
     const wrapper = await mountPage(CustomerView)
     byTestId('omp-customer-row-delete-5PAE001').click()
     await settle()
-    await clickMessageBoxButton('Cancel')
+    await clickMessageBoxButton('取消')
     const rows = wrapper.findAll('[data-testid="omp-customer-table"] tbody tr')
     expect(rows.some((r) => r.text().includes('5PAE001'))).toBe(true)
   })

@@ -136,8 +136,8 @@ function messageBox(): HTMLElement {
   return box
 }
 
-// 注：应用未配置 Element Plus 中文语言包，ElMessageBox 默认按钮文案为 OK / Cancel，
-// 组件调用处也未传按钮文案——测试按真实渲染驱动（OK=确认路，Cancel=取消路）。
+// 注：应用已配置 Element Plus 中文语言包，ElMessageBox 默认按钮文案为确定 / 取消，
+// 组件调用处也未传按钮文案——测试按真实渲染驱动（确定=确认路，取消=取消路）。
 
 // 每例要串行驱动多步真实 UI 交互（挂载/开弹窗/开下拉/确认框），慢机上易破默认 5s 超时，故放宽套件超时
 describe('OMP 报价设置 · 防误配交互（第 2 波 QA 销项 S3-1）', { timeout: 30000 }, () => {
@@ -154,8 +154,8 @@ describe('OMP 报价设置 · 防误配交互（第 2 波 QA 销项 S3-1）', { 
       '方案已保存',
     )
     expect(openDialog('编辑报价方案')).not.toBeNull()
-    // 点确认（OK）后才真正保存
-    bodyButton('OK', box).click()
+    // 点确认（确定）后才真正保存
+    bodyButton('确定', box).click()
     await settle()
     expect(document.body.querySelector('.el-message')?.textContent).toContain('方案已保存')
     // 重新打开编辑：调整已落库（类型=乘、值=1.2、换算明示仍在）
@@ -171,7 +171,7 @@ describe('OMP 报价设置 · 防误配交互（第 2 波 QA 销项 S3-1）', { 
     const dialog = await openPlanWithMultiplyAdjustment()
     bodyButton('保存', dialog).click()
     await settle()
-    bodyButton('Cancel', messageBox()).click()
+    bodyButton('取消', messageBox()).click()
     // 确认框关闭、编辑弹窗仍在、无保存成功提示
     await waitUntil(messageBoxClosed)
     expect(document.body.querySelector('.el-message')?.textContent ?? '').not.toContain(
@@ -223,7 +223,7 @@ describe('OMP 报价设置 · 防误配交互（第 2 波 QA 销项 S3-1）', { 
     )
     // 警告未确认前状态不变
     expect(planRow('QS26112100').textContent).not.toContain('已废弃')
-    bodyButton('OK', box).click()
+    bodyButton('确定', box).click()
     await settle()
     expect(document.body.querySelector('.el-message')?.textContent).toContain('方案已废弃')
     const row = planRow('QS26112100')

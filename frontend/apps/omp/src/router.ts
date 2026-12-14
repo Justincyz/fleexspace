@@ -30,6 +30,7 @@ import ExchangeRatesView from './views/ExchangeRatesView.vue'
 import AnnouncementsView from './views/AnnouncementsView.vue'
 import InventoryAnalysisView from './views/InventoryAnalysisView.vue'
 import AgeAnalysisView from './views/AgeAnalysisView.vue'
+import IntegrationView from './views/IntegrationView.vue'
 import { isRealApiMode, setSessionInvalidHandler } from '@fleex/shared'
 import { clearSession, isLoggedIn, refreshSessionFromServer, restoreSession } from './session'
 
@@ -147,6 +148,8 @@ export const router = createRouter({
           component: WarningQueueView,
         },
         { path: '/tools/tasks', name: 'tools-tasks', component: TasksView },
+        // 对接管理（对接一期 D0015/P0015）：菜单节点 omp.tools.push-records（OMP-11.7 接口推送记录）既有挂载落真页
+        { path: '/tools/push-records', name: 'tools-push-records', component: IntegrationView },
         // 运维处置（认领到期触发 / 完成取消）：无新增菜单节点，经任务中心页内入口进入（§19 登记）
         { path: '/tools/ops', name: 'tools-ops', component: OpsView },
         // 审计日志查询：同 OpsView 口径无新增菜单节点，经任务中心页内入口进入（账号簇接线包登记）

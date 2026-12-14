@@ -154,20 +154,24 @@ onMounted(() => {
         class="filter-input"
         data-testid="omp-audit-logs-actor-input"
       />
-      <el-date-picker
-        v-model="filters.from"
-        type="datetime"
-        placeholder="起始时刻"
-        value-format="YYYY-MM-DD HH:mm:ss"
-        data-testid="omp-audit-logs-from-picker"
-      />
-      <el-date-picker
-        v-model="filters.to"
-        type="datetime"
-        placeholder="结束时刻"
-        value-format="YYYY-MM-DD HH:mm:ss"
-        data-testid="omp-audit-logs-to-picker"
-      />
+      <!-- el-date-picker 不透传 data-testid 到根元素，外包 div 承载标记（§53 口径） -->
+      <div data-testid="omp-audit-logs-from-picker">
+        <el-date-picker
+          v-model="filters.from"
+          type="datetime"
+          placeholder="起始时刻"
+          value-format="YYYY-MM-DD HH:mm:ss"
+        />
+      </div>
+      <!-- el-date-picker 不透传 data-testid 到根元素，外包 div 承载标记（§53 口径） -->
+      <div data-testid="omp-audit-logs-to-picker">
+        <el-date-picker
+          v-model="filters.to"
+          type="datetime"
+          placeholder="结束时刻"
+          value-format="YYYY-MM-DD HH:mm:ss"
+        />
+      </div>
       <el-button type="primary" data-testid="omp-audit-logs-query" @click="applyFilters"
         >查询</el-button
       >

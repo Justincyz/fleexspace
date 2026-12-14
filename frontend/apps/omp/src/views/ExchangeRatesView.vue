@@ -453,20 +453,24 @@ function resetLogFilters() {
           class="filter-input"
           data-testid="omp-exchange-rates-logs-actor-input"
         />
-        <el-date-picker
-          v-model="logFilters.from"
-          type="datetime"
-          placeholder="起始时刻"
-          value-format="YYYY-MM-DD HH:mm:ss"
-          data-testid="omp-exchange-rates-logs-from-picker"
-        />
-        <el-date-picker
-          v-model="logFilters.to"
-          type="datetime"
-          placeholder="结束时刻"
-          value-format="YYYY-MM-DD HH:mm:ss"
-          data-testid="omp-exchange-rates-logs-to-picker"
-        />
+        <!-- el-date-picker 不透传 data-testid 到根元素，外包 div 承载标记（§53 口径） -->
+        <div data-testid="omp-exchange-rates-logs-from-picker">
+          <el-date-picker
+            v-model="logFilters.from"
+            type="datetime"
+            placeholder="起始时刻"
+            value-format="YYYY-MM-DD HH:mm:ss"
+          />
+        </div>
+        <!-- el-date-picker 不透传 data-testid 到根元素，外包 div 承载标记（§53 口径） -->
+        <div data-testid="omp-exchange-rates-logs-to-picker">
+          <el-date-picker
+            v-model="logFilters.to"
+            type="datetime"
+            placeholder="结束时刻"
+            value-format="YYYY-MM-DD HH:mm:ss"
+          />
+        </div>
         <el-button
           type="primary"
           data-testid="omp-exchange-rates-logs-query"

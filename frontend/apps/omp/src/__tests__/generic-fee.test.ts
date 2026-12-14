@@ -143,7 +143,7 @@ describe('OMP 通用费用记录 mock 面（D0003）', { timeout: 30000 }, () =>
     await settle()
     const box = document.body.querySelector<HTMLElement>('.el-message-box')
     const okButton = [...(box?.querySelectorAll('button') ?? [])].find((b) =>
-      ['OK', '确定'].includes(b.textContent?.trim() ?? ''),
+      ['确定'].includes(b.textContent?.trim() ?? ''),
     )
     if (!okButton) throw new Error('未找到废弃确认按钮')
     okButton.click()

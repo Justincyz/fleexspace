@@ -240,6 +240,7 @@ describe('OMP 应收账单 real 模式', { timeout: 30000 }, () => {
       customerId: 11,
       feeDocIds: [101],
       genericFeeRecordIds: [],
+      generateDate: todayString(),
     })
   })
 

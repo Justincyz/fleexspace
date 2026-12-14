@@ -1,6 +1,6 @@
 # 账单收口四表与费用单/异常单扩展结构与字段口径（WP-09 费用单与一单到底端到端收口）
 
-> 对应迁移：`database/migrations/V20261206190036__add_billing_closeout_tables.sql`（本仓库第九支迁移）
+> 对应迁移：`database/migrations/V20261206190036__add_billing_closeout_tables.sql`（本仓库第九支迁移）；账单生成日期列扩展对应 `database/migrations/V20261213210000__add_bill_generate_date.sql`（第二十四支迁移，2026-12-13 Infra 已落定）
 > 结构来源：fleex-billing 模块 WP-09 新实体（Bill / BalanceFlow / AsyncTask / RechargeOrder）与 fleex-inbound FeeDocument / FeeDocumentLine、fleex-outbound OutboundException 的实体变更（Backend 设计说明见 worktree `backend/README-后端进度.md` §13.4），Infra 评审 2026-12-06。
 > 口径依据：完整开发规格 §5.7 / §7.1 / §7.7 / §9.1、§10.2 #5 与决策 D0007；批次 C / H02 / I / M1 实测口径（费用单生成时点转已出账、调整金额出账时过账、扣负必落异常）。
 > 状态：**Infra 已评审、空库验证通过，已落定（2026-12-06，QA 第 13 轮有条件通过、S3 条件补断言后合入 main，总控确认落定）**（同 WP-04 / WP-05 / WP-07 / WP-08 / WP-06 落定前纪律）。
@@ -32,6 +32,7 @@
 | warehouse_id | bigint | 汇集单据同仓时落痕；跨仓汇集为空（汇集维度 = 客户 + 币种） |
 | currency | varchar(8) 非空 | 汇集币种，自由币种代码、无 CHECK（与既有 currency 列口径一致） |
 | period_start / period_end | date 非空 | 账期 = 汇集费用单业务日期 min ~ max（跨列 period_start ≤ period_end 由应用层维护，迁移评审发现 5） |
+| generate_date | date | 账单生成日期（规格 §9.1，契约 OMP v1.0.29，第二十四支迁移已落定）：运营选定、允许选今日、未来日服务层拒绝（DB 无未来日 CHECK），请求省略 = 服务端当日；存量行回填 `cast(created_at as date)`（复验库 TimeZone=Etc/UTC）；列可空、无 DB DEFAULT，为存量兼容且与 `Bill.generateDate` 对齐，新生成恒落值 |
 | total_amount | numeric(19,4) 非空 | 账单总额（汇集费用单结算金额合计） |
 | status | varchar(16) 非空 | `UNRECONCILED` 未对账 / `RECONCILING` 对账中 / `RECONCILED` 已对账 / `WRITTEN_OFF` 已核销 / `DISCARDED` 已废弃 |
 | written_off_amount | numeric(19,4) 非空 | 累计已核销金额（支持部分核销）；核销进度（NONE / PARTIAL / FULL）由实体按与 total_amount 比较派生，不落列（written_off_amount ≤ total_amount 由应用层维护，迁移评审发现 5） |

@@ -49,9 +49,9 @@ import {
  * 不回落演示数据；mock 模式保留 shared 本地规则同语义。
  * 生成日期面（规格 §9.1，TC-WP09-005）：日期选择器允许选今日（领星
  * 「只允许选过去日期」为实测 UI 怪癖、复刻勿学），文本填入真实更新
- * 内部值；未来日期拦截。契约生成端点无日期字段（账单号/账期/总额
- * 服务端派生），日期为页面生成日期内部值——mock 落账单 createdAt，
- * real 随生成动作校验后提交（持久化须 Backend 契约升版，见 README §53）。
+ * 内部值；未来日期拦截。生成日期随生成请求提交并持久化（契约 OMP
+ * v1.0.29 generateDate，账单号/账期/总额仍服务端派生）——mock 落账单
+ * createdAt，real 落 bl_bill.generate_date 并回读（§53 登记销项）。
  */
 const realMode = isRealApiMode()
 
@@ -196,6 +196,7 @@ async function runGenerate() {
         customerId,
         feeDocIds: selectedDocs.value.map((d) => d.id),
         genericFeeRecordIds: selectedGenericFees.value.map((r) => r.id),
+        generateDate: genForm.generateDate,
       })
       ElMessage.success(`账单 ${dto.docNo} 已生成，所选费用单与通用费用记录已转已出账`)
       await loadReal()

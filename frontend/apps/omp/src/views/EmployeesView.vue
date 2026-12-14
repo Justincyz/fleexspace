@@ -9,6 +9,7 @@ import {
   disableOmpEmployee,
   emergencyDisableLocal,
   emergencyDisableOmpEmployee,
+  employeeStatusLabel,
   enableEmployeeLocal,
   getApiClient,
   getMockResponsibilityState,
@@ -40,6 +41,7 @@ import {
   type EmployeeDisablePreviewDto,
   type EmployeeDisableResultDto,
   type EmployeeDto,
+  type EmployeeStatus,
   type ResponsibilityActor,
   type ResponsibilityFallbackDto,
   type ResponsibilityVacuumTodoDto,
@@ -468,7 +470,7 @@ const mockRows = computed<MockEmployeeRow[]>(() => {
         (id) => warehouseCodeById.get(id) ?? `#${id}`,
       ),
       visibleCustomers: e.visibleCustomerIds.map((id) => customerCodeById.get(id) ?? `#${id}`),
-      status: e.status === 'ENABLED' ? '启用' : '停用',
+      status: employeeStatusLabel(e.status) as '启用' | '停用',
       superiorEmployeeId: view.superiorEmployeeId,
       superiorAccount: view.superiorAccount,
       superiorName: view.superiorName,
@@ -505,7 +507,8 @@ const mockFiltered = computed(() => {
     .filter(
       (row) =>
         !mockApplied.status ||
-        (mockApplied.status === 'ENABLED' ? row.status === '启用' : row.status === '停用'),
+        (mockApplied.status === 'ENABLED' && row.status === '启用') ||
+        (mockApplied.status === 'DISABLED' && row.status === '停用'),
     )
     .filter((row) => !mockApplied.withoutSuperior || row.superiorEmployeeId === null)
     .filter(
@@ -676,7 +679,7 @@ function enableMockEmployee(row: MockEmployeeRow) {
 
 const realFilterInput = reactive({
   keyword: '',
-  status: '',
+  status: '' as EmployeeStatus | '',
   withoutSuperior: false,
   superiorId: '' as number | '',
 })
@@ -985,7 +988,7 @@ onMounted(async () => {
         >
           <el-option label="全部状态" value="" />
           <el-option label="启用" value="ENABLED" />
-          <el-option label="禁用" value="DISABLED" />
+          <el-option label="停用" value="DISABLED" />
         </el-select>
         <el-checkbox
           v-model="realFilterInput.withoutSuperior"
@@ -1034,7 +1037,7 @@ onMounted(async () => {
         <el-table-column label="状态" width="80">
           <template #default="{ row }">
             <el-tag :type="row.status === 'ENABLED' ? 'success' : 'info'">
-              {{ row.status === 'ENABLED' ? '启用' : '禁用' }}
+              {{ employeeStatusLabel(row.status) }}
             </el-tag>
             <el-tag v-if="row.fallbackAdministrator" type="warning" class="fallback-tag"
               >兜底</el-tag
@@ -1112,7 +1115,7 @@ onMounted(async () => {
           <el-descriptions-item label="姓名">{{ realDetail.name }}</el-descriptions-item>
           <el-descriptions-item label="状态">
             <el-tag :type="realDetail.status === 'ENABLED' ? 'success' : 'info'">
-              {{ realDetail.status === 'ENABLED' ? '启用' : '禁用' }}
+              {{ employeeStatusLabel(realDetail.status) }}
             </el-tag>
             <el-tag v-if="realDetail.fallbackAdministrator" type="warning" class="fallback-tag"
               >兜底责任管理员</el-tag
@@ -1232,7 +1235,7 @@ onMounted(async () => {
                   ? openDisablePreview(realDetail)
                   : enableRealEmployee(realDetail)
               "
-              >{{ realDetail.status === 'ENABLED' ? '禁用员工' : '启用员工' }}</el-button
+              >{{ realDetail.status === 'ENABLED' ? '停用员工' : '启用员工' }}</el-button
             >
             <el-button
               v-if="realDetail.status === 'ENABLED' && isHighestAdmin"
@@ -1243,7 +1246,7 @@ onMounted(async () => {
               >紧急停用</el-button
             >
             <span class="hint"
-              >未改动的数据范围维度以 null 下发（不改该维）；停用走预览两步，禁用即时生效。</span
+              >未改动的数据范围维度以 null 下发（不改该维）；停用走预览两步，启用即时生效。</span
             >
           </el-form-item>
         </el-form>
@@ -1755,17 +1758,6 @@ onMounted(async () => {
           <ul class="issue-list" data-testid="omp-employees-disable-preview-interceptions">
             <li v-for="item in preview.interceptions" :key="`${item.dimension}-${item.objectId}`">
               [{{ dimensionLabel[item.dimension] ?? item.dimension }}] {{ item.message }}
-            </li>
-          </ul>
-        </template>
-        <template v-if="preview.clearedInterceptions.length > 0">
-          <h4 class="section-title">随转交解除</h4>
-          <ul class="issue-list">
-            <li
-              v-for="item in preview.clearedInterceptions"
-              :key="`cleared-${item.dimension}-${item.objectId}`"
-            >
-              {{ item.message }}
             </li>
           </ul>
         </template>

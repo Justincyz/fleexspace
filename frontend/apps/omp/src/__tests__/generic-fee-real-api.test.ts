@@ -277,7 +277,15 @@ describe('OMP 通用费用记录 real 模式（D0003）', { timeout: 30000 }, ()
     )
     expect(generateCall).toBeTruthy()
     const payload = JSON.parse(String(generateCall![1]?.body))
-    expect(payload).toEqual({ customerId: 11, feeDocIds: [], genericFeeRecordIds: [31] })
+    // generateDate 为页面生成日期面默认值（今日，契约 OMP v1.0.29 持久化）
+    const now = new Date()
+    const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+    expect(payload).toEqual({
+      customerId: 11,
+      feeDocIds: [],
+      genericFeeRecordIds: [31],
+      generateDate: today,
+    })
     byTestId('omp-bill-row-view-BL202612120007').click()
     await settle()
     expect(byTestId('omp-bill-detail-generic-fees').textContent).toContain('GF202612120001')

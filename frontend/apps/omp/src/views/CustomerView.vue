@@ -1004,13 +1004,15 @@ function saveCustomer() {
           <el-input v-model="form.creditLimit" data-testid="omp-customer-credit-limit-input" />
         </el-form-item>
         <el-form-item label="授信到期日">
-          <el-date-picker
-            v-model="form.creditExpiry"
-            data-testid="omp-customer-credit-expiry-picker"
-            type="date"
-            value-format="YYYY-MM-DD"
-            placeholder="不设到期日"
-          />
+          <!-- el-date-picker 不透传 data-testid 到根元素，外包 div 承载标记（§53 口径） -->
+          <div data-testid="omp-customer-credit-expiry-picker">
+            <el-date-picker
+              v-model="form.creditExpiry"
+              type="date"
+              value-format="YYYY-MM-DD"
+              placeholder="不设到期日"
+            />
+          </div>
         </el-form-item>
         <el-form-item label="预警余额">
           <el-input
@@ -1104,13 +1106,15 @@ function saveCustomer() {
           />
         </el-form-item>
         <el-form-item label="到期日">
-          <el-date-picker
-            v-model="creditForm.expiryDate"
-            type="date"
-            value-format="YYYY-MM-DD"
-            placeholder="不设到期日"
-            data-testid="omp-customer-billing-credit-expiry-picker"
-          />
+          <!-- el-date-picker 不透传 data-testid 到根元素，外包 div 承载标记（§53 口径） -->
+          <div data-testid="omp-customer-billing-credit-expiry-picker">
+            <el-date-picker
+              v-model="creditForm.expiryDate"
+              type="date"
+              value-format="YYYY-MM-DD"
+              placeholder="不设到期日"
+            />
+          </div>
         </el-form-item>
         <el-form-item>
           <el-button

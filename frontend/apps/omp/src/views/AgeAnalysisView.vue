@@ -252,14 +252,16 @@ function fmtNumber(value: number): string {
       >
         <el-option v-for="p in productOptions" :key="p.id" :value="p.id" :label="p.label" />
       </el-select>
-      <el-date-picker
-        v-model="filterAsOf"
-        type="date"
-        value-format="YYYY-MM-DD"
-        placeholder="统计日期"
-        class="filter-date"
-        data-testid="omp-statistics-aging-filter-asof"
-      />
+      <!-- el-date-picker 不透传 data-testid 到根元素，外包 div 承载标记（§53 口径） -->
+      <div data-testid="omp-statistics-aging-filter-asof">
+        <el-date-picker
+          v-model="filterAsOf"
+          type="date"
+          value-format="YYYY-MM-DD"
+          placeholder="统计日期"
+          class="filter-date"
+        />
+      </div>
       <el-button type="primary" data-testid="omp-statistics-aging-query" @click="onQuery">
         查询
       </el-button>

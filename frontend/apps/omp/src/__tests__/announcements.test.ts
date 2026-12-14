@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 import AnnouncementsView from '../views/AnnouncementsView.vue'
@@ -6,13 +6,15 @@ import { mountPage } from './helpers'
 
 afterEach(() => {
   document.body.innerHTML = ''
+  vi.restoreAllMocks()
 })
 
 /**
  * OMP 公告设置页 · mock 模式（P0010 / 规格 §10.4，契约 OMP v1.0.22）：
  * 本地规则与后端 AnnouncementService 同语义——种子三态呈现与动作面
  * （已发布无编辑入口、已废弃无动作、全页无删除入口）、状态/名称筛选、
- * 新建落草稿、名称 BV 原文、附件扩展名校验原文、发布落已发布、
+ * 新建落草稿、名称 BV 原文、附件草稿上传/失败重试/移除/追溯下载、
+ * 发布落已发布、
  * 废弃二次确认文案（客户不可见 + 记录保留）与废弃后终态、详情抽屉。
  * real 模式见 announcements-real-api.test.ts。
  */
@@ -50,6 +52,22 @@ async function setInputValue(testId: string, value: string) {
   input.value = value
   input.dispatchEvent(new Event('input', { bubbles: true }))
   await settle()
+}
+
+async function setAttachmentFiles(files: File[]) {
+  const input = byTestId('omp-announcements-attachment-file-input') as HTMLInputElement
+  Object.defineProperty(input, 'files', { configurable: true, value: files })
+  input.dispatchEvent(new Event('change', { bubbles: true }))
+  await settle()
+}
+
+function stubBrowserDownload() {
+  const createObjectURL = vi.fn(() => 'blob:announcement-attachment')
+  const revokeObjectURL = vi.fn()
+  Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createObjectURL })
+  Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revokeObjectURL })
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+  return { createObjectURL, click }
 }
 
 async function pickSelectOption(selectTestId: string, optionText: string) {
@@ -150,20 +168,66 @@ describe('OMP 公告设置页 · mock 模式', () => {
     expect(rows.some((r) => r.includes('端午假期安排') && r.includes('草稿'))).toBe(true)
   })
 
-  it('附件元数据校验：扩展名 exe 保存回后端同文落弹窗', async () => {
+  it('附件草稿流：先保存草稿再上传，失败可重试，成功可下载/移除', async () => {
     await mountPage(AnnouncementsView)
     byTestId('omp-announcements-create').click()
     await settleLong()
+    expect(byTestId('omp-announcements-attachment-draft-note').textContent).toContain(
+      '先保存为草稿',
+    )
+    expect((byTestId('omp-announcements-attachment-upload') as HTMLButtonElement).disabled).toBe(
+      true,
+    )
     await setInputValue('omp-announcements-title-input', '带附件公告')
     await setInputValue('omp-announcements-content-input', '<p>见附件</p>')
-    byTestId('omp-announcements-attachment-add').click()
-    await settle()
-    await setInputValue('omp-announcements-attachment-name-input-0', '工具.exe')
     byTestId('omp-announcements-dialog-confirm').click()
     await settle()
+    expect((byTestId('omp-announcements-attachment-upload') as HTMLButtonElement).disabled).toBe(
+      false,
+    )
+
+    await setAttachmentFiles([
+      new File(['%PDF-1.4'], '工具.exe', { type: 'application/octet-stream' }),
+    ])
     expect(byTestId('omp-announcements-dialog-error').textContent).toContain(
       '附件扩展名不支持: exe',
     )
+    expect(byTestId('omp-announcements-attachment-retry-1')).toBeTruthy()
+    expect(byTestId('omp-announcements-attachment-progress-1')).toBeTruthy()
+    byTestId('omp-announcements-attachment-pending-remove-1').click()
+    await settle()
+
+    await setAttachmentFiles([
+      new File(['%PDF-1.4\nattachment'], '说明.pdf', { type: 'application/pdf' }),
+    ])
+    const list = byTestId('omp-announcements-attachment-list')
+    expect(list.textContent).toContain('说明.pdf')
+    expect(list.textContent).toContain('可下载')
+    expect(list.textContent).toContain('未扫描')
+    const download = stubBrowserDownload()
+    byTestId('omp-announcements-attachment-download-403').click()
+    await settle()
+    expect(download.createObjectURL).toHaveBeenCalled()
+    expect(download.click).toHaveBeenCalled()
+    byTestId('omp-announcements-attachment-remove-403').click()
+    await settle()
+    expect(maybeTestId('omp-announcements-attachment-item-403')).toBeNull()
+  })
+
+  it('草稿种子附件：READY 可下载、LEGACY 明示不可用且可移除', async () => {
+    await mountPage(AnnouncementsView)
+    byTestId('omp-announcements-row-edit-4').click()
+    await settleLong()
+    expect(byTestId('omp-announcements-attachment-item-401').textContent).toContain('可下载')
+    expect(byTestId('omp-announcements-attachment-unavailable-402').textContent).toContain(
+      '不可下载',
+    )
+    expect(byTestId('omp-announcements-attachment-item-402').textContent).toContain(
+      '存量附件不可用',
+    )
+    byTestId('omp-announcements-attachment-remove-402').click()
+    await settle()
+    expect(maybeTestId('omp-announcements-attachment-item-402')).toBeNull()
   })
 
   it('发布与废弃：草稿发布落已发布；废弃确认文案点明不可见 + 记录保留，确认后终态', async () => {
@@ -189,7 +253,7 @@ describe('OMP 公告设置页 · mock 模式', () => {
     expect(maybeTestId('omp-announcements-row-discard-4')).toBeNull()
   })
 
-  it('详情抽屉：正文、指定客户名称与附件元数据呈现', async () => {
+  it('详情抽屉：正文、指定客户名称、附件追溯下载与存量不可用呈现', async () => {
     await mountPage(AnnouncementsView)
     byTestId('omp-announcements-row-detail-2').click()
     await settleLong()
@@ -199,5 +263,15 @@ describe('OMP 公告设置页 · mock 模式', () => {
     byTestId('omp-announcements-row-detail-1').click()
     await settle()
     expect(drawer.textContent).toContain('春节假期作业安排.pdf')
+    expect(drawer.textContent).toContain('存量附件不可用')
+    expect(byTestId('omp-announcements-detail-attachment-unavailable-102')).toBeTruthy()
+    expect(byTestId('omp-announcements-detail-attachment-note').textContent).toContain(
+      '不可新增或移除附件',
+    )
+    const download = stubBrowserDownload()
+    byTestId('omp-announcements-detail-attachment-download-101').click()
+    await settle()
+    expect(download.createObjectURL).toHaveBeenCalled()
+    expect(download.click).toHaveBeenCalled()
   })
 })

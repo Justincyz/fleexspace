@@ -212,7 +212,6 @@ function stubFetch(seeds: EmployeeSeed[] = BASE_EMPLOYEES) {
           transferTarget: null,
           transferCustomers: [],
           interceptions: [],
-          clearedInterceptions: [],
           blockers: [],
           warnings: [],
           canDisable: true,
@@ -305,11 +304,11 @@ describe('OMP 员工页 real 模式（列表升级）', () => {
     expect(text).not.toContain('staff01')
   })
 
-  it('status 筛选：DISABLED 仅剩禁用员工', async () => {
+  it('status 筛选：DISABLED 仅剩停用员工', async () => {
     const calls = stubFetch()
     const wrapper = await mountPage(EmployeesView)
     await settle()
-    await chooseSelectOption('omp-employees-real-status-filter', '禁用')
+    await chooseSelectOption('omp-employees-real-status-filter', '停用')
     byTestId('omp-employees-real-search').click()
     await settle()
     const last = listCalls(calls).at(-1)
@@ -332,7 +331,7 @@ describe('OMP 员工页 real 模式（列表升级）', () => {
     await settle()
     expect(wrapper.text()).toContain('staff01')
     const pagination = wrapper.find('[data-testid="omp-employees-real-pagination"]')
-    expect(pagination.find('.el-pagination__total').text()).toContain('25')
+    expect(pagination.find('.el-pagination__total').text()).toContain('共 25 条')
     await pagination.find('.btn-next').trigger('click')
     await settle()
     const last = listCalls(calls).at(-1)
@@ -372,7 +371,7 @@ describe('OMP 员工页 real 模式（列表升级）', () => {
     })
   })
 
-  it('停用走预览两步（P0011）：先 disable-preview 后 disable，不走 status 禁用腿', async () => {
+  it('停用走预览两步（P0011）：先 disable-preview 后 disable，不走 status 停用腿', async () => {
     const calls = stubFetch()
     const wrapper = await mountPage(EmployeesView)
     await settle()
@@ -395,6 +394,7 @@ describe('OMP 员工页 real 模式（列表升级）', () => {
     expect(
       after.some((c) => c.method === 'GET' && new URL(c.url).pathname === '/api/omp/employees'),
     ).toBe(true)
-    expect(wrapper.text()).toContain('禁用')
+    expect(wrapper.text()).toContain('停用')
+    expect(wrapper.text()).not.toContain('禁用')
   })
 })

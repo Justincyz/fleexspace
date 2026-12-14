@@ -10,13 +10,15 @@ import { mountPage } from './helpers'
  * 第 2 波销项轮已在 PricingView 修复同款问题（pricing-guard.test.ts 承载）；
  * 本文件把 CustomerView / FreightSetupView / ProductReviewView 三处补齐的行为钉住：
  * 点取消 → 不执行后续动作、不改状态、无未处理 reject。
- * 注：未配置中文语言包，ElMessageBox 默认按钮文案为 OK / Cancel（同 pricing-guard 口径）。
+ * 注：已配置中文语言包，ElMessageBox 默认按钮文案为确定 / 取消（同 pricing-guard 口径）。
  */
 afterEach(() => {
   document.body.innerHTML = ''
 })
 
-function bodyButton(text: string, root: ParentNode = document.body): HTMLButtonElement {
+function bodyButton(text: string, root?: ParentNode): HTMLButtonElement {
+  // 中文 locale 后确认框「取消」与页面弹窗「取消」同文，默认限定确认框内查找
+  root ??= document.body.querySelector('.el-message-box') ?? document.body
   const btn = Array.from(root.querySelectorAll('button')).find(
     (b) => b.textContent?.trim() === text,
   )
@@ -44,7 +46,7 @@ describe('OMP confirm 取消路（第 3 波顺手项）', () => {
     const btn = row?.findAll('button').find((b) => b.text() === '重置密码')
     await btn?.trigger('click')
     await settle()
-    bodyButton('Cancel').click()
+    bodyButton('取消').click()
     await settle()
     expect(messageBoxClosed()).toBe(true)
     expect(document.body.textContent).not.toContain('管理员密码已重置')
@@ -56,7 +58,7 @@ describe('OMP confirm 取消路（第 3 波顺手项）', () => {
     const btn = row?.findAll('button').find((b) => b.text() === '通过')
     await btn?.trigger('click')
     await settle()
-    bodyButton('Cancel').click()
+    bodyButton('取消').click()
     await settle()
     expect(messageBoxClosed()).toBe(true)
     expect(wrapper.text()).toContain('JDT-PEND-001')
@@ -75,7 +77,7 @@ describe('OMP confirm 取消路（第 3 波顺手项）', () => {
     await settle()
     bodyButton('校验并导入').click()
     await settle()
-    bodyButton('Cancel').click()
+    bodyButton('取消').click()
     await settle()
     expect(messageBoxClosed()).toBe(true)
     expect(document.body.textContent).not.toContain('已导入')

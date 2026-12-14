@@ -1,7 +1,7 @@
-# 平台扩展表结构与字段口径（会话 / 预警 / 公告 / 员工责任绑定）
+# 平台扩展表结构与字段口径（会话 / 预警 / 公告 / 员工责任绑定 / 公告附件）
 
-> 对应迁移：第十二支 `database/migrations/V20261207210000__add_auth_session_table.sql`（安全轮会话表）、第十五支 `database/migrations/V20261208214500__add_warning_module_tables.sql`（P0009 预警模块，决策 D0011）、第十八支 `database/migrations/V20261210130000__announcement_module_fields.sql`（P0010 公告模块目标集与确认留痕两表）、第二十支 `database/migrations/V20261211100000__add_employee_responsibility_binding.sql`（P0011 员工责任绑定三表 + 两列），均经 Infra 审核落定。
-> 结构来源：fleex-platform 模块 `AuthSession` / `WarningRule` / `WarningMessage` / `Announcement` / `AnnouncementAck` / `EmployeeCustomerBinding` / `EmployeeCustomerBindingChange` / `ResponsibilityVacuumTodo` 实体。
+> 对应迁移：第十二支 `database/migrations/V20261207210000__add_auth_session_table.sql`（安全轮会话表）、第十五支 `database/migrations/V20261208214500__add_warning_module_tables.sql`（P0009 预警模块，决策 D0011）、第十八支 `database/migrations/V20261210130000__announcement_module_fields.sql`（P0010 公告模块目标集与确认留痕两表）、第二十支 `database/migrations/V20261211100000__add_employee_responsibility_binding.sql`（P0011 员工责任绑定三表 + 两列）、第二十二支 `database/migrations/V20261213150000__add_announcement_attachment.sql`（D0014 公告附件子资源表），均经 Infra 审核落定。
+> 结构来源：fleex-platform 模块 `AuthSession` / `WarningRule` / `WarningMessage` / `Announcement` / `AnnouncementAck` / `AnnouncementAttachment` / `EmployeeCustomerBinding` / `EmployeeCustomerBindingChange` / `ResponsibilityVacuumTodo` 实体。
 > 本文件为 2026-12-09 schema 补节包所建：三表自各自迁移落定起仅有 Infra 审核条目留痕、未在本目录建节，本次按既有体例补齐（核对过程见 `database/README-Infra进度.md` 2026-12-09 条目）。
 
 ## 全表通用约定
@@ -94,6 +94,32 @@ OMS 登录弹窗「一次确认」的账号维度留痕：待确认集 = 客户�
 | confirmed_at | timestamptz 非空 | 确认时刻（UTC）；重复确认幂等、保留首次值 |
 
 约束：`uq_platform_announcement_ack` unique (tenant_id, announcement_id, account)。索引：`idx_platform_announcement_ack_account`（tenant_id, account；待确认集计算）。
+
+## platform_announcement_attachment — 公告附件子资源（第二十二支 V20261213150000，D0014，Infra 已审核落定 2026-12-13）
+
+公告附件独立实体：文件体落存储抽象（首发本地文件系统持久卷，路径配置化），本表只存元数据/状态/校验和与不透明 `storage_key`（永不回前端）。草稿期逐个上传、发布复检、已发布不可增删、废弃后 OMS 失权且附件随记录保留不物理删除。存量 `platform_announcement.attachments` JSON 元数据由本支迁移回填为 LEGACY_UNAVAILABLE 行，JSON 列保留只读遗留。
+
+| 列 | 类型 | 口径 |
+|---|---|---|
+| id | bigint identity | 主键 |
+| tenant_id / created_at / updated_at / created_by / updated_by | 同 BaseEntity 通用约定 | — |
+| announcement_id | bigint 非空 | 所属公告 id |
+| sort_order | integer 非空 | 呈现排序（上传序） |
+| file_name | varchar(256) 非空 | 原始文件名（仅展示，去路径成分） |
+| extension | varchar(16) 非空 | 规范化扩展名（小写，白名单 zip/rar/xlsx/docx/pdf/png/jpeg/jpg/mp4） |
+| content_type | varchar(128) 可空 | 服务端文件头探测内容类型；存量回填行 null |
+| size_bytes | bigint 非空 | 实际字节数（流式计数，≤10485760）；存量行为声明值 |
+| sha256 | varchar(64) 可空 | 文件体 SHA-256 hex；存量行 null |
+| storage_provider | varchar(32) 可空 | 存储提供方（首发 LOCAL_FS）；存量行 null |
+| storage_key | varchar(128) 可空 | 不透明存储键（随机 hex）；存量行 null |
+| status | varchar(24) 非空 | READY 可下载 / QUARANTINED 扫描隔离 / REMOVED 草稿移除留痕 / LEGACY_UNAVAILABLE 存量无文件体（CHECK 四值） |
+| scan_status | varchar(16) 非空 | PASSED / INFECTED / NOT_SCANNED（首发未配置扫描服务如实 NOT_SCANNED，CHECK 三值） |
+| scan_detail | varchar(256) 可空 | 扫描结论说明 |
+| uploaded_by | varchar(64) 可空 | 上传员工账号 |
+| removed_at / removed_by | timestamptz / varchar(64) 可空 | 草稿移除留痕 |
+
+约束：`uq_platform_announcement_attachment_storage_key` unique (storage_key)；状态/扫描值域 CHECK、size_bytes 与 sort_order 非负 CHECK、状态形状 CHECK（落定收紧：READY 须有存储落点且扫描 PASSED/NOT_SCANNED、QUARANTINED 须有落点且扫描 INFECTED、LEGACY_UNAVAILABLE 存储/校验/内容类型四列全空且扫描 NOT_SCANNED、上三者移除留痕均空、REMOVED 移除时刻/移除人成对非空白；枚举域外值放行形状 CHECK、由枚举 CHECK 按名拦截）。索引：`idx_platform_announcement_attachment_announcement`（tenant_id, announcement_id, sort_order）。文件体持久卷：dev 口径根目录 `$HOME/workspace/fleexspace-data/announcement-attachments`（dev-up.sh 注入 `FLEEX_ANNOUNCEMENT_ATTACHMENT_ROOT`），水位巡检 `scripts/dev-attachment-volume-check.sh`，备份与 DB 同窗口协调。
+
 
 
 ## 员工责任绑定（第二十支 V20261211100000，P0011 / D0013）

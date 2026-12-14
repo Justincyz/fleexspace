@@ -148,7 +148,7 @@ describe('OMP 客户软删与 SSO 入口 real 模式', () => {
     expect(wrapper.text()).toContain('5PAE001')
     byTestId('omp-customer-row-delete-5PAE001').click()
     await settle()
-    await clickMessageBoxButton('OK')
+    await clickMessageBoxButton('确定')
     const del = calls.find((c) => c.method === 'DELETE')
     expect(del?.url).toContain('/api/omp/customers/11')
     const rows = wrapper.findAll('[data-testid="omp-customer-table"] tbody tr')

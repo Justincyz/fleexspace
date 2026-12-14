@@ -2,15 +2,21 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
+  ANNOUNCEMENT_ATTACHMENT_SCAN_LABELS,
+  ANNOUNCEMENT_ATTACHMENT_STATUS_LABELS,
   ANNOUNCEMENT_STATUS_LABELS,
   ApiError,
-  announcementAttachmentExtension,
+  announcementAttachmentFromDto,
   announcementFromDto,
   announcementSavePayload,
+  cloneAnnouncementRecord,
   createAnnouncementLocal,
+  createLocalAnnouncementAttachmentStore,
   createOmpAnnouncement,
   discardAnnouncementLocal,
   discardOmpAnnouncement,
+  downloadOmpAnnouncementAttachment,
+  downloadOmpAnnouncementAttachmentLocal,
   formatAttachmentSize,
   formatDateTimeInTimeZone,
   getApiClient,
@@ -23,9 +29,14 @@ import {
   MOCK_ANNOUNCEMENTS,
   publishAnnouncementLocal,
   publishOmpAnnouncement,
+  removeAnnouncementAttachmentLocal,
+  removeOmpAnnouncementAttachment,
+  saveBlobAsDownload,
   updateAnnouncementLocal,
   updateOmpAnnouncement,
-  type AnnouncementAttachmentMeta,
+  uploadAnnouncementAttachmentLocal,
+  uploadOmpAnnouncementAttachment,
+  type AnnouncementAttachment,
   type AnnouncementAudienceCode,
   type AnnouncementRecord,
   type AnnouncementStatusCode,
@@ -33,16 +44,17 @@ import {
 import { session } from '../session'
 
 /**
- * 公告设置（系统设置 · P0010 / 规格 §10.4，契约 OMP v1.0.22；后端 §67）：
+ * 公告设置（系统设置 · P0010 / 规格 §10.4，契约 OMP v1.0.26；后端 §67/§76）：
  * 权限树六节点（搜索/详情/新建/编辑/发布/废弃）一一对应的运营发布面。
  * 状态机三态：草稿可编辑/可发布/可废弃，已发布仅可废弃（编辑入口不渲染，
  * 改内容走废弃 + 新建，服务端 409 拦截原文兜底透传），已废弃为终态无动作；
  * **任何状态无删除入口**——公告不设物理删除，废弃即终态、记录保留可查。
  * 仅立即发布（发布时间 = 发布动作时刻，无定时字段）。受众全部/指定客户：
  * 指定客户走客户选择面（real 客户主数据目录、mock 本地目录同形）。
- * 附件为元数据面：文件名/大小录入，扩展名由文件名派生，规格校验呈现
- * （白名单/单个 ≤10MB/≤10 个）以后端回执原文为最终判定；文件本体上传
- * 与存储不在本面包范围，页面如实注记。校验与状态拦截文案：real 走
+ * 附件为独立子资源（D0014 / 契约 v1.0.26）：新建先保存草稿，再逐个
+ * 选择文件上传（进度/失败重试/草稿移除），保存公告不再发送附件元数据；
+ * 已发布/已废弃不可增删，仅在详情追溯下载，存量 LEGACY 行明示不可用。
+ * 校验与状态拦截文案：real 走
  * ApiError 透传、mock 走与 AnnouncementService 同源的本地规则同文，
  * 错误一律 `[code] message` 原样呈现。
  */
@@ -97,10 +109,9 @@ const applied = reactive<{ status: AnnouncementStatusCode | ''; keyword: string 
 })
 const serverRows = ref<AnnouncementRecord[]>([])
 const mockRows = ref<AnnouncementRecord[]>(
-  realMode
-    ? []
-    : MOCK_ANNOUNCEMENTS.map((r) => ({ ...r, attachments: r.attachments.map((a) => ({ ...a })) })),
+  realMode ? [] : MOCK_ANNOUNCEMENTS.map(cloneAnnouncementRecord),
 )
+const mockAttachmentStore = createLocalAnnouncementAttachmentStore(mockRows.value)
 const pageError = ref('')
 
 /** el-date-picker 本地时刻字符串 → ISO Instant（后端 createdFrom/To 为 date-time） */
@@ -193,29 +204,36 @@ async function openDetail(row: AnnouncementRecord) {
 // 新建 / 编辑弹窗（编辑仅草稿：已发布行不渲染编辑入口、已废弃行无任何动作）
 // ---------------------------------------------------------------------------
 
-interface AttachmentFormRow {
-  fileName: string
-  sizeBytes: number | null
+interface PendingAttachmentUpload {
+  key: number
+  file: File
+  percent: number
+  status: 'uploading' | 'failed'
+  error: string
 }
 
 const dialogVisible = ref(false)
 const dialogError = ref('')
 const editingRow = ref<AnnouncementRecord | null>(null)
+const editorAttachments = ref<AnnouncementAttachment[]>([])
+const pendingUploads = ref<PendingAttachmentUpload[]>([])
+const attachmentFileInput = ref<HTMLInputElement | null>(null)
+let nextPendingUploadKey = 1
 const form = reactive<{
   title: string
   contentHtml: string
   audience: AnnouncementAudienceCode
   targetCustomerIds: number[]
   permanent: boolean
-  attachments: AttachmentFormRow[]
 }>({
   title: '',
   contentHtml: '',
   audience: 'ALL',
   targetCustomerIds: [],
   permanent: false,
-  attachments: [],
 })
+
+const canManageEditorAttachments = computed(() => editingRow.value?.status === 'DRAFT')
 
 function openCreate() {
   editingRow.value = null
@@ -224,40 +242,168 @@ function openCreate() {
   form.audience = 'ALL'
   form.targetCustomerIds = []
   form.permanent = false
-  form.attachments = []
+  editorAttachments.value = []
+  pendingUploads.value = []
   dialogError.value = ''
   dialogVisible.value = true
 }
 
 function openEdit(row: AnnouncementRecord) {
-  editingRow.value = row
+  editingRow.value = cloneAnnouncementRecord(row)
   form.title = row.title
   form.contentHtml = row.contentHtml
   form.audience = row.audience
   form.targetCustomerIds = [...row.targetCustomerIds]
   form.permanent = row.permanent
-  form.attachments = row.attachments.map((att) => ({
-    fileName: att.fileName,
-    sizeBytes: att.sizeBytes,
-  }))
+  editorAttachments.value = row.attachments.map((att) => ({ ...att }))
+  pendingUploads.value = []
   dialogError.value = ''
   dialogVisible.value = true
 }
 
-function addAttachmentRow() {
-  form.attachments = [...form.attachments, { fileName: '', sizeBytes: null }]
+function chooseAttachmentFiles() {
+  attachmentFileInput.value?.click()
 }
 
-function removeAttachmentRow(index: number) {
-  form.attachments = form.attachments.filter((_, i) => i !== index)
+async function onAttachmentFilesSelected(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = [...(input.files ?? [])]
+  input.value = ''
+  // 多选也逐个串行上传：每个文件独立请求、独立进度与失败重试，
+  // 不把多文件打包成一次 multipart（契约单文件 file）。
+  for (const file of files) {
+    const pending: PendingAttachmentUpload = {
+      key: nextPendingUploadKey,
+      file,
+      percent: 0,
+      status: 'uploading',
+      error: '',
+    }
+    nextPendingUploadKey += 1
+    pendingUploads.value = [...pendingUploads.value, pending]
+    await uploadPendingAttachment(pending)
+  }
 }
 
-function formAttachments(): AnnouncementAttachmentMeta[] {
-  return form.attachments.map((att) => ({
-    fileName: att.fileName,
-    extension: announcementAttachmentExtension(att.fileName),
-    sizeBytes: att.sizeBytes ?? 0,
-  }))
+function patchPendingUpload(key: number, patch: Partial<PendingAttachmentUpload>) {
+  pendingUploads.value = pendingUploads.value.map((item) =>
+    item.key === key ? { ...item, ...patch } : item,
+  )
+}
+
+async function uploadPendingAttachment(pending: PendingAttachmentUpload) {
+  const announcementId = editingRow.value?.id
+  if (!announcementId || !canManageEditorAttachments.value) return
+  patchPendingUpload(pending.key, { status: 'uploading', error: '', percent: 0 })
+  dialogError.value = ''
+  const onProgress = (progress: { percent: number }) => {
+    patchPendingUpload(pending.key, { percent: progress.percent })
+  }
+  try {
+    let attachment: AnnouncementAttachment
+    if (realMode) {
+      attachment = announcementAttachmentFromDto(
+        await uploadOmpAnnouncementAttachment(
+          getApiClient(),
+          announcementId,
+          pending.file,
+          onProgress,
+        ),
+      )
+      await loadList()
+    } else {
+      const result = await uploadAnnouncementAttachmentLocal(
+        mockRows.value,
+        mockAttachmentStore,
+        announcementId,
+        pending.file,
+        onProgress,
+      )
+      if (!result.ok || !result.value) {
+        throw new ApiError(result.code, result.message, 0)
+      }
+      mockRows.value = result.value.rows
+      attachment = result.value.attachment
+    }
+    editorAttachments.value = [...editorAttachments.value, attachment]
+    pendingUploads.value = pendingUploads.value.filter((item) => item.key !== pending.key)
+    ElMessage.success(`附件已上传：${attachment.fileName}`)
+  } catch (error) {
+    const message = errorText(error)
+    patchPendingUpload(pending.key, { status: 'failed', error: message })
+    dialogError.value = message
+  }
+}
+
+function dismissPendingUpload(key: number) {
+  pendingUploads.value = pendingUploads.value.filter((item) => item.key !== key)
+}
+
+async function removeEditorAttachment(attachment: AnnouncementAttachment) {
+  const announcementId = editingRow.value?.id
+  if (!announcementId || !canManageEditorAttachments.value) return
+  dialogError.value = ''
+  try {
+    if (realMode) {
+      await removeOmpAnnouncementAttachment(getApiClient(), announcementId, attachment.id)
+      await loadList()
+    } else {
+      const result = removeAnnouncementAttachmentLocal(
+        mockRows.value,
+        mockAttachmentStore,
+        announcementId,
+        attachment.id,
+      )
+      if (!result.ok || !result.value) throw new ApiError(result.code, result.message, 0)
+      mockRows.value = result.value.rows
+    }
+    editorAttachments.value = editorAttachments.value.filter((att) => att.id !== attachment.id)
+    ElMessage.success(`附件已移除：${attachment.fileName}`)
+  } catch (error) {
+    dialogError.value = errorText(error)
+  }
+}
+
+async function downloadAttachment(
+  announcement: AnnouncementRecord,
+  attachment: AnnouncementAttachment,
+  errorTarget: 'dialog' | 'detail',
+) {
+  if (!attachment.downloadable) return
+  if (errorTarget === 'dialog') dialogError.value = ''
+  else detailError.value = ''
+  try {
+    let download
+    if (realMode) {
+      download = await downloadOmpAnnouncementAttachment(
+        getApiClient(),
+        announcement.id,
+        attachment.id,
+      )
+    } else {
+      const result = downloadOmpAnnouncementAttachmentLocal(
+        mockRows.value,
+        mockAttachmentStore,
+        announcement.id,
+        attachment.id,
+      )
+      if (!result.ok || !result.value) throw new ApiError(result.code, result.message, 0)
+      download = result.value
+    }
+    saveBlobAsDownload(download)
+  } catch (error) {
+    if (errorTarget === 'dialog') dialogError.value = errorText(error)
+    else detailError.value = errorText(error)
+  }
+}
+
+function attachmentStatusTagType(
+  attachment: AnnouncementAttachment,
+): 'success' | 'warning' | 'info' | 'danger' {
+  if (attachment.status === 'READY') return 'success'
+  if (attachment.status === 'QUARANTINED') return 'danger'
+  if (attachment.status === 'LEGACY_UNAVAILABLE') return 'warning'
+  return 'info'
 }
 
 let mockNextId = Math.max(0, ...MOCK_ANNOUNCEMENTS.map((r) => r.id)) + 1
@@ -270,7 +416,6 @@ async function saveAnnouncement() {
     audience: form.audience,
     targetCustomerIds: form.audience === 'SPECIFIC' ? [...form.targetCustomerIds] : [],
     permanent: form.permanent,
-    attachments: formAttachments(),
   }
   try {
     if (realMode) {
@@ -282,11 +427,17 @@ async function saveAnnouncement() {
           announcementSavePayload(input),
         )
         ElMessage.success('公告已保存')
+        await loadList()
+        dialogVisible.value = false
       } else {
-        await createOmpAnnouncement(getApiClient(), announcementSavePayload(input))
-        ElMessage.success('公告已新建（草稿）')
+        const created = announcementFromDto(
+          await createOmpAnnouncement(getApiClient(), announcementSavePayload(input)),
+        )
+        editingRow.value = created
+        editorAttachments.value = created.attachments.map((att) => ({ ...att }))
+        ElMessage.success('公告已新建（草稿），可继续上传附件')
+        await loadList()
       }
-      await loadList()
     } else {
       const nowIso = new Date().toISOString()
       const result = editingRow.value
@@ -300,11 +451,18 @@ async function saveAnnouncement() {
         dialogError.value = `[${result.code}] ${result.message}`
         return
       }
+      const wasCreate = !editingRow.value
       mockRows.value = result.value.rows
-      if (!editingRow.value) mockNextId += 1
-      ElMessage.success(editingRow.value ? '公告已保存' : '公告已新建（草稿）')
+      if (wasCreate) {
+        mockNextId += 1
+        editingRow.value = cloneAnnouncementRecord(result.value.saved)
+        editorAttachments.value = []
+        ElMessage.success('公告已新建（草稿），可继续上传附件')
+      } else {
+        ElMessage.success('公告已保存')
+        dialogVisible.value = false
+      }
     }
-    dialogVisible.value = false
   } catch (error) {
     dialogError.value = errorText(error)
   }
@@ -323,6 +481,7 @@ async function publishRow(row: AnnouncementRecord) {
     } else {
       const result = publishAnnouncementLocal(mockRows.value, row.id, {
         nowIso: new Date().toISOString(),
+        attachmentBodies: mockAttachmentStore.bodies,
       })
       if (!result.ok || !result.value) {
         pageError.value = `[${result.code}] ${result.message}`
@@ -413,20 +572,24 @@ function statusTagType(status: AnnouncementStatusCode): 'info' | 'success' | 'wa
         data-testid="omp-announcements-keyword-input"
         @keyup.enter="applySearch"
       />
-      <el-date-picker
-        v-model="createdFrom"
-        type="datetime"
-        placeholder="创建时间起"
-        value-format="YYYY-MM-DD HH:mm:ss"
-        data-testid="omp-announcements-from-picker"
-      />
-      <el-date-picker
-        v-model="createdTo"
-        type="datetime"
-        placeholder="创建时间止"
-        value-format="YYYY-MM-DD HH:mm:ss"
-        data-testid="omp-announcements-to-picker"
-      />
+      <!-- el-date-picker 不透传 data-testid 到根元素，外包 div 承载标记（§53 口径） -->
+      <div data-testid="omp-announcements-from-picker">
+        <el-date-picker
+          v-model="createdFrom"
+          type="datetime"
+          placeholder="创建时间起"
+          value-format="YYYY-MM-DD HH:mm:ss"
+        />
+      </div>
+      <!-- el-date-picker 不透传 data-testid 到根元素，外包 div 承载标记（§53 口径） -->
+      <div data-testid="omp-announcements-to-picker">
+        <el-date-picker
+          v-model="createdTo"
+          type="datetime"
+          placeholder="创建时间止"
+          value-format="YYYY-MM-DD HH:mm:ss"
+        />
+      </div>
       <el-button type="primary" data-testid="omp-announcements-query" @click="applySearch">
         查询
       </el-button>
@@ -556,14 +719,47 @@ function statusTagType(status: AnnouncementStatusCode): 'info' | 'success' | 'wa
         <h4 class="detail-subhead">正文</h4>
         <!-- 公告正文为运营录入的富文本 HTML，按原文呈现（与 OMS 展示面同形） -->
         <div class="announcement-content" v-html="detailRow.contentHtml" />
-        <h4 class="detail-subhead">附件（元数据）</h4>
-        <p v-if="!detailRow.attachments.length" class="note">无附件。</p>
-        <ul v-else class="attachment-list">
-          <li v-for="att in detailRow.attachments" :key="att.fileName">
-            {{ att.fileName }}（{{ att.extension }}，{{ formatAttachmentSize(att.sizeBytes) }}）
-          </li>
-        </ul>
-        <p class="note">附件仅登记元数据（文件名/扩展名/大小），文件本体上传与存储另行排包。</p>
+        <h4 class="detail-subhead">附件</h4>
+        <div data-testid="omp-announcements-detail-attachments">
+          <p v-if="!detailRow.attachments.length" class="note">无附件。</p>
+          <ul v-else class="attachment-list">
+            <li
+              v-for="att in detailRow.attachments"
+              :key="att.id"
+              class="attachment-item"
+              :data-testid="`omp-announcements-detail-attachment-${att.id}`"
+            >
+              <span class="attachment-main">
+                {{ att.fileName }}（{{ att.extension }}，{{ formatAttachmentSize(att.sizeBytes) }}）
+              </span>
+              <el-tag size="small" :type="attachmentStatusTagType(att)">
+                {{ ANNOUNCEMENT_ATTACHMENT_STATUS_LABELS[att.status] }}
+              </el-tag>
+              <el-tag v-if="att.scanStatus" size="small" type="info">
+                {{ ANNOUNCEMENT_ATTACHMENT_SCAN_LABELS[att.scanStatus] }}
+              </el-tag>
+              <el-button
+                v-if="att.downloadable"
+                size="small"
+                :data-testid="`omp-announcements-detail-attachment-download-${att.id}`"
+                @click="downloadAttachment(detailRow, att, 'detail')"
+              >
+                追溯下载
+              </el-button>
+              <span
+                v-else
+                class="attachment-unavailable"
+                :data-testid="`omp-announcements-detail-attachment-unavailable-${att.id}`"
+              >
+                不可下载
+              </span>
+            </li>
+          </ul>
+        </div>
+        <p class="note" data-testid="omp-announcements-detail-attachment-note">
+          已发布/已废弃公告不可新增或移除附件；运营侧仅可追溯下载 READY
+          附件。存量附件无文件体，明示不可用。
+        </p>
       </template>
     </el-drawer>
 
@@ -627,50 +823,124 @@ function statusTagType(status: AnnouncementStatusCode): 'info' | 'success' | 'wa
         </el-form-item>
         <el-form-item label="附件">
           <div class="attachment-editor">
-            <div v-for="(att, index) in form.attachments" :key="index" class="attachment-row">
-              <el-input
-                v-model="att.fileName"
-                placeholder="文件名（如 价目表.xlsx）"
-                class="attachment-name"
-                :data-testid="`omp-announcements-attachment-name-input-${index}`"
-              />
-              <el-input-number
-                v-model="att.sizeBytes"
-                :min="0"
-                :step="1024"
-                controls-position="right"
-                placeholder="大小（字节）"
-                class="attachment-size"
-                :data-testid="`omp-announcements-attachment-size-input-${index}`"
-              />
-              <span class="attachment-ext">
-                {{
-                  att.fileName
-                    ? announcementAttachmentExtension(att.fileName) || '（无扩展名）'
-                    : ''
-                }}
-              </span>
-              <el-button
-                size="small"
-                type="danger"
-                plain
-                :data-testid="`omp-announcements-attachment-remove-${index}`"
-                @click="removeAttachmentRow(index)"
-              >
-                移除
-              </el-button>
+            <p
+              class="field-note attachment-note"
+              data-testid="omp-announcements-attachment-draft-note"
+            >
+              <template v-if="!editingRow">
+                先保存为草稿，再逐个选择文件上传；保存公告本身不再登记附件元数据。
+              </template>
+              <template v-else-if="canManageEditorAttachments">
+                草稿期逐个上传：扩展名限 zip/rar/xlsx/docx/pdf/png/jpeg/jpg/mp4，实际字节单个
+                ≤10MB、每条 ≤10 个；发布后不可增删。
+              </template>
+              <template v-else>已发布/已废弃公告不可新增或移除附件。</template>
+            </p>
+            <div data-testid="omp-announcements-attachment-list" class="attachment-list-wrap">
+              <p v-if="!editorAttachments.length && !pendingUploads.length" class="note">
+                暂无附件。
+              </p>
+              <ul v-else class="attachment-list">
+                <li
+                  v-for="att in editorAttachments"
+                  :key="att.id"
+                  class="attachment-item"
+                  :data-testid="`omp-announcements-attachment-item-${att.id}`"
+                >
+                  <span class="attachment-main">
+                    {{ att.fileName }}（{{ att.extension }}，{{
+                      formatAttachmentSize(att.sizeBytes)
+                    }}）
+                  </span>
+                  <el-tag size="small" :type="attachmentStatusTagType(att)">
+                    {{ ANNOUNCEMENT_ATTACHMENT_STATUS_LABELS[att.status] }}
+                  </el-tag>
+                  <el-tag v-if="att.scanStatus" size="small" type="info">
+                    {{ ANNOUNCEMENT_ATTACHMENT_SCAN_LABELS[att.scanStatus] }}
+                  </el-tag>
+                  <el-button
+                    v-if="att.downloadable && editingRow"
+                    size="small"
+                    :data-testid="`omp-announcements-attachment-download-${att.id}`"
+                    @click="downloadAttachment(editingRow, att, 'dialog')"
+                  >
+                    下载
+                  </el-button>
+                  <span
+                    v-else
+                    class="attachment-unavailable"
+                    :data-testid="`omp-announcements-attachment-unavailable-${att.id}`"
+                  >
+                    不可下载
+                  </span>
+                  <el-button
+                    v-if="canManageEditorAttachments"
+                    size="small"
+                    type="danger"
+                    plain
+                    :data-testid="`omp-announcements-attachment-remove-${att.id}`"
+                    @click="removeEditorAttachment(att)"
+                  >
+                    移除
+                  </el-button>
+                </li>
+                <li
+                  v-for="pending in pendingUploads"
+                  :key="pending.key"
+                  class="attachment-item pending-item"
+                  :data-testid="`omp-announcements-attachment-pending-${pending.key}`"
+                >
+                  <span class="attachment-main">
+                    {{ pending.file.name }}（{{ formatAttachmentSize(pending.file.size) }}）
+                  </span>
+                  <el-progress
+                    class="attachment-progress"
+                    :percentage="pending.percent"
+                    :status="pending.status === 'failed' ? 'exception' : undefined"
+                    :data-testid="`omp-announcements-attachment-progress-${pending.key}`"
+                  />
+                  <span v-if="pending.status === 'failed'" class="attachment-error">
+                    {{ pending.error }}
+                  </span>
+                  <el-button
+                    v-if="pending.status === 'failed'"
+                    size="small"
+                    type="primary"
+                    plain
+                    :data-testid="`omp-announcements-attachment-retry-${pending.key}`"
+                    @click="uploadPendingAttachment(pending)"
+                  >
+                    重试
+                  </el-button>
+                  <el-button
+                    v-if="pending.status === 'failed'"
+                    size="small"
+                    :data-testid="`omp-announcements-attachment-pending-remove-${pending.key}`"
+                    @click="dismissPendingUpload(pending.key)"
+                  >
+                    放弃
+                  </el-button>
+                </li>
+              </ul>
             </div>
+            <!-- eslint-disable-next-line vue/html-self-closing -- 原生 file input 供 QA setInputFiles，Prettier 规范为自闭合 -->
+            <input
+              ref="attachmentFileInput"
+              type="file"
+              multiple
+              class="attachment-file-input"
+              accept=".zip,.rar,.xlsx,.docx,.pdf,.png,.jpeg,.jpg,.mp4"
+              data-testid="omp-announcements-attachment-file-input"
+              @change="onAttachmentFilesSelected"
+            />
             <el-button
               size="small"
-              data-testid="omp-announcements-attachment-add"
-              @click="addAttachmentRow"
+              :disabled="!canManageEditorAttachments"
+              data-testid="omp-announcements-attachment-upload"
+              @click="chooseAttachmentFiles"
             >
-              添加附件元数据
+              选择文件上传
             </el-button>
-            <p class="field-note">
-              附件仅登记元数据：扩展名限 zip/rar/xlsx/docx/pdf/png/jpeg/jpg/mp4、单个 ≤10MB、 每条
-              ≤10 个（保存时以后端校验原文为准）；文件本体上传不在本面范围。
-            </p>
           </div>
         </el-form-item>
       </el-form>
@@ -744,22 +1014,32 @@ function statusTagType(status: AnnouncementStatusCode): 'info' | 'success' | 'wa
   align-items: flex-start;
   width: 100%;
 }
-.attachment-row {
-  display: flex;
-  gap: 8px;
-  align-items: center;
+.attachment-note {
+  margin-left: 0;
+}
+.attachment-list-wrap {
   width: 100%;
 }
-.attachment-name {
-  flex: 1;
+.attachment-item {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 0;
 }
-.attachment-size {
-  width: 170px;
+.attachment-main {
+  overflow-wrap: anywhere;
 }
-.attachment-ext {
-  color: var(--el-text-color-secondary);
+.attachment-unavailable,
+.attachment-error {
+  color: var(--el-color-warning);
   font-size: 12px;
-  min-width: 52px;
+}
+.attachment-progress {
+  width: 180px;
+}
+.attachment-file-input {
+  display: none;
 }
 .load-error {
   margin-bottom: 12px;

@@ -325,7 +325,6 @@ function stubFetch(options: { previewBlocked?: boolean; bindingForbidden?: boole
                 },
               ]
             : [],
-          clearedInterceptions: [],
           blockers: blocked
             ? [
                 {

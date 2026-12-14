@@ -219,7 +219,7 @@ describe('OMP 汇率管理页 · real 模式', () => {
     await settle()
     byTestId('omp-exchange-rates-row-delete-11').click()
     await settle()
-    bodyButton('OK').click()
+    bodyButton('确定').click()
     await settleLong()
     const del = calls(fetchFn).find((c) => c[1]?.method === 'DELETE')
     expect(del).toBeTruthy()
