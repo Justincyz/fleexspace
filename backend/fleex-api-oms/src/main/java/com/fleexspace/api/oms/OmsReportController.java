@@ -69,7 +69,10 @@ public class OmsReportController {
                 "report", "stock",
                 "stockInWarehouse", summary.stockInWarehouse(),
                 "stockInTransit", summary.stockInTransit(),
-                "stockTotalOmsCaliber", summary.stockTotalOmsCaliber()));
+                "stockTotalOmsCaliber", summary.stockTotalOmsCaliber(),
+                // WP-10 盘点 #1：OMS 可用 SKU = 已审核在册产品数（规格 §6.1/§9.2，
+                // 客户口径、退役/驳回不计、子账号仓库权限不收窄产品主数据口径）。
+                "approvedProductCount", scopedStockService.approvedSkuCount(tenantId, acc.getCustomerId())));
     }
 
     /**

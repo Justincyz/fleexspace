@@ -9,6 +9,11 @@ spring:
   # 集成测试走 Hibernate create-drop，生产口径待部署轮定案，此处不擅自开启。
   flyway:
     enabled: false
+  # 公告附件 multipart：容器上限略高于业务上限 10MB，实际字节校验在服务层流式计数
+  servlet:
+    multipart:
+      max-file-size: 11MB
+      max-request-size: 12MB
   jpa:
     hibernate:
       ddl-auto: update
@@ -56,3 +61,16 @@ fleex:
       daily-rent:
         enabled: true
         cron: "0 0 11 * * *"
+  # 公告附件文件体（Justin 2026-12-13 批准本地持久卷首发 + 存储抽象）：
+  # storage-root 必须指向应用专用持久卷（纳入与数据库相协调的备份），
+  # 不得放在代码目录/容器临时层；require-scan=true 时未扫描附件不可发布
+  # （fail-closed），首发未配置扫描服务默认 false、扫描状态如实落 NOT_SCANNED。
+  announcement:
+    attachment:
+      storage-root: ${FLEEX_ANNOUNCEMENT_ATTACHMENT_ROOT:./data/announcement-attachments}
+      require-scan: ${FLEEX_ANNOUNCEMENT_ATTACHMENT_REQUIRE_SCAN:false}
+  # 外部对接一期（ERP 推单通用管道）：连接凭证 AES-GCM 加密密钥
+  # （base64 32 字节，生产必须经环境变量注入；未配置时开发占位密钥+告警，
+  # 换钥后存量凭证须轮换）。推单面 /openapi/v1/** 与三端业务面路径隔离。
+  integration:
+    credential-key: ${FLEEX_INTEGRATION_CREDENTIAL_KEY:}

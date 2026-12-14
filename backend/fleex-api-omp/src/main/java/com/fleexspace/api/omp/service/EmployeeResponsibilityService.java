@@ -108,7 +108,6 @@ public class EmployeeResponsibilityService {
                                  TransferTarget transferTarget,
                                  List<TransferCustomer> transferCustomers,
                                  List<Interception> interceptions,
-                                 List<Interception> clearedInterceptions,
                                  List<Blocker> blockers, List<String> warnings,
                                  boolean canDisable) {
     }
@@ -142,7 +141,6 @@ public class EmployeeResponsibilityService {
                                Long currentFallbackId, Long effectiveFallbackId,
                                List<TransferCustomer> transferCustomers,
                                List<Interception> interceptions,
-                               List<Interception> clearedInterceptions,
                                List<Blocker> blockers, List<String> warnings,
                                long directSubordinateCount) {
         long inFlightTotal() {
@@ -520,7 +518,7 @@ public class EmployeeResponsibilityService {
                 data.target() == null ? null : new TransferTarget(data.target().getId(),
                         data.target().getAccount(), data.target().getName(),
                         data.targetResolution(), data.targetExplanation()),
-                data.transferCustomers(), data.interceptions(), data.clearedInterceptions(),
+                data.transferCustomers(), data.interceptions(),
                 data.blockers(), data.warnings(),
                 !alreadyDisabled && data.blockers().isEmpty());
     }
@@ -949,7 +947,6 @@ public class EmployeeResponsibilityService {
                 .toList();
         boolean selfEnabled = employee.getStatus() == Employee.Status.ENABLED;
         List<Interception> interceptions = new ArrayList<>();
-        List<Interception> cleared = new ArrayList<>();
         if (selfEnabled) {
             for (Warehouse w : warehouses.values().stream()
                     .filter(Warehouse::isEnabled)
@@ -971,25 +968,17 @@ public class EmployeeResponsibilityService {
                             + " 可见，请先扩 OMP 数据范围给接替人"));
                 }
             }
-            Set<Long> boundCustomerIds = bindings.stream()
-                    .map(EmployeeCustomerBinding::getCustomerId).collect(Collectors.toSet());
             for (Customer c : customerRepository.findByTenantIdAndDeletedFalse(tenantId).stream()
                     .filter(c -> c.getStatus() != Customer.Status.DISABLED)
                     .sorted(Comparator.comparing(Customer::getId)).toList()) {
                 if (canAccessCustomer(employee, c.getId())
                         && otherEnabled.stream().noneMatch(e -> canAccessCustomer(e, c.getId()))) {
-                    Interception hit = new Interception("VISIBLE_CUSTOMER", c.getId(), c.getCode(),
+                    // 客户维命中随绑定转交解除不拦截（P0011 §六.2）：转交目标为启用员工、
+                    // 已计入 otherEnabled，目标可达时本判定不命中——原 clearedInterceptions
+                    // 呈现字段恒空（QA 第 47 轮 S3），契约 v1.0.29 移除，结果口径不变。
+                    interceptions.add(new Interception("VISIBLE_CUSTOMER", c.getId(), c.getCode(),
                             c.getName(), "客户 " + c.getCode() + "（" + c.getName() + "）仅 "
-                            + employee.getAccount() + " 可见，请先扩可见客户范围给接替人");
-                    if (boundCustomerIds.contains(c.getId()) && target != null
-                            && canAccessCustomer(target, c.getId())) {
-                        cleared.add(new Interception(hit.dimension(), hit.objectId(),
-                                hit.objectCode(), hit.objectName(),
-                                "客户 " + c.getCode() + "（" + c.getName()
-                                        + "）唯一可见命中随绑定转交至 " + target.getAccount() + " 解除"));
-                    } else {
-                        interceptions.add(hit);
-                    }
+                            + employee.getAccount() + " 可见，请先扩可见客户范围给接替人"));
                 }
             }
         }
@@ -1036,7 +1025,7 @@ public class EmployeeResponsibilityService {
 
         return new PreviewData(employee, employees, bindings, boundCustomers, inFlight,
                 target, resolution, explanation, currentFallbackId, effectiveFallbackId,
-                transferCustomers, interceptions, cleared, blockers, warnings,
+                transferCustomers, interceptions, blockers, warnings,
                 directSubordinates);
     }
 

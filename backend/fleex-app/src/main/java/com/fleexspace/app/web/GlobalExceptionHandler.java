@@ -15,6 +15,7 @@ import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 /** 三端统一异常转响应：业务异常 → ApiResponse + 语义化 HTTP 状态。 */
 @RestControllerAdvice
@@ -75,6 +76,13 @@ public class GlobalExceptionHandler {
                 .orElse(ErrorCode.VALIDATION_FAILED.defaultMessage());
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
                 .body(ApiResponse.error(ErrorCode.VALIDATION_FAILED.code(), msg));
+    }
+
+    /** multipart 容器上限超限（公告附件）：统一信封，文案与服务层实际字节校验一致。 */
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMaxUploadSize(MaxUploadSizeExceededException ex) {
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .body(ApiResponse.error(ErrorCode.VALIDATION_FAILED.code(), "附件大小超过上限 10MB"));
     }
 
     private static String violationMessage(ConstraintViolation<?> v) {

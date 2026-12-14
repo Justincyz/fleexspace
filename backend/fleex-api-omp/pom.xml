@@ -37,6 +37,11 @@
             <groupId>com.fleexspace</groupId>
             <artifactId>fleex-billing</artifactId>
         </dependency>
+        <!-- 对接一期：OMP 连接管理/订单池/接口异常面接管道层服务 -->
+        <dependency>
+            <groupId>com.fleexspace</groupId>
+            <artifactId>fleex-integration</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-web</artifactId>

@@ -15,6 +15,9 @@ tmp/
 
 # ===== 本地工具链与运行时数据（只在本机，禁止入库）=====
 /tools/
+# 公告附件文件体默认相对落点（application.yml 兜底 ./data/...）；dev 口径
+# 由 dev-up.sh 注入 workspace 持久目录，此处兜底防误入库
+/data/
 *.txz
 pgdata/
 embedded-pg/

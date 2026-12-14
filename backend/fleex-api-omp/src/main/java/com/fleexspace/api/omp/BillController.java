@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 
 /**
@@ -41,8 +42,10 @@ public class BillController {
         this.taskExecutor = taskExecutor;
     }
 
+    /** generateDate 可选（契约 OMP v1.0.29）：省略 = 服务端当日，未来日拒绝。 */
     public record GenerateBillRequest(@NotNull(message = "客户不能为空") Long customerId,
-                                      List<Long> feeDocIds, List<Long> genericFeeRecordIds) {
+                                      List<Long> feeDocIds, List<Long> genericFeeRecordIds,
+                                      LocalDate generateDate) {
     }
 
     public record WriteOffRequest(@NotNull(message = "核销金额不能为空") BigDecimal amount) {
@@ -65,7 +68,7 @@ public class BillController {
     public ApiResponse<Bill> generate(@RequestHeader("X-Tenant-Id") Long tenantId,
                                       @Valid @RequestBody GenerateBillRequest req) {
         return ApiResponse.ok(billService.generateBill(tenantId, req.customerId(), req.feeDocIds(),
-                req.genericFeeRecordIds(), "omp-admin"));
+                req.genericFeeRecordIds(), req.generateDate(), "omp-admin"));
     }
 
     @GetMapping

@@ -35,7 +35,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 被拦、草稿可直接废弃、废弃终态（再编辑/再废弃均被拦）、**无删除面**
  * （DELETE 集合与单条均 405）；
  * ② 发布面校验——名称必填 BV 中文原文、指定客户空目标集拦截、目标客户不存在
- * 404、附件规格三腿（扩展名白名单 / 单个 10MB / 最多 10 个）；
+ * 404、附件元数据双写退役（保存不再接收附件、附件走子资源上传，
+ * 规格三腿见 AnnouncementAttachmentEndpointsTest）；
  * ③ 受众定界——全部客户全见、指定客户外不可见（列表与弹窗集均然）、草稿与
  * 已废弃不可见、子账号与主账号同见（客户内全账号同见、不做角色过滤）；
  * ④ 弹窗确认——确认回写后退出待确认集（公告区列表仍在）、按账号维度互不
@@ -130,19 +131,17 @@ class AnnouncementEndpointsTest extends AbstractIntegrationTest {
         Fx fx = scenario();
         long tid = fx.tenantId();
 
-        // 新建草稿：推送系统固定 OMS、附件元数据回读一致、创建人落痕
+        // 新建草稿：推送系统固定 OMS、附件初始为空集（子资源上传）、创建人落痕
         JsonNode created = create(tid, """
                 {"title":"旺季截单通知","contentHtml":"<p>请注意截单时间</p>","audience":"ALL",
-                 "permanent":true,
-                 "attachments":[{"fileName":"截单表.xlsx","extension":"xlsx","sizeBytes":2048}]}
+                 "permanent":true}
                 """);
         long id = created.path("id").asLong();
         assertEquals("DRAFT", created.path("status").asText());
         assertEquals("OMS", created.path("pushSystem").asText());
         assertEquals("ALL", created.path("audience").asText());
         assertTrue(created.path("permanent").asBoolean());
-        assertEquals(1, created.path("attachments").size());
-        assertEquals("截单表.xlsx", created.path("attachments").get(0).path("fileName").asText());
+        assertEquals(0, created.path("attachments").size());
         assertEquals("omp-operator", created.path("createdBy").asText());
 
         // 草稿可编辑
@@ -235,33 +234,11 @@ class AnnouncementEndpointsTest extends AbstractIntegrationTest {
                 .andExpect(jsonPath("$.code").value("NOT_FOUND"))
                 .andExpect(jsonPath("$.message").value("客户不存在: 999999"));
 
-        // 附件扩展名白名单外：拦截
-        mockMvc.perform(post("/api/omp/announcements").header("X-Tenant-Id", tid)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"附件\",\"contentHtml\":\"<p>x</p>\",\"audience\":\"ALL\",\"attachments\":[{\"fileName\":\"a.exe\",\"extension\":\"exe\",\"sizeBytes\":10}]}"))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message").value("附件扩展名不支持: exe"));
-
-        // 附件单个超 10MB：拦截
-        mockMvc.perform(post("/api/omp/announcements").header("X-Tenant-Id", tid)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"title\":\"附件\",\"contentHtml\":\"<p>x</p>\",\"audience\":\"ALL\",\"attachments\":[{\"fileName\":\"big.pdf\",\"extension\":\"pdf\",\"sizeBytes\":10485761}]}"))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message").value("附件大小超过上限 10MB: big.pdf"));
-
-        // 附件 11 个：拦截
-        StringBuilder many = new StringBuilder("{\"title\":\"附件\",\"contentHtml\":\"<p>x</p>\",\"audience\":\"ALL\",\"attachments\":[");
-        for (int i = 0; i < 11; i++) {
-            if (i > 0) {
-                many.append(',');
-            }
-            many.append("{\"fileName\":\"f").append(i).append(".pdf\",\"extension\":\"pdf\",\"sizeBytes\":1}");
-        }
-        many.append("]}");
-        mockMvc.perform(post("/api/omp/announcements").header("X-Tenant-Id", tid)
-                        .contentType(MediaType.APPLICATION_JSON).content(many.toString()))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message").value("附件最多 10 个，当前: 11"));
+        // 附件元数据双写退役：保存请求携带 attachments 不再落附件（附件走子资源上传）
+        JsonNode withMeta = create(tid,
+                "{\"title\":\"附件\",\"contentHtml\":\"<p>x</p>\",\"audience\":\"ALL\","
+                        + "\"attachments\":[{\"fileName\":\"a.pdf\",\"extension\":\"pdf\",\"sizeBytes\":10}]}");
+        assertEquals(0, withMeta.path("attachments").size());
 
         // 列表筛选：状态 + 名称关键字
         long p1 = createAndPublish(tid, "{\"title\":\"筛选甲公告\",\"contentHtml\":\"<p>1</p>\",\"audience\":\"ALL\"}");

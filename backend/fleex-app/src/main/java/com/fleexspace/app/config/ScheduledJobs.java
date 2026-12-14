@@ -5,6 +5,8 @@ import com.fleexspace.billing.service.PricingPlanService;
 import com.fleexspace.billing.service.RentService;
 import com.fleexspace.billing.service.WarningTimeoutScanService;
 import com.fleexspace.inbound.service.ClaimService;
+import com.fleexspace.integration.service.IntegrationOutboxService;
+import com.fleexspace.integration.service.OrderPoolService;
 import com.fleexspace.platform.domain.Tenant;
 import com.fleexspace.platform.repo.TenantRepository;
 import com.fleexspace.platform.service.WarningPushService;
@@ -41,6 +43,8 @@ public class ScheduledJobs {
     private final RentService rentService;
     private final WarningTimeoutScanService warningTimeoutScanService;
     private final WarningPushService warningPushService;
+    private final OrderPoolService orderPoolService;
+    private final IntegrationOutboxService integrationOutboxService;
 
     @Value("${fleex.scheduling.jobs.claim-expiry.enabled:true}")
     private boolean claimExpiryEnabled;
@@ -52,6 +56,8 @@ public class ScheduledJobs {
     private boolean dailyRentEnabled;
     @Value("${fleex.scheduling.jobs.warning-scan.enabled:true}")
     private boolean warningScanEnabled;
+    @Value("${fleex.scheduling.jobs.integration-dispatch.enabled:true}")
+    private boolean integrationDispatchEnabled;
 
     public ScheduledJobs(TenantRepository tenantRepository,
                          ClaimService claimService,
@@ -59,7 +65,9 @@ public class ScheduledJobs {
                          CustomerCreditService customerCreditService,
                          RentService rentService,
                          WarningTimeoutScanService warningTimeoutScanService,
-                         WarningPushService warningPushService) {
+                         WarningPushService warningPushService,
+                         OrderPoolService orderPoolService,
+                         IntegrationOutboxService integrationOutboxService) {
         this.tenantRepository = tenantRepository;
         this.claimService = claimService;
         this.pricingPlanService = pricingPlanService;
@@ -67,6 +75,8 @@ public class ScheduledJobs {
         this.rentService = rentService;
         this.warningTimeoutScanService = warningTimeoutScanService;
         this.warningPushService = warningPushService;
+        this.orderPoolService = orderPoolService;
+        this.integrationOutboxService = integrationOutboxService;
     }
 
     /** 认领单到期（创建 +30 天，WP-04 接续点）：每日 03:10 逐租户过期处理。 */
@@ -122,6 +132,21 @@ public class ScheduledJobs {
         runPerTenant("warning-scan", tenantId ->
                 warningTimeoutScanService.scanTenant(tenantId, now)
                         + warningPushService.flushPending(tenantId));
+    }
+
+    /**
+     * 对接回传冲刷 + 出库状态同步（对接一期）：默认每 5 分钟逐租户先同步
+     * 已出库池单（回传 ORDER_SHIPPED 入队）再冲刷到期 outbox（退避/死信
+     * 口径在 IntegrationOutboxService）。
+     */
+    @Scheduled(cron = "${fleex.scheduling.jobs.integration-dispatch.cron:0 */5 * * * *}")
+    public void dispatchIntegration() {
+        if (!integrationDispatchEnabled) {
+            return;
+        }
+        runPerTenant("integration-dispatch", tenantId ->
+                orderPoolService.syncShipped(tenantId, OPERATOR)
+                        + integrationOutboxService.dispatchDue(tenantId, OPERATOR).sent());
     }
 
     /** 逐租户执行并汇总：单租户异常隔离，不影响其余租户与下轮调度。 */
