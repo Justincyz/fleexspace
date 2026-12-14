@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.fleexspace</groupId>
+        <artifactId>fleexspace-system</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+    <artifactId>fleex-integration-adapters</artifactId>
+    <name>fleex-integration-adapters</name>
+    <description>外部系统适配器集合（架构设计 2026-12-13 §1.1/§1.4）：按「厂商×角色」拆分。编译期隔离红线：只允许依赖 fleex-integration 的适配器 SPI 与 canonical 模型，禁止依赖核心域模块（platform/masterdata/inventory/inbound/outbound/billing）——厂商字段/状态/签名只活在本模块。当前仅 erp-push-inbound 通用摄入端描述符骨架，无具体厂商适配器（Justin 2026-12-13 定案④：厂商不锁定、通用管道先行）。</description>
+    <dependencies>
+        <dependency>
+            <groupId>com.fleexspace</groupId>
+            <artifactId>fleex-integration</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

@@ -219,8 +219,14 @@ public class FeeDocumentService {
             line.setUpdatedBy(operator);
             doc.getLines().add(line);
         }
+        doc.setCreatedBy(operator);
+        doc.setUpdatedBy(operator);
+        // 先落库取 ID 再走增强：增强内含余额过账（FEE_CHARGE 流水 refId 须指向本费用单），
+        // 未落库时 doc.getId() 为空会写出 refId 为空的流水（登记小项清理，2026-12-13）。
+        doc = feeDocumentRepository.save(doc);
         // WP-07 增强接缝：方案落痕 + 成本侧（应付计价/未计成本标注）；未装配时单据与 WP-04/05 口径一致
-        enrichers.orderedStream().forEach(e -> e.enrich(doc, operator));
+        FeeDocument saved = doc;
+        enrichers.orderedStream().forEach(e -> e.enrich(saved, operator));
         for (FeeDocumentLine line : doc.getLines()) {
             if (line.getTenantId() == null) {
                 line.setTenantId(tenantId);
@@ -236,7 +242,6 @@ public class FeeDocumentService {
                 .map(FeeDocumentLine::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
         doc.setTotalAmount(total.setScale(4, RoundingMode.HALF_UP));
-        doc.setCreatedBy(operator);
         doc.setUpdatedBy(operator);
         return feeDocumentRepository.save(doc);
     }

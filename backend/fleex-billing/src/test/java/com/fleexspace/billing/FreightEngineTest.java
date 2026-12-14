@@ -338,6 +338,23 @@ class FreightEngineTest extends AbstractBillingTest {
         assertTrue(big.warnings().stream().anyMatch(w -> w.contains("200")), big.warnings().toString());
     }
 
+    @Test
+    void bandTotalWithoutBandTable_warnsMissingConfig_notOverweight() {
+        // QA 第 27 轮实测注记①：挂载 BAND_TOTAL 物流费但分区无段表——试算须明示
+        // 「未配置重量段表」警告留痕，不冒充超段；金额口径不变（运费 0、状态 OVERWEIGHT）。
+        var fx = newWarehouseFixture("F811");
+        PricingPlan plan = approvedPlan(newCustomer(), fx.warehouse(), "QS-811");
+        Freight f = freight(plan, "无段表", "NOBAND", FreightMethod.BAND_TOTAL, WeightUnit.KG, 5000, false);
+        zone(f, "Z1", "90000", "99999", 0);
+        var r = engine.calculate(TENANT, plan, facts("NOBAND", "90210", parcelKgVol("0.5", "400")));
+        assertEquals(FreightCalculationService.Status.OVERWEIGHT, r.status());
+        assertTrue(r.warnings().stream().anyMatch(w -> w.contains("未配置重量段表")),
+                r.warnings().toString());
+        assertTrue(r.warnings().stream().noneMatch(w -> w.contains("超出物流费重量段范围")),
+                r.warnings().toString());
+        assertTrue(r.trace().contains("未配置重量段表"), r.trace());
+    }
+
     // ---------- QS26112100 自建方案锚点（TC-WP08-003/004/005 物流费侧） ----------
 
     private PricingPlan planWithFuel(Customer c, com.fleexspace.masterdata.domain.Warehouse w,

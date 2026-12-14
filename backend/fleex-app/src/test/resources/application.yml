@@ -5,3 +5,6 @@
 fleex:
   security:
     legacy-header-mode: true
+  announcement:
+    attachment:
+      storage-root: ${java.io.tmpdir}/fleex-test-announcement-attachments

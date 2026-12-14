@@ -156,7 +156,7 @@ public class BillingFeeDocumentEnricher implements FeeDocumentEnricher {
         BigDecimal costTotal = BigDecimal.ZERO;
         for (FeeCalculationService.CalculatedLine line : calculationService
                 .calculate(tenantId, payable.plan(), rebuilt.facts(), categories)) {
-            doc.getLines().add(costLine(line.feeItemId(), line.feeItemName(), line.qty(),
+            doc.getLines().add(costLine(tenantId, operator, line.feeItemId(), line.feeItemName(), line.qty(),
                     line.unitPrice(), line.amount(), line.calcTrace()));
             costTotal = costTotal.add(line.amount());
         }
@@ -166,7 +166,7 @@ public class BillingFeeDocumentEnricher implements FeeDocumentEnricher {
                     .calculate(tenantId, payable.plan(), rebuilt.freightFacts());
             if (freight.status() == FreightCalculationService.Status.OK) {
                 for (FreightCalculationService.CalcLine line : freight.lines()) {
-                    doc.getLines().add(costLine(null, line.name(), line.qty(), line.unitPrice(),
+                    doc.getLines().add(costLine(tenantId, operator, null, line.name(), line.qty(), line.unitPrice(),
                             line.amount(), "成本侧物流费重放：" + line.calcTrace()));
                     costTotal = costTotal.add(line.amount());
                 }
@@ -177,9 +177,14 @@ public class BillingFeeDocumentEnricher implements FeeDocumentEnricher {
         doc.setCostNote(null);
     }
 
-    private FeeDocumentLine costLine(Long feeItemId, String name, int qty, BigDecimal unitPrice,
-                                     BigDecimal amount, String trace) {
+    private FeeDocumentLine costLine(Long tenantId, String operator, Long feeItemId, String name, int qty,
+                                     BigDecimal unitPrice, BigDecimal amount, String trace) {
         FeeDocumentLine docLine = new FeeDocumentLine();
+        // 租户/审计在建行时即落齐：费用单先落库后增强，成本行追加后任何查询自动 flush
+        // 都会立即插入，不再依赖调用方事后回填（登记小项清理，2026-12-13）。
+        docLine.setTenantId(tenantId);
+        docLine.setCreatedBy(operator);
+        docLine.setUpdatedBy(operator);
         docLine.setSide(FeeDocumentLine.Side.COST);
         docLine.setFeeItemId(feeItemId);
         docLine.setFeeItemName(name);

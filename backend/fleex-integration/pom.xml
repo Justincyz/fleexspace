@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>com.fleexspace</groupId>
+        <artifactId>fleexspace-system</artifactId>
+        <version>0.1.0-SNAPSHOT</version>
+    </parent>
+    <artifactId>fleex-integration</artifactId>
+    <name>fleex-integration</name>
+    <description>外部系统对接管道层（架构设计 2026-12-13 §1.1）：canonical 事件/指令、连接注册表与能力矩阵、配对中心、inbox/outbox、幂等去重、重试死信、订单池。一期 ERP 推单通用管道，不含任何具体厂商适配器（厂商适配器在 fleex-integration-adapters，且禁止依赖核心域）。依赖方向：本模块依赖核心域服务接口，核心域不依赖本模块。</description>
+    <dependencies>
+        <dependency>
+            <groupId>com.fleexspace</groupId>
+            <artifactId>fleex-common</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.fleexspace</groupId>
+            <artifactId>fleex-platform</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.fleexspace</groupId>
+            <artifactId>fleex-masterdata</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.fleexspace</groupId>
+            <artifactId>fleex-inventory</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.fleexspace</groupId>
+            <artifactId>fleex-outbound</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-jpa</artifactId>
+        </dependency>
+        <!-- 对外推单 API 面（/openapi/v1/**，与三端业务面路径隔离，架构设计 §2.9） -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

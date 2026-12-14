@@ -75,6 +75,11 @@ public class BalanceLedgerService {
         if (doc.getSettlementAmount() == null || doc.getCurrency() == null) {
             return;
         }
+        if (doc.getId() == null) {
+            // 防复发守卫：未落库单据过账会写出 refId 为空的 FEE_CHARGE 流水；
+            // 调用方须先保存费用单再过账（仓租/重算/增强三路径均已如此）。
+            throw new IllegalStateException("费用单未落库不得过账（refId 将为空）: " + doc.getDocNo());
+        }
         if (flowRepository.existsByTenantIdAndTypeAndRefDocNo(
                 tenantId, BalanceFlow.Type.FEE_CHARGE, doc.getDocNo())) {
             return;

@@ -175,7 +175,7 @@ public class FreightCalculationService {
         List<FreightSurcharge> surcharges = surchargeRepository
                 .findByTenantIdAndFreightIdOrderBySortOrderAsc(tenantId, freight.getId());
         int segmentMark = trace.length();
-        BaseGeneral base = computeBaseAndGeneral(tenantId, freight, bands, param, surcharges, facts,
+        BaseGeneral base = computeBaseAndGeneral(tenantId, freight, zone, bands, param, surcharges, facts,
                 freight.getMinBillingWeight(),
                 freight.getMinBillingWeight() == null ? null : "物流费级", trace);
         if (base.overweightBw() != null) {
@@ -210,7 +210,7 @@ public class FreightCalculationService {
                 trace.append("；最低计费重改写：附加费「").append(String.join("、", surchargeMinNames))
                         .append("」携带最低计费重 ").append(surchargeMin.toPlainString())
                         .append(freight.getUnitSystem()).append(" 在管线②生效，计费重与金额按改写后重算（改写前结果作废）");
-                base = computeBaseAndGeneral(tenantId, freight, bands, param, surcharges, facts,
+                base = computeBaseAndGeneral(tenantId, freight, zone, bands, param, surcharges, facts,
                         effectiveMin, "附加费「" + String.join("、", surchargeMinNames) + "」", trace);
                 if (base.overweightBw() != null) {
                     return overweight(freight, zone, base, warnings, trace);
@@ -280,13 +280,16 @@ public class FreightCalculationService {
     /** 一遍计算的产出：基础运费 + 一般附加费（互斥裁决后）+ 逐包裹管线与落段；超段时 overweightBw 非空。 */
     private record BaseGeneral(List<BillingWeights.PipelineResult> pipes, List<ParcelCalc> parcelCalcs,
                                BigDecimal baseFreight, BigDecimal surchargeTotal, List<CalcLine> lines,
-                               List<HitSurcharge> winners, BigDecimal overweightBw) {
+                               List<HitSurcharge> winners, BigDecimal overweightBw, String missingConfig) {
     }
 
     private FreightResult overweight(Freight freight, String zone, BaseGeneral base,
                                      List<String> warnings, StringBuilder trace) {
-        warnings.add("计费重 " + base.overweightBw().toPlainString() + freight.getUnitSystem()
-                + " 超出物流费重量段范围");
+        // 无段表/无分区参数属配置缺失而非超段：警告明示缺什么（QA 第 27 轮实测注记①），
+        // 不冒充「超出重量段范围」误导排查方向；状态仍 OVERWEIGHT（提交校验同源拦截口径不变）。
+        warnings.add(base.missingConfig() != null ? base.missingConfig()
+                : "计费重 " + base.overweightBw().toPlainString() + freight.getUnitSystem()
+                        + " 超出物流费重量段范围");
         return new FreightResult(Status.OVERWEIGHT, freight, zone, List.of(), BigDecimal.ZERO,
                 BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
                 base.parcelCalcs(), warnings, trace.toString());
@@ -296,7 +299,8 @@ public class FreightCalculationService {
      * 一遍：逐包裹管线 trace → 落段/代入公式得基础运费 → 一般附加费求值 → 互斥裁决。
      * 管线 ② 的最低计费重与来源标签由调用方给定（第一遍 = 物流费级；改写重算遍 = 附加费携带）。
      */
-    private BaseGeneral computeBaseAndGeneral(Long tenantId, Freight freight, List<FreightBand> bands,
+    private BaseGeneral computeBaseAndGeneral(Long tenantId, Freight freight, String zone,
+                                              List<FreightBand> bands,
                                               FreightZoneParam param, List<FreightSurcharge> surcharges,
                                               FreightFacts facts, BigDecimal minBillingWeight,
                                               String minSourceLabel, StringBuilder trace) {
@@ -319,10 +323,11 @@ public class FreightCalculationService {
                     .append(" → 计费重 ").append(bw.toPlainString());
             ParcelBase parcelBase = parcelBaseFreight(freight, bands, param, bw, trace, i + 1);
             if (parcelBase == null) {
+                String missing = missingConfigDesc(freight, zone, bands, param);
                 trace.append("；包裹#").append(i + 1).append(" 计费重 ").append(bw.toPlainString())
-                        .append(" 超段，无可用段价");
+                        .append(missing != null ? " " + missing : " 超段，无可用段价");
                 return new BaseGeneral(pipes, parcelCalcs, BigDecimal.ZERO, BigDecimal.ZERO,
-                        new ArrayList<>(), List.of(), bw);
+                        new ArrayList<>(), List.of(), bw, missing);
             }
             parcelCalcs.add(new ParcelCalc(pipe.actual(), pipe.volumetric(), bw,
                     parcelBase.desc(), parcelBase.amount()));
@@ -368,10 +373,32 @@ public class FreightCalculationService {
                     winner.amount(), winner.amount(), winner.trace()));
         }
         surchargeTotal = surchargeTotal.setScale(4, RoundingMode.HALF_UP);
-        return new BaseGeneral(pipes, parcelCalcs, baseFreight, surchargeTotal, lines, winners, null);
+        return new BaseGeneral(pipes, parcelCalcs, baseFreight, surchargeTotal, lines, winners, null, null);
     }
 
     private record ParcelBase(BigDecimal amount, String desc) {
+    }
+
+    /**
+     * 配置缺失判定（与真超段区分留痕）：段总价无段表 / 公式型无分区参数或单价 /
+     * 首续重无分区参数或首重价时返回明示文案；配置齐全而落不进段（真超段）返回 null。
+     */
+    private String missingConfigDesc(Freight freight, String zone, List<FreightBand> bands,
+                                     FreightZoneParam param) {
+        return switch (freight.getMethod()) {
+            case BAND_TOTAL -> bands.isEmpty()
+                    ? "物流费「" + freight.getName() + "」分区 " + zone
+                            + " 未配置重量段表（段总价无段表），运费无法计价按 0 计，请先维护段表"
+                    : null;
+            case FORMULA -> param == null || param.getUnitPrice() == null
+                    ? "物流费「" + freight.getName() + "」分区 " + zone
+                            + " 未配置公式型分区参数（单价），运费无法计价按 0 计，请先维护分区参数"
+                    : null;
+            case FIRST_CONTINUED -> param == null || param.getFirstPrice() == null
+                    ? "物流费「" + freight.getName() + "」分区 " + zone
+                            + " 未配置首续重分区参数（首重价），运费无法计价按 0 计，请先维护分区参数"
+                    : null;
+        };
     }
 
     /** 单包裹基础运费：三方式分派；段总价超最大段时走超段续重（配置了才有），否则返回 null 表示超段。 */

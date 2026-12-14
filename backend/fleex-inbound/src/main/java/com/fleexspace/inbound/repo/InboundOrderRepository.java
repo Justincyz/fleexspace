@@ -72,4 +72,8 @@ public interface InboundOrderRepository extends JpaRepository<InboundOrder, Long
     /** 预警超时扫描（P0009）：指定状态集内、最近状态时间（updatedAt）早于 cutoff 的单据。 */
     List<InboundOrder> findByTenantIdAndStatusInAndUpdatedAtBefore(
             Long tenantId, java.util.Collection<InboundOrder.Status> statuses, java.time.Instant cutoff);
+
+    // WMS 首页队列计数（WP-10 盘点 #5）
+    long countByTenantIdAndWarehouseIdAndStatusIn(Long tenantId, Long warehouseId,
+            java.util.Collection<com.fleexspace.inbound.domain.InboundOrder.Status> statuses);
 }

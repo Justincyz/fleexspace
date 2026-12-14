@@ -94,6 +94,21 @@ public class BillService {
     @Transactional
     public Bill generateBill(Long tenantId, Long customerId, List<Long> feeDocIds,
                              List<Long> genericFeeRecordIds, String operator) {
+        return generateBill(tenantId, customerId, feeDocIds, genericFeeRecordIds, null, operator);
+    }
+
+    /**
+     * 生成账单（带生成日期，契约 OMP v1.0.29）：generateDate 为运营选定的
+     * 账单生成日期（规格 §9.1，允许选今日）；null = 服务端当日；未来日拒绝。
+     * 落 bl_bill.generate_date 持久化，账单读面回读。
+     */
+    @Transactional
+    public Bill generateBill(Long tenantId, Long customerId, List<Long> feeDocIds,
+                             List<Long> genericFeeRecordIds, LocalDate generateDate, String operator) {
+        LocalDate effectiveGenerateDate = generateDate == null ? LocalDate.now() : generateDate;
+        if (effectiveGenerateDate.isAfter(LocalDate.now())) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "账单生成日期不能晚于今日");
+        }
         List<Long> docIds = feeDocIds == null ? List.of() : feeDocIds;
         List<Long> recordIds = genericFeeRecordIds == null ? List.of() : genericFeeRecordIds;
         if (docIds.isEmpty() && recordIds.isEmpty()) {
@@ -169,6 +184,7 @@ public class BillService {
         bill.setCurrency(currency);
         bill.setPeriodStart(periodStart);
         bill.setPeriodEnd(periodEnd);
+        bill.setGenerateDate(effectiveGenerateDate);
         bill.setTotalAmount(total.setScale(4, RoundingMode.HALF_UP));
         bill.setStatus(Bill.Status.UNRECONCILED);
         bill.setCreatedBy(operator);

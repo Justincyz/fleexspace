@@ -11,6 +11,7 @@ import com.fleexspace.masterdata.domain.Product;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -259,5 +260,39 @@ class BillLifecycleTest extends AbstractWp09Test {
         assertEquals(1, failed.getFailureCount());
         // 任务列表页签可查两条
         assertTrue(taskCenterService.listTasks(TENANT, AsyncTask.Type.BILL_EXPORT).size() >= 2);
+    }
+
+    /**
+     * 账单生成日期持久化（规格 §9.1，契约 OMP v1.0.29，frontend §53 登记销项）：
+     * 显式选定日期落库可回读；省略 = 服务端当日；未来日拒绝且不生成账单。
+     */
+    @Test
+    void generateBill_generateDatePersisted_defaultToday_futureRejected() {
+        var fx = newWarehouseFixture("W907");
+        Customer c = customerWithBalance("100");
+        qsPlan(c, fx, "QS-907");
+        Product p = newProduct(c, "SKU-907", "0.5", "10", "8", "5");
+        stockUp(fx, c, p, 10, "SEED-907");
+        FeeDocument doc = runOutboundQuick(fx, c, p, 1, "90210");
+
+        // 未来日拒绝（允许选今日为界），费用单仍可出账、未生成账单
+        BizException future = assertThrows(BizException.class, () -> billService.generateBill(
+                TENANT, c.getId(), List.of(doc.getId()), List.of(),
+                LocalDate.now().plusDays(1), OPERATOR));
+        assertTrue(future.getMessage().contains("账单生成日期不能晚于今日"), future.getMessage());
+        assertTrue(billService.listForOmp(TENANT, c.getId()).isEmpty());
+
+        // 显式选定过去日期：落库并经读面回读一致
+        LocalDate chosen = LocalDate.now().minusDays(3);
+        Bill bill = billService.generateBill(TENANT, c.getId(), List.of(doc.getId()), List.of(),
+                chosen, OPERATOR);
+        assertEquals(chosen, bill.getGenerateDate());
+        assertEquals(chosen, billService.getBill(TENANT, bill.getId()).getGenerateDate());
+        assertEquals(chosen, billService.listForOmp(TENANT, c.getId()).get(0).getGenerateDate());
+
+        // 省略生成日期 = 服务端当日（废弃后同单重生成）
+        billService.discardBill(TENANT, bill.getId(), OPERATOR);
+        Bill regenerated = billService.generateBill(TENANT, c.getId(), List.of(doc.getId()), OPERATOR);
+        assertEquals(LocalDate.now(), regenerated.getGenerateDate());
     }
 }

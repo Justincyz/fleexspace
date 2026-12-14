@@ -165,6 +165,7 @@ class GenericFeeRecordTest extends AbstractWp09Test {
                 .filter(f -> f.getType() == BalanceFlow.Type.GENERIC_FEE_CHARGE).toList();
         assertEquals(2, charges.size());
         assertEquals("GENERIC_FEE_RECORD", charges.get(0).getRefType());
+        assertEquals(r1.getId(), charges.get(0).getRefId());
         assertEquals(r1.getDocNo(), charges.get(0).getRefDocNo());
         assertAmount("-300", charges.get(0).getAmount());
 

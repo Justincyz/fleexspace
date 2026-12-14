@@ -21,4 +21,8 @@ public interface RelabelWorkRecordRepository extends JpaRepository<RelabelWorkRe
     List<RelabelWorkRecord> findByTenantIdAndWarehouseIdOrderByIdAsc(Long tenantId, Long warehouseId);
 
     List<RelabelWorkRecord> findByTenantIdAndCustomerIdOrderByIdDesc(Long tenantId, Long customerId);
+
+    // WMS 首页队列计数（WP-10 盘点 #5）
+    long countByTenantIdAndWarehouseIdAndStatusIn(Long tenantId, Long warehouseId,
+            java.util.Collection<com.fleexspace.inbound.domain.RelabelWorkRecord.Status> statuses);
 }

@@ -1,0 +1,302 @@
+package com.fleexspace.integration.service;
+
+import com.fleexspace.common.error.BizException;
+import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.integration.canonical.IntegrationCanonical;
+import com.fleexspace.integration.domain.IntegrationConnection;
+import com.fleexspace.integration.domain.IntegrationConnectionWarehouse;
+import com.fleexspace.integration.repo.IntegrationConnectionRepository;
+import com.fleexspace.integration.repo.IntegrationConnectionWarehouseRepository;
+import com.fleexspace.masterdata.repo.CustomerRepository;
+import com.fleexspace.masterdata.repo.WarehouseRepository;
+import com.fleexspace.platform.service.AuditService;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+
+/**
+ * 连接注册表（架构设计 §1.4/§2.9）：运营审核开通（定案③，不自助注册）、
+ * 凭证签发/轮换、推单鉴权（AppKey + HMAC-SHA256 签名 + 时间戳新鲜度）。
+ * 连接身份是独立身份类型，动作审计与人工操作同等留痕并区分来源。
+ */
+@Service
+public class IntegrationConnectionService {
+
+    /** 签名时间戳新鲜度窗口（防重放）。 */
+    static final Duration SIGNATURE_WINDOW = Duration.ofMinutes(5);
+
+    public record CreateConnectionCommand(Long customerId, String sourceSystemCode,
+                                          IntegrationCanonical.Environment environment,
+                                          List<Long> warehouseIds, boolean directRelease,
+                                          String callbackUrl, String remark) {
+    }
+
+    /** 开通/轮换回执：secret 明文仅此一次出现，落库为密文。 */
+    public record CredentialIssued(IntegrationConnection connection, String appKey,
+                                   String secret, String callbackSecret) {
+    }
+
+    private final IntegrationConnectionRepository connectionRepository;
+    private final IntegrationConnectionWarehouseRepository scopeRepository;
+    private final CustomerRepository customerRepository;
+    private final WarehouseRepository warehouseRepository;
+    private final CredentialCipher cipher;
+    private final AuditService auditService;
+
+    public IntegrationConnectionService(IntegrationConnectionRepository connectionRepository,
+                                        IntegrationConnectionWarehouseRepository scopeRepository,
+                                        CustomerRepository customerRepository,
+                                        WarehouseRepository warehouseRepository,
+                                        CredentialCipher cipher,
+                                        AuditService auditService) {
+        this.connectionRepository = connectionRepository;
+        this.scopeRepository = scopeRepository;
+        this.customerRepository = customerRepository;
+        this.warehouseRepository = warehouseRepository;
+        this.cipher = cipher;
+        this.auditService = auditService;
+    }
+
+    /** 登记连接（待审核）：不发凭证，审核通过才开通。 */
+    @Transactional
+    public IntegrationConnection create(Long tenantId, CreateConnectionCommand cmd, String operator) {
+        if (cmd.customerId() == null || cmd.sourceSystemCode() == null
+                || cmd.sourceSystemCode().isBlank()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "客户与来源系统编码不能为空");
+        }
+        customerRepository.findByTenantIdAndId(tenantId, cmd.customerId())
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                        "客户不存在: " + cmd.customerId()));
+        IntegrationCanonical.Environment env = cmd.environment() == null
+                ? IntegrationCanonical.Environment.PRODUCTION : cmd.environment();
+        if (connectionRepository.existsByTenantIdAndCustomerIdAndSourceSystemCodeAndEnvironment(
+                tenantId, cmd.customerId(), cmd.sourceSystemCode().trim(), env)) {
+            throw new BizException(ErrorCode.DUPLICATE_CODE,
+                    "该客户在此来源系统下已有连接（同环境）: " + cmd.sourceSystemCode());
+        }
+        List<Long> warehouseIds = cmd.warehouseIds() == null ? List.of() : cmd.warehouseIds();
+        if (warehouseIds.isEmpty()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "连接必须声明仓库范围（至少一个仓库）");
+        }
+        for (Long warehouseId : warehouseIds) {
+            warehouseRepository.findByTenantIdAndId(tenantId, warehouseId)
+                    .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                            "仓库不存在: " + warehouseId));
+        }
+        IntegrationConnection conn = new IntegrationConnection();
+        conn.setTenantId(tenantId);
+        conn.setCustomerId(cmd.customerId());
+        conn.setSourceSystemCode(cmd.sourceSystemCode().trim());
+        conn.setEnvironment(env);
+        conn.setDirectRelease(cmd.directRelease());
+        conn.setCallbackUrl(blankToNull(cmd.callbackUrl()));
+        conn.setRemark(cmd.remark());
+        conn.setCapabilityJson(capabilityJson());
+        conn.setCreatedBy(operator);
+        conn.setUpdatedBy(operator);
+        conn = connectionRepository.save(conn);
+        replaceScope(tenantId, conn.getId(), warehouseIds, operator);
+        auditService.record(tenantId, "EMPLOYEE", operator, "INTEGRATION_CONNECTION_CREATED",
+                "IntegrationConnection", String.valueOf(conn.getId()),
+                "customerId=" + cmd.customerId() + " source=" + conn.getSourceSystemCode());
+        return conn;
+    }
+
+    /** 运营审核开通：签发 AppKey/Secret + 回调签名密钥（明文仅回执一次）。 */
+    @Transactional
+    public CredentialIssued approve(Long tenantId, Long connectionId, String operator) {
+        IntegrationConnection conn = get(tenantId, connectionId);
+        if (conn.getStatus() != IntegrationConnection.Status.PENDING_REVIEW) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "只有待审核连接可开通，当前状态: " + conn.getStatus());
+        }
+        String appKey = CredentialCipher.newAppKey();
+        String secret = CredentialCipher.newSecret();
+        String callbackSecret = CredentialCipher.newSecret();
+        conn.setAppKey(appKey);
+        conn.setSecretCipher(cipher.encrypt(secret));
+        conn.setCallbackSecretCipher(cipher.encrypt(callbackSecret));
+        conn.setStatus(IntegrationConnection.Status.ACTIVE);
+        conn.setApprovedBy(operator);
+        conn.setApprovedAt(Instant.now());
+        conn.setUpdatedBy(operator);
+        conn = connectionRepository.save(conn);
+        auditService.record(tenantId, "EMPLOYEE", operator, "INTEGRATION_CONNECTION_APPROVED",
+                "IntegrationConnection", String.valueOf(conn.getId()),
+                "appKey=" + appKey + " source=" + conn.getSourceSystemCode());
+        return new CredentialIssued(conn, appKey, secret, callbackSecret);
+    }
+
+    /** 轮换 secret：新旧并存过渡不支持时旧 secret 立即失效，须通知对方更新（§2.9）。 */
+    @Transactional
+    public CredentialIssued rotateSecret(Long tenantId, Long connectionId, String operator) {
+        IntegrationConnection conn = get(tenantId, connectionId);
+        if (conn.getStatus() == IntegrationConnection.Status.PENDING_REVIEW
+                || conn.getStatus() == IntegrationConnection.Status.DISABLED) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "当前状态不可轮换凭证: " + conn.getStatus());
+        }
+        String secret = CredentialCipher.newSecret();
+        String callbackSecret = CredentialCipher.newSecret();
+        conn.setSecretCipher(cipher.encrypt(secret));
+        conn.setCallbackSecretCipher(cipher.encrypt(callbackSecret));
+        conn.setUpdatedBy(operator);
+        conn = connectionRepository.save(conn);
+        auditService.record(tenantId, "EMPLOYEE", operator, "INTEGRATION_CONNECTION_SECRET_ROTATED",
+                "IntegrationConnection", String.valueOf(conn.getId()), "appKey=" + conn.getAppKey());
+        return new CredentialIssued(conn, conn.getAppKey(), secret, callbackSecret);
+    }
+
+    @Transactional
+    public IntegrationConnection changeStatus(Long tenantId, Long connectionId,
+                                              IntegrationConnection.Status target, String operator) {
+        IntegrationConnection conn = get(tenantId, connectionId);
+        boolean allowed = switch (conn.getStatus()) {
+            case PENDING_REVIEW -> target == IntegrationConnection.Status.DISABLED;
+            case ACTIVE -> target == IntegrationConnection.Status.SUSPENDED
+                    || target == IntegrationConnection.Status.DISABLED;
+            case SUSPENDED -> target == IntegrationConnection.Status.ACTIVE
+                    || target == IntegrationConnection.Status.DISABLED;
+            case DISABLED -> false;
+        };
+        if (!allowed) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "连接状态不可由 " + conn.getStatus() + " 转为 " + target);
+        }
+        conn.setStatus(target);
+        conn.setUpdatedBy(operator);
+        conn = connectionRepository.save(conn);
+        auditService.record(tenantId, "EMPLOYEE", operator, "INTEGRATION_CONNECTION_STATUS",
+                "IntegrationConnection", String.valueOf(conn.getId()), "status=" + target);
+        return conn;
+    }
+
+    /** 运营调整：直通规则/回调地址/仓库范围。 */
+    @Transactional
+    public IntegrationConnection updateSettings(Long tenantId, Long connectionId, Boolean directRelease,
+                                                String callbackUrl, List<Long> warehouseIds,
+                                                String operator) {
+        IntegrationConnection conn = get(tenantId, connectionId);
+        if (directRelease != null) {
+            conn.setDirectRelease(directRelease);
+        }
+        if (callbackUrl != null) {
+            conn.setCallbackUrl(blankToNull(callbackUrl));
+        }
+        if (warehouseIds != null) {
+            if (warehouseIds.isEmpty()) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED, "仓库范围不能为空");
+            }
+            for (Long warehouseId : warehouseIds) {
+                warehouseRepository.findByTenantIdAndId(tenantId, warehouseId)
+                        .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                                "仓库不存在: " + warehouseId));
+            }
+            replaceScope(tenantId, connectionId, warehouseIds, operator);
+        }
+        conn.setUpdatedBy(operator);
+        return connectionRepository.save(conn);
+    }
+
+    /**
+     * 推单鉴权：AppKey 定位连接 → 状态须 ACTIVE → 时间戳新鲜度 → HMAC 验签。
+     * 验签失败不进业务队列（§2.9 边缘验签），只回结构化错误。
+     */
+    @Transactional(readOnly = true)
+    public IntegrationConnection authenticate(String appKey, String timestamp, String signature,
+                                              String body) {
+        if (appKey == null || appKey.isBlank() || timestamp == null || signature == null) {
+            throw new BizException(ErrorCode.AUTH_FAILED,
+                    "缺少鉴权头（X-App-Key / X-Timestamp / X-Signature）");
+        }
+        IntegrationConnection conn = connectionRepository.findByAppKey(appKey.trim())
+                .orElseThrow(() -> new BizException(ErrorCode.AUTH_FAILED, "AppKey 无效"));
+        if (conn.getStatus() != IntegrationConnection.Status.ACTIVE) {
+            throw new BizException(ErrorCode.FORBIDDEN,
+                    "连接未开通或已暂停/停用，当前状态: " + conn.getStatus());
+        }
+        long ts;
+        try {
+            ts = Long.parseLong(timestamp.trim());
+        } catch (NumberFormatException e) {
+            throw new BizException(ErrorCode.AUTH_FAILED, "X-Timestamp 须为 epoch 秒");
+        }
+        long now = Instant.now().getEpochSecond();
+        if (Math.abs(now - ts) > SIGNATURE_WINDOW.toSeconds()) {
+            throw new BizException(ErrorCode.AUTH_FAILED, "签名时间戳超出新鲜度窗口（±5 分钟）");
+        }
+        String secret = cipher.decrypt(conn.getSecretCipher());
+        String expected = CredentialCipher.sign(secret, timestamp.trim(), body == null ? "" : body);
+        if (!CredentialCipher.constantTimeEquals(expected, signature.trim().toLowerCase())) {
+            throw new BizException(ErrorCode.AUTH_FAILED, "签名校验失败");
+        }
+        return conn;
+    }
+
+    @Transactional(readOnly = true)
+    public IntegrationConnection get(Long tenantId, Long connectionId) {
+        return connectionRepository.findByTenantIdAndId(tenantId, connectionId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                        "对接连接不存在: " + connectionId));
+    }
+
+    @Transactional(readOnly = true)
+    public List<IntegrationConnection> list(Long tenantId) {
+        return connectionRepository.findByTenantIdOrderByIdDesc(tenantId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<Long> warehouseScope(Long tenantId, Long connectionId) {
+        return scopeRepository.findByTenantIdAndConnectionId(tenantId, connectionId).stream()
+                .map(IntegrationConnectionWarehouse::getWarehouseId).toList();
+    }
+
+    @Transactional(readOnly = true)
+    public boolean warehouseInScope(Long tenantId, Long connectionId, Long warehouseId) {
+        return scopeRepository.existsByTenantIdAndConnectionIdAndWarehouseId(
+                tenantId, connectionId, warehouseId);
+    }
+
+    /** 回调签名密钥明文（仅管道层发送回调时内部取用，不出 API）。 */
+    public String callbackSecret(IntegrationConnection conn) {
+        return conn.getCallbackSecretCipher() == null ? null
+                : cipher.decrypt(conn.getCallbackSecretCipher());
+    }
+
+    private void replaceScope(Long tenantId, Long connectionId, List<Long> warehouseIds,
+                              String operator) {
+        scopeRepository.deleteByTenantIdAndConnectionId(tenantId, connectionId);
+        scopeRepository.flush();
+        for (Long warehouseId : warehouseIds.stream().distinct().toList()) {
+            IntegrationConnectionWarehouse row = new IntegrationConnectionWarehouse();
+            row.setTenantId(tenantId);
+            row.setConnectionId(connectionId);
+            row.setWarehouseId(warehouseId);
+            row.setCreatedBy(operator);
+            row.setUpdatedBy(operator);
+            scopeRepository.save(row);
+        }
+    }
+
+    private static String capabilityJson() {
+        var cap = IntegrationCanonical.CapabilityMatrix.erpPushInbound();
+        return "{\"documentTypes\":" + cap.documentTypes().stream()
+                .map(t -> "\"" + t + "\"").toList()
+                + ",\"parcelLevelTracking\":" + cap.parcelLevelTracking()
+                + ",\"actualWeightDims\":" + cap.actualWeightDims()
+                + ",\"structuredExceptions\":" + cap.structuredExceptions()
+                + ",\"inventorySyncMode\":\"" + cap.inventorySyncMode() + "\""
+                + ",\"feeDataForm\":\"" + cap.feeDataForm() + "\""
+                + ",\"callbackSupported\":" + cap.callbackSupported()
+                + ",\"idempotencyKeySupported\":" + cap.idempotencyKeySupported()
+                + ",\"rateLimitPerMinute\":" + cap.rateLimitPerMinute() + "}";
+    }
+
+    private static String blankToNull(String v) {
+        return v == null || v.isBlank() ? null : v.trim();
+    }
+}

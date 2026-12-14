@@ -46,6 +46,15 @@ public class Bill extends BaseEntity {
     @Column(nullable = false)
     private LocalDate periodEnd;
 
+    /**
+     * 账单生成日期（规格 §9.1 日期选择面，契约 OMP v1.0.29）：运营生成时
+     * 选定的业务日期，允许选今日、未来日服务端拒绝；请求省略 = 服务端当日。
+     * 存量行由迁移第二十四支回填 created_at 日期；列可空仅为存量兼容，
+     * 新生成账单恒落值。
+     */
+    @Column
+    private LocalDate generateDate;
+
     @Column(nullable = false, precision = 19, scale = 4)
     private BigDecimal totalAmount = BigDecimal.ZERO;
 
@@ -76,6 +85,8 @@ public class Bill extends BaseEntity {
     public void setPeriodStart(LocalDate v) { this.periodStart = v; }
     public LocalDate getPeriodEnd() { return periodEnd; }
     public void setPeriodEnd(LocalDate v) { this.periodEnd = v; }
+    public LocalDate getGenerateDate() { return generateDate; }
+    public void setGenerateDate(LocalDate v) { this.generateDate = v; }
     public BigDecimal getTotalAmount() { return totalAmount; }
     public void setTotalAmount(BigDecimal v) { this.totalAmount = v; }
     public Status getStatus() { return status; }

@@ -301,9 +301,12 @@ class BillingCloseoutTest extends AbstractWp09Test {
         doc = feeDocumentRepository.findByTenantIdAndId(TENANT, doc.getId()).orElseThrow();
         assertAmount("6.0000", doc.getTotalAmount());
         assertAmount("94.0000", balance(c));
+        Long recalcDocId = doc.getId();
+        String recalcDocNo = doc.getDocNo();
         assertTrue(ledgerService.flowsForCustomer(TENANT, c.getId(), "USD").stream()
                 .anyMatch(f -> f.getType() == BalanceFlow.Type.RECALC_DELTA
-                        && bd("-3").compareTo(f.getAmount()) == 0));
+                        && bd("-3").compareTo(f.getAmount()) == 0
+                        && recalcDocId.equals(f.getRefId()) && recalcDocNo.equals(f.getRefDocNo())));
     }
 
     // ---------------------------------------------------------------- 舍入口径与余额链（TC-WP09-012 / 013）
@@ -345,6 +348,12 @@ class BillingCloseoutTest extends AbstractWp09Test {
         assertEquals(BalanceFlow.Type.FEE_CHARGE, flows.get(0).getType());
         assertEquals(BalanceFlow.Type.ADJUSTMENT_CHARGE, flows.get(1).getType());
         assertEquals(BalanceFlow.Type.RECHARGE_CREDIT, flows.get(2).getType());
+        // 登记小项清理（2026-12-13）：每条过账路径 refId/refDocNo 非空且指向正确单据
+        // （费用单经 persist 增强过账此前 refId 为空——单据未落库即过账）。
+        assertEquals(doc.getId(), flows.get(0).getRefId());
+        assertEquals(doc.getDocNo(), flows.get(0).getRefDocNo());
+        assertTrue(flows.stream().allMatch(f -> f.getRefId() != null && f.getRefDocNo() != null),
+                flows.toString());
         // 逐笔复算：期初 100 + 逐笔变动 = 每笔 balanceAfter，末笔 = 当前余额
         BigDecimal running = bd("100");
         for (BalanceFlow f : flows) {
