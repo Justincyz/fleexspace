@@ -19,3 +19,4 @@
 - `dev-up.sh` — 联调后端服务构建与启动（固定端口 8080，profile=dev；`--seed` 装载演示种子；`--stop` / `--restart`）。`--seed` 返回成功即代表种子坐标文件已就绪可读：health UP 后按文件头「种子就绪语义」有界等待（2026-12-09 竞态根治，上限 `SEED_WAIT_TIMEOUT` 默认 120s）。
 - `dev-smoke.sh` — 对运行中服务的 REST 冒烟（curl + jq，含 D0007 两错误码断言）。
 - `DbTool.java` — dev-db.sh 的建库/巡检小工具（zonky PG 包不含 psql 的替代）。
+- `dev-attachment-volume-check.sh` — 公告附件持久卷水位只读巡检（Infra，2026-12-13，D0014）：根目录默认 `$HOME/workspace/fleexspace-data/announcement-attachments`（dev-up.sh 注入 `FLEEX_ANNOUNCEMENT_ATTACHMENT_ROOT`），报文件数/占用/文件系统使用率，达阈值（默认 80%）非零退出；备份与 DB 协调口径见脚本头注。

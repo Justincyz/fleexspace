@@ -1,16 +1,20 @@
 import { expect, test } from '@playwright/test';
-import { EMPLOYEE, SEED_WAREHOUSE_CODE } from '../lib/env';
+import { wmsHomeSummary } from '../lib/api';
+import { EMPLOYEE, SEED_WAREHOUSE_CODE, SEED_WAREHOUSE_ID } from '../lib/env';
 import { loginAsEmployee } from '../lib/login';
 
 /**
- * B10 收尾 · G7 首页概览卡页面腿（QA 第 53 轮，2026-12-13）。
+ * B10 收尾 · G7 首页概览卡页面腿（QA 第 53 轮，2026-12-13；
+ * 第 58 轮随 WP-10 盘点 #2/#3/#5 扩真实数据断言）。
  *
- * TC-WP10-004/006/007 的 WMS 现行可达腿：当前仓库、待处理队列、
- * 建设进度三卡可按 testid 定位，仓库范围与作业时区口径明示；
- * 首页不呈现与 OMS 同名的「可用 SKU」「在库总数」指标，避免
- * 同名不同义混用。WMS「有可用库存 SKU 数」、不含在途的在库
- * 总数、真实队列数值、自定义区间单量、费用卡及人效/出库效率
- * 口径面现行首页均未呈现，登记未转，不以骨架卡冒充。
+ * TC-WP10-004/006/007 的 WMS 腿：当前仓库卡范围与作业时区
+ * 口径明示；待处理队列卡五计数（待收货/待上架/待出库/截单
+ * 待处理/换标待处理）与库存卡两值（有可用库存的 SKU 数 /
+ * 在库总数不含在途，口径名随响应）与 GET /api/wms/home/
+ * summary REST 真源逐值一致，范围 = 当前仓库；原骨架文案与
+ * 建设进度卡已退役（wms-home-progress-card 缺席断言）。自定义
+ * 区间单量、费用卡及人效/出库效率口径面（盘点 C 类 #6–#8）
+ * 现行首页未呈现，登记未转，不以现有卡冒充。
  *
  * 缺陷 D-53-02（S2，QA 第 53 轮真浏览器首跑实证）：real 模式
  * WMS 首页当前仓库卡整卡消失，控制台 RangeError: Invalid time
@@ -18,8 +22,8 @@ import { loginAsEmployee } from '../lib/login';
  * 置空串（shared mock.ts 登记 /me 不含时区），HomeView 未像
  * TransshipmentView 以 `|| 'UTC'` 兜底即调用
  * formatDateTimeInTimeZone，渲染抛错使该卡落空。当前仓库卡例
- * 按正确行为保留并 fixme 隔离；队列/进度卡与同名指标缺席腿
- * 独立成例照常转化。Frontend/Backend 修复后去 fixme 复跑销项。
+ * 按正确行为保留并 fixme 隔离；队列/库存卡腿独立成例照常转化。
+ * Frontend/Backend 修复后去 fixme 复跑销项。
  *
  * D-53-02 已销项（QA 第 54 轮，2026-12-13）：/me 时区下发 +
  * 装配消费修复全链合入 main 后，本轮去掉 fixme 以原断言
@@ -42,23 +46,48 @@ test.describe('B10 G7 首页卡 · TC-WP10-004/006/007 WMS 范围腿', () => {
     await expect(warehouse).not.toContainText('在库总数');
   });
 
-  test('TC-WP10-004/006/007 WMS 队列/进度卡范围明确且无 OMS 同名库存指标', async ({ page }) => {
+  test('TC-WP10-004/006/007 WMS 五队列与两值真实数一致且建设进度卡退役', async ({ page }) => {
+    const summary = await wmsHomeSummary();
+    expect(summary.scope).toBe('WAREHOUSE');
+    expect(summary.warehouseId).toBe(SEED_WAREHOUSE_ID);
+
     await loginAsEmployee(page, 'wms', EMPLOYEE.account, EMPLOYEE.password);
     await page.goto('/#/home');
 
+    await expect(page.getByTestId('wms-home-summary-error')).toHaveCount(0);
+    // 建设进度卡随真实队列数值落地退役（盘点 #5）。
+    await expect(page.getByTestId('wms-home-progress-card')).toHaveCount(0);
+
     const queue = page.getByTestId('wms-home-queue-card');
-    const progress = page.getByTestId('wms-home-progress-card');
-
     await expect(queue).toBeVisible();
-    await expect(queue).toContainText('待处理队列');
-    await expect(queue).toContainText('待收货 / 待上架 / 待出库队列');
+    await expect(queue).toContainText('待处理队列（当前仓库）');
+    await expect(page.getByTestId('wms-home-queue-pending-receiving')).toHaveText(
+      `待收货：${summary.pendingReceivingCount} 单`,
+    );
+    await expect(page.getByTestId('wms-home-queue-pending-putaway')).toHaveText(
+      `待上架：${summary.pendingPutawayCount} 单`,
+    );
+    await expect(page.getByTestId('wms-home-queue-pending-outbound')).toHaveText(
+      `待出库：${summary.pendingOutboundCount} 单`,
+    );
+    await expect(page.getByTestId('wms-home-queue-pending-interception')).toHaveText(
+      `截单待处理：${summary.pendingInterceptionCount} 单`,
+    );
+    await expect(page.getByTestId('wms-home-queue-pending-relabel')).toHaveText(
+      `换标待处理：${summary.pendingRelabelCount} 单`,
+    );
 
-    await expect(progress).toBeVisible();
-    await expect(progress).toContainText('建设进度');
-
-    for (const card of [queue, progress]) {
-      await expect(card).not.toContainText('可用 SKU');
-      await expect(card).not.toContainText('在库总数');
-    }
+    const stock = page.getByTestId('wms-home-stock-card');
+    await expect(stock).toBeVisible();
+    await expect(stock).toContainText('库存概览（当前仓库）');
+    await expect(page.getByTestId('wms-home-stock-available-sku')).toHaveText(
+      `${summary.availableSkuCaliber}：${summary.availableSkuCount}`,
+    );
+    await expect(page.getByTestId('wms-home-stock-total')).toHaveText(
+      `${summary.stockInWarehouseCaliber}：${summary.stockInWarehouseTotal}`,
+    );
+    await expect(stock).toContainText(
+      '与 OMS 口径不同：OMS 可用 SKU 为已审核在册数、在库总数含在途',
+    );
   });
 });

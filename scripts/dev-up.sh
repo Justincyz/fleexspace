@@ -11,6 +11,11 @@
 #   scripts/dev-up.sh --restart [--seed]
 # 日志 /tmp/fleex-dev-app.log，PID /tmp/fleex-dev-app.pid，种子坐标 /tmp/fleex-dev-seed.env
 # 环境变量可覆盖：JAVA_HOME / MVN / PORT（默认 8080，与 application.yml 一致）
+# 公告附件持久卷（D0014，2026-12-13 Infra 落位）：文件体根目录默认
+# $HOME/workspace/fleexspace-data/announcement-attachments（workspace 内
+# 持久目录、不入 git、不在代码目录/临时层），FLEEX_ANNOUNCEMENT_ATTACHMENT_ROOT
+# 可覆盖；启动时确保目录存在。水位巡检 scripts/dev-attachment-volume-check.sh；
+# 备份须与数据库同窗口协调（口径见该脚本头注与 database/README-Infra进度.md）。
 #
 # 种子就绪语义（2026-12-09 竞态根治，QA 第 34 轮登记）：DevSeedRunner 是
 # ApplicationRunner，在 Web 容器对外服务之后才执行、坐标文件在其 run()
@@ -114,7 +119,11 @@ cmd_start() {
   # 记录时刻，本轮 Runner 写出的坐标文件 mtime 必不早于它。
   local launch_epoch
   launch_epoch="$(date +%s)"
+  local attachment_root="${FLEEX_ANNOUNCEMENT_ATTACHMENT_ROOT:-$HOME/workspace/fleexspace-data/announcement-attachments}"
+  mkdir -p "$attachment_root"
+  echo "[dev-up] 公告附件持久卷：$attachment_root"
   FLYWAY_LOCATIONS="filesystem:$REPO_ROOT/database/migrations" \
+  FLEEX_ANNOUNCEMENT_ATTACHMENT_ROOT="$attachment_root" \
   PORT="$PORT" \
     nohup "$JAVA_HOME/bin/java" -jar "$jar" \
       --spring.profiles.active="dev$seed_profile" \

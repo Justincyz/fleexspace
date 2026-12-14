@@ -14,9 +14,10 @@ import { closeSelectDropdown, openSelectOptions } from '../lib/ui';
  * B10 收尾 · G7 首页统计卡页面腿（QA 第 53 轮，2026-12-13）。
  *
  * TC-WP10-004：OMS 可用 SKU 的定义须在首页口径注中明示为
- * 「在册已审核产品数」；real 模式当前无该数数据源，按 frontend
- * README §56/§57 不呈现可用 SKU 行，禁止拿演示数冒充。出库选品
- * 弹窗则只列正品可用库存 > 0 的 SKU，与首页主数据口径分开。
+ * 「在册已审核产品数」。第 58 轮随 WP-10 盘点 #1 落地，real
+ * 首页可用 SKU 行由缺席断言转数值断言（与 /report/stock 的
+ * approvedProductCount REST 真源逐值一致）；新建已审核无库存
+ * 产品后该数 +1、出库选品弹窗仍不列该 SKU，双口径分开钉住。
  *
  * TC-WP10-006：本文件只转化现行首页可达腿——资产/库存/异常三卡
  * 可定位，资产卡逐币种余额、可下单金额与授信和 REST 真源一致。
@@ -26,8 +27,8 @@ import { closeSelectDropdown, openSelectOptions } from '../lib/ui';
  * TC-WP10-007：OMS 在库总数 = 在库（含锁定）+ 在途，页面三值
  * 与 REST 真源一致且口径注明示与 WMS 不同；另以审核通过的入库
  * 预报制造在途增量，验证在途与 OMS 总数同步增加、在库不变。
- * OMP/WMS 现行首页无同名在库总数/可用 SKU 指标，范围核对见
- * omp/wms-b10-g7-home-cards.spec.ts；两端真实呈现仍登记未转。
+ * OMP/WMS 同名不同义两值（有可用库存 SKU 数 / 在库总数不含
+ * 在途）真实呈现见 omp/wms-b10-g7-home-cards.spec.ts（第 58 轮）。
  *
  * 缺陷 D-53-01（S2，QA 第 53 轮真浏览器首跑实证）：审核通过的
  * 入库预报 7 件后，/report/stock 的 stockInTransit 仍为 0
@@ -78,6 +79,7 @@ async function gotoHomeAndDismissWarning(page: Page): Promise<void> {
   }
   await expect(page.getByTestId('oms-home-stock-total')).not.toContainText('—');
   await expect(page.getByTestId('oms-home-stock-in-transit')).not.toContainText('—');
+  await expect(page.getByTestId('oms-home-stock-available-sku')).not.toContainText('—');
 }
 
 function formatMoney4(value: number | string): string {
@@ -137,8 +139,13 @@ test.describe('B10 G7 首页卡 · TC-WP10-004/006/007 OMS 页面腿', () => {
     await expect(caliberNote).toContainText('OMS 在库总数含在途');
     await expect(caliberNote).toContainText('与 WMS 在库口径不同');
     await expect(caliberNote).toContainText('可用 SKU 按在册已审核产品数');
-    // real 无可用 SKU 数据源：行必须缺席，不得以演示数冒充呈现。
-    await expect(page.getByTestId('oms-home-stock-available-sku')).toHaveCount(0);
+    // 第 58 轮（盘点 #1）：real 可用 SKU 行呈现服务端已审核
+    // 在册数，与 REST 真源逐值一致（原缺席断言退役）。
+    const availableSku = page.getByTestId('oms-home-stock-available-sku');
+    await expect(availableSku).toBeVisible();
+    await expect(availableSku).toContainText(
+      `可用 SKU：${stock.approvedProductCount}（在册已审核产品数，含系统自动生成产品）`,
+    );
   });
 
   // D-53-01 销项（第 54 轮）：断言按规格 §6.1/§9.2 正确行为
@@ -177,7 +184,12 @@ test.describe('B10 G7 首页卡 · TC-WP10-004/006/007 OMS 页面腿', () => {
   });
 
   test('TC-WP10-004 出库选品只列正品可用库存 SKU', async ({ page }) => {
+    const before = await seedStockSummary();
     const noStock = await createApprovedSeedProductWithoutStock();
+    const after = await seedStockSummary();
+    // 双口径：已审核无库存产品计入 OMS 首页可用 SKU（主数据
+    // 口径 +1），但不进入出库选品（可用库存口径）。
+    expect(after.approvedProductCount).toBe(before.approvedProductCount + 1);
     const selectable = await seedSelectableProducts();
 
     expect(selectable.length).toBeGreaterThan(0);
@@ -207,5 +219,10 @@ test.describe('B10 G7 首页卡 · TC-WP10-004/006/007 OMS 页面腿', () => {
     expect(pageRows.map((row) => row.sku)).not.toContain(noStock.sku);
 
     await closeSelectDropdown(page);
+
+    await gotoHomeAndDismissWarning(page);
+    await expect(page.getByTestId('oms-home-stock-available-sku')).toContainText(
+      `可用 SKU：${after.approvedProductCount}（在册已审核产品数，含系统自动生成产品）`,
+    );
   });
 });
