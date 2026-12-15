@@ -129,6 +129,17 @@ public class GenericFeeRecordService {
                 : repository.findByTenantIdAndCustomerIdAndStatusOrderByIdAsc(tenantId, customerId, status);
     }
 
+    /**
+     * OMS 客户可见明细（盘点 A21）：本客户未作废记录（未出账 + 已出账），
+     * 已作废为运营终态留痕、不出客户面；已出账行带 billId 与账单总额对账。
+     */
+    @Transactional(readOnly = true)
+    public List<GenericFeeRecord> listForOms(Long tenantId, Long customerId) {
+        return list(tenantId, customerId, null).stream()
+                .filter(r -> r.getStatus() != GenericFeeRecord.Status.VOIDED)
+                .toList();
+    }
+
     @Transactional(readOnly = true)
     public GenericFeeRecord get(Long tenantId, Long id) {
         return load(tenantId, id);
