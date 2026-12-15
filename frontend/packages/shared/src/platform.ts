@@ -43,6 +43,27 @@ export const PLATFORM_CODE_LABELS: Record<string, string> = {
   shopline: 'Shopline',
 }
 
+/** 平台登记档案（backend §92/§96/§98-§103）：shopCode 口径 + custom token 支持矩阵 */
+export interface PlatformRegistrationProfile {
+  shopCodeLabel: string
+  shopCodeHint: string
+  customTokenSupported: boolean
+  tokenLabel: string | null
+  tokenHint: string | null
+}
+export const PLATFORM_REGISTRATION_PROFILES: Record<string, PlatformRegistrationProfile> = {
+  shopify: { shopCodeLabel: '店铺域名', shopCodeHint: '如 demo.myshopify.com', customTokenSupported: true, tokenLabel: 'Admin API access token', tokenHint: '客户在自己 Shopify 店铺建 custom app 后交付；录入先回读 shop 核对域名，通过即授权，加密存储永不回显' },
+  tiktok_shop: { shopCodeLabel: 'TikTok shop id', shopCodeHint: 'TikTok Shop 店铺 id', customTokenSupported: false, tokenLabel: null, tokenHint: null },
+  ebay: { shopCodeLabel: 'eBay 卖家用户名', shopCodeHint: 'eBay 卖家账号用户名', customTokenSupported: false, tokenLabel: null, tokenHint: null },
+  amazon: { shopCodeLabel: 'sellingPartnerId', shopCodeHint: 'Amazon 卖家 id（sellingPartnerId）', customTokenSupported: false, tokenLabel: null, tokenHint: null },
+  walmart: { shopCodeLabel: 'partnerId', shopCodeHint: 'Walmart 卖家 partnerId', customTokenSupported: true, tokenLabel: '卖家凭证 clientId:clientSecret', tokenHint: '格式 clientId:clientSecret（冒号分隔）；卖家在 Seller Center API Key Management 取得，录入以换令牌成功校验，加密存储永不回显' },
+  temu: { shopCodeLabel: 'mallId', shopCodeHint: 'Temu 店铺 mallId', customTokenSupported: true, tokenLabel: '卖家授权 access_token', tokenHint: '卖家手动授权交付的 access_token；录入探活校验，加密存储永不回显' },
+  shopline: { shopCodeLabel: '店铺域名', shopCodeHint: 'Shopline 店铺域名', customTokenSupported: true, tokenLabel: 'Private app token', tokenHint: '店铺后台取得的 private app token；录入回读店铺档案核对域名防串店，加密存储永不回显' },
+}
+export function platformRegistrationProfile(code: string): PlatformRegistrationProfile {
+  return PLATFORM_REGISTRATION_PROFILES[code] ?? { shopCodeLabel: '店铺标识', shopCodeHint: '', customTokenSupported: false, tokenLabel: null, tokenHint: null }
+}
+
 export const PLATFORM_CONNECTION_STATUS_LABELS: Record<PlatformConnectionStatus, string> = {
   PENDING_AUTHORIZATION: '待授权',
   AUTHORIZING: '授权中',
@@ -425,6 +446,12 @@ export function connectPlatformCustomTokenLocal(
   const conn = requireConnection(id)
   if (conn.status === 'DISABLED') {
     throw new Error('已解绑连接不可再授权，须重新登记')
+  }
+  if (!platformRegistrationProfile(conn.platformCode).customTokenSupported) {
+    throw new Error(`${PLATFORM_CODE_LABELS[conn.platformCode] ?? conn.platformCode} 不支持录入 token，请走 OAuth 授权`)
+  }
+  if (conn.platformCode === 'walmart' && !/^[^:\s]+:[^:\s]+$/.test(input.accessToken?.trim() ?? '')) {
+    throw new Error('Walmart 卖家凭证格式须为 clientId:clientSecret')
   }
   if (!input.accessToken?.trim()) throw new Error('access token 不能为空')
   if (input.accessToken.trim().toLowerCase().includes('invalid')) {

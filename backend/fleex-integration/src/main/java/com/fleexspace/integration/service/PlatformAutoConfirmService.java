@@ -1,0 +1,299 @@
+package com.fleexspace.integration.service;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fleexspace.integration.canonical.IntegrationCanonical;
+import com.fleexspace.integration.canonical.PlatformCanonical;
+import com.fleexspace.integration.domain.IntegrationExceptionRecord;
+import com.fleexspace.integration.domain.IntegrationMessage;
+import com.fleexspace.integration.domain.OrderPoolEntry;
+import com.fleexspace.integration.domain.PlatformConnection;
+import com.fleexspace.integration.domain.PlatformSyncRun;
+import com.fleexspace.integration.repo.IntegrationMessageRepository;
+import com.fleexspace.integration.repo.OrderPoolEntryRepository;
+import com.fleexspace.integration.repo.OrderPoolLineRepository;
+import com.fleexspace.integration.repo.PlatformConnectionRepository;
+import com.fleexspace.outbound.domain.OutboundOrder;
+import com.fleexspace.outbound.domain.OutboundParcel;
+import com.fleexspace.outbound.repo.OutboundOrderRepository;
+import com.fleexspace.outbound.repo.OutboundParcelRepository;
+import com.fleexspace.outbound.service.OutboundCompletedEvent;
+import org.springframework.context.event.EventListener;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 出库完成自动发货确认回传（§105，承接 §92 登记「出库完成自动发货确认未接线」）：
+ * 出库完成事件 AFTER_COMMIT 触发——平台来源单（CHANNEL_STORE）逐包裹以
+ * tracking 回传平台发货确认；ERP 来源单不走本通道（维持 ORDER_SHIPPED /
+ * FEE_DETAIL_REPORTED 回调口径，不重复回传）；OMS 手工单无池单直接跳过。
+ *
+ * <p>失败不阻断出库完成（事件在提交后消费、异常全捕获）：先入重试队列
+ * （int_message 出站 PLATFORM_SHIPMENT_CONFIRM，dedup 防重复确认）再即时尝试，
+ * 失败指数退避、达上限死信 + 接口异常队列落点（异常必有落点）。
+ * platformFulfillmentRef 未持久化（§92 登记），回传传 null，适配器按
+ * platformOrderId 路由；引用持久化随真实联通另包。</p>
+ */
+@Service
+public class PlatformAutoConfirmService {
+
+    public static final String MESSAGE_TYPE = "PLATFORM_SHIPMENT_CONFIRM";
+    static final int MAX_ATTEMPTS = 8;
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    private final OrderPoolEntryRepository poolRepository;
+    private final OrderPoolLineRepository poolLineRepository;
+    private final PlatformConnectionRepository platformConnectionRepository;
+    private final IntegrationMessageRepository messageRepository;
+    private final OutboundOrderRepository outboundOrderRepository;
+    private final OutboundParcelRepository parcelRepository;
+    private final PlatformSyncService platformSyncService;
+    private final IntegrationSupportService supportService;
+    private final TransactionTemplate newTx;
+
+    public PlatformAutoConfirmService(OrderPoolEntryRepository poolRepository,
+                                      OrderPoolLineRepository poolLineRepository,
+                                      PlatformConnectionRepository platformConnectionRepository,
+                                      IntegrationMessageRepository messageRepository,
+                                      OutboundOrderRepository outboundOrderRepository,
+                                      OutboundParcelRepository parcelRepository,
+                                      PlatformSyncService platformSyncService,
+                                      IntegrationSupportService supportService,
+                                      PlatformTransactionManager transactionManager) {
+        this.newTx = new TransactionTemplate(transactionManager);
+        this.newTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.poolRepository = poolRepository;
+        this.poolLineRepository = poolLineRepository;
+        this.platformConnectionRepository = platformConnectionRepository;
+        this.messageRepository = messageRepository;
+        this.outboundOrderRepository = outboundOrderRepository;
+        this.parcelRepository = parcelRepository;
+        this.platformSyncService = platformSyncService;
+        this.supportService = supportService;
+    }
+
+    /**
+     * 出库完成提交后触发；任何失败只落异常/重试队列，绝不回抛阻断出库。
+     * 手工注册 afterCommit（不依赖 @TransactionalEventListener 投递语义）。
+     */
+    @EventListener
+    public void onOutboundCompleted(OutboundCompletedEvent event) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            runAutoConfirm(event);
+                        }
+                    });
+        } else {
+            runAutoConfirm(event);
+        }
+    }
+
+    private void runAutoConfirm(OutboundCompletedEvent event) {
+        try {
+            // afterCommit 时旧事务资源尚绑定，须新事务执行落库才提交
+            newTx.executeWithoutResult(s -> autoConfirm(event.tenantId(),
+                    event.outboundOrderId(), event.operator()));
+        } catch (RuntimeException e) {
+            // 落点兜底：连入队都失败时登记异常（独立事务），不静默
+            try {
+                supportService.raiseIndependent(event.tenantId(), null, null, null,
+                        IntegrationExceptionRecord.Type.CALLBACK_FAILED,
+                        "出库完成自动发货确认触发失败（outboundOrderId="
+                                + event.outboundOrderId() + "）: " + e.getMessage(),
+                        event.operator());
+            } catch (RuntimeException ignored) {
+                // 异常登记本身失败无更多落点可绑；出库已完成不可回滚
+            }
+        }
+    }
+
+    /**
+     * 平台单自动确认：逐已出库包裹入队 + 即时尝试。
+     *
+     * @return 本次新入队（待确认）包裹数；非平台单/无池单返回 0
+     */
+    public int autoConfirm(Long tenantId, Long outboundOrderId, String operator) {
+        OrderPoolEntry pool = poolRepository
+                .findByTenantIdAndOutboundOrderId(tenantId, outboundOrderId).orElse(null);
+        if (pool == null
+                || pool.getSourceType() != IntegrationCanonical.SourceType.CHANNEL_STORE) {
+            return 0;
+        }
+        PlatformConnection conn = platformConnectionRepository
+                .findByTenantIdAndIntegrationConnectionId(tenantId, pool.getConnectionId())
+                .orElse(null);
+        OutboundOrder order = outboundOrderRepository
+                .findByTenantIdAndId(tenantId, outboundOrderId).orElse(null);
+        if (conn == null || order == null) {
+            supportService.raiseIndependent(tenantId, pool.getConnectionId(), pool.getId(),
+                    pool.getWarehouseId(), IntegrationExceptionRecord.Type.CALLBACK_FAILED,
+                    "平台单出库完成但平台连接/出库单缺失，无法自动发货确认（池单 "
+                            + pool.getDocNo() + "）",
+                    operator);
+            return 0;
+        }
+        List<OutboundParcel> parcels = parcelRepository
+                .findByTenantIdAndOutboundOrderIdOrderByParcelNo(tenantId, outboundOrderId)
+                .stream().filter(p -> p.getStatus() == OutboundParcel.Status.SHIPPED).toList();
+        List<PlatformCanonical.PlatformOrderLine> lines = poolLineRepository
+                .findByTenantIdAndPoolEntryIdOrderByIdAsc(tenantId, pool.getId()).stream()
+                .map(l -> new PlatformCanonical.PlatformOrderLine(null, l.getExternalSku(),
+                        l.getQty(), null, null))
+                .toList();
+        int enqueued = 0;
+        for (OutboundParcel parcel : parcels) {
+            if (parcel.getTrackingNo() == null || parcel.getTrackingNo().isBlank()) {
+                supportService.raiseIndependent(tenantId, pool.getConnectionId(), pool.getId(),
+                        pool.getWarehouseId(), IntegrationExceptionRecord.Type.CALLBACK_FAILED,
+                        "平台单包裹无 tracking 号，无法回传发货确认（池单 " + pool.getDocNo()
+                                + " 包裹 " + parcel.getParcelNo()
+                                + "）；出清：补录 tracking 后手动触发确认",
+                        operator);
+                continue;
+            }
+            IntegrationMessage msg = enqueue(tenantId, pool, conn, order, parcel, lines, operator);
+            if (msg != null) {
+                enqueued++;
+                attempt(tenantId, msg.getId(), operator);
+            }
+        }
+        return enqueued;
+    }
+
+    /** 重试队列冲刷（调度 integration-dispatch 同轮）：到期 PLATFORM_SHIPMENT_CONFIRM 逐条尝试。 */
+    public int dispatchDueConfirmations(Long tenantId, String operator) {
+        List<IntegrationMessage> due = messageRepository
+                .findByTenantIdAndDirectionAndStatusAndNextRetryAtLessThanEqualOrderByIdAsc(
+                        tenantId, IntegrationMessage.Direction.OUTBOUND,
+                        IntegrationMessage.Status.PENDING, Instant.now())
+                .stream().filter(m -> MESSAGE_TYPE.equals(m.getMessageType())).toList();
+        int sent = 0;
+        for (IntegrationMessage msg : due) {
+            if ("SENT".equals(attempt(tenantId, msg.getId(), operator))) {
+                sent++;
+            }
+        }
+        return sent;
+    }
+
+    private IntegrationMessage enqueue(Long tenantId, OrderPoolEntry pool,
+                                       PlatformConnection conn, OutboundOrder order,
+                                       OutboundParcel parcel,
+                                       List<PlatformCanonical.PlatformOrderLine> lines,
+                                       String operator) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("platformConnectionId", conn.getId());
+        payload.put("platformOrderId", pool.getExternalOrderNo());
+        payload.put("carrierName", order.getChannelCode());
+        payload.put("trackingNo", parcel.getTrackingNo().trim());
+        payload.put("lines", lines.stream()
+                .map(l -> Map.of("externalSku", l.externalSku(), "qty", l.qty())).toList());
+        String payloadJson;
+        try {
+            payloadJson = MAPPER.writeValueAsString(payload);
+        } catch (Exception e) {
+            throw new IllegalStateException("发货确认载荷序列化失败", e);
+        }
+        String dedupKey = pool.getDocNo() + ":" + MESSAGE_TYPE + ":"
+                + CredentialCipher.fingerprint(payloadJson).substring(0, 16);
+        if (messageRepository.findByTenantIdAndDedupKey(tenantId, dedupKey).isPresent()) {
+            return null;
+        }
+        IntegrationMessage msg = new IntegrationMessage();
+        msg.setTenantId(tenantId);
+        msg.setDirection(IntegrationMessage.Direction.OUTBOUND);
+        msg.setConnectionId(pool.getConnectionId());
+        msg.setMessageType(MESSAGE_TYPE);
+        msg.setDedupKey(dedupKey);
+        msg.setPoolEntryId(pool.getId());
+        msg.setExternalRef(pool.getExternalOrderNo());
+        msg.setPayloadJson(payloadJson);
+        msg.setPayloadFingerprint(CredentialCipher.fingerprint(payloadJson));
+        msg.setStatus(IntegrationMessage.Status.PENDING);
+        msg.setNextRetryAt(Instant.now());
+        msg.setOwnerAccount(operator);
+        msg.setCreatedBy(operator);
+        msg.setUpdatedBy(operator);
+        return messageRepository.save(msg);
+    }
+
+    /** 单条尝试：成功 SENT；失败退避重试，达上限死信 + 异常落点。 */
+    String attempt(Long tenantId, Long messageId, String operator) {
+        IntegrationMessage msg = messageRepository.findByTenantIdAndId(tenantId, messageId)
+                .orElse(null);
+        if (msg == null || msg.getStatus() == IntegrationMessage.Status.SENT
+                || msg.getStatus() == IntegrationMessage.Status.DEAD_LETTER
+                || msg.getStatus() == IntegrationMessage.Status.ABANDONED) {
+            return "SKIP";
+        }
+        try {
+            JsonNode p = MAPPER.readTree(msg.getPayloadJson());
+            List<PlatformCanonical.PlatformOrderLine> lines = new java.util.ArrayList<>();
+            for (JsonNode l : p.path("lines")) {
+                lines.add(new PlatformCanonical.PlatformOrderLine(
+                        null, l.path("externalSku").asText(), l.path("qty").asInt(), null, null));
+            }
+            PlatformSyncRun run = platformSyncService.confirmShipment(tenantId,
+                    p.path("platformConnectionId").asLong(),
+                    new PlatformCanonical.ShipmentConfirmation(
+                            p.path("platformOrderId").asText(), null,
+                            p.path("carrierName").asText(null),
+                            p.path("trackingNo").asText(), true, lines),
+                    operator);
+            if (run.getStatus() == PlatformSyncRun.Status.SUCCEEDED) {
+                msg.setStatus(IntegrationMessage.Status.SENT);
+                msg.setSentAt(Instant.now());
+                msg.setAttempts(msg.getAttempts() + 1);
+                msg.setLastError(null);
+                msg.setOutcome("PLATFORM_CONFIRMED");
+                msg.setUpdatedBy(operator);
+                messageRepository.save(msg);
+                return "SENT";
+            }
+            return retryOrDead(tenantId, msg,
+                    run.getErrorMessage() == null ? "平台发货确认失败" : run.getErrorMessage(),
+                    operator);
+        } catch (Exception e) {
+            return retryOrDead(tenantId, msg, "平台发货确认异常: " + e.getMessage(), operator);
+        }
+    }
+
+    private String retryOrDead(Long tenantId, IntegrationMessage msg, String error,
+                               String operator) {
+        int attempts = msg.getAttempts() + 1;
+        msg.setAttempts(attempts);
+        msg.setLastError(error == null ? null
+                : error.length() > 1024 ? error.substring(0, 1024) : error);
+        if (attempts >= MAX_ATTEMPTS) {
+            msg.setStatus(IntegrationMessage.Status.DEAD_LETTER);
+            msg.setUpdatedBy(operator);
+            messageRepository.save(msg);
+            supportService.raiseIndependent(tenantId, msg.getConnectionId(),
+                    msg.getPoolEntryId(), null,
+                    IntegrationExceptionRecord.Type.DEAD_LETTER,
+                    "平台发货确认回传死信（" + msg.getExternalRef() + "）: " + error
+                            + "；出清：修正平台授权/映射后手动触发确认，或确认放弃",
+                    msg.getOwnerAccount() == null ? operator : msg.getOwnerAccount());
+            return "DEAD";
+        }
+        long backoffSeconds = Math.min(30L << Math.min(attempts, 6), 3600L);
+        msg.setStatus(IntegrationMessage.Status.PENDING);
+        msg.setNextRetryAt(Instant.now().plusSeconds(backoffSeconds));
+        msg.setUpdatedBy(operator);
+        messageRepository.save(msg);
+        return "RETRY";
+    }
+}

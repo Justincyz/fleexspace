@@ -272,11 +272,11 @@ class PlatformSkeletonEndpointsTest extends AbstractIntegrationTest {
         long backingId = created.path("integrationConnectionId").asLong();
         assertTrue(backingId > 0);
 
-        // 未实现平台明示拒绝（Walmart 已实现，取序列下一位 Temu）
+        // 未实现平台明示拒绝（七平台序列已收官，取虚构平台码）
         mockMvc.perform(post("/api/omp/integration/platform-connections")
                         .header("X-Tenant-Id", fx.tid())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(createBody.replace("shopify", "temu")))
+                        .content(createBody.replace("shopify", "unknown_platform")))
                 .andExpect(status().is4xxClientError());
 
         // 发起授权 + 坏 state 回调拒绝 + 正确回调

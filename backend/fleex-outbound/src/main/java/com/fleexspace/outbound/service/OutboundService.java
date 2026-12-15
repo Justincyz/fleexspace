@@ -153,6 +153,7 @@ public class OutboundService {
     private final org.springframework.beans.factory.ObjectProvider<OutboundSubmitTrialPort> submitTrialPort;
     private final com.fleexspace.platform.service.WarningEvaluationService warningEvaluationService;
     private final WarehouseRoutingService warehouseRoutingService;
+    private final org.springframework.context.ApplicationEventPublisher eventPublisher;
 
     public OutboundService(OutboundOrderRepository orderRepository,
                            OutboundLineRepository lineRepository,
@@ -172,7 +173,8 @@ public class OutboundService {
                            WarehouseService warehouseService,
                            org.springframework.beans.factory.ObjectProvider<OutboundSubmitTrialPort> submitTrialPort,
                            com.fleexspace.platform.service.WarningEvaluationService warningEvaluationService,
-                           WarehouseRoutingService warehouseRoutingService) {
+                           WarehouseRoutingService warehouseRoutingService,
+                           org.springframework.context.ApplicationEventPublisher eventPublisher) {
         this.orderRepository = orderRepository;
         this.lineRepository = lineRepository;
         this.parcelRepository = parcelRepository;
@@ -192,6 +194,7 @@ public class OutboundService {
         this.submitTrialPort = submitTrialPort;
         this.warningEvaluationService = warningEvaluationService;
         this.warehouseRoutingService = warehouseRoutingService;
+        this.eventPublisher = eventPublisher;
     }
 
     /** 预警即时评估接入（P0009）：出库异常单落库点统一评估「订单异常（一件代发）」。 */
@@ -718,6 +721,8 @@ public class OutboundService {
                 tenantId, order.getId(), order.getDocNo(),
                 order.getCustomerId(), order.getWarehouseId(), drafts, operator);
         landPostDeductionExceptions(tenantId, order, feeDoc, operator);
+        // §105：出库完成事件（平台单自动发货确认回传的触发点；AFTER_COMMIT 消费不阻断本事务）
+        eventPublisher.publishEvent(new OutboundCompletedEvent(tenantId, order.getId(), operator));
         return order;
     }
 

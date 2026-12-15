@@ -7,6 +7,7 @@ import com.fleexspace.billing.service.WarningTimeoutScanService;
 import com.fleexspace.inbound.service.ClaimService;
 import com.fleexspace.integration.service.IntegrationOutboxService;
 import com.fleexspace.integration.service.OrderPoolService;
+import com.fleexspace.integration.service.PlatformAutoConfirmService;
 import com.fleexspace.integration.service.PlatformSyncService;
 import com.fleexspace.platform.domain.Tenant;
 import com.fleexspace.platform.repo.TenantRepository;
@@ -47,6 +48,7 @@ public class ScheduledJobs {
     private final OrderPoolService orderPoolService;
     private final IntegrationOutboxService integrationOutboxService;
     private final PlatformSyncService platformSyncService;
+    private final PlatformAutoConfirmService platformAutoConfirmService;
 
     @Value("${fleex.scheduling.jobs.claim-expiry.enabled:true}")
     private boolean claimExpiryEnabled;
@@ -72,7 +74,8 @@ public class ScheduledJobs {
                          WarningPushService warningPushService,
                          OrderPoolService orderPoolService,
                          IntegrationOutboxService integrationOutboxService,
-                         PlatformSyncService platformSyncService) {
+                         PlatformSyncService platformSyncService,
+                         PlatformAutoConfirmService platformAutoConfirmService) {
         this.tenantRepository = tenantRepository;
         this.claimService = claimService;
         this.pricingPlanService = pricingPlanService;
@@ -83,6 +86,7 @@ public class ScheduledJobs {
         this.orderPoolService = orderPoolService;
         this.integrationOutboxService = integrationOutboxService;
         this.platformSyncService = platformSyncService;
+        this.platformAutoConfirmService = platformAutoConfirmService;
     }
 
     /** 认领单到期（创建 +30 天，WP-04 接续点）：每日 03:10 逐租户过期处理。 */
@@ -153,6 +157,7 @@ public class ScheduledJobs {
         runPerTenant("integration-dispatch", tenantId ->
                 orderPoolService.syncShipped(tenantId, OPERATOR)
                         + orderPoolService.syncFeeDetails(tenantId, OPERATOR)
+                        + platformAutoConfirmService.dispatchDueConfirmations(tenantId, OPERATOR)
                         + integrationOutboxService.dispatchDue(tenantId, OPERATOR).sent());
     }
 

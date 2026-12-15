@@ -1100,3 +1100,24 @@ Backend 在分支 `feat/backend-p0005-billing-weights` @ 63697ae 交付 P0005 �
 
 - 任一其他环境如曾以草案形态应用过第二十九/三十支，落定后校验和变化（头注），须 reset 后重跑全链；本机共享 dev 经实查未应用，无此处置。
 - QA 接：平台卷 custom token 腿、选仓卷（backend §96/§97 接续）；真实客户 token 联通与 zone 表数据来源待运营/客户侧。
+
+## 2026-12-15 · 迁移第三十一支落定（双标记 DB 默认值）（Infra Owner，分支 feat/infra-migration31）
+
+- **背景**：A 类剩余收口包（backend/README §104，盘点 A9 / QA56 观察项）提出第三十一支草案 `V20261215190000__outbound_dual_marker_defaults.sql`——迁移 23 双标记三列（source_type/execution_type/settlement_mode）补 DB 默认值，直写 SQL 不再须自带三列；无新表、无列变更。
+- **审核结论**：三列默认值 OMS_MANUAL / SELF_OPERATED_WAREHOUSE / PLATFORM_SETTLED 与迁移 23 存量回填及 OutboundOrder 实体字段默认值逐项一致，均在各自 CHECK 取值集内。**落定修正：无**（DDL 与草案一字未动，仅头注转落定；既有 30 支原文未动）。
+- **空库全链（隔离库 fleex_m31，共享实例 15457 隔离库/应用 18131，ddl-auto=validate，devseed）**：日志原文 `Successfully applied 31 migrations to schema "public", now at version v20261215190000`；健康 UP、种子装载完成，`dev-smoke.sh`（BASE=18131）尾行 `SMOKE ALL PASS`。JDBC 回读 flyway=31、public 表=131（130 实体/集合表 + flyway_schema_history）。
+- **真服务/直写探针**：information_schema 三列 column_default 逐项为 `'OMS_MANUAL'` / `'SELF_OPERATED_WAREHOUSE'` / `'PLATFORM_SETTLED'`（均 NOT NULL）；直写 INSERT 省略三列 returning 回 OMS_MANUAL | SELF_OPERATED_WAREHOUSE | PLATFORM_SETTLED，探针行已删零残留。
+- **存量升级路径（库 fleex_m31_stock）**：先以 `--spring.flyway.target=20261215113000` 应用 30 支（`Successfully applied 30 migrations … v20261215113000`），再全链 validate 启动：`Successfully applied 1 migration … now at version v20261215190000`，`Started FleexApplication` validate 冷启通过、健康 UP（flyway=31）。
+- **后端全量回归**：后端根 `mvn -B -ntp -DforkCount=1 test`（跑前查无并行 surefire）→ `BUILD SUCCESS`、`Total time: 18:04 min`，分模块 inventory 33 / inbound 59 / outbound 60 / billing 135 / integration 7 / integration-adapters 43 / fleex-app 387 = **724 全绿**（基线 724 只增不减，Failures 0 / Errors 0 / Skipped 0；模块汇总求和复核一致）。
+- 复验后已停隔离应用；共享 dev 重启前实查 flyway=30（max 20261215113000），第三十一支未曾以草案形态应用共享环境，**无校验和冲突、无需 reset**；其他环境若曾以草案应用，须 reset 后重跑全链。注：复验中途运行时重启清 /tmp（共享 dev PG 数据目录随之重置、种子待重装），隔离两腿已在重起实例上重跑取证。
+
+### 落定处置（本批同批完成）
+
+- 迁移文件头改为落定版并注明审核结论与复验摘要（落定修正：无）。
+- `database/migrations/README.md` 第三十一支条目改为已落定：「31 支覆盖全部 130 实体/集合表」。
+- `database/schema/README.md` 状态行同步第三十一支落定、覆盖 130 表不变。
+- `backend/fleex-app/src/main/resources/application-dev.yml` 头注迁移口径同步为「31 支，130 表」（仅头注文字）。
+
+### 遗留（转总控）
+
+- 任一其他环境如曾以草案形态应用过第三十一支，落定后校验和变化（头注），须 reset 后重跑全链；本机共享 dev 经实查未应用，无此处置。

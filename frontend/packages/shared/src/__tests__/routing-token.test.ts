@@ -166,7 +166,7 @@ describe('Shopify custom token mock + DTO（backend §96）', () => {
   beforeEach(() => resetPlatformMockState())
 
   it('录入即授权、authMethod/hasWebhookSecret 呈现、坏 token 拒绝不改状态', () => {
-    const conn = connectPlatformCustomTokenLocal(2, {
+    const conn = connectPlatformCustomTokenLocal(1, {
       accessToken: 'shpat_demo_token_value',
       webhookSecret: 'shpss_demo_secret',
     })
@@ -174,8 +174,8 @@ describe('Shopify custom token mock + DTO（backend §96）', () => {
     expect(conn.authMethod).toBe('CUSTOM_TOKEN')
     expect(conn.hasWebhookSecret).toBe(true)
     expect(JSON.stringify(conn)).not.toContain('shpat_demo_token_value')
-    expect(() => connectPlatformCustomTokenLocal(2, { accessToken: '  ' })).toThrow(/token/)
-    expect(() => connectPlatformCustomTokenLocal(2, { accessToken: 'invalid-token' })).toThrow(
+    expect(() => connectPlatformCustomTokenLocal(1, { accessToken: '  ' })).toThrow(/token/)
+    expect(() => connectPlatformCustomTokenLocal(1, { accessToken: 'invalid-token' })).toThrow(
       /校验失败/,
     )
   })

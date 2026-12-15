@@ -641,3 +641,13 @@ WITH_E2E=1 ./run-all.sh  # 全量 + 追加浏览器 E2E（qa/e2e B10 页面卷�
   + Cucumber **388 scenarios (388 passed) / 4237
   steps (4237 passed)** + E2E **57 passed / skipped
   0**，零产品缺陷；首跑套件口径定性见第 66 轮报告。
+- **七平台适配器核验（第 67 轮）**：新卷
+  wp10-round67-platform-adapters 4 场景（六平台登记
+  口径/未配置明示拒绝、custom token 支持矩阵、信封
+  webhook 坏签名逐平台落点、未授权手动触发守卫；
+  Shopify 已于第 64/66 轮核验）；R64-01 未实现腿
+  改取 unknown_platform。真实联通成功路待各平台
+  凭证交付登记。收尾门 Playwright API **21 passed**
+  + Cucumber **392 scenarios (392 passed) / 4245
+  steps (4245 passed)** + E2E **57 passed / skipped
+  0**，零产品缺陷；首跑套件造景定性见第 67 轮报告。

@@ -754,9 +754,15 @@ public class OrderPoolService {
                 fresh.setUpdatedBy(operator);
                 return poolRepository.save(fresh);
             });
-            IntegrationConnection conn = connectionService.get(tenantId, pool.getConnectionId());
-            enqueuePoolEvent(conn, shipped,
-                    IntegrationCanonical.IntegrationEventType.ORDER_SHIPPED, operator);
+            if (shipped.getSourceType()
+                    != IntegrationCanonical.SourceType.CHANNEL_STORE) {
+                // §105：平台单发货回传走自动发货确认（tracking 回平台），不重复发 ERP 回调；
+                // ERP 单维持 ORDER_SHIPPED/FEE_DETAIL_REPORTED 回调口径
+                IntegrationConnection conn = connectionService.get(tenantId,
+                        pool.getConnectionId());
+                enqueuePoolEvent(conn, shipped,
+                        IntegrationCanonical.IntegrationEventType.ORDER_SHIPPED, operator);
+            }
             synced++;
         }
         return synced;

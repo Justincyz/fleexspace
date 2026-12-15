@@ -182,6 +182,9 @@ public class IntegrationOutboxService {
         int sent = 0, retried = 0, dead = 0, waiting = 0;
         Map<Long, Integer> dispatchedPerConnection = new java.util.HashMap<>();
         for (IntegrationMessage msg : due) {
+            if (PlatformAutoConfirmService.MESSAGE_TYPE.equals(msg.getMessageType())) {
+                continue; // §105 平台发货确认走 PlatformAutoConfirmService 重试队列，非 webhook 回调
+            }
             int used = dispatchedPerConnection.getOrDefault(msg.getConnectionId(), 0);
             if (used >= MAX_DISPATCH_PER_CONNECTION_PER_RUN) {
                 continue;

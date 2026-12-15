@@ -135,16 +135,18 @@ Then(
     assert.equal(dup.status, 409, `重复登记 HTTP ${dup.status} ${JSON.stringify(dup.body)}`);
     assert.equal(dup.body.code, 'DUPLICATE_CODE');
 
-    // 未实现平台（排期第二位 TikTok）明示拒绝并带排期说明。
-    const tiktok = await omp(this, 'POST', '/api/omp/integration/platform-connections', {
+    // 未实现平台明示拒绝并带排期说明（第 67 轮套件口径更新：
+    // 七平台已收官，原 TikTok 未实现腿改取虚构码 unknown_platform，
+    // 同 backend §103 先例，断言强度不变）。
+    const unknown = await omp(this, 'POST', '/api/omp/integration/platform-connections', {
       customerId: seed.CUSTOMER_ID,
-      platformCode: 'tiktok_shop',
+      platformCode: 'unknown_platform',
       shopCode: shopCode(),
       warehouseIds: [seed.WAREHOUSE_ID],
     });
-    assert.equal(tiktok.status, 400, `未实现平台 HTTP ${tiktok.status}`);
-    assert.ok(String(tiktok.body.message).includes('平台适配器未实现'), JSON.stringify(tiktok.body));
-    assert.ok(String(tiktok.body.message).includes('TikTok'), '拒绝文案应带排期说明');
+    assert.equal(unknown.status, 400, `未实现平台 HTTP ${unknown.status}`);
+    assert.ok(String(unknown.body.message).includes('平台适配器未实现'), JSON.stringify(unknown.body));
+    assert.ok(String(unknown.body.message).includes('TikTok'), '拒绝文案应带排期说明');
 
     // 无仓库范围登记 → 400 明示。
     const noWh = await omp(this, 'POST', '/api/omp/integration/platform-connections', {

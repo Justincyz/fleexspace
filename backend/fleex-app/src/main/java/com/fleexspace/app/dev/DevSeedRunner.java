@@ -74,6 +74,10 @@ public class DevSeedRunner implements ApplicationRunner {
     private static final Logger log = LoggerFactory.getLogger(DevSeedRunner.class);
 
     public static final String TENANT_CODE = "FLEEXDEV";
+    /** A6 独立沙盒租户（盘点 A6）：与演示租户完全隔离，供 SANDBOX 环境连接联调。 */
+    public static final String SANDBOX_TENANT_CODE = "FLEEXSANDBOX";
+    public static final String SANDBOX_WAREHOUSE_CODE = "SBXWH01";
+    public static final String SANDBOX_OMS_ACCOUNT = "sandboxcust";
     public static final String WAREHOUSE_CODE = "DEVWH01";
     public static final String PLAN_CODE = "DEV-QS-001";
     public static final String OMS_ACCOUNT = "devcust";
@@ -149,6 +153,7 @@ public class DevSeedRunner implements ApplicationRunner {
 
     @Override
     public void run(ApplicationArguments args) throws IOException {
+        seedSandboxTenant();
         if (tenantRepository.existsByCode(TENANT_CODE)) {
             log.info("[devseed] 租户 {} 已存在，种子整包跳过（如需重种：scripts/dev-db.sh reset 后再启动）", TENANT_CODE);
             return;
@@ -370,6 +375,35 @@ public class DevSeedRunner implements ApplicationRunner {
         saveBand(tid, freight.getId(), "10", "12");
         saveBand(tid, freight.getId(), "30", "20");
         return plan;
+    }
+
+
+    /** A6：独立沙盒租户种子（幂等）：租户 + 沙盒仓 + 沙盒客户，与 FLEEXDEV 数据零共享。 */
+    private void seedSandboxTenant() {
+        if (tenantRepository.existsByCode(SANDBOX_TENANT_CODE)) {
+            return;
+        }
+        Tenant tenant = tenantService.createTenant(SANDBOX_TENANT_CODE, "飞思博沙盒租户", "5SBX");
+        Long tid = tenant.getId();
+        Warehouse warehouse = new Warehouse();
+        warehouse.setTenantId(tid);
+        warehouse.setCode(SANDBOX_WAREHOUSE_CODE);
+        warehouse.setName("沙盒仓（洛杉矶）");
+        warehouse.setCurrency("USD");
+        warehouse.setTimezone("America/Los_Angeles");
+        warehouse.setAddress("Los Angeles, CA 90001");
+        warehouse.setEnabled(true);
+        warehouse = warehouseRepository.save(warehouse);
+        Zone zone = saveZone(tid, warehouse.getId(), SANDBOX_WAREHOUSE_CODE + "-ZP", Zone.ZoneType.POSITIVE);
+        saveLocation(tid, zone.getId(), SANDBOX_WAREHOUSE_CODE + "-KW01", false);
+        saveLocation(tid, zone.getId(), "Virtual_Location", true);
+        Customer customer = customerService.createCustomer(tid, new CustomerService.CreateCustomerCommand(
+                "沙盒客户", "Sandbox Trading Co.", "US", SANDBOX_OMS_ACCOUNT, OMS_PASSWORD,
+                "sandboxcust@example.com", "18900000009", true,
+                Set.of(warehouse.getId()), "sandboxcust@example.com", "18900000009"), OPERATOR);
+        customerService.changeStatus(tid, customer.getId(), Customer.Status.ACTIVE, OPERATOR);
+        customerService.updateBalance(tid, customer.getId(), "USD", bd("1000"), OPERATOR);
+        log.info("[devseed] 沙盒租户 {} 装载完成（仓 {} / 客户 {}）", SANDBOX_TENANT_CODE, SANDBOX_WAREHOUSE_CODE, customer.getCode());
     }
 
     private Zone saveZone(Long tid, Long warehouseId, String code, Zone.ZoneType type) {

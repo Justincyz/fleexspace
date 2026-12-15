@@ -141,3 +141,27 @@ fleex:
       svc-name: ${FLEEX_WALMART_SVC_NAME:Fleexspace}
       sandbox: ${FLEEX_WALMART_SANDBOX:false}
       api-host: ${FLEEX_WALMART_API_HOST:https://marketplace.walmartapis.com}
+    # Temu（D0017 B2 序列第六位）：Partner Platform 申请未启动
+    # （含安全问卷/IP 白名单），凭证未注入时适配器明示拒绝；官方
+    # 仅核实公共参数/router 形态，方法名/字段/签名转述未核实，
+    # 登录态复核后对齐（backend/README §102）。router-host 按
+    # 店铺区域切换（US/EU/Global 转述，默认 global）。
+    temu:
+      enabled: ${FLEEX_TEMU_ENABLED:true}
+      app-key: ${FLEEX_TEMU_APP_KEY:}
+      app-secret: ${FLEEX_TEMU_APP_SECRET:}
+      authorize-host: ${FLEEX_TEMU_AUTHORIZE_HOST:https://seller.temu.com}
+      router-host: ${FLEEX_TEMU_ROUTER_HOST:https://openapi-b-global.temu.com}
+    # Shopline（D0017 B2 序列第七位、收官）：Partner Portal 申请未
+    # 启动，凭证未注入时适配器明示拒绝；机制官方实证（OAuth code
+    # grant/签名换 token/token 10 小时/private token 3 年/custom
+    # IP allowlist/webhook HMAC/fulfillment 模型/REST 4 QPS），
+    # 接口路径/字段/签名算法未核实，development store 联通后对齐
+    # （backend/README §103）。
+    shopline:
+      enabled: ${FLEEX_SHOPLINE_ENABLED:true}
+      app-key: ${FLEEX_SHOPLINE_APP_KEY:}
+      app-secret: ${FLEEX_SHOPLINE_APP_SECRET:}
+      redirect-uri: ${FLEEX_SHOPLINE_REDIRECT_URI:}
+      scopes: ${FLEEX_SHOPLINE_SCOPES:read_orders,write_orders,read_inventory,write_inventory}
+      api-version: ${FLEEX_SHOPLINE_API_VERSION:v20240601}

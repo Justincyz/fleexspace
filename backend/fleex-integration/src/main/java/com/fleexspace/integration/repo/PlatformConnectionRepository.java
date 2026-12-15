@@ -9,4 +9,5 @@ public interface PlatformConnectionRepository extends JpaRepository<PlatformConn
     java.util.List<PlatformConnection> findByTenantIdAndStatus(Long tenantId, PlatformConnection.Status status);
     java.util.Optional<PlatformConnection> findByPlatformCodeAndShopCode(String platformCode, String shopCode);
     boolean existsByTenantIdAndCustomerIdAndPlatformCodeAndShopCode(Long tenantId, Long customerId, String platformCode, String shopCode);
+    java.util.Optional<PlatformConnection> findByTenantIdAndIntegrationConnectionId(Long tenantId, Long integrationConnectionId);
 }

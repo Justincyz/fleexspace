@@ -125,6 +125,7 @@ import {
   PLATFORM_THRESHOLD_ACTION_LABELS,
   platformAuthorizationStartFromDto,
   platformConnectionFromDto,
+  platformRegistrationProfile,
   platformLocationMappingFromDto,
   platformSkuMappingFromDto,
   platformSyncRunFromDto,
@@ -1445,7 +1446,7 @@ onMounted(loadAll)
               </el-button>
               <el-button
                 size="small"
-                :disabled="row.status === 'DISABLED'"
+                :disabled="row.status === 'DISABLED' || !platformRegistrationProfile(row.platformCode).customTokenSupported"
                 :data-testid="`omp-platform-token-${row.id}`"
                 @click="openPlatformToken(row)"
               >
@@ -2448,12 +2449,17 @@ onMounted(loadAll)
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="店铺标识">
+        <el-form-item :label="platformRegistrationProfile(platformCreateForm.platformCode).shopCodeLabel">
           <el-input
             v-model="platformCreateForm.shopCode"
-            placeholder="如 demo.myshopify.com"
+            :placeholder="platformRegistrationProfile(platformCreateForm.platformCode).shopCodeHint"
             data-testid="omp-platform-create-shop-input"
           />
+          <span class="form-note" data-testid="omp-platform-create-token-matrix">
+            {{ platformRegistrationProfile(platformCreateForm.platformCode).customTokenSupported
+              ? `支持录入 ${platformRegistrationProfile(platformCreateForm.platformCode).tokenLabel}`
+              : '不支持录入 token，走 OAuth 授权' }}
+          </span>
         </el-form-item>
         <el-form-item label="店铺名称">
           <el-input
@@ -2547,7 +2553,7 @@ onMounted(loadAll)
 
     <el-dialog
       v-model="platformTokenVisible"
-      title="录入 custom app token"
+       :title="`录入 ${platformTokenTarget ? (platformRegistrationProfile(platformTokenTarget.platformCode).tokenLabel ?? 'token') : 'token'}`"
       width="560px"
       data-testid="omp-platform-token-dialog"
     >
@@ -2558,12 +2564,11 @@ onMounted(loadAll)
         :title="platformTokenError"
         data-testid="omp-platform-token-error"
       />
-      <p class="form-note">
-        客户在自己 Shopify 店铺建 custom app 后交付 Admin API access token；录入先校验 shop
-        回读与店铺一致，通过即授权，token 加密存储永不回显。
+      <p class="form-note" data-testid="omp-platform-token-hint">
+        {{ platformTokenTarget ? platformRegistrationProfile(platformTokenTarget.platformCode).tokenHint : '' }}
       </p>
       <el-form label-width="130px">
-        <el-form-item label="Access token">
+        <el-form-item :label="platformTokenTarget ? (platformRegistrationProfile(platformTokenTarget.platformCode).tokenLabel ?? 'Access token') : 'Access token'">
           <el-input
             v-model="platformTokenForm.accessToken"
             type="password"

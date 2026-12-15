@@ -15,4 +15,5 @@ public interface OrderPoolEntryRepository extends JpaRepository<OrderPoolEntry, 
     List<OrderPoolEntry> findByTenantIdOrderByIdDesc(Long tenantId);
     List<OrderPoolEntry> findByTenantIdAndStatusOrderByIdDesc(Long tenantId, OrderPoolEntry.Status status);
     List<OrderPoolEntry> findByTenantIdAndStatusIn(Long tenantId, List<OrderPoolEntry.Status> statuses);
+    Optional<OrderPoolEntry> findByTenantIdAndOutboundOrderId(Long tenantId, Long outboundOrderId);
 }

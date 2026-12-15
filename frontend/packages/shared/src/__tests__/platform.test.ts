@@ -266,3 +266,16 @@ describe('平台层 mock 引擎', () => {
     expect(conn).not.toHaveProperty('refreshToken')
   })
 })
+
+import { PLATFORM_CODES, platformRegistrationProfile } from '../platform'
+describe('平台登记档案（backend §98-§103）', () => {
+  it('七平台 shopCode 口径与 custom token 矩阵', () => {
+    expect(PLATFORM_CODES.map((c) => platformRegistrationProfile(c).shopCodeLabel)).toEqual([
+      '店铺域名', 'TikTok shop id', 'eBay 卖家用户名', 'sellingPartnerId', 'partnerId', 'mallId', '店铺域名',
+    ])
+    expect(PLATFORM_CODES.map((c) => platformRegistrationProfile(c).customTokenSupported)).toEqual([
+      true, false, false, false, true, true, true,
+    ])
+    expect(platformRegistrationProfile('walmart').tokenLabel).toContain('clientId:clientSecret')
+  })
+})

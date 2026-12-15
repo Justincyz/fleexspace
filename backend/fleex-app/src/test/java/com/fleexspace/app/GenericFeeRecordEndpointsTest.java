@@ -218,4 +218,36 @@ class GenericFeeRecordEndpointsTest extends AbstractIntegrationTest {
                                 + ",\"relatedDocType\":\"INBOUND_ORDER\",\"relatedDocNo\":\"IB-NOPE\"}"))
                 .andExpect(status().isNotFound());
     }
+
+    /** A27 租户隔离腿：他租户不可见/不可作废本租户记录，关联他人客户单据拒绝。 */
+    @Test
+    void tenantIsolation_crossTenantInvisibleAndVoidRejected() throws Exception {
+        Fx a = scenario();
+        Fx b = scenario();
+        JsonNode created = createOk(a, null,
+                "{\"customerId\":" + a.customer().getId()
+                        + ",\"amount\":88,\"currency\":\"USD\",\"remark\":\"隔离腿\"}");
+        long id = created.path("id").asLong();
+        // 他租户详情 404、列表空、作废 404
+        mockMvc.perform(get("/api/omp/generic-fee-records/" + id).header("X-Tenant-Id", b.tid()))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/omp/generic-fee-records").header("X-Tenant-Id", b.tid())
+                        .param("customerId", String.valueOf(a.customer().getId())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(0));
+        mockMvc.perform(post("/api/omp/generic-fee-records/" + id + "/void")
+                        .header("X-Tenant-Id", b.tid()).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"越权\"}"))
+                .andExpect(status().isNotFound());
+        // 本租户记录未被动过
+        mockMvc.perform(get("/api/omp/generic-fee-records/" + id).header("X-Tenant-Id", a.tid()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("UNBILLED"));
+        // 以他租户客户 id 在本租户建单拒绝（客户不属本租户）
+        mockMvc.perform(post("/api/omp/generic-fee-records")
+                        .header("X-Tenant-Id", a.tid()).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"customerId\":" + b.customer().getId()
+                                + ",\"amount\":10,\"currency\":\"USD\"}"))
+                .andExpect(status().isNotFound());
+    }
 }

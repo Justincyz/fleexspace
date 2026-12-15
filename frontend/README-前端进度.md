@@ -3471,3 +3471,11 @@ P0010 定案（2026-12-10 Justin 批准）的前端落面：OMP 发布面（契�
 - **测试数字**：先红后绿——shared 新增 `routing-token.test.ts` 6 例先红（选仓 mock/五端点逐字/token mock 与 DTO/留痕映射）后绿；OMP 新增 `routing-token.test.ts` 3 例（物流优选配置回读 + zone 导入替换、token 坏录校验失败原文 + 好录接入即授权且 token 不呈现、出库详情留痕）。全量回归 shared 610 + OMP 266 + OMS 146 + WMS 143 = **1165 例全绿**（基线 1156，只增不减，+9）；lint 0 error（3 warning 既有 v-html 知悉项）/ typecheck 四包过（OMS 建单构造补留痕 null 三字段）/ format:check 过。
 - **未做与阻塞**：无阻塞。zone 导入为粘贴文本路（xlsx 文件路未做，运营按承运商官方表录入）；OMS/WMS 出库详情留痕呈现未另设（DTO 映射已同源，OMP 监管面先行）；真后端联合实跑未执行（real 以契约形状 stub 断言），待 QA 隔离栈转化。
 - **接续**：总控集成；**QA 接力**——选仓卷（配置保存/zone 维护导入/留痕呈现）+ 平台卷 custom token 腿（录入校验失败原文/authMethod 呈现/token 不回显）；**Infra 接力**——迁移第二十九/三十支审核落定（backend §96/§97）。
+
+## 78. 六平台登记口径页面呈现（2026-12-15，分支 feat/frontend-platform-registration）——backend §98-§103
+
+- **登记档案**：shared `platform.ts` 新增 `PLATFORM_REGISTRATION_PROFILES` + `platformRegistrationProfile()`：七平台 shopCode 口径（Shopify 店铺域名/TikTok shop id/eBay 卖家用户名/Amazon sellingPartnerId/Walmart partnerId/Temu mallId/Shopline 店铺域名）与 custom token 支持矩阵（Shopify/Walmart/Temu/Shopline 支持，TikTok/eBay/Amazon 不支持走 OAuth；Walmart tokenLabel 明示 `clientId:clientSecret` 格式）。
+- **页面**：IntegrationView 登记弹窗店铺标识标签/占位按平台档案呈现 + token 矩阵注记（`omp-platform-create-token-matrix`）；列表「录入 token」按钮对不支持平台禁用；token 弹窗标题/提示/字段标签按平台档案（Walmart 格式、Temu 卖家 token、Shopline private token 防串店）。
+- **mock 同语义**：`connectPlatformCustomTokenLocal` 对不支持平台明示拒绝、Walmart 凭证格式校验；旧例误用 TikTok 种子连接录 token 改 Shopify 种子连接，断言强度不变。
+- **测试**：新增 shared 登记档案例 1；前端全量 shared 611 + OMP 266 + OMS 146 + WMS 143 = **1166 全绿**（基线 1165 只增不减）。testid +2（静态：矩阵注记/token 提示），总数 1682 → **1684**（OMP 888）。
+- **落档证据**：本节 + shared 登记档案注释，互引 backend/README §92/§96/§98-§103、D0017 B2。无契约/规格变更。
