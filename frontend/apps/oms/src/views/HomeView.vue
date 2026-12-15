@@ -8,11 +8,22 @@ import {
   downloadOmsAnnouncementAttachment,
   downloadOmsAnnouncementAttachmentLocal,
   balanceWarningStateForRows,
+  dateInTimeZone,
+  defaultHomeRange,
   formatAttachmentSize,
   formatDateTimeInTimeZone,
   resolveDisplayTimeZone,
   formatMoney,
   getApiClient,
+  dashboardConfigLocal,
+  dashboardFieldsLocal,
+  dashboardValuesLocal,
+  getOmsDashboardConfig,
+  getOmsDashboardFields,
+  getOmsDashboardValues,
+  getOmsHomeRange,
+  saveDashboardConfigLocal,
+  saveOmsDashboardConfig,
   getOmsStockSummary,
   isRealApiMode,
   listOmsAnnouncements,
@@ -25,14 +36,18 @@ import {
   MOCK_OUTBOUND_EXCEPTIONS,
   omsAnnouncementFromDto,
   omsDashboard,
+  omsHomeRangeLocal,
   saveBlobAsDownload,
   resolveApiConfig,
   type AnnouncementAttachment,
   type BalanceWarningRow,
   type BalanceWarningState,
+  type HomeFeeCaliber,
+  type HomeRangeSummary,
   type OmsAnnouncementRecord,
   type OmsStockSummary,
 } from '@fleex/shared'
+import DashboardBoard from '../components/DashboardBoard.vue'
 import { session } from '../session'
 
 /**
@@ -57,6 +72,9 @@ import { session } from '../session'
  * 由服务端按账号归属客户定界（real）/ 本地规则同语义（mock），草稿、
  * 已废弃与受众外公告不呈现。字段只用 OmsAnnouncementView 展示字段。
  * 新公告的登录弹窗在壳层呈现（进应用拉待确认集、确认后不再弹）。
+ * 区间单量/费用卡（D0016，盘点 #6/#7，backend/README §82）：本客户
+ * 自定义区间默认近 7 日、单量双值、费用逐币种默认已产生，已结算切换
+ * 入口保留；real 首拉省略起止由服务端定界并回填选择器。
  */
 const router = useRouter()
 const realMode = isRealApiMode()
@@ -125,6 +143,63 @@ async function loadDashboard() {
 }
 
 // ---------------------------------------------------------------------------
+// 区间单量/费用卡（D0016；real 账号定界，mock 本客户本地引擎）
+// ---------------------------------------------------------------------------
+
+const initialRange = defaultHomeRange(
+  dateInTimeZone(new Date().toISOString(), Intl.DateTimeFormat().resolvedOptions().timeZone),
+)
+const rangeValue = ref<[string, string]>([initialRange.from, initialRange.to])
+const feeCaliber = ref<HomeFeeCaliber>('INCURRED')
+const realRange = ref<HomeRangeSummary | null>(null)
+const mockRange = ref<HomeRangeSummary>(
+  omsHomeRangeLocal(customerCode.value, { ...initialRange, feeCaliber: feeCaliber.value }),
+)
+const rangeError = ref('')
+const rangeSummary = computed<HomeRangeSummary | null>(() =>
+  realMode ? realRange.value : mockRange.value,
+)
+
+async function loadRange(initial = false) {
+  rangeError.value = ''
+  try {
+    if (realMode) {
+      const account = session.result?.profile.account ?? ''
+      if (!account) {
+        rangeError.value = '会话装配缺账号，无法加载首页区间汇总'
+        return
+      }
+      realRange.value = await getOmsHomeRange(
+        getApiClient(),
+        account,
+        initial
+          ? { feeCaliber: feeCaliber.value }
+          : { from: rangeValue.value[0], to: rangeValue.value[1], feeCaliber: feeCaliber.value },
+      )
+      rangeValue.value = [realRange.value.from, realRange.value.to]
+    } else {
+      mockRange.value = omsHomeRangeLocal(customerCode.value, {
+        from: rangeValue.value[0],
+        to: rangeValue.value[1],
+        feeCaliber: feeCaliber.value,
+      })
+    }
+  } catch (error) {
+    rangeError.value =
+      error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  }
+}
+
+function resetRange() {
+  const next = defaultHomeRange(
+    dateInTimeZone(new Date().toISOString(), Intl.DateTimeFormat().resolvedOptions().timeZone),
+  )
+  rangeValue.value = [next.from, next.to]
+  feeCaliber.value = 'INCURRED'
+  void loadRange(true)
+}
+
+// ---------------------------------------------------------------------------
 // 公告区（首页常驻呈现；与登录弹窗共用 OMS 公告回读面）
 // ---------------------------------------------------------------------------
 
@@ -190,7 +265,29 @@ async function downloadAnnouncementAttachment(
   }
 }
 
+// B5 自定义看板（D0017）：配置按客户账号保存；real 走契约 OMS v1.0.31 三面，mock 本地引擎同语义
+const boardAccount = computed(() => session.result?.profile.account ?? customerCode.value)
+const boardFetchFields = () =>
+  realMode
+    ? getOmsDashboardFields(getApiClient(), boardAccount.value)
+    : Promise.resolve(dashboardFieldsLocal('OMS'))
+const boardFetchConfig = () =>
+  realMode
+    ? getOmsDashboardConfig(getApiClient(), boardAccount.value)
+    : Promise.resolve(dashboardConfigLocal('OMS', boardAccount.value))
+const boardSaveConfig = (items: Parameters<typeof saveOmsDashboardConfig>[2]) =>
+  realMode
+    ? saveOmsDashboardConfig(getApiClient(), boardAccount.value, items)
+    : Promise.resolve(saveDashboardConfigLocal('OMS', boardAccount.value, items))
+const boardFetchValues = () =>
+  realMode
+    ? getOmsDashboardValues(getApiClient(), boardAccount.value)
+    : Promise.resolve(
+        dashboardValuesLocal('OMS', boardAccount.value, { customerCode: customerCode.value }),
+      )
+
 onMounted(async () => {
+  void loadRange(true)
   void loadAnnouncements()
   await loadDashboard()
   // 预警弹窗：进入首页时触发即弹（确认后关闭、红标保留，TC-WP07-023）
@@ -302,6 +399,81 @@ onMounted(async () => {
         </el-card>
       </el-col>
     </el-row>
+    <el-card class="range-card" data-testid="oms-home-range-card">
+      <template #header>区间单量与费用（本客户）</template>
+      <div class="range-controls">
+        <div data-testid="oms-home-range-picker">
+          <el-date-picker
+            v-model="rangeValue"
+            type="daterange"
+            value-format="YYYY-MM-DD"
+            range-separator="至"
+            start-placeholder="开始日期"
+            end-placeholder="结束日期"
+            :clearable="false"
+          />
+        </div>
+        <el-select
+          v-model="feeCaliber"
+          class="fee-caliber-select"
+          data-testid="oms-home-range-fee-caliber-select"
+        >
+          <el-option label="已产生" value="INCURRED" />
+          <el-option label="已结算（已出账）" value="SETTLED" />
+        </el-select>
+        <el-button type="primary" data-testid="oms-home-range-query" @click="loadRange()">
+          查询
+        </el-button>
+        <el-button data-testid="oms-home-range-reset" @click="resetRange">近 7 日</el-button>
+      </div>
+      <el-alert
+        v-if="rangeError"
+        type="error"
+        show-icon
+        class="warning"
+        :title="rangeError"
+        data-testid="oms-home-range-error"
+      />
+      <div class="range-values">
+        <p data-testid="oms-home-range-inbound-count">
+          入库单量：{{ rangeSummary?.inboundOrderCount ?? '—' }} 单
+        </p>
+        <p data-testid="oms-home-range-outbound-count">
+          出库单量：{{ rangeSummary?.outboundOrderCount ?? '—' }} 单
+        </p>
+        <div data-testid="oms-home-range-fees">
+          <p class="range-fee-title">
+            {{ rangeSummary?.feeCaliberLabel ?? '已产生费用' }}（逐币种单列，不折算）
+          </p>
+          <p
+            v-for="row in rangeSummary?.feesByCurrency ?? []"
+            :key="row.currency"
+            :data-testid="`oms-home-range-fee-${row.currency}`"
+          >
+            {{ formatMoney(row.amount) }} {{ row.currency }}（{{ row.documentCount }} 笔）
+          </p>
+          <p
+            v-if="rangeSummary && !rangeSummary.feesByCurrency.length"
+            class="note"
+            data-testid="oms-home-range-fees-empty"
+          >
+            暂无费用
+          </p>
+        </div>
+      </div>
+      <p class="note">
+        单量按创建时间；费用按业务日期。当前按服务端日期归日，仓库当地时间后台留痕。
+      </p>
+    </el-card>
+    <DashboardBoard
+      prefix="oms"
+      scope-label="本客户"
+      :owner-key="boardAccount"
+      :fetch-fields="boardFetchFields"
+      :fetch-config="boardFetchConfig"
+      :save-config="boardSaveConfig"
+      :fetch-values="boardFetchValues"
+    />
     <p class="note" data-testid="oms-home-stock-caliber-note">
       口径注：OMS 在库总数含在途（批次 G 证据），与 WMS 在库口径不同；可用 SKU 按在册已审核产品数
       （批次 S 证据，仓库权限只收窄数据、不收窄产品主数据口径）。
@@ -376,6 +548,28 @@ onMounted(async () => {
   color: #8492a6;
   font-size: 13px;
   margin-top: 12px;
+}
+.range-card {
+  margin-top: 16px;
+}
+.range-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.fee-caliber-select {
+  width: 180px;
+}
+.range-values {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  font-size: 15px;
+}
+.range-fee-title {
+  font-weight: 600;
 }
 .announcements {
   margin-top: 16px;

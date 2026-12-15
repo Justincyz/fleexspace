@@ -56,7 +56,7 @@ function submit() {
       <el-table-column prop="sku" label="SKU" min-width="200" />
       <el-table-column prop="customerCode" label="客户" width="110" />
       <el-table-column prop="name" label="产品名" min-width="160" />
-      <el-table-column label="申报尺寸/重量" width="200">
+      <el-table-column label="申报尺寸/重量（cm/kg）" width="200">
         <template #default="{ row }">
           {{ row.lengthCm }}×{{ row.widthCm }}×{{ row.heightCm }}cm / {{ row.weightKg }}kg
         </template>

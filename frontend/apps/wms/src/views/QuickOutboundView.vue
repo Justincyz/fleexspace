@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
+import { confirmBox } from '../confirm'
 import {
   completeOutbound,
   MOCK_OUTBOUND_ORDERS,
@@ -43,10 +44,11 @@ function blockerText(order: OutboundOrderRecord): string {
 async function runQuick(codes: string[]) {
   if (codes.length === 0) return ElMessage.error('请先勾选订单')
   try {
-    await ElMessageBox.confirm(
+    await confirmBox(
       `确认对 ${codes.length} 单执行快捷出库？拦截单将逐单明示、不静默跳过。`,
       '快捷出库确认',
       {
+        testId: 'wms-quick-outbound-run-dialog',
         confirmButtonText: '确认出库',
         cancelButtonText: '取消',
       },

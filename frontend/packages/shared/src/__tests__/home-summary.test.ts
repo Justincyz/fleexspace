@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { ompHomeSummaryLocal, wmsHomeSummaryLocal } from '../home'
+import {
+  ompHomeRangeLocal,
+  ompHomeSummaryLocal,
+  omsHomeRangeLocal,
+  wmsHomeRangeLocal,
+  wmsHomeSummaryLocal,
+} from '../home'
 
 /**
  * 首页汇总 mock 本地引擎（WP-10 盘点 #2/#3/#4/#5，backend/README §81）：
@@ -48,5 +54,79 @@ describe('WMS 首页汇总 mock（当前仓库）', () => {
     expect(s.pendingReceivingCount).toBe(0)
     expect(s.pendingOutboundCount).toBe(0)
     expect(s.pendingRelabelCount).toBe(0)
+  })
+})
+
+describe('首页区间单量/费用 mock（D0016，backend/README §82）', () => {
+  it('默认近 7 日、逐币种已产生费用与通用费用三端口径', () => {
+    const query = { today: '2026-12-14', serverTimezone: 'Asia/Shanghai' }
+    const omp = ompHomeRangeLocal(query)
+    expect([omp.from, omp.to, omp.scope, omp.dayAttribution]).toEqual([
+      '2026-12-08',
+      '2026-12-14',
+      'ALL_TENANT',
+      'SERVER_DATE',
+    ])
+    expect([omp.inboundOrderCount, omp.outboundOrderCount]).toEqual([0, 0])
+    expect(omp.feeCaliber).toBe('INCURRED')
+    expect(omp.feeCaliberLabel).toBe('已产生费用')
+    // 通用费用 USD 128.5 - 15；EUR 已作废不计
+    expect(omp.feesByCurrency).toEqual([
+      { currency: 'USD', amount: '113.500000', documentCount: 2 },
+    ])
+    expect(omsHomeRangeLocal('5PAE001', query).feesByCurrency).toEqual(omp.feesByCurrency)
+    // 通用费用无仓库归属，WMS 当前仓不计；零单仍保留当前仓当地时间行
+    const wms = wmsHomeRangeLocal('MUSEZIYING', query)
+    expect(wms.feesByCurrency).toEqual([])
+    expect(wms.warehouseBreakdowns).toHaveLength(1)
+    expect(wms.warehouseBreakdowns[0].warehouseTimezone).toBe('America/Los_Angeles')
+    expect(wms.warehouseBreakdowns[0].latestOrderCreatedAtWarehouseLocalTime).toBeNull()
+  })
+
+  it('自定义区间双值按创建时间与三端范围，逐仓当地时间留痕', () => {
+    const query = {
+      from: '2026-12-03',
+      to: '2026-12-06',
+      serverTimezone: 'Asia/Shanghai',
+    }
+    const omp = ompHomeRangeLocal(query)
+    expect([omp.inboundOrderCount, omp.outboundOrderCount]).toEqual([4, 12])
+    expect(omp.warehouseBreakdowns).toEqual([
+      {
+        warehouseId: 1,
+        warehouseTimezone: 'America/Los_Angeles',
+        inboundOrderCount: 4,
+        outboundOrderCount: 12,
+        rangeStartWarehouseLocalTime: '2026-12-02T08:00:00',
+        rangeEndWarehouseLocalTime: '2026-12-06T08:00:00',
+        latestOrderCreatedAtWarehouseLocalTime: '2026-12-05T18:40:00',
+      },
+    ])
+    const oms = omsHomeRangeLocal('5PAE001', query)
+    expect([oms.scope, oms.inboundOrderCount, oms.outboundOrderCount]).toEqual(['CUSTOMER', 3, 11])
+    const wms = wmsHomeRangeLocal('MUSEEU01', query)
+    expect([wms.scope, wms.inboundOrderCount, wms.outboundOrderCount]).toEqual(['WAREHOUSE', 0, 0])
+    expect(wms.warehouseBreakdowns[0].warehouseTimezone).toBe('Europe/Berlin')
+  })
+
+  it('费用已产生/已结算双口径逐币种单列，区间校验与后端同文案', () => {
+    const range = { from: '2026-11-21', to: '2026-11-25', serverTimezone: 'Asia/Shanghai' }
+    expect(ompHomeRangeLocal(range).feesByCurrency).toEqual([
+      { currency: 'USD', amount: '93.760000', documentCount: 5 },
+    ])
+    const settled = ompHomeRangeLocal({ ...range, feeCaliber: 'SETTLED' })
+    expect(settled.feeCaliberLabel).toBe('已结算费用（已出账）')
+    expect(settled.feesByCurrency).toEqual([
+      { currency: 'USD', amount: '26.850000', documentCount: 1 },
+    ])
+    expect(omsHomeRangeLocal('5PAE001', range).feesByCurrency).toEqual([
+      { currency: 'USD', amount: '67.350000', documentCount: 3 },
+    ])
+    expect(() => ompHomeRangeLocal({ from: '2026-12-06', to: '2026-12-03' })).toThrow(
+      '区间结束日期不能早于起始日期',
+    )
+    expect(() => ompHomeRangeLocal({ from: '2025-01-01', to: '2026-01-02' })).toThrow(
+      '自定义区间最长 366 日',
+    )
   })
 })

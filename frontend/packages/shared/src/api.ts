@@ -84,11 +84,32 @@ import type {
   IntegrationMessage,
   IntegrationMessageDirection,
   IntegrationMessageStatus,
+  ForecastPoolEntry,
+  ForecastPoolStatus,
+  ForecastType,
   IntegrationPairingStatus,
   IntegrationPairingType,
   OrderPoolEntry,
   OrderPoolStatus,
 } from './integration'
+import type {
+  CreatePlatformConnectionInput,
+  PlatformAuthorizationStart,
+  PlatformConfirmShipmentInput,
+  PlatformConnection,
+  PlatformConnectionStatus,
+  PlatformInventoryMode,
+  PlatformLocationMapping,
+  PlatformLocationMappingInput,
+  PlatformMappingStatus,
+  PlatformSkuMapping,
+  PlatformSkuMappingInput,
+  PlatformSyncRun,
+  PlatformSyncRunStatus,
+  PlatformSyncRunType,
+  PlatformSyncSettingsInput,
+  PlatformThresholdAction,
+} from './platform'
 import type {
   CustomerResponsibleEmployeeDto,
   EmployeeDisablePreviewDto,
@@ -99,6 +120,7 @@ import type {
 import type {
   BoxFrameGuideRecord,
   BoxInventoryRecord,
+  ClaimRecord,
   DiscrepancyRecord,
   DiscrepancyStatus,
   ExceptionParcelActionRecord,
@@ -123,6 +145,7 @@ import type {
   BalanceWarningRow,
   ChannelTypeCode,
   OmsOutboundStatus,
+  OutboundExceptionRecord,
   OutboundLineRecord,
   OutboundOrderRecord,
   OutboundParcelRecord,
@@ -1004,6 +1027,22 @@ const CUSTOMER_STATUS_FROM_API: Record<string, CustomerStatus> = {
   DISABLED: '停用',
 }
 
+/** 新建客户（自动生成 OMS 管理员账号与 API 密钥对；adminPassword 经安全通道提交不回显） */
+export function createOmpCustomer(
+  client: ApiClient,
+  payload: {
+    name: string
+    company?: string | null
+    country?: string | null
+    adminAccount: string
+    adminPassword: string
+    productReviewExempt?: boolean
+    usableWarehouseIds?: number[]
+  },
+): Promise<CustomerDto> {
+  return client.post<CustomerDto>('/api/omp/customers', payload)
+}
+
 export function listOmpCustomers(client: ApiClient): Promise<CustomerDto[]> {
   return client.get<CustomerDto[]>('/api/omp/customers')
 }
@@ -1356,6 +1395,244 @@ export async function getWmsHomeSummary(
   return client.get<WmsHomeSummary>('/api/wms/home/summary', { warehouseId })
 }
 
+/**
+ * 三端首页自定义区间单量/费用（D0016，WP-10 盘点 #6/#7，backend/README
+ * §82；契约 OMP v1.0.31 / OMS v1.0.28 / WMS v1.0.23）：区间可自定义、
+ * 默认近 7 日，出/入库双值按创建时间，当前服务端日期归日，逐仓保留
+ * 仓库时区与当地时间；费用逐币种单列不折算，默认已产生，后台保留
+ * 已结算（已出账）口径可切换。人效卡按裁定本期不做。
+ */
+export type HomeFeeCaliber = 'INCURRED' | 'SETTLED'
+
+export interface HomeRangeQuery {
+  from?: string
+  to?: string
+  feeCaliber?: HomeFeeCaliber
+}
+
+export interface HomeRangeFeeByCurrency {
+  currency: string
+  /** 金额规范化字符串（后端 BigDecimal JSON number 在此收口） */
+  amount: string
+  documentCount: number
+}
+
+export interface HomeRangeWarehouseBreakdown {
+  warehouseId: number
+  warehouseTimezone: string
+  inboundOrderCount: number
+  outboundOrderCount: number
+  rangeStartWarehouseLocalTime: string
+  rangeEndWarehouseLocalTime: string
+  latestOrderCreatedAtWarehouseLocalTime: string | null
+}
+
+export interface HomeRangeSummary {
+  scope: 'ALL_TENANT' | 'WAREHOUSE' | 'CUSTOMER'
+  warehouseId: number | null
+  customerId: number | null
+  from: string
+  to: string
+  serverTimezone: string
+  dayAttribution: 'SERVER_DATE'
+  inboundOrderCount: number
+  outboundOrderCount: number
+  feeCaliber: HomeFeeCaliber
+  feeCaliberLabel: string
+  feesByCurrency: HomeRangeFeeByCurrency[]
+  warehouseBreakdowns: HomeRangeWarehouseBreakdown[]
+}
+
+interface HomeRangeSummaryDto extends Omit<HomeRangeSummary, 'feesByCurrency'> {
+  feesByCurrency: Array<{
+    currency: string
+    amount: number | string
+    documentCount: number
+  }>
+}
+
+function homeRangeFromDto(dto: HomeRangeSummaryDto): HomeRangeSummary {
+  return {
+    ...dto,
+    feesByCurrency: dto.feesByCurrency.map((row) => ({
+      currency: row.currency,
+      amount: amountString(row.amount),
+      documentCount: row.documentCount,
+    })),
+  }
+}
+
+export async function getOmpHomeRange(
+  client: ApiClient,
+  query: HomeRangeQuery = {},
+): Promise<HomeRangeSummary> {
+  return homeRangeFromDto(
+    await client.get<HomeRangeSummaryDto>('/api/omp/home/range', { ...query }),
+  )
+}
+
+export async function getOmsHomeRange(
+  client: ApiClient,
+  account: string,
+  query: HomeRangeQuery = {},
+): Promise<HomeRangeSummary> {
+  return homeRangeFromDto(
+    await client.get<HomeRangeSummaryDto>('/api/oms/home/range', { account, ...query }),
+  )
+}
+
+export async function getWmsHomeRange(
+  client: ApiClient,
+  warehouseId: number,
+  query: HomeRangeQuery = {},
+): Promise<HomeRangeSummary> {
+  return homeRangeFromDto(
+    await client.get<HomeRangeSummaryDto>('/api/wms/home/range', { warehouseId, ...query }),
+  )
+}
+
+/**
+ * B5 看板字段目录三面（D0017 / P0017 规格 §9.2，backend/README §91；
+ * 契约 OMP v1.0.36 / OMS v1.0.31 / WMS v1.0.24）：字段目录全量备齐
+ * 按适用端过滤、前端按 key 一一映射；勾选配置按归属保存（OMS 客户
+ * 账号 / OMP 租户 / WMS 仓库）；取值显式 keys 优先、未给按保存配置
+ * 可见项。逐币种金额在此收口为规范化字符串；人效 NOT_COLLECTED
+ * value=null 明示。类型真源在 dashboard.ts（mock 同语义）。
+ */
+import type {
+  DashboardConfig,
+  DashboardConfigItem,
+  DashboardFieldCatalog,
+  DashboardValues,
+} from './dashboard'
+
+export interface DashboardValuesQuery {
+  from?: string
+  to?: string
+  keys?: string[]
+}
+
+interface DashboardValuesDto extends Omit<DashboardValues, 'values'> {
+  values: Array<
+    Omit<DashboardValues['values'][number], 'valuesByCurrency'> & {
+      valuesByCurrency: Array<{
+        currency: string
+        amount: number | string
+        documentCount: number
+      }> | null
+    }
+  >
+}
+
+function dashboardValuesFromDto(dto: DashboardValuesDto): DashboardValues {
+  return {
+    ...dto,
+    values: dto.values.map((row) => ({
+      ...row,
+      valuesByCurrency: row.valuesByCurrency
+        ? row.valuesByCurrency.map((r) => ({
+            currency: r.currency,
+            amount: amountString(r.amount),
+            documentCount: r.documentCount,
+          }))
+        : null,
+    })),
+  }
+}
+
+function dashboardValuesQuery(query: DashboardValuesQuery): Record<string, QueryValue> {
+  const out: Record<string, QueryValue> = {}
+  if (query.from) out.from = query.from
+  if (query.to) out.to = query.to
+  if (query.keys?.length) out.keys = query.keys.join(',')
+  return out
+}
+
+export async function getOmpDashboardFields(client: ApiClient): Promise<DashboardFieldCatalog> {
+  return client.get<DashboardFieldCatalog>('/api/omp/dashboard/fields')
+}
+export async function getOmpDashboardConfig(client: ApiClient): Promise<DashboardConfig> {
+  return client.get<DashboardConfig>('/api/omp/dashboard/config')
+}
+export async function saveOmpDashboardConfig(
+  client: ApiClient,
+  items: DashboardConfigItem[],
+): Promise<DashboardConfig> {
+  return client.put<DashboardConfig>('/api/omp/dashboard/config', { items })
+}
+export async function getOmpDashboardValues(
+  client: ApiClient,
+  query: DashboardValuesQuery = {},
+): Promise<DashboardValues> {
+  return dashboardValuesFromDto(
+    await client.get<DashboardValuesDto>('/api/omp/dashboard/values', dashboardValuesQuery(query)),
+  )
+}
+
+export async function getOmsDashboardFields(
+  client: ApiClient,
+  account: string,
+): Promise<DashboardFieldCatalog> {
+  return client.get<DashboardFieldCatalog>('/api/oms/dashboard/fields', { account })
+}
+export async function getOmsDashboardConfig(
+  client: ApiClient,
+  account: string,
+): Promise<DashboardConfig> {
+  return client.get<DashboardConfig>('/api/oms/dashboard/config', { account })
+}
+export async function saveOmsDashboardConfig(
+  client: ApiClient,
+  account: string,
+  items: DashboardConfigItem[],
+): Promise<DashboardConfig> {
+  return client.put<DashboardConfig>('/api/oms/dashboard/config', { items }, { account })
+}
+export async function getOmsDashboardValues(
+  client: ApiClient,
+  account: string,
+  query: DashboardValuesQuery = {},
+): Promise<DashboardValues> {
+  return dashboardValuesFromDto(
+    await client.get<DashboardValuesDto>('/api/oms/dashboard/values', {
+      account,
+      ...dashboardValuesQuery(query),
+    }),
+  )
+}
+
+export async function getWmsDashboardFields(
+  client: ApiClient,
+  warehouseId: number,
+): Promise<DashboardFieldCatalog> {
+  return client.get<DashboardFieldCatalog>('/api/wms/dashboard/fields', { warehouseId })
+}
+export async function getWmsDashboardConfig(
+  client: ApiClient,
+  warehouseId: number,
+): Promise<DashboardConfig> {
+  return client.get<DashboardConfig>('/api/wms/dashboard/config', { warehouseId })
+}
+export async function saveWmsDashboardConfig(
+  client: ApiClient,
+  warehouseId: number,
+  items: DashboardConfigItem[],
+): Promise<DashboardConfig> {
+  return client.put<DashboardConfig>('/api/wms/dashboard/config', { items }, { warehouseId })
+}
+export async function getWmsDashboardValues(
+  client: ApiClient,
+  warehouseId: number,
+  query: DashboardValuesQuery = {},
+): Promise<DashboardValues> {
+  return dashboardValuesFromDto(
+    await client.get<DashboardValuesDto>('/api/wms/dashboard/values', {
+      warehouseId,
+      ...dashboardValuesQuery(query),
+    }),
+  )
+}
+
 export const OMS_STATUS_FROM_API: Record<string, OmsOutboundStatus> = {
   DRAFT: 'draft',
   PENDING_SUBMIT: 'pending_submit',
@@ -1518,6 +1795,8 @@ export interface InboundOrderDto {
   loadingType: string | null
   trackingNo: string | null
   stagingLocationId: number | null
+  /** 预计到达日期（yyyy-MM-dd，服务端落库三端同源，契约 OMS v1.0.32；未申报 null） */
+  expectedArrivalDate: string | null
   status: string
   hasAbnormal: boolean
   blockedReason: string | null
@@ -1560,8 +1839,9 @@ export function listWmsInboundOrders(
 
 /**
  * DTO → 页面记录。列表端点只回单头（无行数据）：lines 置空——行级数量列在 real 模式
- * 呈现为 0，收货录入等行级动作仍走本地口径（本轮只接列表数据源）；箱唛/预计到仓日
- * 单头无此字段，置空串；preCharge 名单快照不在列表口径内，置 false。
+ * 呈现为 0，收货录入等行级动作仍走本地口径（本轮只接列表数据源）；箱唛单头无此
+ * 字段置空串；预计到达为服务端字段（OMS v1.0.32）同源回读、未申报 null 置空串；
+ * preCharge 名单快照不在列表口径内，置 false。
  * 客户代码经目录回填，目录未命中时如实呈现数值 ID，不臆造代码。
  */
 export function inboundOrderFromDto(
@@ -1574,7 +1854,7 @@ export function inboundOrderFromDto(
     warehouseCode: ctx.warehouseCode,
     trackingNo: dto.trackingNo ?? '',
     boxMark: '',
-    expectedArrivalDate: '',
+    expectedArrivalDate: dto.expectedArrivalDate ?? '',
     status: INBOUND_STATUS_FROM_API[dto.status] ?? dto.status.toLowerCase(),
     lines: [],
     createdAtIso: dto.createdAt ?? '',
@@ -1616,7 +1896,7 @@ export interface OutboundParcelDto {
 }
 
 /** 与后端 OutboundException 实体逐字对齐（OMS 详情 exceptions[]：含已出清全量，
- * 与异常队列的 OPEN-only 口径不同；本轮 DTO 对齐，页面异常队列接线不在本包范围） */
+ * 与异常队列的 OPEN-only 口径不同；映射入页面状态见 outboundExceptionFromDto，盘点 A18） */
 export interface OutboundExceptionDto {
   id: number
   docNo: string | null
@@ -1644,6 +1924,28 @@ function decimalOrNull(value: number | string | null | undefined): number | null
 
 export function outboundLineFromDto(dto: OutboundLineDto): OutboundLineRecord {
   return { sku: dto.sku, qty: dto.requestedQty, lockedQty: dto.confirmedQty }
+}
+
+/**
+ * 详情异常行 → 页面记录（盘点 A18，销 §16.8 缺口登记②「exceptions[] 未映射进
+ * 页面状态」）：id 优先单号 docNo、缺省回落数值 id 字符串；status 与后端枚举
+ * OPEN/RESOLVED/CANCELLED 同集，未知值如实回落 OPEN 不丢行（异常必有落点）；
+ * outboundCode/customerCode 由所属订单上下文补（DTO 本身无此两字段）。
+ */
+export function outboundExceptionFromDto(
+  dto: OutboundExceptionDto,
+  ctx: { outboundCode: string; customerCode: string },
+): OutboundExceptionRecord {
+  return {
+    id: dto.docNo ?? String(dto.id),
+    outboundCode: ctx.outboundCode,
+    customerCode: ctx.customerCode,
+    type: dto.type,
+    reason: dto.reason,
+    status: dto.status === 'RESOLVED' || dto.status === 'CANCELLED' ? dto.status : 'OPEN',
+    omsVisible: dto.omsVisible,
+    createdAtIso: dto.createdAt ?? '',
+  }
 }
 
 export function outboundParcelFromDto(dto: OutboundParcelDto): OutboundParcelRecord {
@@ -1695,6 +1997,10 @@ export function omsOutboundDetailToRecord(
   record.parcels = dto.parcels.map(outboundParcelFromDto)
   // 订单级已复核量 = 明细行复核量之和（页面 Record 只有订单级字段）
   record.reviewedQty = dto.lines.reduce((sum, line) => sum + line.reviewedQty, 0)
+  // 异常记录映射入页面状态（盘点 A18）：含已出清全量，与异常队列 OPEN-only 不同口径
+  record.exceptions = dto.exceptions.map((e) =>
+    outboundExceptionFromDto(e, { outboundCode: record.code, customerCode: ctx.customerCode }),
+  )
   return record
 }
 
@@ -2520,6 +2826,37 @@ export interface BoxInventoryDto {
   status: 'IN_STOCK' | 'DEPLETED'
 }
 
+/** OMP 全局库存·箱库存（OMP-12.2，盘点 A19，契约 OMP v1.0.35）：与 WMS 同源只读 */
+export function listOmpBoxInventory(
+  client: ApiClient,
+  query: StockQuery,
+): Promise<BoxInventoryDto[]> {
+  return client.get<BoxInventoryDto[]>('/api/omp/inventory/boxes', { ...query })
+}
+
+/** 与后端 Inventory 账本行逐字对齐（退货库存面只回 quality=DEFECTIVE 行） */
+export interface ReturnStockDto {
+  id: number
+  customerId: number
+  warehouseId: number
+  productId: number
+  locationId: number
+  batchNo: string
+  expiryDate: string | null
+  quality: 'POSITIVE' | 'DEFECTIVE'
+  qtyTotal: number
+  qtyAvailable: number
+  qtyLocked: number
+}
+
+/** OMP 全局库存·退货库存（OMP-12.3，盘点 A19）：次品行尚有存量，与汇总 defective* 同源 */
+export function listOmpReturnStock(
+  client: ApiClient,
+  query: StockQuery,
+): Promise<ReturnStockDto[]> {
+  return client.get<ReturnStockDto[]>('/api/omp/inventory/returns', { ...query })
+}
+
 export function listWmsBoxInventory(
   client: ApiClient,
   query: StockQuery,
@@ -2612,6 +2949,102 @@ export interface ClaimExpiryRunResultDto {
 /** 认领到期手动触发：对当前租户执行一次 expireClaims（口径与定时任务一致） */
 export function runOmpClaimExpiry(client: ApiClient): Promise<ClaimExpiryRunResultDto> {
   return client.post<ClaimExpiryRunResultDto>('/api/omp/ops/claim-expiry/run')
+}
+
+// ---------------------------------------------------------------------------
+// OMP 认领读面（盘点 A25，契约 OMP v1.0.38，后端 backend/README §95）：
+// 租户维度监管列表（status/customerId/warehouseId/keyword 可选筛选、id 降序、
+// page 0 起 size 1~200 服务端分页、只回单头）+ 详情（单头全字段含暂存落点/
+// 失效日期；不存在或跨租户 404 不泄露存在性）。只读监管，认领/转单作业在
+// WMS/OMS。
+// ---------------------------------------------------------------------------
+
+/** 与后端 ClaimOrder 实体逐字对齐（状态/操作类型为枚举名，可空字段后端可为 null） */
+export interface ClaimOrderDto {
+  id: number
+  tenantId?: number
+  docNo: string
+  warehouseId: number
+  trackingNo: string
+  operationType: string
+  customerId: number | null
+  stagingLocationId: number | null
+  remark: string | null
+  imageUrls: string[]
+  expiryDate: string
+  status: string
+  abnormalLocationId: number | null
+  expiredAt: string | null
+  convertedDocNo: string | null
+  createdAt?: string
+  updatedAt?: string
+}
+
+/** OMP 认领单列表查询（status 为后端 Status 枚举名） */
+export interface OmpClaimListQuery {
+  status?: string
+  customerId?: number
+  warehouseId?: number
+  /** 单号或跟踪号子串（大小写不敏感） */
+  keyword?: string
+  /** 0 起 */
+  page?: number
+  /** 1~200 */
+  size?: number
+}
+
+export function listOmpClaims(
+  client: ApiClient,
+  query: OmpClaimListQuery = {},
+): Promise<PageDto<ClaimOrderDto>> {
+  return client.get<PageDto<ClaimOrderDto>>('/api/omp/claims', { ...query })
+}
+
+export function getOmpClaim(client: ApiClient, id: number): Promise<ClaimOrderDto> {
+  return client.get<ClaimOrderDto>(`/api/omp/claims/${id}`)
+}
+
+const CLAIM_STATUS_FROM_API: Record<string, ClaimRecord['status']> = {
+  PENDING_CLAIM: 'pending',
+  CLAIMED: 'claimed',
+  CONVERTED: 'converted',
+  EXPIRED: 'expired',
+}
+
+/**
+ * DTO → 页面记录：客户/仓库代码经目录回填，未命中如实呈现数值 ID；
+ * 未认领客户 customerId null 显式保留 null；暂存/异常库位无 OMP 库位目录，
+ * 以数值 ID 呈现（异常区落点标注），不臆造库位代码。
+ */
+export function claimFromDto(
+  dto: ClaimOrderDto,
+  ctx: {
+    customerCodeById?: ReadonlyMap<number, string>
+    warehouseCodeById?: ReadonlyMap<number, string>
+  } = {},
+): ClaimRecord {
+  return {
+    id: dto.id,
+    code: dto.docNo,
+    trackingNo: dto.trackingNo,
+    opType: dto.operationType === 'UNPACK_COUNT' ? '拆包清点' : '直接创建',
+    customerCode:
+      dto.customerId === null
+        ? null
+        : (ctx.customerCodeById?.get(dto.customerId) ?? String(dto.customerId)),
+    expiryDate: dto.expiryDate,
+    stagingLocationCode: dto.stagingLocationId === null ? '—' : `库位ID:${dto.stagingLocationId}`,
+    status: CLAIM_STATUS_FROM_API[dto.status] ?? 'pending',
+    createdDate: (dto.createdAt ?? '').slice(0, 10),
+    remark: dto.remark ?? '',
+    imageCount: dto.imageUrls?.length ?? 0,
+    warehouseCode: ctx.warehouseCodeById?.get(dto.warehouseId) ?? String(dto.warehouseId),
+    convertedDocNo: dto.convertedDocNo,
+    abnormalLocationCode:
+      dto.abnormalLocationId === null ? null : `异常区库位ID:${dto.abnormalLocationId}`,
+    expiredAtIso: dto.expiredAt,
+    imageUrls: dto.imageUrls ?? [],
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -3257,6 +3690,14 @@ export function voidOmpGenericFeeRecord(
   })
 }
 
+/** OMS 本客户通用费用明细（盘点 A21，契约 OMS v1.0.30）：账号定归属，未作废记录 */
+export function listOmsGenericFeeRecords(
+  client: ApiClient,
+  account: string,
+): Promise<GenericFeeRecordDto[]> {
+  return client.get<GenericFeeRecordDto[]>('/api/oms/billing/generic-fee-records', { account })
+}
+
 /** 可出账通用费用记录（客户名下未出账；账单汇集勾选面） */
 export function listOmpBillableGenericFeeRecords(
   client: ApiClient,
@@ -3743,13 +4184,15 @@ export function billingSettingsFromDto(
   }
 }
 
-/** 与契约 OMS InboundCreate 逐字对齐（loadingType 可空，省略/ null = 未录入） */
+/** 与契约 OMS InboundCreate 逐字对齐（loadingType/expectedArrivalDate 可空，省略/ null = 未录入/未申报） */
 export interface OmsInboundCreatePayload {
   customerId: number
   warehouseId: number
   arrivalType?: string | null
   loadingType?: 'PALLETIZED' | 'FLOOR_LOADED' | null
   trackingNo?: string | null
+  /** 预计到达日期 yyyy-MM-dd（OMS v1.0.32 服务端落库三端同源；null = 未申报） */
+  expectedArrivalDate?: string | null
   stagingLocationId?: number | null
   lines: { productId: number; forecastQty: number }[]
 }
@@ -4529,6 +4972,16 @@ export function listOmpEmployees(
 }
 
 /** 新建员工（契约 v1.0.23 请求含可选 superiorEmployeeId，须同租户启用员工） */
+/** 平台角色候选（盘点 A20，契约 OMP v1.0.35）：id+name，real 新建员工当场选角色 */
+export interface PlatformRoleOptionDto {
+  id: number
+  name: string
+}
+
+export function listOmpRoles(client: ApiClient): Promise<PlatformRoleOptionDto[]> {
+  return client.get<PlatformRoleOptionDto[]>('/api/omp/roles')
+}
+
 export function createOmpEmployee(
   client: ApiClient,
   payload: {
@@ -4628,14 +5081,51 @@ export function setOmpCustomerResponsibleEmployee(
   )
 }
 
-/** 客户负责员工绑定清单（全客户成行，未绑定显式 employeeId=null） */
+export interface EmployeeCustomerBindingPageDto {
+  items: CustomerResponsibleEmployeeDto[]
+  total: number
+  page: number
+  size: number
+}
+
+export interface EmployeeCustomerBindingFilter {
+  employeeId?: number
+  unboundOnly?: boolean
+  page?: number
+  /** 1~200，非法由后端 400 明示（不静默钳制） */
+  size?: number
+}
+
+/**
+ * 客户负责员工绑定清单（全客户成行，未绑定显式 employeeId=null）：
+ * 契约 OMP v1.0.33 起服务端分页（盘点 A7），响应 {items,total,page,size}
+ * 与员工列表同形；employeeId/unboundOnly 互斥同传后端 400。
+ */
 export function listOmpEmployeeCustomerBindings(
   client: ApiClient,
-  filter: { employeeId?: number; unboundOnly?: boolean } = {},
-): Promise<CustomerResponsibleEmployeeDto[]> {
-  return client.get<CustomerResponsibleEmployeeDto[]>('/api/omp/employee-customer-bindings', {
+  filter: EmployeeCustomerBindingFilter = {},
+): Promise<EmployeeCustomerBindingPageDto> {
+  return client.get<EmployeeCustomerBindingPageDto>('/api/omp/employee-customer-bindings', {
     employeeId: filter.employeeId,
     unboundOnly: filter.unboundOnly,
+    page: filter.page,
+    size: filter.size,
+  })
+}
+
+/**
+ * 员工候选集（契约 OMP v1.0.33 新增，盘点 A8）：上级/兜底/转交目标/
+ * 绑定目标/预警处理人等选择器候选全量下发、不分页，不受员工列表
+ * size=200 上限截断；keyword/status 可选收窄，缺省全状态（停用是否
+ * 可选由选择器按场景过滤，服务端不预删），id 升序，不含 passwordHash。
+ */
+export function listOmpEmployeeCandidates(
+  client: ApiClient,
+  filter: { keyword?: string; status?: EmployeeStatus } = {},
+): Promise<EmployeeDto[]> {
+  return client.get<EmployeeDto[]>('/api/omp/employees/candidates', {
+    keyword: filter.keyword,
+    status: filter.status,
   })
 }
 
@@ -6546,8 +7036,9 @@ export function announcementSavePayload(input: AnnouncementSaveInput): SaveAnnou
 
 // ---------------------------------------------------------------------------
 // 外部系统对接管理（对接一期，契约 OMP v1.0.27 新增 19 操作、v1.0.28
-// 补订单池运营拒绝，权限 OMP-11.7；backend/README §78/§79）：
-// 连接/配对/订单池/接口异常/回传消息。
+// 补订单池运营拒绝、v1.0.32 补预报池 4 操作，权限 OMP-11.7；
+// backend/README §78/§79/§86）：连接/配对/订单池/预报池/接口异常/
+// 回传消息（异常/消息含 forecastPoolEntryId 预报池落点）。
 // DTO 与后端 OmpIntegrationController 视图逐字对齐；secret 明文仅开通/
 // 轮换回执形状出现一次，连接列表形状无 secret 字段（永不回显）。
 // ---------------------------------------------------------------------------
@@ -6624,10 +7115,46 @@ export interface OrderPoolLineDto {
   skuStatus: string
 }
 
+export interface ForecastPoolEntryDto {
+  id: number
+  docNo: string
+  forecastType: ForecastType
+  connectionId: number
+  customerId: number
+  warehouseId: number | null
+  externalForecastNo: string
+  businessIdentityKey: string
+  status: ForecastPoolStatus
+  sourceType: string
+  executionType: string
+  settlementMode: string
+  trackingNo: string | null
+  arrivalType: string | null
+  loadingType: string | null
+  returnType: string | null
+  removalOrderNo: string | null
+  fba: boolean
+  documentDocNo: string | null
+  holdReason: string | null
+  releasedAt: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ForecastPoolLineDto {
+  id: number
+  externalSku: string
+  productId: number | null
+  systemSku: string | null
+  qty: number
+  skuStatus: string
+}
+
 export interface IntegrationExceptionDto {
   id: number
   connectionId: number
   poolEntryId: number | null
+  forecastPoolEntryId: number | null
   warehouseId: number | null
   type: IntegrationExceptionType
   reason: string
@@ -6645,6 +7172,7 @@ export interface IntegrationMessageDto {
   connectionId: number
   messageType: string
   poolEntryId: number | null
+  forecastPoolEntryId: number | null
   externalRef: string | null
   status: IntegrationMessageStatus
   outcome: string | null
@@ -6716,6 +7244,34 @@ export function orderPoolEntryFromDto(dto: OrderPoolEntryDto): OrderPoolEntry {
   }
 }
 
+export function forecastPoolEntryFromDto(dto: ForecastPoolEntryDto): ForecastPoolEntry {
+  return {
+    id: dto.id,
+    docNo: dto.docNo,
+    forecastType: dto.forecastType,
+    connectionId: dto.connectionId,
+    customerId: dto.customerId,
+    warehouseId: dto.warehouseId,
+    externalForecastNo: dto.externalForecastNo,
+    businessIdentityKey: dto.businessIdentityKey,
+    status: dto.status,
+    sourceType: dto.sourceType,
+    executionType: dto.executionType,
+    settlementMode: dto.settlementMode,
+    trackingNo: dto.trackingNo,
+    arrivalType: dto.arrivalType,
+    loadingType: dto.loadingType,
+    returnType: dto.returnType,
+    removalOrderNo: dto.removalOrderNo,
+    fba: dto.fba,
+    documentDocNo: dto.documentDocNo,
+    holdReason: dto.holdReason,
+    releasedAtIso: dto.releasedAt,
+    createdAtIso: dto.createdAt,
+    updatedAtIso: dto.updatedAt,
+  }
+}
+
 export function integrationExceptionFromDto(
   dto: IntegrationExceptionDto,
 ): IntegrationExceptionRecord {
@@ -6723,6 +7279,7 @@ export function integrationExceptionFromDto(
     id: dto.id,
     connectionId: dto.connectionId,
     poolEntryId: dto.poolEntryId,
+    forecastPoolEntryId: dto.forecastPoolEntryId ?? null,
     warehouseId: dto.warehouseId,
     type: dto.type,
     reason: dto.reason,
@@ -6742,6 +7299,7 @@ export function integrationMessageFromDto(dto: IntegrationMessageDto): Integrati
     connectionId: dto.connectionId,
     messageType: dto.messageType,
     poolEntryId: dto.poolEntryId,
+    forecastPoolEntryId: dto.forecastPoolEntryId ?? null,
     externalRef: dto.externalRef,
     status: dto.status,
     outcome: dto.outcome,
@@ -6883,6 +7441,44 @@ export function rejectOmpOrderPool(
   })
 }
 
+export function listOmpForecastPool(
+  client: ApiClient,
+  status?: ForecastPoolStatus,
+  forecastType?: ForecastType,
+): Promise<ForecastPoolEntryDto[]> {
+  return client.get<ForecastPoolEntryDto[]>('/api/omp/integration/forecast-pool', {
+    status,
+    forecastType,
+  })
+}
+
+export function getOmpForecastPoolDetail(
+  client: ApiClient,
+  id: number,
+): Promise<{ entry: ForecastPoolEntryDto; lines: ForecastPoolLineDto[] }> {
+  return client.get<{ entry: ForecastPoolEntryDto; lines: ForecastPoolLineDto[] }>(
+    `/api/omp/integration/forecast-pool/${id}`,
+  )
+}
+
+export function releaseOmpForecastPool(
+  client: ApiClient,
+  id: number,
+): Promise<ForecastPoolEntryDto> {
+  return client.post<ForecastPoolEntryDto>(`/api/omp/integration/forecast-pool/${id}/release`, {})
+}
+
+/** 预报池运营拒绝（契约 OMP v1.0.32）：原因必填 ≤512 字，终态不可逆 */
+export function rejectOmpForecastPool(
+  client: ApiClient,
+  id: number,
+  reason: string,
+): Promise<ForecastPoolEntryDto> {
+  return client.post<ForecastPoolEntryDto>(`/api/omp/integration/forecast-pool/${id}/reject`, {
+    reason,
+  })
+}
+
 export function listOmpIntegrationExceptions(
   client: ApiClient,
   status?: IntegrationExceptionStatus,
@@ -6921,4 +7517,251 @@ export function abandonOmpIntegrationMessage(
 /** 手动冲刷回传 + 出库状态同步 */
 export function dispatchOmpIntegration(client: ApiClient): Promise<IntegrationDispatchResult> {
   return client.post<IntegrationDispatchResult>('/api/omp/integration/dispatch', {})
+}
+
+// ---------------------------------------------------------------------------
+// 平台层（D0017 B2，契约 OMP v1.0.37 平台 14 操作，backend/README §92）
+// ---------------------------------------------------------------------------
+
+export interface PlatformConnectionDto {
+  id: number
+  customerId: number
+  platformCode: string
+  shopCode: string
+  shopName: string | null
+  storeId: number | null
+  integrationConnectionId: number | null
+  status: PlatformConnectionStatus
+  scopes: string | null
+  tokenExpiresAt: string | null
+  refreshExpiresAt: string | null
+  authorizedAt: string | null
+  orderWatermark: string | null
+  lastInventorySyncAt: string | null
+  inventorySyncEnabled: boolean
+  inventoryMode: PlatformInventoryMode
+  syncRatioPercent: number
+  fixedQty: number
+  thresholdQty: number
+  thresholdAction: PlatformThresholdAction
+  defaultChannelCode: string | null
+  remark: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export function platformConnectionFromDto(dto: PlatformConnectionDto): PlatformConnection {
+  return {
+    id: dto.id,
+    customerId: dto.customerId,
+    platformCode: dto.platformCode,
+    shopCode: dto.shopCode,
+    shopName: dto.shopName,
+    storeId: dto.storeId,
+    integrationConnectionId: dto.integrationConnectionId,
+    status: dto.status,
+    scopes: dto.scopes,
+    tokenExpiresAtIso: dto.tokenExpiresAt,
+    refreshExpiresAtIso: dto.refreshExpiresAt,
+    authorizedAtIso: dto.authorizedAt,
+    orderWatermarkIso: dto.orderWatermark,
+    lastInventorySyncAtIso: dto.lastInventorySyncAt,
+    inventorySyncEnabled: dto.inventorySyncEnabled,
+    inventoryMode: dto.inventoryMode,
+    syncRatioPercent: dto.syncRatioPercent,
+    fixedQty: dto.fixedQty,
+    thresholdQty: dto.thresholdQty,
+    thresholdAction: dto.thresholdAction,
+    defaultChannelCode: dto.defaultChannelCode,
+    remark: dto.remark,
+    createdAtIso: dto.createdAt,
+    updatedAtIso: dto.updatedAt,
+  }
+}
+
+export interface PlatformAuthorizationStartDto {
+  authorizeUrl: string
+  state: string
+  stateExpiresAt: string
+}
+
+export function platformAuthorizationStartFromDto(
+  dto: PlatformAuthorizationStartDto,
+): PlatformAuthorizationStart {
+  return {
+    authorizeUrl: dto.authorizeUrl,
+    state: dto.state,
+    stateExpiresAtIso: dto.stateExpiresAt,
+  }
+}
+
+export interface PlatformSkuMappingDto {
+  id: number
+  platformConnectionId: number
+  platformSku: string
+  platformProductId: string | null
+  platformVariantId: string | null
+  platformInventoryItemId: string | null
+  productId: number | null
+  systemSku: string | null
+  status: PlatformMappingStatus
+}
+
+export function platformSkuMappingFromDto(dto: PlatformSkuMappingDto): PlatformSkuMapping {
+  return { ...dto }
+}
+
+export interface PlatformLocationMappingDto {
+  id: number
+  platformConnectionId: number
+  platformLocationId: string
+  platformLocationCode: string | null
+  warehouseId: number
+  status: 'ACTIVE' | 'DISABLED'
+}
+
+export function platformLocationMappingFromDto(
+  dto: PlatformLocationMappingDto,
+): PlatformLocationMapping {
+  return { ...dto }
+}
+
+export interface PlatformSyncRunDto {
+  id: number
+  platformConnectionId: number
+  runType: PlatformSyncRunType
+  status: PlatformSyncRunStatus
+  watermarkFrom: string | null
+  watermarkTo: string | null
+  fetched: number
+  accepted: number
+  duplicates: number
+  held: number
+  rejected: number
+  excluded: number
+  errorMessage: string | null
+  startedAt: string
+  finishedAt: string | null
+}
+
+export function platformSyncRunFromDto(dto: PlatformSyncRunDto): PlatformSyncRun {
+  return {
+    id: dto.id,
+    platformConnectionId: dto.platformConnectionId,
+    runType: dto.runType,
+    status: dto.status,
+    watermarkFromIso: dto.watermarkFrom,
+    watermarkToIso: dto.watermarkTo,
+    fetched: dto.fetched,
+    accepted: dto.accepted,
+    duplicates: dto.duplicates,
+    held: dto.held,
+    rejected: dto.rejected,
+    excluded: dto.excluded,
+    errorMessage: dto.errorMessage,
+    startedAtIso: dto.startedAt,
+    finishedAtIso: dto.finishedAt,
+  }
+}
+
+const PLATFORM_BASE = '/api/omp/integration/platform-connections'
+
+export function createOmpPlatformConnection(
+  client: ApiClient,
+  payload: CreatePlatformConnectionInput,
+): Promise<PlatformConnectionDto> {
+  return client.post<PlatformConnectionDto>(PLATFORM_BASE, payload)
+}
+
+export function listOmpPlatformConnections(client: ApiClient): Promise<PlatformConnectionDto[]> {
+  return client.get<PlatformConnectionDto[]>(PLATFORM_BASE)
+}
+
+export function getOmpPlatformConnection(
+  client: ApiClient,
+  id: number,
+): Promise<PlatformConnectionDto> {
+  return client.get<PlatformConnectionDto>(`${PLATFORM_BASE}/${id}`)
+}
+
+/** 发起 OAuth 授权：回跳转 URL（state 明文仅本响应）；未配置凭证后端明示业务错误 */
+export function beginOmpPlatformAuthorization(
+  client: ApiClient,
+  id: number,
+): Promise<PlatformAuthorizationStartDto> {
+  return client.post<PlatformAuthorizationStartDto>(
+    `${PLATFORM_BASE}/${id}/begin-authorization`,
+    {},
+  )
+}
+
+export function disconnectOmpPlatformConnection(
+  client: ApiClient,
+  id: number,
+): Promise<PlatformConnectionDto> {
+  return client.post<PlatformConnectionDto>(`${PLATFORM_BASE}/${id}/disconnect`, {})
+}
+
+export function updateOmpPlatformSyncSettings(
+  client: ApiClient,
+  id: number,
+  payload: PlatformSyncSettingsInput,
+): Promise<PlatformConnectionDto> {
+  return client.put<PlatformConnectionDto>(`${PLATFORM_BASE}/${id}/sync-settings`, payload)
+}
+
+export function listOmpPlatformSkuMappings(
+  client: ApiClient,
+  id: number,
+): Promise<PlatformSkuMappingDto[]> {
+  return client.get<PlatformSkuMappingDto[]>(`${PLATFORM_BASE}/${id}/sku-mappings`)
+}
+
+export function upsertOmpPlatformSkuMapping(
+  client: ApiClient,
+  id: number,
+  payload: PlatformSkuMappingInput,
+): Promise<PlatformSkuMappingDto> {
+  return client.put<PlatformSkuMappingDto>(`${PLATFORM_BASE}/${id}/sku-mappings`, payload)
+}
+
+export function listOmpPlatformLocationMappings(
+  client: ApiClient,
+  id: number,
+): Promise<PlatformLocationMappingDto[]> {
+  return client.get<PlatformLocationMappingDto[]>(`${PLATFORM_BASE}/${id}/location-mappings`)
+}
+
+export function upsertOmpPlatformLocationMapping(
+  client: ApiClient,
+  id: number,
+  payload: PlatformLocationMappingInput,
+): Promise<PlatformLocationMappingDto> {
+  return client.put<PlatformLocationMappingDto>(`${PLATFORM_BASE}/${id}/location-mappings`, payload)
+}
+
+export function pullOmpPlatformOrders(client: ApiClient, id: number): Promise<PlatformSyncRunDto> {
+  return client.post<PlatformSyncRunDto>(`${PLATFORM_BASE}/${id}/pull-orders`, {})
+}
+
+export function pushOmpPlatformInventory(
+  client: ApiClient,
+  id: number,
+): Promise<PlatformSyncRunDto> {
+  return client.post<PlatformSyncRunDto>(`${PLATFORM_BASE}/${id}/push-inventory`, {})
+}
+
+export function confirmOmpPlatformShipment(
+  client: ApiClient,
+  id: number,
+  payload: PlatformConfirmShipmentInput,
+): Promise<PlatformSyncRunDto> {
+  return client.post<PlatformSyncRunDto>(`${PLATFORM_BASE}/${id}/confirm-shipment`, payload)
+}
+
+export function listOmpPlatformSyncRuns(
+  client: ApiClient,
+  id: number,
+): Promise<PlatformSyncRunDto[]> {
+  return client.get<PlatformSyncRunDto[]>(`${PLATFORM_BASE}/${id}/sync-runs`)
 }

@@ -20,6 +20,7 @@ import {
   logoutFromServer,
   saveBlobAsDownload,
   type AnnouncementAttachment,
+  stripHiddenMenus,
   type MenuNode,
   type OmsAnnouncementRecord,
 } from '@fleex/shared'
@@ -28,7 +29,8 @@ import { clearSession, session, updateContext } from '../session'
 const router = useRouter()
 const route = useRoute()
 
-const menus = computed<MenuNode[]>(() => session.result?.menus ?? [])
+// D0017 B1 锁藏节点不展示（权限节点保留，real/mock 同口径按 code 剔除）
+const menus = computed<MenuNode[]>(() => stripHiddenMenus(session.result?.menus ?? []))
 /** 菜单重装配失败原文（刷新时 /auth/menus 回读失败落 session.menuError）：壳层明示、
  * 不静默——当前呈现的是上次服务端已装配的菜单，绝不回落本地全量菜单 */
 const menuError = computed(() => session.menuError)

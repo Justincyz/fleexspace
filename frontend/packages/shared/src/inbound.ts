@@ -490,6 +490,8 @@ export function matchArrivalScan(
 // ---------------------------------------------------------------------------
 
 export interface ClaimRecord {
+  /** 服务端数值 id（OMP 认领读面详情寻址，契约 OMP v1.0.38；mock 种子无此字段） */
+  id?: number
   code: string
   trackingNo: string
   opType: '直接创建' | '拆包清点'
@@ -497,11 +499,72 @@ export interface ClaimRecord {
   /** 失效日期：单字段（YYYY-MM-DD，仓库时区日历日），三端同显不双标 */
   expiryDate: string
   stagingLocationCode: string
-  status: 'pending' | 'claimed' | 'converted'
+  status: 'pending' | 'claimed' | 'converted' | 'expired'
   createdDate: string
   remark: string
   imageCount: number
   warehouseCode: string
+  /** 已转单的入库单号（CONVERTED 时回填，其余 null/缺省） */
+  convertedDocNo?: string | null
+  /** 到期异常区落点呈现（EXPIRED 时系统虚拟库位，其余 null/缺省） */
+  abnormalLocationCode?: string | null
+  /** 到期时刻 ISO（EXPIRED 时回填） */
+  expiredAtIso?: string | null
+  /** 图片 URL 清单（详情呈现计数与链接；mock 种子以 imageCount 为准） */
+  imageUrls?: string[]
+}
+
+/** 认领状态标签（OMP 监管页与 OMS/WMS 同口径；expired 为服务端 EXPIRED 终态） */
+export function claimStatusLabel(status: ClaimRecord['status']): string {
+  return { pending: '待认领', claimed: '已认领', converted: '已转单', expired: '已到期' }[status]
+}
+
+/** 前端认领状态码 → 后端 Status 枚举名（OMP 列表筛选参数） */
+export const CLAIM_STATUS_TO_API: Record<ClaimRecord['status'], string> = {
+  pending: 'PENDING_CLAIM',
+  claimed: 'CLAIMED',
+  converted: 'CONVERTED',
+  expired: 'EXPIRED',
+}
+
+export interface ClaimQueryFilter {
+  /** 后端 Status 枚举名（PENDING_CLAIM/CLAIMED/CONVERTED/EXPIRED） */
+  status?: string
+  customerCode?: string
+  warehouseCode?: string
+  /** 单号或跟踪号子串（大小写不敏感，与服务端同口径） */
+  keyword?: string
+}
+
+/**
+ * mock 认领查询（与 OMP 认领读面同语义：筛选 + 服务端分页形状
+ * {items,total,page,size}，page 0 起；mock 集合为种子全量、按单号降序
+ * 近似服务端 id 降序）。
+ */
+export function queryMockClaims(
+  claims: ClaimRecord[],
+  filter: ClaimQueryFilter,
+  page: number,
+  size: number,
+): { items: ClaimRecord[]; total: number; page: number; size: number } {
+  const keyword = filter.keyword?.trim().toLowerCase()
+  const matched = claims
+    .filter((c) => !filter.status || CLAIM_STATUS_TO_API[c.status] === filter.status)
+    .filter((c) => !filter.customerCode || c.customerCode === filter.customerCode)
+    .filter((c) => !filter.warehouseCode || c.warehouseCode === filter.warehouseCode)
+    .filter(
+      (c) =>
+        !keyword ||
+        c.code.toLowerCase().includes(keyword) ||
+        c.trackingNo.toLowerCase().includes(keyword),
+    )
+    .sort((a, b) => b.code.localeCompare(a.code))
+  return {
+    items: matched.slice(page * size, page * size + size),
+    total: matched.length,
+    page,
+    size,
+  }
 }
 
 export const MOCK_CLAIMS: ClaimRecord[] = [

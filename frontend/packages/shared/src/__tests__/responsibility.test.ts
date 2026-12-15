@@ -82,14 +82,31 @@ describe('P0011 客户绑定权限', () => {
   it('未绑定显式成行、unboundOnly 与 employeeId 筛选、双筛拦截', () => {
     const state = fresh()
     const all = listBindingsLocal(state)
-    expect(all.value?.find((r) => r.customerCode === '5PAE003')?.employeeId).toBeNull()
+    expect(all.value?.items.find((r) => r.customerCode === '5PAE003')?.employeeId).toBeNull()
     expect(
-      listBindingsLocal(state, { unboundOnly: true }).value?.map((r) => r.customerCode),
+      listBindingsLocal(state, { unboundOnly: true }).value?.items.map((r) => r.customerCode),
     ).toEqual(['5PAE003', '5PAE009', '5PAE010'])
-    expect(listBindingsLocal(state, { employeeId: 2 }).value?.map((r) => r.customerCode)).toEqual([
-      '5PAE001',
-    ])
+    expect(
+      listBindingsLocal(state, { employeeId: 2 }).value?.items.map((r) => r.customerCode),
+    ).toEqual(['5PAE001'])
     expect(listBindingsLocal(state, { employeeId: 2, unboundOnly: true }).ok).toBe(false)
+  })
+
+  it('绑定清单分页形状与非法参数同后端（A7）', () => {
+    const state = fresh()
+    const first = listBindingsLocal(state, { page: 0, size: 2 })
+    expect(first.value?.total).toBeGreaterThan(2)
+    expect(first.value?.items).toHaveLength(2)
+    expect(first.value?.page).toBe(0)
+    expect(first.value?.size).toBe(2)
+    const second = listBindingsLocal(state, { page: 1, size: 2 })
+    expect(second.value?.items[0]?.customerId).not.toBe(first.value?.items[0]?.customerId)
+    const beyond = listBindingsLocal(state, { page: 99, size: 2 })
+    expect(beyond.value?.items).toEqual([])
+    expect(beyond.value?.total).toBe(first.value?.total)
+    const invalid = listBindingsLocal(state, { page: -1, size: 201 })
+    expect(invalid.ok).toBe(false)
+    expect(invalid.message).toContain('分页参数非法：page 须 ≥ 0、size 须在 1~200 之间')
   })
 
   it('管理员绑定/改绑/解绑；目标看不见客户拦截；可用仓不可见只警告', () => {

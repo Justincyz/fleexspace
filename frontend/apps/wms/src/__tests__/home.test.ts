@@ -36,6 +36,42 @@ function byTestId(id: string): HTMLElement | null {
   return document.body.querySelector<HTMLElement>(`[data-testid="${id}"]`)
 }
 
+async function setHomeRange(start: string, end: string) {
+  const picker = byTestId('wms-home-range-picker')?.querySelector<HTMLElement>(
+    '.el-date-editor--daterange',
+  )
+  if (!picker) throw new Error('未找到首页区间选择器')
+  picker.click()
+  await settle()
+  const inputs = picker.querySelectorAll('input')
+  for (const [input, value] of [
+    [inputs[0], start],
+    [inputs[1], end],
+  ] as const) {
+    ;(input as HTMLInputElement).value = value
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+  ;(inputs[1] as HTMLInputElement).dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+  )
+  await settle()
+}
+
+async function pickFeeCaliber(optionText: string) {
+  const select = byTestId('wms-home-range-fee-caliber-select')
+  if (!select) throw new Error('未找到费用口径选择器')
+  const popperId = select.querySelector('input')?.getAttribute('aria-controls')
+  select.click()
+  await settle()
+  const scope = popperId ? document.getElementById(popperId) : document.body
+  const item = [
+    ...(scope ?? document.body).querySelectorAll<HTMLElement>('.el-select-dropdown__item'),
+  ].find((o) => o.textContent?.includes(optionText))
+  if (!item) throw new Error(`费用口径未出现选项：${optionText}`)
+  item.click()
+  await settle()
+}
+
 describe('WMS 首页 · 本仓作业概览', () => {
   it('三张概览卡可按 testid 定位，当前仓与时区口径随卡呈现', async () => {
     seedSession()
@@ -88,6 +124,28 @@ describe('WMS 首页 · 本仓作业概览', () => {
           },
         })
       }
+      if (url.includes('/api/wms/home/range')) {
+        const settled = url.includes('feeCaliber=SETTLED')
+        return jsonResponse({
+          code: '0',
+          message: 'ok',
+          data: {
+            scope: 'WAREHOUSE',
+            warehouseId: 7,
+            customerId: null,
+            from: '2026-12-08',
+            to: '2026-12-14',
+            serverTimezone: 'Asia/Shanghai',
+            dayAttribution: 'SERVER_DATE',
+            inboundOrderCount: 2,
+            outboundOrderCount: 6,
+            feeCaliber: settled ? 'SETTLED' : 'INCURRED',
+            feeCaliberLabel: settled ? '已结算费用（已出账）' : '已产生费用',
+            feesByCurrency: [{ currency: 'USD', amount: settled ? 4 : 9, documentCount: 1 }],
+            warehouseBreakdowns: [],
+          },
+        })
+      }
       return jsonResponse({ code: 'NOT_FOUND', message: 'not found', data: null }, 404)
     })
     vi.stubGlobal('fetch', fetchFn)
@@ -100,6 +158,38 @@ describe('WMS 首页 · 本仓作业概览', () => {
     expect(fetchFn.mock.calls.map((c) => String(c[0]))).toContain(
       'http://api.test/api/wms/home/summary?warehouseId=7',
     )
+    expect(byTestId('wms-home-range-inbound-count')?.textContent).toContain('入库单量：2')
+    expect(byTestId('wms-home-range-fee-USD')?.textContent).toContain('9.0000 USD')
+    expect(fetchFn.mock.calls.map((c) => String(c[0]))).toContain(
+      'http://api.test/api/wms/home/range?warehouseId=7&feeCaliber=INCURRED',
+    )
+    await pickFeeCaliber('已结算')
+    byTestId('wms-home-range-query')?.click()
+    await settle()
+    expect(byTestId('wms-home-range-fee-USD')?.textContent).toContain('4.0000 USD')
+    expect(fetchFn.mock.calls.map((c) => String(c[0]))).toContain(
+      'http://api.test/api/wms/home/range?warehouseId=7&from=2026-12-08&to=2026-12-14&feeCaliber=SETTLED',
+    )
+  })
+
+  it('区间卡自定义单量双值与逐币种费用，已结算可切换', async () => {
+    seedSession()
+    await mountPage(HomeView)
+    await settle()
+    await setHomeRange('2026-12-03', '2026-12-06')
+    byTestId('wms-home-range-query')?.click()
+    await settle()
+    expect(byTestId('wms-home-range-inbound-count')?.textContent).toContain('入库单量：4')
+    expect(byTestId('wms-home-range-outbound-count')?.textContent).toContain('出库单量：12')
+    expect(byTestId('wms-home-range-fees-empty')?.textContent).toContain('暂无费用')
+    await setHomeRange('2026-11-21', '2026-11-25')
+    byTestId('wms-home-range-query')?.click()
+    await settle()
+    expect(byTestId('wms-home-range-fee-USD')?.textContent).toContain('93.7600 USD')
+    await pickFeeCaliber('已结算')
+    byTestId('wms-home-range-query')?.click()
+    await settle()
+    expect(byTestId('wms-home-range-fee-USD')?.textContent).toContain('26.8500 USD')
   })
 
   it('D-53-02：空时区整卡不消失，明示未配置按 UTC 显示', async () => {

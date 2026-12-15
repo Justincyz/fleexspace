@@ -8,9 +8,13 @@ import {
   integrationMockState,
   listIntegrationExceptionsLocal,
   listIntegrationMessagesLocal,
+  forecastPoolRejectKindLabel,
+  listForecastPoolLocal,
   listOrderPoolLocal,
   orderPoolRejectKindLabel,
+  rejectForecastPoolLocal,
   rejectOrderPoolLocal,
+  releaseForecastPoolLocal,
   releaseOrderPoolLocal,
   replayIntegrationMessageLocal,
   resetIntegrationMockState,
@@ -20,13 +24,22 @@ import {
   upsertIntegrationPairingLocal,
   listIntegrationPairingsLocal,
 } from '../integration'
+import {
+  forecastPoolEntryFromDto,
+  getOmpForecastPoolDetail,
+  listOmpForecastPool,
+  rejectOmpForecastPool,
+  releaseOmpForecastPool,
+  type ApiClient,
+  type ForecastPoolEntryDto,
+} from '../api'
 
 /**
- * 对接管理 mock 引擎（对接一期 D0015/P0015，契约 OMP v1.0.28）：
+ * 对接管理 mock 引擎（对接一期 D0015/P0015，契约 OMP v1.0.32）：
  * 与后端 IntegrationConnectionService / OrderPoolService /
  * IntegrationSupportService / IntegrationOutboxService 同语义——
  * 登记待审核不发凭证、审核开通明文仅回执一次且不落连接状态、
- * 状态流转守卫、订单池放行复检、异常出清、死信重放/放弃。
+ * 状态流转守卫、订单池/预报池放行复检与运营拒绝、异常出清、死信重放/放弃。
  */
 describe('对接管理 mock 引擎', () => {
   beforeEach(() => resetIntegrationMockState())
@@ -150,6 +163,106 @@ describe('对接管理 mock 引擎', () => {
     expect(ingestion && orderPoolRejectKindLabel(ingestion)).toBe('摄入拒绝')
     const pending = listOrderPoolLocal('PENDING_RELEASE')[0]
     expect(orderPoolRejectKindLabel(pending)).toBeNull()
+  })
+
+  it('预报池列表/放行：类型与状态双过滤、入库放行回填核心单号且幂等、SKU 待审挂起拒绝', () => {
+    expect(listForecastPoolLocal().map((e) => e.forecastType)).toContain('RETURN')
+    expect(
+      listForecastPoolLocal(undefined, 'INBOUND').every((e) => e.forecastType === 'INBOUND'),
+    ).toBe(true)
+    expect(listForecastPoolLocal('PENDING_RELEASE', 'RETURN').map((e) => e.id)).toEqual([3])
+    const released = releaseForecastPoolLocal(1)
+    expect(released.status).toBe('RELEASED')
+    expect(released.documentDocNo).toBeTruthy()
+    expect(releaseForecastPoolLocal(1).documentDocNo).toBe(released.documentDocNo)
+    expect(() => releaseForecastPoolLocal(2)).toThrow('SKU 待审核挂起，不可放行')
+    expect(listForecastPoolLocal('HELD_SKU_REVIEW').map((e) => e.id)).toContain(2)
+  })
+
+  it('预报池运营拒绝：原因必填、异常随单出清、FORECAST_REJECTED 回传、终态不可逆', () => {
+    expect(() => rejectForecastPoolLocal(3, '  ', 'admin')).toThrow('拒绝原因不能为空')
+    expect(() => rejectForecastPoolLocal(3, 'x'.repeat(513), 'admin')).toThrow(
+      '拒绝原因不能超过 512 字',
+    )
+    const rejected = rejectForecastPoolLocal(2, '预报货物已改走其他仓', 'admin')
+    expect(rejected.status).toBe('REJECTED')
+    expect(rejected.holdReason).toBe('运营拒绝: 预报货物已改走其他仓')
+    expect(forecastPoolRejectKindLabel(rejected)).toBe('运营拒绝')
+    const cleared = listIntegrationExceptionsLocal().find((e) => e.forecastPoolEntryId === 2)
+    expect(cleared?.status).toBe('RESOLVED')
+    expect(cleared?.resolution).toBe('预报池运营拒绝出清: 预报货物已改走其他仓')
+    const callback = listIntegrationMessagesLocal().find(
+      (m) => m.messageType === 'FORECAST_REJECTED' && m.forecastPoolEntryId === 2,
+    )
+    expect(callback?.direction).toBe('OUTBOUND')
+    expect(callback?.status).toBe('PENDING')
+    expect(callback?.poolEntryId).toBeNull()
+    expect(() => rejectForecastPoolLocal(2, '再拒一次', 'admin')).toThrow(
+      '当前状态不可拒绝: REJECTED（已放行请走取消，已拒绝/已取消为终态不可逆）',
+    )
+    expect(() => releaseForecastPoolLocal(2)).toThrow('当前状态不可放行: REJECTED')
+    expect(() => rejectForecastPoolLocal(4, '已放行还想拒', 'admin')).toThrow(
+      '当前状态不可拒绝: RELEASED（已放行请走取消，已拒绝/已取消为终态不可逆）',
+    )
+    const ingestion = listForecastPoolLocal('REJECTED').find((e) => e.id === 5)
+    expect(ingestion && forecastPoolRejectKindLabel(ingestion)).toBe('摄入拒绝')
+  })
+
+  it('预报池 real 端点形状：列表双过滤/详情/放行/拒绝 URL 与 body 逐字，DTO 映射', async () => {
+    const dto: ForecastPoolEntryDto = {
+      id: 9,
+      docNo: 'FPOOL202612140009',
+      forecastType: 'RETURN',
+      connectionId: 1,
+      customerId: 1,
+      warehouseId: 1,
+      externalForecastNo: 'LX-RETURN-3009',
+      businessIdentityKey: 'RETURN:LX-RETURN-3009',
+      status: 'PENDING_RELEASE',
+      sourceType: 'ERP_CONNECTION',
+      executionType: 'SELF_OPERATED_WAREHOUSE',
+      settlementMode: 'PLATFORM_SETTLED',
+      trackingNo: '9400',
+      arrivalType: null,
+      loadingType: null,
+      returnType: 'PLATFORM',
+      removalOrderNo: 'RM-9009',
+      fba: true,
+      documentDocNo: null,
+      holdReason: null,
+      releasedAt: null,
+      createdAt: '2026-12-14T02:00:00Z',
+      updatedAt: '2026-12-14T02:00:00Z',
+    }
+    const calls: unknown[][] = []
+    const client = {
+      get: async (...args: unknown[]) => {
+        calls.push(['get', ...args])
+        return args[0] === '/api/omp/integration/forecast-pool' ? [dto] : { entry: dto, lines: [] }
+      },
+      post: async (...args: unknown[]) => {
+        calls.push(['post', ...args])
+        return dto
+      },
+    } as unknown as ApiClient
+    expect((await listOmpForecastPool(client, 'PENDING_RELEASE', 'RETURN'))[0].id).toBe(9)
+    expect((await getOmpForecastPoolDetail(client, 9)).entry.docNo).toBe(dto.docNo)
+    await releaseOmpForecastPool(client, 9)
+    await rejectOmpForecastPool(client, 9, '退件已改走其他仓')
+    expect(calls).toEqual([
+      [
+        'get',
+        '/api/omp/integration/forecast-pool',
+        { status: 'PENDING_RELEASE', forecastType: 'RETURN' },
+      ],
+      ['get', '/api/omp/integration/forecast-pool/9'],
+      ['post', '/api/omp/integration/forecast-pool/9/release', {}],
+      ['post', '/api/omp/integration/forecast-pool/9/reject', { reason: '退件已改走其他仓' }],
+    ])
+    const entry = forecastPoolEntryFromDto(dto)
+    expect(entry.returnType).toBe('PLATFORM')
+    expect(entry.fba).toBe(true)
+    expect(entry.createdAtIso).toBe(dto.createdAt)
   })
 
   it('接口异常出清留痕且不可重复出清', () => {

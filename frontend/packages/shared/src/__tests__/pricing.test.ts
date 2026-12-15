@@ -758,6 +758,162 @@ describe('操作费试算（§7.2/§7.6）', () => {
     })
     expect(bound.lines[0].amount).toBe('0.500000')
   })
+
+  // 盘点 A11：mock 试算与后端 FeeCalculationService 同口径（五标量全消费）。
+  // 判别值同 frontend/README §46 真后端抽验（单价 1/件、freeQty 2、min 3、max 8）。
+  it('A11 五标量：freeQty 扣减 / 全额减免不出线 / min 下限 / max 封顶', () => {
+    const item = { ...feeItem('fi-out-handling'), freeQty: 2, minCharge: 3, maxCharge: 8 }
+    const run = (qty: number) =>
+      trialOperationFees([item], {
+        category: '出库操作费',
+        channelCode: 'ch-jdt-usps',
+        qty,
+        ticketWeight: 1,
+      })
+    expect(run(10).lines[0].amount).toBe('8.000000') // (10−2)×1
+    expect(run(4).lines[0].amount).toBe('3.000000') // (4−2)×1=2 → minCharge 3
+    expect(run(20).lines[0].amount).toBe('8.000000') // (20−2)×1=18 → maxCharge 8
+    expect(run(1).lines).toHaveLength(0) // 减免覆盖全部计费量 → 不出线
+    expect(run(2).lines).toHaveLength(0) // 扣后恰 0 → 不出线
+  })
+
+  it('A11 dimDivisor：体积重按费用项除数换算（null 缺省 5000），lb 按 kg 换算不走 166', () => {
+    const base = {
+      ...feeItem('fi-out-processing'),
+      weightUnit: 'kg' as const,
+      rules: [
+        {
+          conditions: [],
+          tiers: [
+            { rangeFrom: null, rangeTo: 16, unitPrice: 1 },
+            { rangeFrom: 16, rangeTo: null, unitPrice: 10 },
+          ],
+        },
+      ],
+    }
+    const ctx = {
+      category: '出库操作费' as const,
+      channelCode: 'ch-jdt-usps',
+      qty: 1,
+      ticketWeight: 1,
+      length: 90,
+      width: 100,
+      height: 10, // 90000cm³
+    }
+    // 除数 6000 → 体积重 15kg 落一档；缺省 5000 → 18kg 落二档（§46 判别场景）
+    expect(trialOperationFees([{ ...base, dimDivisor: 6000 }], ctx).lines[0].amount).toBe(
+      '1.000000',
+    )
+    expect(trialOperationFees([{ ...base, dimDivisor: null }], ctx).lines[0].amount).toBe(
+      '10.000000',
+    )
+    // lb 口径：50000cm³ ÷ 5000 = 10kg = 22.0462lb（后端 kgToLb），非 in³/166
+    const lbItem = {
+      ...base,
+      weightUnit: 'lb' as const,
+      rules: [
+        {
+          conditions: [],
+          tiers: [
+            { rangeFrom: null, rangeTo: 20, unitPrice: 1 },
+            { rangeFrom: 20, rangeTo: null, unitPrice: 10 },
+          ],
+        },
+      ],
+    }
+    const lbCtx = { ...ctx, length: 50, width: 100, height: 10 }
+    expect(trialOperationFees([lbItem], lbCtx).lines[0].amount).toBe('10.000000')
+  })
+
+  // 盘点 A12：逐箱重量事实进试算，ELIGIBLE_BOX_QTY 按上限（含等于）数合格箱。
+  it('A12 ELIGIBLE_BOX_QTY：逐箱重量 ≤ 上限（含等于）计箱；无逐箱事实/无上限不出线', () => {
+    const item = {
+      ...feeItem('fi-out-handling'),
+      billingVariable: 'ELIGIBLE_BOX_QTY' as const,
+      boxWeightLimitLb: 50,
+      rules: [{ conditions: [], tiers: [{ rangeFrom: null, rangeTo: null, unitPrice: 2 }] }],
+    }
+    const ctx = {
+      category: '出库操作费' as const,
+      channelCode: 'ch-jdt-usps',
+      qty: 3,
+      ticketWeight: 140,
+    }
+    const hit = trialOperationFees([item], { ...ctx, boxWeightsLb: [10, 50, 80] })
+    expect(hit.lines[0].amount).toBe('4.000000') // 10、50 两箱合格 × 2
+    expect(hit.lines[0].note).toContain('合格箱数 2')
+    // 未带逐箱事实 → 空箱集计费量 0 → 不出线（与后端空 boxWeightsLb 同口径）
+    expect(trialOperationFees([item], ctx).lines).toHaveLength(0)
+    // 上限为 null → measure 为空跳过（保存面已拦截，引擎兜底同后端）
+    expect(
+      trialOperationFees([{ ...item, boxWeightLimitLb: null }], {
+        ...ctx,
+        boxWeightsLb: [10],
+      }).lines,
+    ).toHaveLength(0)
+    // BOX_QTY 取箱数事实（缺省由逐箱集长度派生）
+    const boxQtyItem = { ...item, billingVariable: 'BOX_QTY' as const, boxWeightLimitLb: null }
+    expect(
+      trialOperationFees([boxQtyItem], { ...ctx, boxWeightsLb: [10, 50, 80] }).lines[0].amount,
+    ).toBe('6.000000')
+  })
+
+  it('A11 规则条件 AND / 多行叠加 / 无档命中不出线（不回落末档）', () => {
+    const conditional = {
+      ...feeItem('fi-out-handling'),
+      rules: [
+        {
+          conditions: [
+            { field: 'ARRIVAL_TYPE' as const, operator: 'EQ' as const, value: 'CARTON' },
+          ],
+          tiers: [{ rangeFrom: null, rangeTo: null, unitPrice: 1 }],
+        },
+        {
+          conditions: [
+            { field: 'HAS_RELABEL_WORK' as const, operator: 'EQ' as const, value: 'true' },
+          ],
+          tiers: [{ rangeFrom: null, rangeTo: null, unitPrice: 0.5 }],
+        },
+      ],
+    }
+    const ctx = {
+      category: '出库操作费' as const,
+      channelCode: 'ch-jdt-usps',
+      qty: 2,
+      ticketWeight: 1,
+    }
+    expect(trialOperationFees([conditional], ctx).lines).toHaveLength(0)
+    const both = trialOperationFees([conditional], {
+      ...ctx,
+      arrivalType: 'CARTON',
+      hasRelabelWork: true,
+    })
+    expect(both.lines).toHaveLength(2) // 多行命中叠加（后端同口径）
+    expect(both.total).toBe('3.000000')
+    // 票总重超最大档（120lb）→ 无档命中不出线，不再回落末档价
+    expect(
+      trialOperationFees([feeItem('fi-out-processing')], { ...ctx, ticketWeight: 121 }).lines,
+    ).toHaveLength(0)
+  })
+
+  it('A11 定价模式与方案调整：FLAT 不消费 freeQty、PER_UNIT 票数计费量 1、调整字面执行', () => {
+    const flat = { ...feeItem('fi-out-processing'), freeQty: 5, minCharge: 2 }
+    const flatRes = trialOperationFees([flat], {
+      category: '出库操作费',
+      channelCode: 'ch-jdt-usps',
+      qty: 9,
+      ticketWeight: 1,
+    })
+    expect(flatRes.lines[0].amount).toBe('2.000000') // 档价 0.5 → minCharge 2，freeQty 不扣
+    const adjusted = trialOperationFees([feeItem('fi-out-handling')], {
+      category: '出库操作费',
+      channelCode: 'ch-jdt-usps',
+      qty: 10,
+      ticketWeight: 1,
+      adjustments: [{ feeItemId: 'fi-out-handling', type: '乘', value: 120 }],
+    })
+    expect(adjusted.lines[0].amount).toBe('12.000000') // 单价 1×(120/100)=1.2 × 10 件
+  })
 })
 
 describe('计费重管线（§7.4 P0005：触发四选一 / 步长 / 最低计费重）', () => {

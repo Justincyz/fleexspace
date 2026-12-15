@@ -2,15 +2,31 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import {
   ApiError,
+  dateInTimeZone,
+  defaultHomeRange,
   formatDateTimeInTimeZone,
+  formatMoney,
   getApiClient,
+  dashboardConfigLocal,
+  dashboardFieldsLocal,
+  dashboardValuesLocal,
+  getWmsDashboardConfig,
+  getWmsDashboardFields,
+  getWmsDashboardValues,
+  getWmsHomeRange,
   getWmsHomeSummary,
+  saveDashboardConfigLocal,
+  saveWmsDashboardConfig,
   isRealApiMode,
   resolveApiConfig,
   resolveDisplayTimeZone,
+  wmsHomeRangeLocal,
   wmsHomeSummaryLocal,
+  type HomeFeeCaliber,
+  type HomeRangeSummary,
   type WmsHomeSummary,
 } from '@fleex/shared'
+import DashboardBoard from '../components/DashboardBoard.vue'
 import { session } from '../session'
 
 /**
@@ -23,6 +39,9 @@ import { session } from '../session'
  * 口径），切仓重拉；供数失败错误原文落 wms-home-summary-error、数值
  * 呈现 '—' 不回落演示数据；mock 走本地引擎同语义同口径。原骨架/建设
  * 进度文案退役。
+ * 区间单量/费用卡（D0016，盘点 #6/#7，backend/README §82）：当前仓库
+ * 自定义区间默认近 7 日、单量双值、费用逐币种默认已产生，已结算切换
+ * 入口保留；切仓按当前区间重拉，real 首拉省略起止由服务端定界。
  */
 const realMode = isRealApiMode()
 const warehouse = computed(() =>
@@ -44,6 +63,62 @@ const summary = computed<WmsHomeSummary | null>(() =>
   realMode ? realSummary.value : wmsHomeSummaryLocal(session.currentWarehouseCode),
 )
 
+const initialRange = defaultHomeRange(
+  dateInTimeZone(new Date().toISOString(), Intl.DateTimeFormat().resolvedOptions().timeZone),
+)
+const rangeValue = ref<[string, string]>([initialRange.from, initialRange.to])
+const feeCaliber = ref<HomeFeeCaliber>('INCURRED')
+const realRange = ref<HomeRangeSummary | null>(null)
+const mockRange = ref<HomeRangeSummary>(
+  wmsHomeRangeLocal(session.currentWarehouseCode, {
+    ...initialRange,
+    feeCaliber: feeCaliber.value,
+  }),
+)
+const rangeError = ref('')
+const rangeSummary = computed<HomeRangeSummary | null>(() =>
+  realMode ? realRange.value : mockRange.value,
+)
+
+async function loadRange(initial = false) {
+  rangeError.value = ''
+  try {
+    if (realMode) {
+      const warehouseId = currentWarehouseId.value
+      if (warehouseId === undefined) {
+        rangeError.value = '会话装配缺当前仓库 ID，无法加载首页区间汇总'
+        return
+      }
+      realRange.value = await getWmsHomeRange(
+        getApiClient(),
+        warehouseId,
+        initial
+          ? { feeCaliber: feeCaliber.value }
+          : { from: rangeValue.value[0], to: rangeValue.value[1], feeCaliber: feeCaliber.value },
+      )
+      rangeValue.value = [realRange.value.from, realRange.value.to]
+    } else {
+      mockRange.value = wmsHomeRangeLocal(session.currentWarehouseCode, {
+        from: rangeValue.value[0],
+        to: rangeValue.value[1],
+        feeCaliber: feeCaliber.value,
+      })
+    }
+  } catch (error) {
+    rangeError.value =
+      error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  }
+}
+
+function resetRange() {
+  const next = defaultHomeRange(
+    dateInTimeZone(new Date().toISOString(), Intl.DateTimeFormat().resolvedOptions().timeZone),
+  )
+  rangeValue.value = [next.from, next.to]
+  feeCaliber.value = 'INCURRED'
+  void loadRange(true)
+}
+
 async function loadSummary() {
   if (!realMode) return
   const warehouseId = currentWarehouseId.value
@@ -60,12 +135,45 @@ async function loadSummary() {
   }
 }
 
-onMounted(loadSummary)
+// B5 自定义看板（D0017）：配置按仓库保存、切仓重拉；real 走契约 WMS v1.0.24 三面，mock 本地引擎同语义
+const boardOwnerKey = computed(() => session.currentWarehouseCode)
+function requireWarehouseId(): number {
+  const id = currentWarehouseId.value
+  if (id === undefined) throw new Error('会话装配缺当前仓库 ID，无法加载自定义看板')
+  return id
+}
+const boardFetchFields = () =>
+  realMode
+    ? getWmsDashboardFields(getApiClient(), requireWarehouseId())
+    : Promise.resolve(dashboardFieldsLocal('WMS'))
+const boardFetchConfig = () =>
+  realMode
+    ? getWmsDashboardConfig(getApiClient(), requireWarehouseId())
+    : Promise.resolve(dashboardConfigLocal('WMS', boardOwnerKey.value))
+const boardSaveConfig = (items: Parameters<typeof saveWmsDashboardConfig>[2]) =>
+  realMode
+    ? saveWmsDashboardConfig(getApiClient(), requireWarehouseId(), items)
+    : Promise.resolve(saveDashboardConfigLocal('WMS', boardOwnerKey.value, items))
+const boardFetchValues = () =>
+  realMode
+    ? getWmsDashboardValues(getApiClient(), requireWarehouseId())
+    : Promise.resolve(
+        dashboardValuesLocal('WMS', boardOwnerKey.value, {
+          warehouseCode: session.currentWarehouseCode,
+        }),
+      )
+
+onMounted(() => {
+  void loadSummary()
+  void loadRange(true)
+})
 watch(
   () => session.currentWarehouseCode,
   () => {
     realSummary.value = null
+    realRange.value = null
     void loadSummary()
+    void loadRange()
   },
 )
 </script>
@@ -130,6 +238,85 @@ watch(
         </el-card>
       </el-col>
     </el-row>
+    <el-row :gutter="16" class="range-row">
+      <el-col :span="24">
+        <el-card data-testid="wms-home-range-card">
+          <template #header>区间单量与费用（当前仓库）</template>
+          <div class="range-controls">
+            <div data-testid="wms-home-range-picker">
+              <el-date-picker
+                v-model="rangeValue"
+                type="daterange"
+                value-format="YYYY-MM-DD"
+                range-separator="至"
+                start-placeholder="开始日期"
+                end-placeholder="结束日期"
+                :clearable="false"
+              />
+            </div>
+            <el-select
+              v-model="feeCaliber"
+              class="fee-caliber-select"
+              data-testid="wms-home-range-fee-caliber-select"
+            >
+              <el-option label="已产生" value="INCURRED" />
+              <el-option label="已结算（已出账）" value="SETTLED" />
+            </el-select>
+            <el-button type="primary" data-testid="wms-home-range-query" @click="loadRange()">
+              查询
+            </el-button>
+            <el-button data-testid="wms-home-range-reset" @click="resetRange">近 7 日</el-button>
+          </div>
+          <el-alert
+            v-if="rangeError"
+            type="error"
+            show-icon
+            class="warning"
+            :title="rangeError"
+            data-testid="wms-home-range-error"
+          />
+          <div class="range-values">
+            <p data-testid="wms-home-range-inbound-count">
+              入库单量：{{ rangeSummary?.inboundOrderCount ?? '—' }} 单
+            </p>
+            <p data-testid="wms-home-range-outbound-count">
+              出库单量：{{ rangeSummary?.outboundOrderCount ?? '—' }} 单
+            </p>
+            <div data-testid="wms-home-range-fees">
+              <p class="range-fee-title">
+                {{ rangeSummary?.feeCaliberLabel ?? '已产生费用' }}（逐币种单列，不折算）
+              </p>
+              <p
+                v-for="row in rangeSummary?.feesByCurrency ?? []"
+                :key="row.currency"
+                :data-testid="`wms-home-range-fee-${row.currency}`"
+              >
+                {{ formatMoney(row.amount) }} {{ row.currency }}（{{ row.documentCount }} 笔）
+              </p>
+              <p
+                v-if="rangeSummary && !rangeSummary.feesByCurrency.length"
+                class="muted"
+                data-testid="wms-home-range-fees-empty"
+              >
+                暂无费用
+              </p>
+            </div>
+          </div>
+          <p class="muted">
+            单量按创建时间；费用按业务日期。当前按服务端日期归日，仓库当地时间后台留痕；通用费用无仓库归属，不计入本仓。
+          </p>
+        </el-card>
+      </el-col>
+    </el-row>
+    <DashboardBoard
+      prefix="wms"
+      scope-label="当前仓库"
+      :owner-key="boardOwnerKey"
+      :fetch-fields="boardFetchFields"
+      :fetch-config="boardFetchConfig"
+      :save-config="boardSaveConfig"
+      :fetch-values="boardFetchValues"
+    />
   </div>
 </template>
 
@@ -144,5 +331,27 @@ watch(
 .muted {
   color: #8492a6;
   font-size: 13px;
+}
+.range-row {
+  margin-top: 16px;
+}
+.range-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.fee-caliber-select {
+  width: 180px;
+}
+.range-values {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  font-size: 15px;
+}
+.range-fee-title {
+  font-weight: 600;
 }
 </style>

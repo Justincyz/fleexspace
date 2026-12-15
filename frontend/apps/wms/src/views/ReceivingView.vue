@@ -282,6 +282,10 @@ function doSubmit() {
       <el-table-column prop="code" label="入库单号" width="150" />
       <el-table-column prop="customerCode" label="客户" width="100" />
       <el-table-column prop="trackingNo" label="跟踪号" min-width="160" />
+      <!-- 预计到达：服务端字段三端同源（WMS v1.0.25），未申报呈现 — -->
+      <el-table-column label="预计到达" width="110">
+        <template #default="{ row }">{{ row.expectedArrivalDate || '—' }}</template>
+      </el-table-column>
       <el-table-column label="状态" width="130">
         <template #default="{ row }">{{ inboundStatusText(row.status) }}</template>
       </el-table-column>

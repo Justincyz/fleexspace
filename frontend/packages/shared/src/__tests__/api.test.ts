@@ -759,6 +759,69 @@ describe('DTO → Record 映射', () => {
       zone: null,
     })
     expect(record.parcels[1]).toMatchObject({ parcelNo: 2, weightKg: null, status: 'removed' })
+    // 详情已拉、无异常 = 空数组（与列表行未拉详情的 undefined 区分，盘点 A18）
+    expect(record.exceptions).toEqual([])
+  })
+
+  it('OMS 出库详情 exceptions[] 映射入记录（盘点 A18）：含已出清全量、单号优先、未知状态回落 OPEN 不丢行', () => {
+    const detail: OmsOutboundOrderDetailDto = {
+      order: { ...ORDER_DTO, omsStatus: 'ABNORMAL', wmsStatus: null },
+      lines: [],
+      parcels: [],
+      exceptions: [
+        {
+          id: 71,
+          docNo: 'EXC2612070001',
+          outboundOrderId: 9,
+          type: 'BALANCE_NEGATIVE',
+          reason: '余额不足',
+          status: 'OPEN',
+          omsVisible: true,
+          disposition: null,
+          dispositionNote: null,
+          createdAt: '2026-12-07T01:00:00Z',
+        },
+        {
+          id: 72,
+          docNo: null,
+          outboundOrderId: 9,
+          type: 'ORDER_LIMIT_EXCEEDED',
+          reason: '超限额',
+          status: 'RESOLVED',
+          omsVisible: true,
+          disposition: '已出清',
+          dispositionNote: null,
+        },
+        {
+          id: 73,
+          docNo: null,
+          outboundOrderId: 9,
+          type: 'FUTURE_TYPE',
+          reason: '未知状态行',
+          status: 'SOMETHING_NEW',
+          omsVisible: false,
+          disposition: null,
+          dispositionNote: null,
+        },
+      ],
+    }
+    const record = omsOutboundDetailToRecord(detail, {
+      customerCode: '5PAE001',
+      warehouseCode: 'MUSEZIYING',
+    })
+    expect(record.exceptions).toHaveLength(3)
+    expect(record.exceptions?.[0]).toEqual({
+      id: 'EXC2612070001',
+      outboundCode: record.code,
+      customerCode: '5PAE001',
+      type: 'BALANCE_NEGATIVE',
+      reason: '余额不足',
+      status: 'OPEN',
+      omsVisible: true,
+      createdAtIso: '2026-12-07T01:00:00Z',
+    })
+    expect(record.exceptions?.[1]).toMatchObject({ id: '72', status: 'RESOLVED', createdAtIso: '' })
+    expect(record.exceptions?.[2]).toMatchObject({ id: '73', status: 'OPEN', omsVisible: false })
   })
 
   it('OMS 出库列表行（v1.0.20 视图行）：嵌套 order 映射 + waveCode 逐字透传，未入波次为 null 不回落 waveId', () => {

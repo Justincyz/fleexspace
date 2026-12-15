@@ -114,8 +114,9 @@ const realDetailDto = ref<OmsInboundOrderDetailDto | null>(null)
 /** 产品目录（productId → SKU）：详情行/箱/差异的 SKU 回填，未命中回落数值 ID */
 const skuByProductId = ref(new Map<number, string>())
 let productDirectoryLoaded = false
-/** 本页建单的会话内呈现保留（箱唛/预计到达不在建单契约字段内，不作服务端事实） */
-const sessionMarks = ref(new Map<string, { boxMark: string; expectedArrivalDate: string }>())
+/** 本页建单的会话内呈现保留（箱唛不在建单契约字段内，不作服务端事实；
+ * 预计到达已是服务端字段，OMS v1.0.32 落库三端同源，不再会话保留） */
+const sessionMarks = ref(new Map<string, { boxMark: string }>())
 const listError = ref('')
 const detailError = ref('')
 
@@ -156,8 +157,6 @@ function applyRealDto(dto: InboundOrderDto, lines?: InboundOrderRecord['lines'])
   })
   const marks = sessionMarks.value.get(dto.docNo)
   mapped.boxMark = marks?.boxMark ?? existing?.boxMark ?? mapped.boxMark
-  mapped.expectedArrivalDate =
-    marks?.expectedArrivalDate ?? existing?.expectedArrivalDate ?? mapped.expectedArrivalDate
   mapped.lines = lines ?? existing?.lines ?? []
   mapped.boxes = existing?.boxes
   realIds.value.set(dto.docNo, dto.id)
@@ -179,7 +178,6 @@ function applyRealListItem(dto: InboundOrderDto) {
   })
   if (marks) {
     mapped.boxMark = marks.boxMark
-    mapped.expectedArrivalDate = marks.expectedArrivalDate
   }
   realIds.value.set(dto.docNo, dto.id)
   realApiStatus.value.set(dto.docNo, dto.status)
@@ -247,7 +245,6 @@ async function loadDetail(order: InboundOrderRecord) {
     })
     const marks = sessionMarks.value.get(order.code)
     mapped.boxMark = marks?.boxMark ?? order.boxMark
-    mapped.expectedArrivalDate = marks?.expectedArrivalDate ?? order.expectedArrivalDate
     Object.assign(order, mapped)
     realApiStatus.value.set(order.code, detail.order.status)
     detailError.value = ''
@@ -550,15 +547,13 @@ async function submitCreate() {
         warehouseId,
         loadingType: form.loadingType === '' ? null : form.loadingType,
         trackingNo: form.trackingNo.trim(),
+        // 预计到达服务端落库（OMS v1.0.32）；未填 = null 未申报，不伪造
+        expectedArrivalDate: form.expectedArrivalDate || null,
         lines: [{ productId: form.productId, forecastQty: form.qty }],
       })
       const product = realProducts.value.find((p) => p.productId === form.productId)
-      // 箱唛/预计到达不在建单契约字段内（CreateInboundRequest 无此两字段），
-      // 仅作本页会话内呈现保留（sessionMarks），不作服务端事实
-      sessionMarks.value.set(dto.docNo, {
-        boxMark: form.boxMark,
-        expectedArrivalDate: form.expectedArrivalDate,
-      })
+      // 箱唛不在建单契约字段内，仅作本页会话内呈现保留（sessionMarks）
+      sessionMarks.value.set(dto.docNo, { boxMark: form.boxMark })
       applyRealDto(dto, [
         { sku: product?.sku ?? '', forecastQty: form.qty, receivedQty: 0, putawayQty: 0 },
       ])
@@ -685,7 +680,9 @@ async function submitCreate() {
         <el-table-column prop="code" label="入库单号" width="150" />
         <el-table-column prop="trackingNo" label="跟踪号" min-width="160" />
         <el-table-column prop="boxMark" label="箱唛" width="130" />
-        <el-table-column prop="expectedArrivalDate" label="预计到达" width="110" />
+        <el-table-column label="预计到达" width="110">
+          <template #default="{ row }">{{ row.expectedArrivalDate || '—' }}</template>
+        </el-table-column>
         <el-table-column label="状态" width="140">
           <template #default="{ row }">{{ statusText(row) }}</template>
         </el-table-column>

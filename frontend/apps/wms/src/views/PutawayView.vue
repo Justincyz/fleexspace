@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
+import { confirmBox } from '../confirm'
 import {
   feeDocState,
   listLocations,
@@ -60,10 +61,14 @@ async function submitLine(sku: string) {
   const mixed = mixedSkusAtLocation(line.locationCode, sku)
   if (mixed.length) {
     try {
-      await ElMessageBox.confirm(
+      await confirmBox(
         `库位 ${line.locationCode} 已存放 ${mixed.join('、')}，本次上架 ${sku} 将混放，确认继续？`,
         '混放确认',
-        { confirmButtonText: '确认混放', cancelButtonText: '取消' },
+        {
+          testId: 'wms-putaway-mixed-dialog',
+          confirmButtonText: '确认混放',
+          cancelButtonText: '取消',
+        },
       )
     } catch {
       return // 取消混放：不上架、不改状态

@@ -5,9 +5,13 @@
  * 一次、列表永不回显）、暂停/恢复/停用/轮换、仓库范围配对、订单池
  * （待放行/挂起待审/放行受阻可放行可运营拒绝，拒绝原因必填留痕
  * holdReason「运营拒绝: …」、与摄入侧校验拒绝同字段不同前缀可区分，
- * 终态不可逆）、接口异常队列、回传消息记录（死信重放/放弃）。
- * 字段/枚举/权限挂点对齐契约 OMP v1.0.28（20 操作，权限 OMP-11.7
- * 接口推送记录）与 backend/README §78/§79。mock 本地引擎与
+ * 终态不可逆）、预报池（盘点 A2：入库/退件预报同池、类型定界，
+ * 待放行/挂起待审/放行受阻可放行可运营拒绝，拒绝口径同订单池，
+ * 放行回填核心单据号 documentDocNo）、接口异常队列、回传消息记录
+ * （死信重放/放弃；异常/消息双落点 poolEntryId/forecastPoolEntryId
+ * 分开不混义）。
+ * 字段/枚举/权限挂点对齐契约 OMP v1.0.32（24 操作，权限 OMP-11.7
+ * 接口推送记录）与 backend/README §78/§79/§86。mock 本地引擎与
  * 后端服务同语义（状态流转与校验文案同口径）；mock 签发的凭证为本地
  * 演示值，不落列表状态、关闭回执后不可再查看（与 real 同形）。
  */
@@ -24,6 +28,9 @@ export type OrderPoolStatus =
   | 'SHIPPED'
   | 'REJECTED'
   | 'CANCELLED'
+export type ForecastType = 'INBOUND' | 'RETURN'
+export type ForecastPoolStatus =
+  'PENDING_RELEASE' | 'HELD_SKU_REVIEW' | 'RELEASE_HELD' | 'RELEASED' | 'REJECTED' | 'CANCELLED'
 export type IntegrationExceptionType =
   | 'VALIDATION_FAILED'
   | 'SKU_PENDING_REVIEW'
@@ -112,10 +119,52 @@ export interface OrderPoolLine {
   skuStatus: string
 }
 
+export interface ForecastPoolEntry {
+  id: number
+  docNo: string
+  forecastType: ForecastType
+  connectionId: number
+  customerId: number
+  warehouseId: number | null
+  externalForecastNo: string
+  businessIdentityKey: string
+  status: ForecastPoolStatus
+  sourceType: string
+  executionType: string
+  settlementMode: string
+  trackingNo: string | null
+  /** 入库预报专属：到仓方式（退件预报恒空） */
+  arrivalType: string | null
+  /** 入库预报专属：装柜方式（退件预报恒空） */
+  loadingType: string | null
+  /** 退件预报专属：退件类型 BUYER/PLATFORM（入库预报恒空） */
+  returnType: string | null
+  /** 退件预报专属：平台移除单号 */
+  removalOrderNo: string | null
+  /** 退件预报专属：FBA 标记 */
+  fba: boolean
+  /** 放行后关联核心单据号（入库单/退件单，forecastType 定界） */
+  documentDocNo: string | null
+  holdReason: string | null
+  releasedAtIso: string | null
+  createdAtIso: string
+  updatedAtIso: string
+}
+
+export interface ForecastPoolLine {
+  id: number
+  externalSku: string
+  productId: number | null
+  systemSku: string | null
+  qty: number
+  skuStatus: string
+}
+
 export interface IntegrationExceptionRecord {
   id: number
   connectionId: number
   poolEntryId: number | null
+  forecastPoolEntryId: number | null
   warehouseId: number | null
   type: IntegrationExceptionType
   reason: string
@@ -133,6 +182,7 @@ export interface IntegrationMessage {
   connectionId: number
   messageType: string
   poolEntryId: number | null
+  forecastPoolEntryId: number | null
   externalRef: string | null
   status: IntegrationMessageStatus
   outcome: string | null
@@ -181,6 +231,20 @@ export const ORDER_POOL_STATUS_LABELS: Record<OrderPoolStatus, string> = {
   RELEASE_HELD: '放行受阻',
   RELEASED: '已放行',
   SHIPPED: '已发货',
+  REJECTED: '已拒绝',
+  CANCELLED: '已取消',
+}
+
+export const FORECAST_TYPE_LABELS: Record<ForecastType, string> = {
+  INBOUND: '入库预报',
+  RETURN: '退件预报',
+}
+
+export const FORECAST_POOL_STATUS_LABELS: Record<ForecastPoolStatus, string> = {
+  PENDING_RELEASE: '待放行',
+  HELD_SKU_REVIEW: '挂起待审',
+  RELEASE_HELD: '放行受阻',
+  RELEASED: '已放行',
   REJECTED: '已拒绝',
   CANCELLED: '已取消',
 }
@@ -239,6 +303,25 @@ export function orderPoolRejectKindLabel(
   return entry.holdReason?.startsWith('运营拒绝: ') ? '运营拒绝' : '摄入拒绝'
 }
 
+/** 运营可拒绝状态（契约 OMP v1.0.32）：待放行/挂起待审/放行受阻 */
+export const FORECAST_POOL_REJECTABLE_STATUSES: readonly ForecastPoolStatus[] = [
+  'PENDING_RELEASE',
+  'HELD_SKU_REVIEW',
+  'RELEASE_HELD',
+]
+
+export function isForecastPoolRejectable(status: ForecastPoolStatus): boolean {
+  return FORECAST_POOL_REJECTABLE_STATUSES.includes(status)
+}
+
+/** 拒绝分类呈现：口径同订单池（运营拒绝带「运营拒绝: 」前缀） */
+export function forecastPoolRejectKindLabel(
+  entry: Pick<ForecastPoolEntry, 'status' | 'holdReason'>,
+): '运营拒绝' | '摄入拒绝' | null {
+  if (entry.status !== 'REJECTED') return null
+  return entry.holdReason?.startsWith('运营拒绝: ') ? '运营拒绝' : '摄入拒绝'
+}
+
 /** 未登记枚举值回落原文，不硬套标签（与员工状态口径一致） */
 export function integrationLabel<T extends string>(
   labels: Record<T, string>,
@@ -257,6 +340,8 @@ export interface IntegrationMockState {
   pairings: IntegrationPairing[]
   pool: OrderPoolEntry[]
   poolLines: Record<number, OrderPoolLine[]>
+  forecastPool: ForecastPoolEntry[]
+  forecastPoolLines: Record<number, ForecastPoolLine[]>
   exceptions: IntegrationExceptionRecord[]
   messages: IntegrationMessage[]
   nextId: number
@@ -529,11 +614,192 @@ function seedState(): IntegrationMockState {
         },
       ],
     },
+    forecastPool: [
+      {
+        id: 1,
+        docNo: 'FPOOL202612140001',
+        forecastType: 'INBOUND',
+        connectionId: 1,
+        customerId: 1,
+        warehouseId: 1,
+        externalForecastNo: 'LX-INBOUND-2001',
+        businessIdentityKey: 'INBOUND:LX-INBOUND-2001',
+        status: 'PENDING_RELEASE',
+        sourceType: 'ERP_CONNECTION',
+        executionType: 'SELF_OPERATED_WAREHOUSE',
+        settlementMode: 'PLATFORM_SETTLED',
+        trackingNo: '1Z999AA10123456784',
+        arrivalType: 'EXPRESS',
+        loadingType: 'LOOSE',
+        returnType: null,
+        removalOrderNo: null,
+        fba: false,
+        documentDocNo: null,
+        holdReason: null,
+        releasedAtIso: null,
+        createdAtIso: T0,
+        updatedAtIso: T0,
+      },
+      {
+        id: 2,
+        docNo: 'FPOOL202612140002',
+        forecastType: 'INBOUND',
+        connectionId: 1,
+        customerId: 1,
+        warehouseId: 1,
+        externalForecastNo: 'LX-INBOUND-2002',
+        businessIdentityKey: 'INBOUND:LX-INBOUND-2002',
+        status: 'HELD_SKU_REVIEW',
+        sourceType: 'ERP_CONNECTION',
+        executionType: 'SELF_OPERATED_WAREHOUSE',
+        settlementMode: 'PLATFORM_SETTLED',
+        trackingNo: '1Z999AA10123456785',
+        arrivalType: 'EXPRESS',
+        loadingType: null,
+        returnType: null,
+        removalOrderNo: null,
+        fba: false,
+        documentDocNo: null,
+        holdReason: '未知 SKU 自动建档待审核：LX-SKU-NEW',
+        releasedAtIso: null,
+        createdAtIso: T0,
+        updatedAtIso: T0,
+      },
+      {
+        id: 3,
+        docNo: 'FPOOL202612140003',
+        forecastType: 'RETURN',
+        connectionId: 1,
+        customerId: 1,
+        warehouseId: 1,
+        externalForecastNo: 'LX-RETURN-3001',
+        businessIdentityKey: 'RETURN:LX-RETURN-3001',
+        status: 'PENDING_RELEASE',
+        sourceType: 'ERP_CONNECTION',
+        executionType: 'SELF_OPERATED_WAREHOUSE',
+        settlementMode: 'PLATFORM_SETTLED',
+        trackingNo: '9400111899562123456781',
+        arrivalType: null,
+        loadingType: null,
+        returnType: 'BUYER',
+        removalOrderNo: null,
+        fba: false,
+        documentDocNo: null,
+        holdReason: null,
+        releasedAtIso: null,
+        createdAtIso: T0,
+        updatedAtIso: T0,
+      },
+      {
+        id: 4,
+        docNo: 'FPOOL202612140004',
+        forecastType: 'INBOUND',
+        connectionId: 1,
+        customerId: 1,
+        warehouseId: 1,
+        externalForecastNo: 'LX-INBOUND-2004',
+        businessIdentityKey: 'INBOUND:LX-INBOUND-2004',
+        status: 'RELEASED',
+        sourceType: 'ERP_CONNECTION',
+        executionType: 'SELF_OPERATED_WAREHOUSE',
+        settlementMode: 'PLATFORM_SETTLED',
+        trackingNo: '1Z999AA10123456786',
+        arrivalType: 'TRUCK',
+        loadingType: 'PALLET',
+        returnType: null,
+        removalOrderNo: null,
+        fba: false,
+        documentDocNo: 'IB202612140004',
+        holdReason: null,
+        releasedAtIso: T0,
+        createdAtIso: T0,
+        updatedAtIso: T0,
+      },
+      {
+        // 摄入侧校验拒绝种子：holdReason 无「运营拒绝: 」前缀，呈现区分用
+        id: 5,
+        docNo: 'FPOOL202612140005',
+        forecastType: 'RETURN',
+        connectionId: 1,
+        customerId: 1,
+        warehouseId: null,
+        externalForecastNo: 'LX-RETURN-3005',
+        businessIdentityKey: 'RETURN:LX-RETURN-3005',
+        status: 'REJECTED',
+        sourceType: 'ERP_CONNECTION',
+        executionType: 'SELF_OPERATED_WAREHOUSE',
+        settlementMode: 'PLATFORM_SETTLED',
+        trackingNo: null,
+        arrivalType: null,
+        loadingType: null,
+        returnType: 'PLATFORM',
+        removalOrderNo: 'RM-9005',
+        fba: true,
+        documentDocNo: null,
+        holdReason: '仓库配对缺失：LX-WH-XX 未配对',
+        releasedAtIso: null,
+        createdAtIso: T0,
+        updatedAtIso: T0,
+      },
+    ],
+    forecastPoolLines: {
+      1: [
+        {
+          id: 1,
+          externalSku: 'LX-SKU-001',
+          productId: 11,
+          systemSku: 'MUSETEST-SKU-001',
+          qty: 10,
+          skuStatus: 'KNOWN',
+        },
+      ],
+      2: [
+        {
+          id: 2,
+          externalSku: 'LX-SKU-NEW',
+          productId: null,
+          systemSku: 'MUSETEST-NEW-SKU',
+          qty: 3,
+          skuStatus: 'AUTO_CREATED_PENDING_REVIEW',
+        },
+      ],
+      3: [
+        {
+          id: 3,
+          externalSku: 'LX-SKU-001',
+          productId: 11,
+          systemSku: 'MUSETEST-SKU-001',
+          qty: 1,
+          skuStatus: 'KNOWN',
+        },
+      ],
+      4: [
+        {
+          id: 4,
+          externalSku: 'LX-SKU-001',
+          productId: 11,
+          systemSku: 'MUSETEST-SKU-001',
+          qty: 20,
+          skuStatus: 'KNOWN',
+        },
+      ],
+      5: [
+        {
+          id: 5,
+          externalSku: 'LX-SKU-001',
+          productId: 11,
+          systemSku: 'MUSETEST-SKU-001',
+          qty: 1,
+          skuStatus: 'KNOWN',
+        },
+      ],
+    },
     exceptions: [
       {
         id: 1,
         connectionId: 1,
         poolEntryId: 2,
+        forecastPoolEntryId: null,
         warehouseId: 1,
         type: 'SKU_PENDING_REVIEW',
         reason: '未知 SKU 自动建档待审核：LX-SKU-NEW，整单挂起',
@@ -548,6 +814,7 @@ function seedState(): IntegrationMockState {
         id: 2,
         connectionId: 1,
         poolEntryId: 3,
+        forecastPoolEntryId: null,
         warehouseId: 1,
         type: 'RELEASE_BLOCKED',
         reason: '放行受阻：可下单金额不足',
@@ -562,6 +829,7 @@ function seedState(): IntegrationMockState {
         id: 3,
         connectionId: 3,
         poolEntryId: null,
+        forecastPoolEntryId: null,
         warehouseId: 2,
         type: 'CALLBACK_FAILED',
         reason: '回调端点未配置，消息等待配置',
@@ -572,6 +840,21 @@ function seedState(): IntegrationMockState {
         resolution: '已通知对方补回调地址',
         createdAtIso: T0,
       },
+      {
+        id: 4,
+        connectionId: 1,
+        poolEntryId: null,
+        forecastPoolEntryId: 2,
+        warehouseId: 1,
+        type: 'SKU_PENDING_REVIEW',
+        reason: '未知 SKU 自动建档待审核：LX-SKU-NEW，预报整单挂起',
+        status: 'OPEN',
+        ownerAccount: 'admin',
+        resolvedBy: null,
+        resolvedAtIso: null,
+        resolution: null,
+        createdAtIso: T0,
+      },
     ],
     messages: [
       {
@@ -580,6 +863,7 @@ function seedState(): IntegrationMockState {
         connectionId: 1,
         messageType: 'ORDER_PUSH',
         poolEntryId: 1,
+        forecastPoolEntryId: null,
         externalRef: 'LX-ORDER-1001',
         status: 'PROCESSED',
         outcome: 'ACCEPTED',
@@ -596,6 +880,7 @@ function seedState(): IntegrationMockState {
         connectionId: 1,
         messageType: 'ORDER_RELEASED',
         poolEntryId: 4,
+        forecastPoolEntryId: null,
         externalRef: 'LX-ORDER-1004',
         status: 'SENT',
         outcome: null,
@@ -612,6 +897,7 @@ function seedState(): IntegrationMockState {
         connectionId: 3,
         messageType: 'ORDER_SHIPPED',
         poolEntryId: null,
+        forecastPoolEntryId: null,
         externalRef: 'MB-ORDER-2001',
         status: 'WAITING_ENDPOINT',
         outcome: null,
@@ -628,6 +914,7 @@ function seedState(): IntegrationMockState {
         connectionId: 1,
         messageType: 'ORDER_SHIPPED',
         poolEntryId: 4,
+        forecastPoolEntryId: null,
         externalRef: 'LX-ORDER-1004',
         status: 'DEAD_LETTER',
         outcome: null,
@@ -929,7 +1216,114 @@ export function rejectOrderPoolLocal(id: number, reason: string, operator: strin
       connectionId: entry.connectionId,
       messageType: 'ORDER_REJECTED',
       poolEntryId: entry.id,
+      forecastPoolEntryId: null,
       externalRef: entry.externalOrderNo,
+      status: conn?.callbackUrl ? 'PENDING' : 'WAITING_ENDPOINT',
+      outcome: null,
+      attempts: 0,
+      nextRetryAtIso: nowIso(),
+      lastError: conn?.callbackUrl ? null : '回调端点未配置',
+      ownerAccount: conn?.approvedBy ?? operator,
+      sentAtIso: null,
+      createdAtIso: nowIso(),
+    },
+  ]
+  return entry
+}
+
+export function listForecastPoolLocal(
+  status?: ForecastPoolStatus,
+  forecastType?: ForecastType,
+): ForecastPoolEntry[] {
+  return mockState.forecastPool.filter(
+    (e) => (!status || e.status === status) && (!forecastType || e.forecastType === forecastType),
+  )
+}
+
+export function forecastPoolDetailLocal(id: number): {
+  entry: ForecastPoolEntry
+  lines: ForecastPoolLine[]
+} {
+  const entry = mockState.forecastPool.find((e) => e.id === id)
+  if (!entry) throw new Error(`预报池单据不存在: ${id}`)
+  return { entry, lines: mockState.forecastPoolLines[id] ?? [] }
+}
+
+/**
+ * 放行转核心单据（mock）：SKU 待审行未解除时整单保持挂起并明示原因
+ * （与后端放行复检同语义：不绕审核）；其余待放行/受阻单放行成功
+ * 并回填核心单据号（入库 IB / 退件 RT 前缀演示号）。已放行重复
+ * 放行幂等返回原单；已拒绝/已取消不可放行。
+ */
+export function releaseForecastPoolLocal(id: number): ForecastPoolEntry {
+  const { entry, lines } = forecastPoolDetailLocal(id)
+  if (entry.status === 'RELEASED') return entry
+  if (entry.status === 'REJECTED' || entry.status === 'CANCELLED') {
+    throw new Error(`当前状态不可放行: ${entry.status}`)
+  }
+  const blocked = lines.filter((l) => l.skuStatus !== 'KNOWN')
+  if (entry.status === 'HELD_SKU_REVIEW' || blocked.length) {
+    entry.status = 'HELD_SKU_REVIEW'
+    const reason = blocked.map((l) => `${l.externalSku} 产品未审核通过或已废弃`).join('；')
+    entry.holdReason = `SKU 待审核挂起: ${reason}`
+    entry.updatedAtIso = nowIso()
+    throw new Error(`SKU 待审核挂起，不可放行: ${reason}`)
+  }
+  entry.status = 'RELEASED'
+  entry.documentDocNo =
+    entry.documentDocNo ??
+    `${entry.forecastType === 'INBOUND' ? 'IB' : 'RT'}${entry.docNo.slice(5)}`
+  entry.holdReason = null
+  entry.releasedAtIso = nowIso()
+  entry.updatedAtIso = nowIso()
+  return entry
+}
+
+/**
+ * 运营拒绝预报（mock，契约 OMP v1.0.32 / backend/README §86 同语义）：
+ * 待放行/挂起待审/放行受阻可拒绝，原因必填 ≤512 字，留痕
+ * holdReason「运营拒绝: …」；名下 OPEN 接口异常随单出清；回传标准
+ * 事件 FORECAST_REJECTED 入 outbox（未配回调地址停等待，不伪造
+ * 送达）。已放行/已拒绝/已取消拒绝同文报错，REJECTED 终态不可逆。
+ * 放行受阻已建入库草稿的连带取消为后端内部动作，mock 无草稿实体
+ * 不模拟（池单呈现口径一致：拒绝后核心单据号保留原值供追溯）。
+ */
+export function rejectForecastPoolLocal(
+  id: number,
+  reason: string,
+  operator: string,
+): ForecastPoolEntry {
+  if (!reason?.trim()) throw new Error('拒绝原因不能为空')
+  const trimmed = reason.trim()
+  if (trimmed.length > 512) throw new Error('拒绝原因不能超过 512 字')
+  const { entry } = forecastPoolDetailLocal(id)
+  if (!isForecastPoolRejectable(entry.status)) {
+    throw new Error(
+      `当前状态不可拒绝: ${entry.status}（已放行请走取消，已拒绝/已取消为终态不可逆）`,
+    )
+  }
+  entry.status = 'REJECTED'
+  entry.holdReason = `运营拒绝: ${trimmed}`
+  entry.updatedAtIso = nowIso()
+  for (const record of mockState.exceptions) {
+    if (record.forecastPoolEntryId === id && record.status === 'OPEN') {
+      record.status = 'RESOLVED'
+      record.resolvedBy = operator
+      record.resolvedAtIso = nowIso()
+      record.resolution = `预报池运营拒绝出清: ${trimmed}`
+    }
+  }
+  const conn = mockState.connections.find((c) => c.id === entry.connectionId)
+  mockState.messages = [
+    ...mockState.messages,
+    {
+      id: mockState.nextId++,
+      direction: 'OUTBOUND',
+      connectionId: entry.connectionId,
+      messageType: 'FORECAST_REJECTED',
+      poolEntryId: null,
+      forecastPoolEntryId: entry.id,
+      externalRef: entry.externalForecastNo,
       status: conn?.callbackUrl ? 'PENDING' : 'WAITING_ENDPOINT',
       outcome: null,
       attempts: 0,

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
+import { confirmBox } from '../confirm'
 import {
   ApiError,
   boxTypeFromDto,
@@ -155,7 +156,10 @@ async function removeBoxType(row: BoxTypeRecord) {
     if (!probe.ok) return ElMessage.error(probe.message)
   }
   try {
-    await ElMessageBox.confirm(`确认删除箱型 ${row.barcode}？`, '删除箱型', { type: 'warning' })
+    await confirmBox(`确认删除箱型 ${row.barcode}？`, '删除箱型', {
+      testId: 'oms-box-types-delete-dialog',
+      type: 'warning',
+    })
   } catch {
     return
   }

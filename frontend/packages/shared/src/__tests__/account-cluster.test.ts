@@ -15,6 +15,7 @@ import {
   getOmpResponsibilityFallback,
   getOmsPermissionTree,
   listOmpAuditLogs,
+  listOmpEmployeeCandidates,
   listOmpEmployeeCustomerBindings,
   listOmpEmployees,
   listOmpResponsibilityVacuumTodos,
@@ -332,6 +333,26 @@ describe('P0011 员工责任面端点（契约 OMP v1.0.23 新增 11 操作）',
     expect(calls[5]?.body).toEqual({ employeeId: null })
     expect(calls[6]?.url).toContain('unboundOnly=true')
     expect(calls[7]?.body).toMatchObject({ account: 'new01', superiorEmployeeId: 3 })
+  })
+
+  it('员工候选全量端点与绑定清单分页参数（A7/A8，契约 OMP v1.0.33）', async () => {
+    const { client, calls } = stubClient((call) =>
+      call.url.includes('/employees/candidates')
+        ? jsonResponse(ok([{ id: 1, account: 'admin' }]))
+        : jsonResponse(ok({ items: [], total: 0, page: 1, size: 200 })),
+    )
+    const candidates = await listOmpEmployeeCandidates(client)
+    expect(candidates).toHaveLength(1)
+    await listOmpEmployeeCandidates(client, { keyword: 'ops', status: 'ENABLED' })
+    const page = await listOmpEmployeeCustomerBindings(client, { page: 1, size: 200 })
+    expect(page).toEqual({ items: [], total: 0, page: 1, size: 200 })
+    expect(calls[0]?.url).toContain('/api/omp/employees/candidates')
+    expect(calls[0]?.url).not.toContain('size=')
+    expect(calls[1]?.url).toContain('keyword=ops')
+    expect(calls[1]?.url).toContain('status=ENABLED')
+    expect(calls[2]?.url).toContain('/api/omp/employee-customer-bindings')
+    expect(calls[2]?.url).toContain('page=1')
+    expect(calls[2]?.url).toContain('size=200')
   })
 
   it('停用预览参数、确认/紧急请求体、真空待办队列与出清', async () => {

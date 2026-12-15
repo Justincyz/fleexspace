@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
+import { confirmBox } from '../confirm'
 import {
   ApiError,
   createOmsComboProduct,
@@ -224,7 +225,10 @@ async function removeProduct(row: ProductRecord) {
     return ElMessage.error(`产品已被单据/库存引用，不可删除，仅可废弃（停用）: ${row.sku}`)
   }
   try {
-    await ElMessageBox.confirm(`确认删除产品 ${row.sku}？`, '删除产品', { type: 'warning' })
+    await confirmBox(`确认删除产品 ${row.sku}？`, '删除产品', {
+      testId: 'oms-products-delete-dialog',
+      type: 'warning',
+    })
   } catch {
     return
   }

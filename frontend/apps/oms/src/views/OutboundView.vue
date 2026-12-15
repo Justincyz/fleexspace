@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
+import { confirmBox } from '../confirm'
 import {
   ApiError,
   cancelOutboundOrder,
@@ -169,6 +170,10 @@ const visibleOrders = computed(() =>
 
 const selectedCode = ref('')
 const selected = computed(() => myOrders.value.find((o) => o.code === selectedCode.value))
+/** 选中单的异常记录（页面异常状态按单号过滤；real 详情全量含已出清，mock 同源） */
+const selectedExceptions = computed(() =>
+  exceptions.value.filter((e) => e.outboundCode === selectedCode.value),
+)
 
 function replaceOrder(next: OutboundOrderRecord) {
   const idx = orders.value.findIndex((o) => o.code === next.code)
@@ -194,6 +199,12 @@ async function loadDetail(row: OutboundOrderRecord) {
     // 原地回填、不替换行对象：el-table 以行对象引用跟踪当前行，替换对象会触发
     // current-change(null) 清空选中、详情区随之消失——只覆写字段，保留行身份
     Object.assign(row, mapped)
+    // 异常记录同步进页面异常状态（盘点 A18）：以详情全量（含已出清）替换该单
+    // 旧记录，其余单据记录不动；详情区异常表与 mock 同源呈现
+    exceptions.value = [
+      ...exceptions.value.filter((e) => e.outboundCode !== row.code),
+      ...(mapped.exceptions ?? []),
+    ]
     detailError.value = ''
   } catch (error) {
     const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
@@ -213,10 +224,14 @@ async function doSubmitReal(order: OutboundOrderRecord) {
         .map((t) => `${t.sku}：请求 ${t.requestedQty}，可用 ${t.availableQty}`)
         .join('；')
       try {
-        await ElMessageBox.confirm(
+        await confirmBox(
           `${res.message}${details ? `（${details}）` : ''}。确认后按可用量成单，是否继续？`,
           '超量截断确认（双值明示）',
-          { confirmButtonText: '确认截断并提交', cancelButtonText: '取消' },
+          {
+            testId: 'oms-outbound-truncation-dialog',
+            confirmButtonText: '确认截断并提交',
+            cancelButtonText: '取消',
+          },
         )
       } catch {
         return // 取消：不成单、不锁定
@@ -271,10 +286,14 @@ async function doSubmit(order: OutboundOrderRecord, confirmTruncation = false) {
   })
   if (res.outcome === 'TRUNCATION_CONFIRMATION_REQUIRED') {
     try {
-      await ElMessageBox.confirm(
+      await confirmBox(
         `${res.message}。确认后按可用量成单，是否继续？`,
         '超量截断确认（双值明示）',
-        { confirmButtonText: '确认截断并提交', cancelButtonText: '取消' },
+        {
+          testId: 'oms-outbound-truncation-dialog',
+          confirmButtonText: '确认截断并提交',
+          cancelButtonText: '取消',
+        },
       )
     } catch {
       return // 取消：不成单、不锁定
@@ -691,6 +710,25 @@ function submitCreate() {
           <el-table-column prop="qty" label="数量" width="90" />
           <el-table-column prop="lockedQty" label="已锁定" width="90" />
         </el-table>
+        <template v-if="selectedExceptions.length">
+          <h4 class="section-title">异常记录</h4>
+          <el-table
+            :data="selectedExceptions"
+            border
+            class="tbl"
+            data-testid="oms-outbound-exceptions-table"
+          >
+            <el-table-column prop="type" label="异常类型" min-width="160" />
+            <el-table-column prop="reason" label="原因" min-width="260" />
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                {{
+                  row.status === 'OPEN' ? '待处理' : row.status === 'RESOLVED' ? '已出清' : '已取消'
+                }}
+              </template>
+            </el-table-column>
+          </el-table>
+        </template>
         <h4 class="section-title">费用详情</h4>
         <p class="note">
           试算金额 {{ selected?.trialAmount ? formatMoney(selected.trialAmount) : '-' }}；实扣费用
