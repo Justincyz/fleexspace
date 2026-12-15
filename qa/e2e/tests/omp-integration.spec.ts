@@ -3,6 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 import {
   integrationAdminFixture,
   openIntegrationConnectionFixture,
+  pushSignedForecastFixture,
   pushSignedOrderFixture,
 } from '../lib/api';
 import { SEED_CUSTOMER_CODE, SEED_WAREHOUSE_CODE } from '../lib/env';
@@ -209,5 +210,100 @@ test.describe('第 56 轮 · OMP 对接管理四页签', () => {
     } finally {
       await new Promise<void>((resolve) => stub.close(() => resolve()));
     }
+  });
+
+  test('预报池双筛选、放行回填、运营拒绝与异常双落点（第 60 轮）', async ({ page }) => {
+    const conn = await openIntegrationConnectionFixture();
+    const inboundNo = `R60E2E-IB-${RUN}`;
+    const heldNo = `R60E2E-RT-${RUN}`;
+    const inbound = await pushSignedForecastFixture(conn.appKey, conn.secret, 'inbound', inboundNo, [
+      { externalSku: 'DEV-SKU-001', qty: 5 },
+    ]);
+    expect(inbound.status).toBe('PENDING_RELEASE');
+    const held = await pushSignedForecastFixture(conn.appKey, conn.secret, 'return', heldNo, [
+      {
+        externalSku: `R60E2E-NEW-${RUN}`,
+        qty: 2,
+        declaredName: '页面腿预报新品',
+        declaredLengthCm: 10,
+        declaredWidthCm: 10,
+        declaredHeightCm: 10,
+        declaredWeightKg: 0.5,
+      },
+    ]);
+    expect(held.status).toBe('HELD_SKU_REVIEW');
+
+    await gotoIntegration(page);
+    await switchTab(page, '预报池');
+    await expect(page.getByTestId('omp-integration-forecast-table')).toBeVisible();
+    await page.getByTestId('omp-integration-forecast-refresh').click();
+
+    // 双筛选：入库预报 + 待放行只含入库单，退件挂起单被滤除。
+    await selectOptionByTestId(page, 'omp-integration-forecast-type-select', '入库预报');
+    await selectOptionByTestId(page, 'omp-integration-forecast-status-select', '待放行');
+    const inboundRow = page
+      .getByTestId('omp-integration-forecast-table')
+      .locator('tr', { hasText: inboundNo })
+      .first();
+    await expect(inboundRow).toBeVisible();
+    await expect(inboundRow).toContainText('入库预报');
+    await expect(
+      page.getByTestId('omp-integration-forecast-table').locator('tr', { hasText: heldNo }),
+    ).toHaveCount(0);
+
+    // 详情抽屉类型专属字段 + 放行回填入库单号。
+    await inboundRow.locator('[data-testid^="omp-integration-forecast-detail-"]').click();
+    await expect(page.getByTestId('omp-integration-forecast-drawer')).toBeVisible();
+    await expect(page.getByTestId('omp-integration-forecast-drawer')).toContainText(inboundNo);
+    await expect(page.getByTestId('omp-integration-forecast-lines-table')).toContainText(
+      'DEV-SKU-001',
+    );
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('omp-integration-forecast-drawer')).toBeHidden();
+    await inboundRow.locator('[data-testid^="omp-integration-forecast-release-"]').click();
+    await expect(inboundRow).toContainText('已放行');
+    await expect(inboundRow).toContainText('IB');
+    // 已放行终态：拒绝按钮禁用不隐藏、放行入口消失。
+    await expect(
+      inboundRow.locator('[data-testid^="omp-integration-forecast-reject-"]'),
+    ).toBeDisabled();
+    await expect(
+      inboundRow.locator('[data-testid^="omp-integration-forecast-release-"]'),
+    ).toHaveCount(0);
+
+    // 切退件预报 + 挂起待审：运营拒绝原因必填弹窗。
+    await selectOptionByTestId(page, 'omp-integration-forecast-type-select', '退件预报');
+    await selectOptionByTestId(page, 'omp-integration-forecast-status-select', '挂起待审');
+    const heldRow = page
+      .getByTestId('omp-integration-forecast-table')
+      .locator('tr', { hasText: heldNo })
+      .first();
+    await expect(heldRow).toBeVisible();
+    await expect(heldRow).toContainText('退件预报');
+    await heldRow.locator('[data-testid^="omp-integration-forecast-reject-"]').click();
+    await expect(page.getByTestId('omp-integration-forecast-reject-dialog')).toBeVisible();
+    await fillByTestId(
+      page,
+      'omp-integration-forecast-reject-reason-input',
+      '页面腿拒绝：新品资料不全',
+    );
+    await page.getByTestId('omp-integration-forecast-reject-confirm').click();
+    await expect(page.getByTestId('omp-integration-forecast-reject-dialog')).toBeHidden();
+
+    // 接口异常页：该预报 SKU 待审核异常随拒绝出清、落点呈预报池。
+    await switchTab(page, '接口异常');
+    await expect(page.getByTestId('omp-integration-exception-table')).toBeVisible();
+    await page.getByTestId('omp-integration-exception-refresh').click();
+    const excRow = page
+      .getByTestId('omp-integration-exception-table')
+      .locator('tr', { hasText: 'SKU 待审核' })
+      .filter({ hasText: heldNo })
+      .first();
+    // 出清后默认 OPEN 筛选下该行消失即随单出清；切全部状态核双落点呈现。
+    await expect(excRow).toHaveCount(0);
+    await selectOptionByTestId(page, 'omp-integration-exception-status-select', '已出清');
+    await expect(excRow).toBeVisible();
+    await expect(excRow).toContainText('预报池 #');
+    await expect(excRow).not.toContainText('订单池 #');
   });
 });

@@ -4,8 +4,14 @@ import {
   createApprovedSeedProductWithoutStock,
   seedBalanceWarningRows,
   seedSelectableProducts,
+  omsHomeRange,
   seedStockSummary,
 } from '../lib/api';
+import {
+  expectHomeRangeCard,
+  queryHomeRange,
+  switchHomeRangeCaliber,
+} from '../lib/home-range';
 import { OMS_CUSTOMER } from '../lib/env';
 import { loginAsOmsCustomer, prepareOmsTrustedDevice } from '../lib/login';
 import { closeSelectDropdown, openSelectOptions } from '../lib/ui';
@@ -21,8 +27,10 @@ import { closeSelectDropdown, openSelectOptions } from '../lib/ui';
  *
  * TC-WP10-006：本文件只转化现行首页可达腿——资产/库存/异常三卡
  * 可定位，资产卡逐币种余额、可下单金额与授信和 REST 真源一致。
- * 自定义区间单量、首页费用卡、人效/出库效率范围标注现行首页
- * 无呈现面，登记未转，不以现有卡冒充。
+ * 自定义区间单量/首页费用卡第 59 轮随盘点 #6/#7（D0016）
+ * 转化（默认近 7 日/自定义区间/逐币种/口径切换/重置，数值
+ * 与 GET /api/oms/home/range REST 真源一致）；人效（#8）按
+ * 裁定本期不做，不冒充。
  *
  * TC-WP10-007：OMS 在库总数 = 在库（含锁定）+ 在途，页面三值
  * 与 REST 真源一致且口径注明示与 WMS 不同；另以审核通过的入库
@@ -146,6 +154,31 @@ test.describe('B10 G7 首页卡 · TC-WP10-004/006/007 OMS 页面腿', () => {
     await expect(availableSku).toContainText(
       `可用 SKU：${stock.approvedProductCount}（在册已审核产品数，含系统自动生成产品）`,
     );
+
+    // 第 59 轮（盘点 #6/#7）：区间单量/费用卡默认近 7 日。
+    const rangeDefault = await omsHomeRange();
+    expect(rangeDefault.scope).toBe('CUSTOMER');
+    expect(rangeDefault.feeCaliber).toBe('INCURRED');
+    await expectHomeRangeCard(page, 'oms', rangeDefault);
+
+    const shift = (iso: string, days: number) => {
+      const d = new Date(`${iso}T12:00:00Z`);
+      d.setUTCDate(d.getUTCDate() + days);
+      return d.toISOString().slice(0, 10);
+    };
+    const pastFrom = shift(rangeDefault.to, -10);
+    const pastTo = shift(rangeDefault.to, -8);
+    await queryHomeRange(page, 'oms', pastFrom, pastTo);
+    await expectHomeRangeCard(page, 'oms', await omsHomeRange({ from: pastFrom, to: pastTo }));
+
+    await switchHomeRangeCaliber(page, 'oms', '已结算（已出账）');
+    await expectHomeRangeCard(
+      page,
+      'oms',
+      await omsHomeRange({ from: pastFrom, to: pastTo, feeCaliber: 'SETTLED' }),
+    );
+    await page.getByTestId('oms-home-range-reset').click();
+    await expectHomeRangeCard(page, 'oms', await omsHomeRange());
   });
 
   // D-53-01 销项（第 54 轮）：断言按规格 §6.1/§9.2 正确行为

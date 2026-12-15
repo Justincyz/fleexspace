@@ -1,5 +1,10 @@
 import { expect, test, type Locator } from '@playwright/test';
-import { ompHomeSummary } from '../lib/api';
+import { ompHomeRange, ompHomeSummary } from '../lib/api';
+import {
+  expectHomeRangeCard,
+  queryHomeRange,
+  switchHomeRangeCaliber,
+} from '../lib/home-range';
 import { EMPLOYEE } from '../lib/env';
 import { loginAsEmployee } from '../lib/login';
 
@@ -12,9 +17,11 @@ import { loginAsEmployee } from '../lib/login';
  * summary REST 真源逐值一致；统计范围标注全租户（scope=
  * ALL_TENANT）；库存两值卡呈现服务端下发口径名（有可用库存的
  * SKU 数（全租户）/ 在库总数（不含在途，全租户））与数值，
- * 与 OMS 同名不同义分开命名。自定义区间单量、费用卡及人效/
- * 出库效率口径面（盘点 C 类 #6–#8）现行首页未呈现，登记未转，
- * 不以现有卡冒充。
+ * 与 OMS 同名不同义分开命名。第 59 轮随盘点 #6/#7（D0016）
+ * 扩区间单量/费用卡腿：默认近 7 日、自定义过去区间、逐币种
+ * 费用、已产生/已结算切换、重置与错误区注入，数值与 GET
+ * /api/omp/home/range REST 真源逐值一致；人效（#8）按裁定
+ * 本期不做，不冒充。
  */
 
 async function expectCardValue(card: Locator, label: string, value: number): Promise<void> {
@@ -86,5 +93,50 @@ test.describe('B10 G7 首页卡 · TC-WP10-004/006/007 OMP 范围腿', () => {
     await expect(stockTotal).toContainText(summary.stockInWarehouseCaliber);
     await expectCardValue(stockTotal, summary.stockInWarehouseCaliber, summary.stockInWarehouseTotal);
     await expect(stockTotal).toContainText('可用 + 锁定（含次品）；与 OMS 含在途口径不同');
+
+    // 第 59 轮（盘点 #6/#7）：区间单量/费用卡默认近 7 日。
+    const rangeDefault = await ompHomeRange();
+    expect(rangeDefault.scope).toBe('ALL_TENANT');
+    expect(rangeDefault.feeCaliber).toBe('INCURRED');
+    await expect(page.getByTestId('omp-home-range-card')).toContainText(
+      '区间单量与费用（全租户）',
+    );
+    await expectHomeRangeCard(page, 'omp', rangeDefault);
+
+    // 自定义过去区间（默认区间之前三日）查询。
+    const shift = (iso: string, days: number) => {
+      const d = new Date(`${iso}T12:00:00Z`);
+      d.setUTCDate(d.getUTCDate() + days);
+      return d.toISOString().slice(0, 10);
+    };
+    const pastFrom = shift(rangeDefault.to, -10);
+    const pastTo = shift(rangeDefault.to, -8);
+    const rangePast = await ompHomeRange({ from: pastFrom, to: pastTo });
+    await queryHomeRange(page, 'omp', pastFrom, pastTo);
+    await expectHomeRangeCard(page, 'omp', rangePast);
+
+    // 已结算口径切换（同区间）与重置回近 7 日已产生。
+    const rangePastSettled = await ompHomeRange({
+      from: pastFrom,
+      to: pastTo,
+      feeCaliber: 'SETTLED',
+    });
+    await switchHomeRangeCaliber(page, 'omp', '已结算（已出账）');
+    await expectHomeRangeCard(page, 'omp', rangePastSettled);
+    await page.getByTestId('omp-home-range-reset').click();
+    await expectHomeRangeCard(page, 'omp', await ompHomeRange());
+
+    // 错误区：供数失败注入（route fulfill 500）后查询，错误原文
+    // 落 omp-home-range-error（注入腿，真实 400 口径见 Cucumber 卷）。
+    await page.route('**/api/omp/home/range**', (route) =>
+      route.fulfill({
+        status: 500,
+        contentType: 'application/json',
+        body: JSON.stringify({ code: '500', message: 'R59注入供数失败', data: null }),
+      }),
+    );
+    await page.getByTestId('omp-home-range-query').click();
+    await expect(page.getByTestId('omp-home-range-error')).toContainText('R59注入供数失败');
+    await page.unroute('**/api/omp/home/range**');
   });
 });

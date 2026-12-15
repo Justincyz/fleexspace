@@ -1,5 +1,10 @@
 import { expect, test } from '@playwright/test';
-import { wmsHomeSummary } from '../lib/api';
+import { wmsHomeRange, wmsHomeSummary } from '../lib/api';
+import {
+  expectHomeRangeCard,
+  queryHomeRange,
+  switchHomeRangeCaliber,
+} from '../lib/home-range';
 import { EMPLOYEE, SEED_WAREHOUSE_CODE, SEED_WAREHOUSE_ID } from '../lib/env';
 import { loginAsEmployee } from '../lib/login';
 
@@ -12,9 +17,11 @@ import { loginAsEmployee } from '../lib/login';
  * 待处理/换标待处理）与库存卡两值（有可用库存的 SKU 数 /
  * 在库总数不含在途，口径名随响应）与 GET /api/wms/home/
  * summary REST 真源逐值一致，范围 = 当前仓库；原骨架文案与
- * 建设进度卡已退役（wms-home-progress-card 缺席断言）。自定义
- * 区间单量、费用卡及人效/出库效率口径面（盘点 C 类 #6–#8）
- * 现行首页未呈现，登记未转，不以现有卡冒充。
+ * 建设进度卡已退役（wms-home-progress-card 缺席断言）。第 59
+ * 轮随盘点 #6/#7（D0016）扩区间单量/费用卡腿：默认近 7 日、
+ * 自定义过去区间、逐币种费用、已产生/已结算切换与重置，
+ * 数值与 GET /api/wms/home/range REST 真源逐值一致，通用
+ * 费用无仓库归属不计入本仓明示；人效（#8）本期不做。
  *
  * 缺陷 D-53-02（S2，QA 第 53 轮真浏览器首跑实证）：real 模式
  * WMS 首页当前仓库卡整卡消失，控制台 RangeError: Invalid time
@@ -89,5 +96,31 @@ test.describe('B10 G7 首页卡 · TC-WP10-004/006/007 WMS 范围腿', () => {
     await expect(stock).toContainText(
       '与 OMS 口径不同：OMS 可用 SKU 为已审核在册数、在库总数含在途',
     );
+
+    // 第 59 轮（盘点 #6/#7）：区间单量/费用卡默认近 7 日。
+    const rangeDefault = await wmsHomeRange();
+    expect(rangeDefault.scope).toBe('WAREHOUSE');
+    expect(rangeDefault.warehouseId).toBe(SEED_WAREHOUSE_ID);
+    await expect(page.getByTestId('wms-home-range-card')).toContainText('通用费用');
+    await expectHomeRangeCard(page, 'wms', rangeDefault);
+
+    const shift = (iso: string, days: number) => {
+      const d = new Date(`${iso}T12:00:00Z`);
+      d.setUTCDate(d.getUTCDate() + days);
+      return d.toISOString().slice(0, 10);
+    };
+    const pastFrom = shift(rangeDefault.to, -10);
+    const pastTo = shift(rangeDefault.to, -8);
+    await queryHomeRange(page, 'wms', pastFrom, pastTo);
+    await expectHomeRangeCard(page, 'wms', await wmsHomeRange({ from: pastFrom, to: pastTo }));
+
+    await switchHomeRangeCaliber(page, 'wms', '已结算（已出账）');
+    await expectHomeRangeCard(
+      page,
+      'wms',
+      await wmsHomeRange({ from: pastFrom, to: pastTo, feeCaliber: 'SETTLED' }),
+    );
+    await page.getByTestId('wms-home-range-reset').click();
+    await expectHomeRangeCard(page, 'wms', await wmsHomeRange());
   });
 });
