@@ -224,7 +224,7 @@ class EmployeeResponsibilityTest extends AbstractIntegrationTest {
 
         // 未绑定显式状态 + 未绑定清单
         assertNull(responsibilityService.getCustomerBinding(tid, cust.getId()).employeeId());
-        assertEquals(2, responsibilityService.listBindings(tid, null, true).size());
+        assertEquals(2, responsibilityService.pageBindings(tid, null, true, 0, 50).total());
 
         // 目标 OMP 可见仓不覆盖可用仓 → 警告不拦；绑定成功
         scopes(tid, emp.getId(), Set.of(), Set.of(w1.getId()), Set.of());
@@ -629,7 +629,8 @@ class EmployeeResponsibilityTest extends AbstractIntegrationTest {
         mockMvc.perform(get("/api/omp/employee-customer-bindings").header("X-Tenant-Id", tid)
                         .param("employeeId", String.valueOf(emp.getId())))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data[0].customerId").value(cust.getId().intValue()));
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.items[0].customerId").value(cust.getId().intValue()));
         mockMvc.perform(get("/api/omp/employees/" + emp.getId()).header("X-Tenant-Id", tid))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.boundCustomerCount").value(1))
@@ -700,5 +701,105 @@ class EmployeeResponsibilityTest extends AbstractIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.emergency").value(true))
                 .andExpect(jsonPath("$.data.status").value("DISABLED"));
+    }
+
+    // ---------------------------------------------------------- A7/A8 分页与候选
+
+    /**
+     * 盘点 A7+A8：绑定清单服务端分页（items/total/page/size 与员工列表同形，
+     * 筛选口径不变、软删客户不入清单、分页参数非法回 400）；员工候选专用
+     * 端点全量下发不受员工列表 size=200 上限截断（205 名种子员工 + 2 名
+     * 常规员工），status/keyword 可选收窄，视图不含 passwordHash。
+     */
+    @Test
+    void bindingsPaginationAndEmployeeCandidates_a7a8() throws Exception {
+        long tid = newTenant();
+        Employee empA = employee(tid, "p11-cand-a");
+        employee(tid, "p11-cand-b");
+        Customer c1 = customer(tid, "PG1", Set.of());
+        Customer c2 = customer(tid, "PG2", Set.of());
+        Customer c3 = customer(tid, "PG3", Set.of());
+        Customer c4 = customer(tid, "PG4", Set.of());
+        Customer c5 = customer(tid, "PG5", Set.of());
+        bind(tid, c1.getId(), empA.getId());
+        bind(tid, c3.getId(), empA.getId());
+        customerService.softDeleteCustomer(tid, c5.getId(), "op");
+
+        // 全量分页：宇宙 = 未软删客户 4 行，id 升序逐页不重不漏
+        mockMvc.perform(get("/api/omp/employee-customer-bindings").header("X-Tenant-Id", tid)
+                        .param("page", "0").param("size", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(4))
+                .andExpect(jsonPath("$.data.page").value(0))
+                .andExpect(jsonPath("$.data.size").value(2))
+                .andExpect(jsonPath("$.data.items.length()").value(2))
+                .andExpect(jsonPath("$.data.items[0].customerId").value(c1.getId().intValue()))
+                .andExpect(jsonPath("$.data.items[0].employeeAccount").value("p11-cand-a"))
+                .andExpect(jsonPath("$.data.items[1].customerId").value(c2.getId().intValue()))
+                .andExpect(jsonPath("$.data.items[1].employeeId")
+                        .value(org.hamcrest.Matchers.nullValue()));
+        mockMvc.perform(get("/api/omp/employee-customer-bindings").header("X-Tenant-Id", tid)
+                        .param("page", "1").param("size", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(4))
+                .andExpect(jsonPath("$.data.items[0].customerId").value(c3.getId().intValue()))
+                .andExpect(jsonPath("$.data.items[1].customerId").value(c4.getId().intValue()));
+        // 越界页：空 items、total 不变
+        mockMvc.perform(get("/api/omp/employee-customer-bindings").header("X-Tenant-Id", tid)
+                        .param("page", "9").param("size", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(4))
+                .andExpect(jsonPath("$.data.items.length()").value(0));
+        // 未绑定筛选分页
+        mockMvc.perform(get("/api/omp/employee-customer-bindings").header("X-Tenant-Id", tid)
+                        .param("unboundOnly", "true").param("page", "0").param("size", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(2))
+                .andExpect(jsonPath("$.data.items[0].customerId").value(c2.getId().intValue()));
+        // 按员工筛选分页
+        mockMvc.perform(get("/api/omp/employee-customer-bindings").header("X-Tenant-Id", tid)
+                        .param("employeeId", String.valueOf(empA.getId())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(2))
+                .andExpect(jsonPath("$.data.items[1].customerId").value(c3.getId().intValue()));
+        // 筛选互斥与分页参数非法：400 明示不静默钳制
+        mockMvc.perform(get("/api/omp/employee-customer-bindings").header("X-Tenant-Id", tid)
+                        .param("employeeId", String.valueOf(empA.getId()))
+                        .param("unboundOnly", "true"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get("/api/omp/employee-customer-bindings").header("X-Tenant-Id", tid)
+                        .param("size", "201"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get("/api/omp/employee-customer-bindings").header("X-Tenant-Id", tid)
+                        .param("size", "0"))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get("/api/omp/employee-customer-bindings").header("X-Tenant-Id", tid)
+                        .param("page", "-1"))
+                .andExpect(status().isBadRequest());
+
+        // 候选全量：直落 205 名种子员工（绕过建号哈希，仅验候选集完整性）
+        for (int i = 0; i < 205; i++) {
+            Employee seed = new Employee();
+            seed.setTenantId(tid);
+            seed.setAccount(String.format("cand-%03d", i));
+            seed.setName("候选员工" + i);
+            seed.setPasswordHash("x");
+            seed.setStatus(i == 0 ? Employee.Status.DISABLED : Employee.Status.ENABLED);
+            employeeRepository.save(seed);
+        }
+        mockMvc.perform(get("/api/omp/employees/candidates").header("X-Tenant-Id", tid))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(207))
+                .andExpect(jsonPath("$.data[206].account").value("cand-204"))
+                .andExpect(jsonPath("$.data[0].passwordHash").doesNotExist());
+        mockMvc.perform(get("/api/omp/employees/candidates").header("X-Tenant-Id", tid)
+                        .param("status", "ENABLED"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(206));
+        mockMvc.perform(get("/api/omp/employees/candidates").header("X-Tenant-Id", tid)
+                        .param("keyword", "cand-20"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(5))
+                .andExpect(jsonPath("$.data[4].account").value("cand-204"));
     }
 }

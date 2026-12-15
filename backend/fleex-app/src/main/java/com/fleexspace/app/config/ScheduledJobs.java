@@ -7,6 +7,7 @@ import com.fleexspace.billing.service.WarningTimeoutScanService;
 import com.fleexspace.inbound.service.ClaimService;
 import com.fleexspace.integration.service.IntegrationOutboxService;
 import com.fleexspace.integration.service.OrderPoolService;
+import com.fleexspace.integration.service.PlatformSyncService;
 import com.fleexspace.platform.domain.Tenant;
 import com.fleexspace.platform.repo.TenantRepository;
 import com.fleexspace.platform.service.WarningPushService;
@@ -45,6 +46,7 @@ public class ScheduledJobs {
     private final WarningPushService warningPushService;
     private final OrderPoolService orderPoolService;
     private final IntegrationOutboxService integrationOutboxService;
+    private final PlatformSyncService platformSyncService;
 
     @Value("${fleex.scheduling.jobs.claim-expiry.enabled:true}")
     private boolean claimExpiryEnabled;
@@ -58,6 +60,8 @@ public class ScheduledJobs {
     private boolean warningScanEnabled;
     @Value("${fleex.scheduling.jobs.integration-dispatch.enabled:true}")
     private boolean integrationDispatchEnabled;
+    @Value("${fleex.scheduling.jobs.platform-sync.enabled:true}")
+    private boolean platformSyncEnabled;
 
     public ScheduledJobs(TenantRepository tenantRepository,
                          ClaimService claimService,
@@ -67,7 +71,8 @@ public class ScheduledJobs {
                          WarningTimeoutScanService warningTimeoutScanService,
                          WarningPushService warningPushService,
                          OrderPoolService orderPoolService,
-                         IntegrationOutboxService integrationOutboxService) {
+                         IntegrationOutboxService integrationOutboxService,
+                         PlatformSyncService platformSyncService) {
         this.tenantRepository = tenantRepository;
         this.claimService = claimService;
         this.pricingPlanService = pricingPlanService;
@@ -77,6 +82,7 @@ public class ScheduledJobs {
         this.warningPushService = warningPushService;
         this.orderPoolService = orderPoolService;
         this.integrationOutboxService = integrationOutboxService;
+        this.platformSyncService = platformSyncService;
     }
 
     /** 认领单到期（创建 +30 天，WP-04 接续点）：每日 03:10 逐租户过期处理。 */
@@ -146,7 +152,20 @@ public class ScheduledJobs {
         }
         runPerTenant("integration-dispatch", tenantId ->
                 orderPoolService.syncShipped(tenantId, OPERATOR)
+                        + orderPoolService.syncFeeDetails(tenantId, OPERATOR)
                         + integrationOutboxService.dispatchDue(tenantId, OPERATOR).sent());
+    }
+
+    /**
+     * 平台层同步（D0017 B2）：默认每 10 分钟逐租户对已授权店铺
+     * 水位拉单进订单池 + 库存回写（webhook 快路径的对账兜底）。
+     */
+    @Scheduled(cron = "${fleex.scheduling.jobs.platform-sync.cron:0 */10 * * * *}")
+    public void syncPlatforms() {
+        if (!platformSyncEnabled) {
+            return;
+        }
+        runPerTenant("platform-sync", tenantId -> platformSyncService.syncTenant(tenantId, OPERATOR));
     }
 
     /** 逐租户执行并汇总：单租户异常隔离，不影响其余租户与下轮调度。 */

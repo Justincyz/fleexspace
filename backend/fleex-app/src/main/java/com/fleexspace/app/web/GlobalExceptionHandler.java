@@ -3,6 +3,7 @@ package com.fleexspace.app.web;
 import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.integration.canonical.PlatformCanonical;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -29,10 +30,19 @@ public class GlobalExceptionHandler {
             case NOT_FOUND, ACCOUNT_NOT_FOUND -> HttpStatus.NOT_FOUND;
             case DUPLICATE_CODE, ILLEGAL_STATE_TRANSITION, EMPLOYEE_DISABLE_BLOCKED -> HttpStatus.CONFLICT;
             case ACCOUNT_DISABLED, ACCOUNT_PENDING_ACTIVATION -> HttpStatus.FORBIDDEN;
+            case RATE_LIMITED -> HttpStatus.TOO_MANY_REQUESTS;
             default -> HttpStatus.BAD_REQUEST;
         };
         return ResponseEntity.status(status)
                 .body(ApiResponse.error(ex.errorCode().code(), ex.getMessage()));
+    }
+
+    /** 平台应用凭证未配置（D0017 B2）：明示业务错误，不漏 500（begin-authorization 等入口）。 */
+    @ExceptionHandler(PlatformCanonical.PlatformNotConfiguredException.class)
+    public ResponseEntity<ApiResponse<Void>> handlePlatformNotConfigured(
+            PlatformCanonical.PlatformNotConfiguredException ex) {
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                .body(ApiResponse.error(ErrorCode.PLATFORM_NOT_CONFIGURED.code(), ex.getMessage()));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

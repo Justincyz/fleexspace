@@ -7,11 +7,14 @@ import com.fleexspace.integration.domain.IntegrationConnection;
 import com.fleexspace.integration.domain.IntegrationExceptionRecord;
 import com.fleexspace.integration.domain.IntegrationMessage;
 import com.fleexspace.integration.domain.IntegrationPairing;
+import com.fleexspace.integration.domain.ForecastPoolEntry;
+import com.fleexspace.integration.domain.ForecastPoolLine;
 import com.fleexspace.integration.domain.OrderPoolEntry;
 import com.fleexspace.integration.domain.OrderPoolLine;
 import com.fleexspace.integration.service.IntegrationConnectionService;
 import com.fleexspace.integration.service.IntegrationOutboxService;
 import com.fleexspace.integration.service.IntegrationSupportService;
+import com.fleexspace.integration.service.ForecastPoolService;
 import com.fleexspace.integration.service.OrderPoolService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -33,9 +36,10 @@ import java.util.List;
 /**
  * OMP：工具模块 · 接口推送记录（OMP-11.7）下的对接管理面（对接一期，
  * 架构设计 2026-12-13 §4.1 运维面）：连接管理（运营审核开通定案③）、
- * 配对中心、订单池放行、接口异常队列、inbox/outbox 记录与死信重放。
+ * 配对中心、订单池/预报池放行、接口异常队列、inbox/outbox 记录与死信重放。
  * 权限挂点 OMP-11.7（既有菜单枚举位）；凭证 secret 永不回显，
- * 仅开通/轮换响应出现一次。契约 OMP v1.0.27 新增，运营拒绝 v1.0.28 补齐。
+ * 仅开通/轮换响应出现一次。契约 OMP v1.0.27 新增，运营拒绝 v1.0.28 补齐，
+ * 预报池管理面 v1.0.32 新增（盘点 A2）。
  */
 @RestController
 @RequestMapping("/api/omp/integration")
@@ -44,17 +48,20 @@ public class OmpIntegrationController {
     private final IntegrationConnectionService connectionService;
     private final IntegrationSupportService supportService;
     private final OrderPoolService poolService;
+    private final ForecastPoolService forecastPoolService;
     private final IntegrationOutboxService outboxService;
     private final OmpActorResolver actorResolver;
 
     public OmpIntegrationController(IntegrationConnectionService connectionService,
                                     IntegrationSupportService supportService,
                                     OrderPoolService poolService,
+                                    ForecastPoolService forecastPoolService,
                                     IntegrationOutboxService outboxService,
                                     OmpActorResolver actorResolver) {
         this.connectionService = connectionService;
         this.supportService = supportService;
         this.poolService = poolService;
+        this.forecastPoolService = forecastPoolService;
         this.outboxService = outboxService;
         this.actorResolver = actorResolver;
     }
@@ -308,15 +315,99 @@ public class OmpIntegrationController {
                 poolService.reject(tenantId, id, req.reason(), actor.account())));
     }
 
+
+    // ------------------------------------------------------------ 预报池（盘点 A2）
+
+    public record ForecastPoolEntryView(Long id, String docNo, String forecastType,
+                                        Long connectionId, Long customerId, Long warehouseId,
+                                        String externalForecastNo, String businessIdentityKey,
+                                        String status, String sourceType, String executionType,
+                                        String settlementMode, String trackingNo,
+                                        String arrivalType, String loadingType,
+                                        java.time.LocalDate expectedArrivalDate, String returnType,
+                                        String removalOrderNo, boolean fba, String documentDocNo,
+                                        String holdReason, Instant releasedAt,
+                                        Instant createdAt, Instant updatedAt) {
+        static ForecastPoolEntryView of(ForecastPoolEntry e) {
+            return new ForecastPoolEntryView(e.getId(), e.getDocNo(), e.getForecastType().name(),
+                    e.getConnectionId(), e.getCustomerId(), e.getWarehouseId(),
+                    e.getExternalForecastNo(), e.getBusinessIdentityKey(), e.getStatus().name(),
+                    e.getSourceType().name(), e.getExecutionType().name(),
+                    e.getSettlementMode().name(), e.getTrackingNo(), e.getArrivalType(),
+                    e.getLoadingType(), e.getExpectedArrivalDate(), e.getReturnType(),
+                    e.getRemovalOrderNo(), e.isFba(),
+                    e.getDocumentDocNo(), e.getHoldReason(), e.getReleasedAt(),
+                    e.getCreatedAt(), e.getUpdatedAt());
+        }
+    }
+
+    public record ForecastPoolLineView(Long id, String externalSku, Long productId,
+                                       String systemSku, int qty, String skuStatus) {
+        static ForecastPoolLineView of(ForecastPoolLine l) {
+            return new ForecastPoolLineView(l.getId(), l.getExternalSku(), l.getProductId(),
+                    l.getSystemSku(), l.getQty(), l.getSkuStatus().name());
+        }
+    }
+
+    public record ForecastPoolDetailView(ForecastPoolEntryView entry,
+                                         List<ForecastPoolLineView> lines) {
+    }
+
+    @GetMapping("/forecast-pool")
+    public ApiResponse<List<ForecastPoolEntryView>> listForecastPool(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestParam(required = false) ForecastPoolEntry.Status status,
+            @RequestParam(required = false) ForecastPoolEntry.ForecastType forecastType) {
+        actor(tenantId, authorization);
+        return ApiResponse.ok(forecastPoolService.list(tenantId, status, forecastType).stream()
+                .map(ForecastPoolEntryView::of).toList());
+    }
+
+    @GetMapping("/forecast-pool/{id}")
+    public ApiResponse<ForecastPoolDetailView> forecastPoolDetail(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable Long id) {
+        actor(tenantId, authorization);
+        ForecastPoolService.ForecastPoolView view = forecastPoolService.getView(tenantId, id);
+        return ApiResponse.ok(new ForecastPoolDetailView(ForecastPoolEntryView.of(view.entry()),
+                view.lines().stream().map(ForecastPoolLineView::of).toList()));
+    }
+
+    @PostMapping("/forecast-pool/{id}/release")
+    public ApiResponse<ForecastPoolEntryView> releaseForecastPool(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable Long id) {
+        OmpActorResolver.Actor actor = actor(tenantId, authorization);
+        return ApiResponse.ok(ForecastPoolEntryView.of(
+                forecastPoolService.release(tenantId, id, actor.account())));
+    }
+
+    /** 运营拒绝预报：待放行/挂起待审/放行受阻可拒绝（原因必填），终态不可逆。 */
+    @PostMapping("/forecast-pool/{id}/reject")
+    public ApiResponse<ForecastPoolEntryView> rejectForecastPool(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable Long id,
+            @Valid @RequestBody RejectPoolRequest req) {
+        OmpActorResolver.Actor actor = actor(tenantId, authorization);
+        return ApiResponse.ok(ForecastPoolEntryView.of(
+                forecastPoolService.reject(tenantId, id, req.reason(), actor.account())));
+    }
+
     // ------------------------------------------------------------ 异常/消息
 
-    public record ExceptionView(Long id, Long connectionId, Long poolEntryId, Long warehouseId,
+    public record ExceptionView(Long id, Long connectionId, Long poolEntryId,
+                                Long forecastPoolEntryId, Long warehouseId,
                                 String type, String reason, String status, String ownerAccount,
                                 String resolvedBy, Instant resolvedAt, String resolution,
                                 Instant createdAt) {
         static ExceptionView of(IntegrationExceptionRecord e) {
             return new ExceptionView(e.getId(), e.getConnectionId(), e.getPoolEntryId(),
-                    e.getWarehouseId(), e.getType().name(), e.getReason(), e.getStatus().name(),
+                    e.getForecastPoolEntryId(), e.getWarehouseId(), e.getType().name(),
+                    e.getReason(), e.getStatus().name(),
                     e.getOwnerAccount(), e.getResolvedBy(), e.getResolvedAt(), e.getResolution(),
                     e.getCreatedAt());
         }
@@ -347,13 +438,15 @@ public class OmpIntegrationController {
     }
 
     public record MessageView(Long id, String direction, Long connectionId, String messageType,
-                              Long poolEntryId, String externalRef, String status,
+                              Long poolEntryId, Long forecastPoolEntryId, String externalRef,
+                              String status,
                               String outcome, int attempts, Instant nextRetryAt,
                               String lastError, String ownerAccount, Instant sentAt,
                               Instant createdAt) {
         static MessageView of(IntegrationMessage m) {
             return new MessageView(m.getId(), m.getDirection().name(), m.getConnectionId(),
-                    m.getMessageType(), m.getPoolEntryId(), m.getExternalRef(),
+                    m.getMessageType(), m.getPoolEntryId(), m.getForecastPoolEntryId(),
+                    m.getExternalRef(),
                     m.getStatus().name(), m.getOutcome(), m.getAttempts(), m.getNextRetryAt(),
                     m.getLastError(), m.getOwnerAccount(), m.getSentAt(), m.getCreatedAt());
         }
@@ -392,6 +485,7 @@ public class OmpIntegrationController {
             @RequestHeader(value = "Authorization", required = false) String authorization) {
         OmpActorResolver.Actor actor = actor(tenantId, authorization);
         poolService.syncShipped(tenantId, actor.account());
+        poolService.syncFeeDetails(tenantId, actor.account());
         return ApiResponse.ok(outboxService.dispatchDue(tenantId, actor.account()));
     }
 }

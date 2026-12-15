@@ -63,14 +63,33 @@ fleex:
         cron: "0 0 11 * * *"
   # 公告附件文件体（Justin 2026-12-13 批准本地持久卷首发 + 存储抽象）：
   # storage-root 必须指向应用专用持久卷（纳入与数据库相协调的备份），
-  # 不得放在代码目录/容器临时层；require-scan=true 时未扫描附件不可发布
-  # （fail-closed），首发未配置扫描服务默认 false、扫描状态如实落 NOT_SCANNED。
+  # 不得放在代码目录/容器临时层。病毒扫描自建 ClamAV 已定案（D0014 §6、
+  # D0017 B4）：生产必须设 scan.provider=clamav（clamd 同机/内网部署、
+  # freshclam 病毒库更新归 Infra），此时 require-scan 强制生效、扫描器
+  # 不可用 fail-closed 拒收、命中隔离 QUARANTINED；provider=noop（开发
+  # 默认）如实落 NOT_SCANNED，require-scan=true 时未扫描不可发布。
   announcement:
     attachment:
       storage-root: ${FLEEX_ANNOUNCEMENT_ATTACHMENT_ROOT:./data/announcement-attachments}
       require-scan: ${FLEEX_ANNOUNCEMENT_ATTACHMENT_REQUIRE_SCAN:false}
+      scan:
+        provider: ${FLEEX_ANNOUNCEMENT_ATTACHMENT_SCAN_PROVIDER:noop}
+        clamav:
+          host: ${FLEEX_CLAMAV_HOST:127.0.0.1}
+          port: ${FLEEX_CLAMAV_PORT:3310}
+          timeout-ms: ${FLEEX_CLAMAV_TIMEOUT_MS:30000}
   # 外部对接一期（ERP 推单通用管道）：连接凭证 AES-GCM 加密密钥
   # （base64 32 字节，生产必须经环境变量注入；未配置时开发占位密钥+告警，
   # 换钥后存量凭证须轮换）。推单面 /openapi/v1/** 与三端业务面路径隔离。
   integration:
     credential-key: ${FLEEX_INTEGRATION_CREDENTIAL_KEY:}
+  # 平台层（D0017 B2，Shopify 首发）：应用凭证属 OMP 租户层，
+  # 开发者申请完成后经环境变量注入；未配置时适配器明示拒绝。
+  platform:
+    shopify:
+      enabled: ${FLEEX_SHOPIFY_ENABLED:true}
+      client-id: ${FLEEX_SHOPIFY_CLIENT_ID:}
+      client-secret: ${FLEEX_SHOPIFY_CLIENT_SECRET:}
+      redirect-uri: ${FLEEX_SHOPIFY_REDIRECT_URI:}
+      scopes: ${FLEEX_SHOPIFY_SCOPES:read_orders,write_orders,read_inventory,write_inventory,read_fulfillments,write_fulfillments}
+      api-version: ${FLEEX_SHOPIFY_API_VERSION:2025-01}

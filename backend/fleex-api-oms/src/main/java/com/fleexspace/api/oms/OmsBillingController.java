@@ -2,6 +2,7 @@ package com.fleexspace.api.oms;
 
 import com.fleexspace.billing.domain.BalanceFlow;
 import com.fleexspace.billing.domain.Bill;
+import com.fleexspace.billing.domain.GenericFeeRecord;
 import com.fleexspace.billing.domain.RechargeOrder;
 import com.fleexspace.billing.freight.service.BillingTrialService;
 import com.fleexspace.billing.freight.service.FreightFacts;
@@ -9,6 +10,7 @@ import com.fleexspace.billing.service.BalanceLedgerService;
 import com.fleexspace.billing.service.BalanceWarningService;
 import com.fleexspace.billing.service.BillService;
 import com.fleexspace.billing.service.FeeFacts;
+import com.fleexspace.billing.service.GenericFeeRecordService;
 import com.fleexspace.billing.service.RechargeService;
 import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.common.error.BizException;
@@ -20,6 +22,7 @@ import com.fleexspace.platform.domain.OmsAccount;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.PositiveOrZero;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -48,11 +51,13 @@ public class OmsBillingController {
     private final BillingTrialService trialService;
     private final OmsOutboundAccessGuard accessGuard;
     private final BalanceWarningService balanceWarningService;
+    private final GenericFeeRecordService genericFeeRecordService;
 
     public OmsBillingController(FeeDocumentService feeDocumentService, BillService billService,
                                 BalanceLedgerService ledgerService, RechargeService rechargeService,
                                 BillingTrialService trialService, OmsOutboundAccessGuard accessGuard,
-                                BalanceWarningService balanceWarningService) {
+                                BalanceWarningService balanceWarningService,
+                                GenericFeeRecordService genericFeeRecordService) {
         this.feeDocumentService = feeDocumentService;
         this.billService = billService;
         this.ledgerService = ledgerService;
@@ -60,6 +65,7 @@ public class OmsBillingController {
         this.trialService = trialService;
         this.accessGuard = accessGuard;
         this.balanceWarningService = balanceWarningService;
+        this.genericFeeRecordService = genericFeeRecordService;
     }
 
     public record SubmitRechargeRequest(@NotBlank(message = "充值币种必选") String currency, @NotNull(message = "充值金额不能为空") BigDecimal amount, String serialNo,
@@ -76,6 +82,20 @@ public class OmsBillingController {
     public ApiResponse<List<Bill>> bills(@RequestHeader("X-Tenant-Id") Long tenantId,
                                          @RequestParam Long customerId) {
         return ApiResponse.ok(billService.listForOms(tenantId, customerId));
+    }
+
+    /**
+     * OMS 通用费用明细（盘点 A21，D0003）：账号定归属客户（不接受自报
+     * customerId，跨客户隔离同 balance-warning 口径）；回本客户未作废记录
+     * （未出账/已出账，已出账带 billId 与账单总额对账），已作废不出客户面。
+     * 账号不存在回 404 ACCOUNT_NOT_FOUND。
+     */
+    @GetMapping("/generic-fee-records")
+    public ApiResponse<List<GenericFeeRecord>> genericFeeRecords(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestParam String account) {
+        OmsAccount acc = accessGuard.resolveAccount(tenantId, account);
+        return ApiResponse.ok(genericFeeRecordService.listForOms(tenantId, acc.getCustomerId()));
     }
 
     @PostMapping("/bills/{id}/confirm")
@@ -131,12 +151,15 @@ public class OmsBillingController {
         return ApiResponse.ok(rechargeService.listForCustomer(tenantId, customerId));
     }
 
-    /** 试算请求：与 OMP 试算同形态（单包裹口径），与实扣同源（BillingTrialService）。 */
+    /** 试算请求：与 OMP 试算同形态（单包裹口径），与实扣同源（BillingTrialService）。boxWeightsLb 为逐箱重量事实（lb，盘点 A12）：
+     * ELIGIBLE_BOX_QTY 按 ≤ boxWeightLimitLb（含等于）数合格箱、BOX_QTY 取箱数；
+     * 省略/null = 空箱集（合格箱数 0，与实扣无逐箱事实同口径）。 */
     public record TrialRequest(@NotNull(message = "客户不能为空") Long customerId, @NotNull(message = "仓库不能为空") Long warehouseId, @NotBlank(message = "渠道编码不能为空") String channelCode,
                                @NotNull(message = "业务日期不能为空") LocalDate businessDate, @NotNull(message = "实际重量不能为空") BigDecimal actualWeightKg,
                                BigDecimal lengthCm, BigDecimal widthCm, BigDecimal heightCm,
                                String recipientZip, String recipientCountry, String recipientState,
-                               FreightFacts.AddressType addressType, int qty, BigDecimal insuredAmount) {
+                               FreightFacts.AddressType addressType, int qty, BigDecimal insuredAmount,
+                               List<@NotNull(message = "逐箱重量不能为空") @PositiveOrZero(message = "逐箱重量不能为负") BigDecimal> boxWeightsLb) {
     }
 
     /**
@@ -161,6 +184,8 @@ public class OmsBillingController {
                 .channelCode(req.channelCode())
                 .businessDate(req.businessDate())
                 .qty(req.qty())
+                .boxQty(req.boxWeightsLb() == null ? 0 : req.boxWeightsLb().size())
+                .boxWeightsLb(req.boxWeightsLb())
                 .actualWeightKg(req.actualWeightKg())
                 .totalVolumeCm3(volumeCm3)
                 .build();

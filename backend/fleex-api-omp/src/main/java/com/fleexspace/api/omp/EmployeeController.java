@@ -99,6 +99,22 @@ public class EmployeeController {
                                    long total, int page, int size) {
     }
 
+    public record BindingPageView(
+            List<EmployeeResponsibilityService.CustomerResponsibleEmployeeView> items,
+            long total, int page, int size) {
+    }
+
+    /** 平台角色候选视图（盘点 A20）：新建员工当场选角色只需 id+名称，权限集不出本面。 */
+    public record RoleView(Long id, String name) {
+    }
+
+    @GetMapping("/roles")
+    public ApiResponse<List<RoleView>> listRoles(@RequestHeader("X-Tenant-Id") Long tenantId) {
+        return ApiResponse.ok(employeeService.listRoles(tenantId).stream()
+                .map(r -> new RoleView(r.getId(), r.getName()))
+                .toList());
+    }
+
     @PostMapping("/roles")
     public ApiResponse<PlatformRole> createRole(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                 @Valid @RequestBody CreateRoleRequest req) {
@@ -213,12 +229,30 @@ public class EmployeeController {
                 req == null ? null : req.employeeId(), actor(tenantId, authorization)));
     }
 
+    /**
+     * 员工候选集（盘点 A8）：选择器候选全量下发，不受员工列表 size=200
+     * 上限截断；keyword/status 可选收窄，缺省全状态。
+     */
+    @GetMapping("/employees/candidates")
+    public ApiResponse<List<EmployeeResponsibilityService.EmployeeView>> employeeCandidates(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) Employee.Status status) {
+        return ApiResponse.ok(responsibilityService.employeeCandidates(tenantId, keyword, status));
+    }
+
+    /** 绑定清单服务端分页（盘点 A7）：items/total/page/size 与员工列表同形。 */
     @GetMapping("/employee-customer-bindings")
-    public ApiResponse<List<EmployeeResponsibilityService.CustomerResponsibleEmployeeView>> listBindings(
+    public ApiResponse<BindingPageView> listBindings(
             @RequestHeader("X-Tenant-Id") Long tenantId,
             @RequestParam(required = false) Long employeeId,
-            @RequestParam(defaultValue = "false") boolean unboundOnly) {
-        return ApiResponse.ok(responsibilityService.listBindings(tenantId, employeeId, unboundOnly));
+            @RequestParam(defaultValue = "false") boolean unboundOnly,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
+        EmployeeResponsibilityService.BindingPage result =
+                responsibilityService.pageBindings(tenantId, employeeId, unboundOnly, page, size);
+        return ApiResponse.ok(new BindingPageView(
+                result.items(), result.total(), result.page(), result.size()));
     }
 
     @GetMapping("/employees/{id}/disable-preview")

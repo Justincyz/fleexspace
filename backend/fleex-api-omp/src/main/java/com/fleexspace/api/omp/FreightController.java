@@ -22,6 +22,7 @@ import com.fleexspace.common.api.ApiResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.PositiveOrZero;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -402,12 +403,15 @@ public class FreightController {
 
     // ---------------------------------------------------------- 费用试算
 
-    /** 试算请求：与实扣同源（BillingTrialService），入参为计费事实的 REST 形态（单包裹口径）。 */
+    /** 试算请求：与实扣同源（BillingTrialService），入参为计费事实的 REST 形态（单包裹口径）。boxWeightsLb 为逐箱重量事实（lb，盘点 A12）：
+     * ELIGIBLE_BOX_QTY 按 ≤ boxWeightLimitLb（含等于）数合格箱、BOX_QTY 取箱数；
+     * 省略/null = 空箱集（合格箱数 0，与实扣无逐箱事实同口径）。 */
     public record TrialRequest(@NotNull(message = "客户不能为空") Long customerId, @NotNull(message = "仓库不能为空") Long warehouseId, @NotBlank(message = "渠道编码不能为空") String channelCode,
                                @NotNull(message = "业务日期不能为空") LocalDate businessDate, @NotNull(message = "实际重量不能为空") BigDecimal actualWeightKg,
                                BigDecimal lengthCm, BigDecimal widthCm, BigDecimal heightCm,
                                String recipientZip, String recipientCountry, String recipientState,
-                               FreightFacts.AddressType addressType, int qty, BigDecimal insuredAmount) {
+                               FreightFacts.AddressType addressType, int qty, BigDecimal insuredAmount,
+                               List<@NotNull(message = "逐箱重量不能为空") @PositiveOrZero(message = "逐箱重量不能为负") BigDecimal> boxWeightsLb) {
     }
 
     @PostMapping("/trial")
@@ -422,6 +426,8 @@ public class FreightController {
                 .channelCode(req.channelCode())
                 .businessDate(req.businessDate())
                 .qty(req.qty())
+                .boxQty(req.boxWeightsLb() == null ? 0 : req.boxWeightsLb().size())
+                .boxWeightsLb(req.boxWeightsLb())
                 .actualWeightKg(req.actualWeightKg())
                 .totalVolumeCm3(volumeCm3)
                 .build();

@@ -22,6 +22,9 @@ import com.fleexspace.platform.service.AuditService;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -35,6 +38,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -83,6 +87,11 @@ public class EmployeeResponsibilityService {
                                                   String customerStatus, Long employeeId,
                                                   String employeeAccount, String employeeName,
                                                   List<String> warnings) {
+    }
+
+    /** 绑定清单分页响应（盘点 A7）：items 为本页行（客户 id 升序），total 为同筛选口径总数。 */
+    public record BindingPage(List<CustomerResponsibleEmployeeView> items,
+                              long total, int page, int size) {
     }
 
     public record TransferTarget(Long employeeId, String account, String name,
@@ -349,27 +358,68 @@ public class EmployeeResponsibilityService {
         return bindingView(tenantId, customer, binding);
     }
 
+    /**
+     * 绑定清单服务端分页（盘点 A7，契约 OMP v1.0.33）：宇宙 = 未软删客户
+     * （未绑定显式成行），employeeId 筛某员工名下、unboundOnly 筛未绑定，
+     * 两者互斥；分页下推数据库（客户 id 升序），本页行批量装配——绑定行、
+     * 负责员工、仓库目录各一次查询，不再逐行查询。page 0 起、size 1~200，
+     * 参数非法直接拒绝不静默钳制（与员工列表分页同口径）。
+     */
     @Transactional(readOnly = true)
-    public List<CustomerResponsibleEmployeeView> listBindings(Long tenantId, Long employeeId,
-                                                              boolean unboundOnly) {
+    public BindingPage pageBindings(Long tenantId, Long employeeId, boolean unboundOnly,
+                                    int page, int size) {
         if (employeeId != null && unboundOnly) {
             throw new BizException(ErrorCode.VALIDATION_FAILED,
                     "employeeId 与 unboundOnly 不可同时筛选");
         }
-        Map<Long, EmployeeCustomerBinding> byCustomer = bindingRepository.findByTenantId(tenantId)
-                .stream().collect(Collectors.toMap(EmployeeCustomerBinding::getCustomerId,
-                        Function.identity(), (a, b) -> a));
-        return customerRepository.findByTenantIdAndDeletedFalse(tenantId).stream()
-                .sorted(Comparator.comparing(Customer::getId))
-                .filter(c -> {
-                    EmployeeCustomerBinding b = byCustomer.get(c.getId());
-                    if (unboundOnly) {
-                        return b == null;
-                    }
-                    return employeeId == null || (b != null && employeeId.equals(b.getEmployeeId()));
-                })
-                .map(c -> bindingView(tenantId, c, byCustomer.get(c.getId())))
+        if (page < 0 || size < 1 || size > 200) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "分页参数非法：page 须 ≥ 0、size 须在 1~200 之间（收到 page=" + page + ", size=" + size + "）");
+        }
+        PageRequest pageable = PageRequest.of(page, size, Sort.by("id").ascending());
+        Page<Customer> result;
+        if (employeeId != null) {
+            List<Long> customerIds = bindingRepository
+                    .findByTenantIdAndEmployeeIdOrderByCustomerIdAsc(tenantId, employeeId)
+                    .stream().map(EmployeeCustomerBinding::getCustomerId).toList();
+            result = customerIds.isEmpty()
+                    ? Page.empty(pageable)
+                    : customerRepository.findByTenantIdAndDeletedFalseAndIdIn(
+                            tenantId, customerIds, pageable);
+        } else if (unboundOnly) {
+            List<Long> boundIds = bindingRepository.findBoundCustomerIdsByTenantId(tenantId);
+            result = boundIds.isEmpty()
+                    ? customerRepository.findByTenantIdAndDeletedFalse(tenantId, pageable)
+                    : customerRepository.findByTenantIdAndDeletedFalseAndIdNotIn(
+                            tenantId, boundIds, pageable);
+        } else {
+            result = customerRepository.findByTenantIdAndDeletedFalse(tenantId, pageable);
+        }
+        return new BindingPage(bindingViews(tenantId, result.getContent()),
+                result.getTotalElements(), page, size);
+    }
+
+    /**
+     * 员工候选集（盘点 A8，契约 OMP v1.0.33）：选择器候选专用全量读面，
+     * 不分页、不受员工列表 size=200 上限截断（员工超 200 时候选仍完整）；
+     * keyword（账号或姓名包含匹配，大小写不敏感）与 status 均为可选收窄，
+     * 缺省全状态（停用员工是否可选由选择器按场景过滤，服务端不预删）；
+     * id 升序，视图与员工列表同形（含上级/数据范围/绑定计数，不含
+     * passwordHash）。
+     */
+    @Transactional(readOnly = true)
+    public List<EmployeeView> employeeCandidates(Long tenantId, String keyword,
+                                                 Employee.Status status) {
+        String kw = (keyword == null || keyword.isBlank())
+                ? null : keyword.trim().toLowerCase(Locale.ROOT);
+        List<Employee> candidates = employeeRepository.findByTenantId(tenantId).stream()
+                .sorted(Comparator.comparing(Employee::getId))
+                .filter(e -> status == null || e.getStatus() == status)
+                .filter(e -> kw == null
+                        || e.getAccount().toLowerCase(Locale.ROOT).contains(kw)
+                        || e.getName().toLowerCase(Locale.ROOT).contains(kw))
                 .toList();
+        return employeeViews(tenantId, candidates);
     }
 
     /**
@@ -451,9 +501,46 @@ public class EmployeeResponsibilityService {
                                                         EmployeeCustomerBinding binding) {
         Employee employee = binding == null ? null : employeeRepository
                 .findByTenantIdAndId(tenantId, binding.getEmployeeId()).orElse(null);
+        Map<Long, Warehouse> warehouses = employee == null ? Map.of()
+                : warehouseRepository.findByTenantId(tenantId).stream()
+                        .collect(Collectors.toMap(Warehouse::getId, Function.identity(), (a, b) -> a));
+        return bindingView(customer, binding, employee, warehouses);
+    }
+
+    /** 本页批量装配（盘点 A7）：绑定行/负责员工/仓库目录各一次查询。 */
+    private List<CustomerResponsibleEmployeeView> bindingViews(Long tenantId,
+                                                               List<Customer> customers) {
+        if (customers.isEmpty()) {
+            return List.of();
+        }
+        List<Long> customerIds = customers.stream().map(Customer::getId).toList();
+        Map<Long, EmployeeCustomerBinding> byCustomer = bindingRepository
+                .findByTenantIdAndCustomerIdIn(tenantId, customerIds).stream()
+                .collect(Collectors.toMap(EmployeeCustomerBinding::getCustomerId,
+                        Function.identity(), (a, b) -> a));
+        Set<Long> employeeIds = byCustomer.values().stream()
+                .map(EmployeeCustomerBinding::getEmployeeId).collect(Collectors.toSet());
+        Map<Long, Employee> employeesById = employeeIds.isEmpty() ? Map.of()
+                : employeeRepository.findAllById(employeeIds).stream()
+                        .filter(e -> tenantId.equals(e.getTenantId()))
+                        .collect(Collectors.toMap(Employee::getId, Function.identity(), (a, b) -> a));
+        Map<Long, Warehouse> warehouses = employeeIds.isEmpty() ? Map.of()
+                : warehouseRepository.findByTenantId(tenantId).stream()
+                        .collect(Collectors.toMap(Warehouse::getId, Function.identity(), (a, b) -> a));
+        return customers.stream().map(c -> {
+            EmployeeCustomerBinding binding = byCustomer.get(c.getId());
+            Employee employee = binding == null ? null : employeesById.get(binding.getEmployeeId());
+            return bindingView(c, binding, employee, warehouses);
+        }).toList();
+    }
+
+    private CustomerResponsibleEmployeeView bindingView(Customer customer,
+                                                        EmployeeCustomerBinding binding,
+                                                        Employee employee,
+                                                        Map<Long, Warehouse> warehouses) {
         List<String> warnings = new ArrayList<>();
         if (employee != null) {
-            warnings.addAll(usableWarehouseWarnings(tenantId, customer, employee));
+            warnings.addAll(usableWarehouseWarnings(customer, employee, warehouses));
             if (employee.getStatus() != Employee.Status.ENABLED) {
                 warnings.add("负责员工已停用，请改绑启用员工");
             }
@@ -467,7 +554,8 @@ public class EmployeeResponsibilityService {
     }
 
     /** 日常绑定警告：负责员工 OMP 可见仓不覆盖客户部分可用仓（不拦截）。 */
-    private List<String> usableWarehouseWarnings(Long tenantId, Customer customer, Employee employee) {
+    private List<String> usableWarehouseWarnings(Customer customer, Employee employee,
+                                                 Map<Long, Warehouse> warehouses) {
         if (employee.getOmpVisibleWarehouseIds().isEmpty()
                 || customer.getUsableWarehouseIds().isEmpty()) {
             return List.of();
@@ -477,8 +565,6 @@ public class EmployeeResponsibilityService {
         if (missing.isEmpty()) {
             return List.of();
         }
-        Map<Long, Warehouse> warehouses = warehouseRepository.findByTenantId(tenantId).stream()
-                .collect(Collectors.toMap(Warehouse::getId, Function.identity(), (a, b) -> a));
         String names = missing.stream()
                 .map(id -> warehouses.containsKey(id) ? warehouses.get(id).getCode() : "#" + id)
                 .collect(Collectors.joining("、"));
@@ -924,7 +1010,7 @@ public class EmployeeResponsibilityService {
                     c == null ? "UNKNOWN" : c.getStatus().name(),
                     flight.count, reasons.isEmpty(), reasons));
             if (target != null && c != null) {
-                warnings.addAll(usableWarehouseWarnings(tenantId, c, target).stream()
+                warnings.addAll(usableWarehouseWarnings(c, target, warehouses).stream()
                         .map(w -> "客户 " + c.getCode() + "：" + w).toList());
             }
         }

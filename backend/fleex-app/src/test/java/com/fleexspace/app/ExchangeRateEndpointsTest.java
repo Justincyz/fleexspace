@@ -204,6 +204,27 @@ class ExchangeRateEndpointsTest extends AbstractIntegrationTest {
                 .andExpect(status().isNotFound());
     }
 
+    @Test
+    void auditDetail_rateScaleUnified_updateAndDeleteSameForm() throws Exception {
+        // 登记小项清理三（QA 第 38 轮登记③）：维护留痕请求原文与删除留痕落库 scale-8 形
+        // 统一去尾零 plain 形，同一汇率两处 detail 逐字一致。
+        long tid = newTenant();
+        saveRate(tid, "USD", "JPY", "155.01000000");
+        saveRate(tid, "USD", "JPY", "155.01");
+        String body = mockMvc.perform(get("/api/omp/exchange-rates").header("X-Tenant-Id", tid))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        long id = ((Number) com.jayway.jsonpath.JsonPath.read(body, "$.data[0].id")).longValue();
+        mockMvc.perform(delete("/api/omp/exchange-rates/" + id).header("X-Tenant-Id", tid))
+                .andExpect(status().isOk());
+
+        assertThat(auditLogRepository.findByTenantIdAndActionOrderByCreatedAtAsc(tid, "EXCHANGE_RATE_UPDATED"))
+                .extracting(com.fleexspace.platform.domain.AuditLog::getDetail)
+                .containsExactly("USD->JPY=155.01", "USD->JPY=155.01");
+        assertThat(auditLogRepository.findByTenantIdAndActionOrderByCreatedAtAsc(tid, "EXCHANGE_RATE_DELETED"))
+                .extracting(com.fleexspace.platform.domain.AuditLog::getDetail)
+                .containsExactly("USD->JPY=155.01");
+    }
+
     // ---------------------------------------------------------- 操作日志
 
     @Test

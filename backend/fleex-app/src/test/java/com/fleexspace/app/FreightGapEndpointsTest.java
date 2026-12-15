@@ -451,4 +451,68 @@ class FreightGapEndpointsTest extends AbstractIntegrationTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"));
     }
+
+    // ---------------------------------------------------------- ④ 逐箱事实试算（盘点 A12）
+
+    @Test
+    void trial_boxWeightsLb_eligibleBoxQtyCounted() throws Exception {
+        Fx fx = scenario();
+        PricingPlan plan = approvedPlan(fx, "QS-G08-A12");
+        // 出库合格箱费：单箱 ≤50lb（含等于）2/箱，全部渠道
+        JsonNode feeItem = dataOf(mockMvc.perform(post("/api/omp/fee-items")
+                        .header("X-Tenant-Id", fx.tenantId())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"A12合格箱费","category":"OUTBOUND_OPERATION",
+                                 "calcVariable":"ELIGIBLE_BOX_QTY","pricingMode":"PER_UNIT",
+                                 "boxWeightLimitLb":50,"applicableChannels":["ALL_CHANNELS"],
+                                 "rules":[{"conditions":[],"tiers":[{"rangeFrom":null,"rangeTo":null,"unitPrice":2}]}]}
+                                """))
+                .andExpect(status().isOk()));
+        mockMvc.perform(post("/api/omp/pricing-plans/{id}/fee-items", plan.getId())
+                        .header("X-Tenant-Id", fx.tenantId())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"feeItemId\": %d, \"confirmed\": true}"
+                                .formatted(feeItem.path("id").asLong())))
+                .andExpect(status().isOk());
+
+        String base = """
+                {"customerId": %d, "warehouseId": %d, "channelCode": "G08A12",
+                 "businessDate": "2026-06-15", "actualWeightKg": 63.5, "qty": 3%s}
+                """;
+        // 省略逐箱事实 → 空箱集，合格箱数 0，操作费 0（与实扣无逐箱事实同口径）
+        JsonNode noBoxes = dataOf(mockMvc.perform(post("/api/omp/freight/trial")
+                        .header("X-Tenant-Id", fx.tenantId())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(base.formatted(fx.customer().getId(), fx.warehouseId(), "")))
+                .andExpect(status().isOk()));
+        assertAmount("0", noBoxes.path("operationFeeTotal"));
+
+        // 逐箱 [10, 50, 80]lb → 10/50 两箱合格（含等于上限）× 2 = 4.0000
+        String withBoxes = base.formatted(fx.customer().getId(), fx.warehouseId(),
+                ", \"boxWeightsLb\": [10, 50, 80]");
+        JsonNode ompTrial = dataOf(mockMvc.perform(post("/api/omp/freight/trial")
+                        .header("X-Tenant-Id", fx.tenantId())
+                        .contentType(MediaType.APPLICATION_JSON).content(withBoxes))
+                .andExpect(status().isOk()));
+        assertAmount("4", ompTrial.path("operationFeeTotal"));
+
+        // OMS 试算同形态同值
+        JsonNode omsTrial = dataOf(mockMvc.perform(post("/api/oms/billing/trial")
+                        .param("account", fx.account())
+                        .header("X-Tenant-Id", fx.tenantId())
+                        .contentType(MediaType.APPLICATION_JSON).content(withBoxes))
+                .andExpect(status().isOk()));
+        assertAmount("4", omsTrial.path("operationFeeTotal"));
+
+        // 负逐箱重量 → 400 明示，不静默当 0 箱
+        mockMvc.perform(post("/api/omp/freight/trial")
+                        .header("X-Tenant-Id", fx.tenantId())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(base.formatted(fx.customer().getId(), fx.warehouseId(),
+                                ", \"boxWeightsLb\": [10, -1]")))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString("逐箱重量不能为负")));
+    }
 }

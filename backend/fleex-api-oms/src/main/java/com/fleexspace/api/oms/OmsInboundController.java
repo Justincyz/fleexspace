@@ -50,7 +50,8 @@ public class OmsInboundController {
     public record CreateInboundRequest(@NotNull(message = "客户不能为空") Long customerId, @NotNull(message = "仓库不能为空") Long warehouseId,
                                        InboundOrder.ArrivalType arrivalType, String trackingNo,
                                        Long stagingLocationId, @Valid List<LineRequest> lines,
-                                       InboundOrder.LoadingType loadingType) {
+                                       InboundOrder.LoadingType loadingType,
+                                       java.time.LocalDate expectedArrivalDate) {
     }
 
     @PostMapping
@@ -62,7 +63,7 @@ public class OmsInboundController {
                 req.stagingLocationId(),
                 req.lines() == null ? List.of() : req.lines().stream()
                         .map(l -> new InboundService.LineSpec(l.productId(), l.forecastQty())).toList(),
-                req.loadingType());
+                req.loadingType(), req.expectedArrivalDate());
         return ApiResponse.ok(inboundService.createOrder(tenantId, cmd, account));
     }
 

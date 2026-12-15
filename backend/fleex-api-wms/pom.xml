@@ -33,6 +33,11 @@
             <groupId>com.fleexspace</groupId>
             <artifactId>fleex-outbound</artifactId>
         </dependency>
+        <!-- 首页区间费用卡（WP-10 盘点 #7）：当前仓费用汇总走计费域共享读面 -->
+        <dependency>
+            <groupId>com.fleexspace</groupId>
+            <artifactId>fleex-billing</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-web</artifactId>

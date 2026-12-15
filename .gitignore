@@ -21,6 +21,9 @@ tmp/
 *.txz
 pgdata/
 embedded-pg/
+# QA 运行期附件存储根（公告附件文件体落点，QA 第 55–59 轮登记）：只在本机生成，禁止入库
+qa/automation/data/
+qa/e2e/data/
 
 # ===== 本地环境与密钥 =====
 .env

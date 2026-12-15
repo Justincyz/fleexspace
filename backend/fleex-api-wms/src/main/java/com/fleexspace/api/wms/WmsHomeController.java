@@ -1,6 +1,10 @@
 package com.fleexspace.api.wms;
 
 import com.fleexspace.api.wms.service.WmsHomeSummaryService;
+import com.fleexspace.billing.service.HomeRangeSummaryService;
+import org.springframework.format.annotation.DateTimeFormat;
+
+import java.time.LocalDate;
 import com.fleexspace.common.api.ApiResponse;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -18,9 +22,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class WmsHomeController {
 
     private final WmsHomeSummaryService homeSummaryService;
+    private final HomeRangeSummaryService homeRangeSummaryService;
 
-    public WmsHomeController(WmsHomeSummaryService homeSummaryService) {
+    public WmsHomeController(WmsHomeSummaryService homeSummaryService,
+                             HomeRangeSummaryService homeRangeSummaryService) {
         this.homeSummaryService = homeSummaryService;
+        this.homeRangeSummaryService = homeRangeSummaryService;
     }
 
     @GetMapping("/summary")
@@ -28,5 +35,17 @@ public class WmsHomeController {
             @RequestHeader("X-Tenant-Id") Long tenantId,
             @RequestParam Long warehouseId) {
         return ApiResponse.ok(homeSummaryService.summary(tenantId, warehouseId));
+    }
+
+    /** 首页区间汇总（WP-10 盘点 #6/#7）：当前仓库自定义区间单量双值 + 逐币种费用。 */
+    @GetMapping("/range")
+    public ApiResponse<HomeRangeSummaryService.HomeRangeSummary> range(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestParam Long warehouseId,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            @RequestParam(required = false) HomeRangeSummaryService.FeeCaliber feeCaliber) {
+        return ApiResponse.ok(homeRangeSummaryService.forWarehouse(
+                tenantId, warehouseId, from, to, feeCaliber));
     }
 }
