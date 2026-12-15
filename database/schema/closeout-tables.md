@@ -110,3 +110,7 @@
 ## bl_generic_fee_record — 通用费用记录（第二十一支迁移，2026-12-12 Infra 已落定）
 
 决策 D0003 / P0012 项三 c / 规格 §7.8：头程等未结构化费用的独立记账载体，不经报价方案计价。状态 `UNBILLED` 未出账（创建只记账不扣款）→ `BILLED` 已出账（账单汇集时点转入并过账 `GENERIC_FEE_CHARGE`，账单废弃回滚 `UNBILLED` 并冲回 `GENERIC_FEE_REVERSAL`）；`UNBILLED` → `VOIDED` 已作废终态（不物理删除，已出账须先废弃账单回滚）。唯一约束 `uq_bl_generic_fee_record_doc_no`（tenant_id + doc_no）；CHECK：金额非零、状态三值、关联单据类型五值与类型/单号同有同无、状态与 bill_id/作废字段一致性（未出账/已出账须 voided_by/voided_at/void_reason 均空——void_reason 一致性为 Infra 落定修正补齐；已作废须 voided_by 非空白 + voided_at 非空，作废原因服务层可空不强制）。`bl_balance_flow.type` CHECK 同支扩 `GENERIC_FEE_CHARGE` / `GENERIC_FEE_REVERSAL` 两值（与 `BalanceFlow.Type` 七值逐字相符）。索引：`idx_bl_generic_fee_record_customer`（tenant_id + customer_id + status，列表与汇集候选）、`idx_bl_generic_fee_record_bill`（tenant_id + bill_id，账单内回查与废弃回滚）。
+
+## bl_dashboard_config — 看板勾选配置（第二十六支迁移，2026-12-15 Backend 提出，Infra 已评审落定）
+
+决策 D0017 B5 / 补丁 P0017 / 规格 §9.2：客户在 UI 自定义勾选的看板字段/顺序/显隐/参数，按（端 × 配置归属）保存——`end_code` 三值 OMP/OMS/WMS，`owner_key` OMS=客户账号、OMP=TENANT、WMS=仓库 id 字符串；`items_json` 为勾选项数组 JSON 文本 `[{key,visible,sortOrder,params}]`，字段 key 须在后端字段目录内且适用于本端（服务层校验，DB 不兜底目录成员）。唯一约束 `uq_bl_dashboard_config_owner`（tenant_id + end_code + owner_key）；CHECK：end_code 三值、owner_key 非空白。索引 `idx_bl_dashboard_config_owner`（tenant_id + end_code + owner_key，配置读面）。存量口径：新表空起步、无回填；无保存记录时服务层回目录默认勾选（customized=false），不落空行。实现见 backend/README §91。

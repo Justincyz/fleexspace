@@ -38,7 +38,9 @@ import java.util.stream.Collectors;
  * 受众可见 + 附件 READY，不可见统一 404 不泄露存在性。storage_key 永不
  * 出服务端。上传/移除/下载全写审计（不记录存储键与文件内容）。
  *
- * <p>病毒扫描：首发未配置扫描服务，扫描状态如实落 NOT_SCANNED；
+ * <p>病毒扫描：自建 ClamAV 已定案（D0014 §6、D0017 B4）——
+ * scan.provider=clamav 装配真实扫描且 require-scan 强制生效；
+ * 未配置扫描服务时状态如实落 NOT_SCANNED，
  * {@code require-scan=true} 时 fail-closed（未扫描不可发布）；扫描命中
  * 恒隔离（QUARANTINED，不可发布/下载）。
  */
@@ -60,14 +62,18 @@ public class AnnouncementAttachmentService {
                                          OmsAccountService omsAccountService,
                                          AuditService auditService,
                                          @Value("${fleex.announcement.attachment.require-scan:false}")
-                                         boolean requireScan) {
+                                         boolean requireScan,
+                                         @Value("${fleex.announcement.attachment.scan.provider:noop}")
+                                         String scanProvider) {
         this.announcementRepository = announcementRepository;
         this.attachmentRepository = attachmentRepository;
         this.storage = storage;
         this.virusScanner = virusScanner;
         this.omsAccountService = omsAccountService;
         this.auditService = auditService;
-        this.requireScan = requireScan;
+        // provider=clamav 时 require-scan 强制生效（D0017 B4）：已装配真实
+        // 扫描的环境不允许未扫描附件发布，不依赖运维另记开关
+        this.requireScan = requireScan || "clamav".equalsIgnoreCase(scanProvider);
     }
 
     /** 下载载荷：文件体流 + 呈现元数据（调用方负责关流）。 */
@@ -161,6 +167,11 @@ public class AnnouncementAttachmentService {
             AttachmentVirusScanner.ScanResult scan;
             try (InputStream in = storage.open(stored.storageKey())) {
                 scan = virusScanner.scan(name.fileName(), in);
+            } catch (IOException e) {
+                // fail-closed 明示（D0014 §6）：扫描不可用拒收，不落行、
+                // 已存对象由外层 catch 清理；不以 500 通用错掩盖原因
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "病毒扫描未完成，附件拒收（fail-closed）: " + name.fileName());
             }
             AnnouncementAttachment att = new AnnouncementAttachment();
             att.setTenantId(tenantId);

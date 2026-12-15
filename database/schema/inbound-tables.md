@@ -28,6 +28,7 @@
 | customer_id / warehouse_id | bigint 非空 | 客户与目标仓（无外键） |
 | arrival_type | varchar(24) 非空 | 到仓方式：`EXPRESS_PARCEL` 快递包裹 / `FCL_20GP` / `FCL_40HQ` / `FCL_45HQ`（45GP 不存在，批次 I 口径） |
 | tracking_no | varchar(64) | 跟踪号，到仓扫描命中键之一 |
+| expected_arrival_date | date | 入库预计到达日期（第二十八支已落定，盘点 A25/B11）：OMS 建单入参 / ERP 入库预报放行同源落库，三端读面同源；可空、无 DB DEFAULT，省略 = 未申报 null 不伪造 |
 | staging_location_id | bigint | 收货暂存库位（已收货未上架的物理落点） |
 | status | varchar(24) 非空 | 状态机（规格 §5.2）：`DRAFT` → `PENDING_REVIEW` → `SUBMITTED` → `RECEIVING` → `RECEIVED` → `PUTAWAY_IN_PROGRESS` → `COMPLETED`；驳回 `REJECTED` 可改后重提；取消 `CANCELLING` → `CANCELLED` 两段式 |
 | has_abnormal | boolean 非空 | 是否存在差异/异常（少收、超收等） |
@@ -135,7 +136,7 @@
 | qty | integer 非空 | 计费数量 |
 | unit_price / amount | numeric(19,4) 非空 | 单价 / 行金额（= 数量 × 单价，4 位小数） |
 
-注：费用两表未加数量/金额非负 CHECK——WP-07/WP-09 可能引入调整/冲销行，负数语义未定，待其口径定后另行追加（Infra 评审决定，见迁移文件头注）。
+注（2026-12-14 对齐，盘点 A10）：费用两表未加数量/金额非负 CHECK，且为定案口径、不再待追加——WP-07/WP-09 已落地，调整行负数语义已定：费用单人工调整行金额可负（`FeeDocumentAdjustmentService.addAdjustment` 增减额可负、仅拒零额），冲销/调整以负行表达，故非负 CHECK 与业务语义相悖、明确不加（原「待口径定后另行追加」备案至此销项）。
 索引：`idx_in_fee_document_line_doc`（按费用单取行）。
 
 ## in_claim_order — 入库认领单

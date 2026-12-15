@@ -957,3 +957,122 @@ Backend 在分支 `feat/backend-p0005-billing-weights` @ 63697ae 交付 P0005 �
 - 任一其他环境如曾以草案形态应用过第二十四支，落定后校验和变化（仅头注），须 reset 后重跑全链；本机共享 dev 经实查未应用（见上），无此处置。
 - 存量账单 generate_date 为 `created_at` 日期回填值，与运营当时选定日期可能有差（Backend §80 已登记），不追溯修正。
 - 既有待办不变。
+
+## 2026-12-14 · 预报池第二十五支迁移 Infra 审核与落定（Infra Owner，分支 feat/infra-migration25）
+
+### 审核结论：通过，落定（含两项 CHECK 兜底修正，登记于下）
+
+- **衔接与版本**：`V20261214180000__add_integration_forecast_pool.sql` 时间戳版本全目录唯一，衔接第二十四支 `V20261213210000` 之后；新表 2 张（`int_forecast_pool` 预报池 / `int_forecast_pool_line` 申报轨明细）+ 3 条索引 + 存量 `int_message`/`int_exception` 各增 `forecast_pool_entry_id` 落点列（存量为空、不回填，与订单池 `pool_entry_id` 分开不混义）。回滚口径（drop 两新表 + 两落点列；存量消息/异常本体不动）成立；既有 24 支迁移原文一字未动。
+- **逐列对齐**：两表与实体（含 BaseEntity 六列）逐项一致——`int_forecast_pool` 30 列（doc_no/forecast_type/connection_id/customer_id/external_forecast_no/business_identity_key/status/source_type/execution_type/settlement_mode/payload_fingerprint 非空，枚举值域 forecast_type 两值、status 六值、source_type 四值、execution_type 两值、settlement_mode 两值与 `ForecastPoolEntry` 及 `IntegrationCanonical` 逐字相符，arrival_type/loading_type/return_type 值域与核心枚举摄入校验口径相符，fba boolean 非空，document_id/document_doc_no/hold_reason/payload_json/released_at 可空；三唯一约束名 `uq_int_fpool_doc_no`/`uq_int_fpool_connection_external`/`uq_int_fpool_business_identity` 与实体 `@UniqueConstraint` 逐字相符，双键按预报类型分命名空间）；`int_forecast_pool_line` 18 列（forecast_pool_entry_id/external_sku/qty/sku_status 非空，sku_status 三值相符，申报尺寸 numeric(10,2)/重量 numeric(10,3)/单价 numeric(19,4)，与订单池明细同形）。两落点列 bigint 可空与 `IntegrationMessage`/`IntegrationExceptionRecord` 字段相符。跨表引用一律 id 列、无 FK，合全仓约定；实体侧零改动。
+- **CHECK 口径审查**：各枚举域；明细 qty > 0；类型专属字段互斥（入库无退件字段、退件无到仓/装柜且 return_type 必填只收 BUYER/PLATFORM，服务商退件无推单入口）；状态形状与服务层全部写入形态逐一对应（进池待放行/挂起/拦截、放行落 document+released_at、放行受阻/运营拒绝保留已建单关联、池内取消与已放行后取消两形态）。仓库配对、SKU 解析、直通规则为服务层语义，维持服务层。申报尺寸/重量无非负 CHECK——ERP 申报值如实留痕、校验在摄入面，同第二十三支双轨口径。
+- **存量口径认可**：存量消息/异常落点列空起步（存量行确与预报池无关，不伪造落点）；新表空起步。新增列不落 DB DEFAULT，合全仓先例。
+- **落定修正两项**：① 状态形状 CHECK 修正——草案要求 CANCELLED 的 released_at 恒空，但服务层已放行入库预报到仓前取消（backend §86、集成测试同腿）落 CANCELLED 时保留 document 关联与 released_at，草案形态下真服务该路径必撞 CHECK；修正为 CANCELLED 容纳「未放行取消（released_at 空）/已放行后取消（document 关联 + released_at 保留）」两形态，并补 document_id/document_doc_no 恒成对。② 类型互斥 CHECK 补入库预报 `fba = false`（FBA 标记为退件专属，服务层入库恒落 false）。两项均与枚举 CHECK 正交（域外值放行形状、由枚举 CHECK 按名拦截，同第二十一至二十三支先例）。除此两项外 DDL 与草案一字未动。
+
+### 独立复验（隔离实例 PG 端口 15502 / 应用 18102，与共享 dev 15457 错峰隔离；种子坐标走独立文件）
+
+- **空库全链 + 真服务（库 fleex_mig25）**：`scripts/dev-up.sh --seed`（环境覆盖隔离端口/数据目录/库名，`SPRING_JPA_HIBERNATE_DDL_AUTO=validate`）。Flyway 日志原文：`Successfully applied 25 migrations to schema "public", now at version v20261214180000`。巡检原文：flyway success 计数 = **25**、最大版本 `20261214180000`；public BASE TABLE 计数 = **124**（123 实体/集合表 + 历史表）。validate 启动健康检查 UP、日志无 SchemaManagementException。种子装载日志原文：`[devseed] 装载完成：tenant=1 customer=5PAE001(1) customer2=5PAE002(2) customer3=5PAE003(3) warehouse=1 plan=DEV-QS-001 inbound=1 defect=3`。`scripts/dev-smoke.sh`（BASE 指向 18102）：尾行原文 `SMOKE ALL PASS`。
+- **预报推单/放行冒烟（真服务 REST）**：OMP 建连接（PENDING_REVIEW）→ 审核开通（ACTIVE）→ 签名推入库预报 `IB-MIG25-1` 回 `ACCEPTED / PENDING_RELEASE / FPOOL00000001`（接单≠已建单）→ OMP 预报池列表/放行回 `RELEASED / IB00000002` → 状态回查 `RELEASED / SUBMITTED` → 已放行取消回 `CANCELLED`、回查池与入库单双 `CANCELLED`（落定修正①形态真服务实证，草案 CHECK 下此路必失败）；DB 回读该行 `CANCELLED | IB00000002 | released_at 非空`。凭证仅进程内使用、未落盘未回显。
+- **pg_catalog 实建核对**：列数 forecast_pool 30 / forecast_pool_line 18 / message 22 / exception 17 与落定文件逐项相符；约束回读在册（池 14：主键+三唯一+十 CHECK；明细 3：主键+两 CHECK）；3 条命名索引（池状态/池连接/明细条目）全数在册；两落点列 bigint 可空回读相符。
+- **约束探针（直插实测，18 路全符）**：放行 5——待放行入库、已放行、已放行后取消（document+released_at 保留）、退件 fba=true、池明细。按名拦截 13——已放行缺 document、待放行带 released_at、取消带 released_at 缺 document、document 不成对被 `ck_int_fpool_shape` 拦截；入库 fba=true、入库带 return_type、退件缺 return_type 被 `ck_int_fpool_type_fields` 拦截；非法状态被 `ck_int_fpool_status` 拦截；同连接同类型同外部预报号/同客户同类型同业务身份键/同 doc_no 双插被三唯一约束拦截（双键幂等最终防线实证）；明细 qty=0/非法 sku_status 被两 CHECK 拦截。探针全程事务回滚、零残留（residue=0）。
+- **存量升级路径（库 fleex_mig25_stock）**：先以 `--spring.flyway.target=20261213210000` 仅应用 24 支（ddl-auto=none），直插旧口径 int_message/int_exception 各 1 行；回读基线 `flyway=24 tables=122 messages=1 exceptions=1`。再全链启动（validate 口径），日志原文：`Migrating schema "public" to version "20261214180000 - add integration forecast pool"`、`Successfully applied 1 migration`，validate 冷启通过、应用启动 UP；回读 `flyway=25 tables=124 messages=1 exceptions=1`、`msg_landing_null=1 exc_landing_null=1 fpool=0 fpool_line=0`——旧行完好且落点列为空、两新表空起步。
+- 复验后已停应用、停隔离实例；共享 dev 环境与共享种子坐标文件未动（本轮种子坐标走独立文件）；未动 ~/.m2 的 zonky PG 16.4.0。
+- **共享 dev 库处置实查（只读）**：落定当日实查本机共享 dev 数据目录 `/tmp/fleex-dev-pgdata` 不存在——第二十五支未曾以草案形态应用到共享 dev，**无校验和冲突、无需 reset**，下次 dev 启动将以落定版全链应用。
+- **后端全量回归**：后端根 `mvn -B -ntp -DforkCount=1 test`（跑前查无并行 surefire；首轮全量因运行时重启中断、日志回收，整轮重跑）→ inventory 28 / inbound 58 / outbound 53 / billing 135 / integration 7 / integration-adapters 2 / fleex-app 371 = **654 全绿**（基线 654 只增不减，Failures 0 / Errors 0 / Skipped 0；surefire 报告逐模块求和复核一致），`BUILD SUCCESS`，`Total time: 16:27 min`。
+
+### 落定处置（本批同批完成）
+
+- 迁移文件头改为落定版并注明审核结论、两项落定修正与复验摘要。
+- `database/migrations/README.md` 第二十五支条目改为已落定：「25 支覆盖全部 123 实体/集合表」。
+- `database/schema/integration-tables.md` 去草案注、补落定修正口径；`database/schema/README.md` 状态行同步第二十五支落定、覆盖 123 表。
+- `backend/fleex-app/src/main/resources/application-dev.yml` 头注迁移口径同步为「25 支，123 表」（仅头注文字，未动任何配置项）。
+
+### 遗留（转总控）
+
+- 任一其他环境如曾以草案形态应用过第二十五支，落定后校验和变化（头注 + 两项 CHECK 修正），须 reset 后重跑全链；本机共享 dev 经实查未应用（见上），无此处置。
+- 既有待办不变（Frontend OMP 预报池管理面、QA 对接卷预报腿，backend §86 接续）。
+
+## 2026-12-14 · B4 公告附件病毒扫描自建 ClamAV 装配（Infra Owner，分支 feat/infra-clamav）
+
+- **背景与定案**：D0014 §6 默认自建 ClamAV、fail-closed；QA55 登记「选型待 Justin 定夺」与默认口径不一致，D0017 B4（Justin 2026-12-14 点选「B1、B3、B4 也全按推荐默认」）确认自建 ClamAV 直接派 Infra 包、不另选厂商，登记销项。落档证据：D0017 第 4 条 + D0014 §6 + 本节 + `application.yml` 附件扫描注记 + `scripts/clamav-local.sh` 头注，互引 backend/README §76（附件后端包扫描接口口径）。
+- **扫描 bean 装配**：新增 `ClamAvAttachmentVirusScanner`（fleex-platform attachment 包）——clamd INSTREAM 协议流式送文件体（zINSTREAM + 4 字节大端分块 + 0 收尾，不落共享路径、不依赖 clamd 读应用文件系统；附件上限 10MB < clamd StreamMaxLength 25M）。条件装配：`fleex.announcement.attachment.scan.provider=clamav`（环境变量 `FLEEX_ANNOUNCEMENT_ATTACHMENT_SCAN_PROVIDER`）时本 bean 生效，NoOp 改为 provider=noop/缺省时装配（如实 NOT_SCANNED 口径不变）。clamd 地址/超时配置 `scan.clamav.host/port/timeout-ms`（`FLEEX_CLAMAV_HOST/PORT/TIMEOUT_MS`，默认 127.0.0.1:3310/30000）。
+- **fail-closed 与隔离口径**：回包 `stream: OK` → PASSED/READY；`stream: <签名> FOUND` → INFECTED → 附件落 QUARANTINED（不可发布/下载，发布复检明示拦截，状态机不变）；clamd 不可达/超时/协议异常/回 ERROR → 抛错拒收，服务层转明示业务错误「病毒扫描未完成，附件拒收（fail-closed）」、已存对象清理、不留行，绝不降级 NOT_SCANNED 放行。**require-scan 强制生效**：provider=clamav 时 `AnnouncementAttachmentService` 有效 requireScan 恒 true（不依赖运维另记 `FLEEX_ANNOUNCEMENT_ATTACHMENT_REQUIRE_SCAN`），未扫描附件不可发布；provider=noop 开发口径不变。
+- **本地装配（本沙箱无系统包/无 Docker）**：`scripts/clamav-local.sh setup|start|stop|status|update|verify`——Ubuntu noble 官方包（clamav-daemon/freshclam 1.5.5+dfsg-0ubuntu0.24.04.1）经 azure 镜像下载解包至 `~/workspace/tools/clamav`（不改系统包状态），病毒库/配置/日志同目录，`/etc/clamav/certs` 软链供 CVD 验签子进程。freshclam 首拉病毒库：main 63 / daily 28211 / bytecode 339（database.clamav.net，CVD 验签通过）。clamd 配置：TCP 127.0.0.1:3310、StreamMaxLength/MaxFileSize 25M、MaxScanSize 100M。**当前 clamd 已在本机启动运行**（127.0.0.1:3310），供 QA require-scan/QUARANTINED 黑盒腿与联调使用；停/起走脚本 stop/start，病毒库更新走 update（freshclam）。
+- **真 clamd 协议验证**（`scripts/clamav-local.sh verify` 原文）：`EICAR: stream: Eicar-Test-Signature FOUND`、`ZIP(EICAR): stream: Eicar-Test-Signature FOUND`（压缩包内嵌亦命中）、`CLEAN: stream: OK`、`VERSION: ClamAV 1.5.5/28211/Mon Dec 14 06:24:55 2026`。
+- **真服务全链验证**（隔离栈：独立 PG 15511/库 fleex_clamav + 应用 18111，`FLEEX_ANNOUNCEMENT_ATTACHMENT_SCAN_PROVIDER=clamav`，种子装载后 REST 实跑）：建公告角色/员工登录 → 草稿公告 → 上传正常 PDF 回 `status=READY, scanStatus=PASSED, downloadable=true`；上传内嵌 EICAR 的 zip 回 `status=QUARANTINED, scanStatus=INFECTED, downloadable=false`；发布被复检拦截 400「附件扫描未通过，不可发布: eicar.zip」。停 clamd 后再上传正常 PDF 被拒收（fail-closed，不留行、附件清单无新增、已存对象已清理；该轮回 500 通用错，服务层已改明示业务错误并由单测/后续 QA 腿钉住）。验证后已停应用与隔离 PG、清理隔离数据；共享 dev 环境未动。
+- **单测**：新增 `ClamAvAttachmentVirusScannerTest` 4 例（假 Socket 注入钉 INSTREAM 帧格式逐字节、FOUND 签名回传、ERROR 与不可达 fail-closed 抛错；surefire 沙箱重置 loopback TCP，真实往返以真 clamd 验证如上，断言未放宽）。
+- **生产部署口径登记**：生产机装系统包 clamav-daemon + clamav-freshclam，clamd 仅监听本机/内网 3310（不暴露公网），freshclam 定时更新（Checks 24 或系统 timer）+ clamd 自检重载；应用环境变量设 `FLEEX_ANNOUNCEMENT_ATTACHMENT_SCAN_PROVIDER=clamav`（require-scan 随之强制生效），clamd 非常规地址时另设 `FLEEX_CLAMAV_HOST/PORT`。监控至少覆盖 clamd 存活、病毒库版本滞后、扫描失败/拒收计数（承 D0014 §7 监控面）。附件不再以 NOT_SCANNED 形态上线（D0017 B4）。
+- **后端全量回归**：后端根 `mvn -B -ntp -o -DforkCount=1 test` → `BUILD SUCCESS`、`Total time: 23:20 min`，分模块 inventory 33 / inbound 59 / outbound 53 / billing 135 / integration 7 / integration-adapters 2 / fleex-app 380 = **669 全绿**（基线 665 只增不减，+4 为本包新例，Failures 0 / Errors 0 / Skipped 0）。
+- **接续**：QA 补 require-scan/QUARANTINED 黑盒腿（本机 clamd 已运行，EICAR zip 造景口径见上；停 clamd 验 fail-closed 明示错误）；Frontend 无变更（scanStatus 呈现既有）；总控集成后计数后端 669。
+
+## 2026-12-15 · 第二十六支迁移落定（看板勾选配置）+ 平台排期落档（Infra Owner，分支 feat/infra-migration26）
+
+- **背景**：B5 看板字段目录后端包（backend/README §91，决策 D0017 B5 / 补丁 P0017 / 规格 §9.2）提出迁移草案 `V20261215010000__add_dashboard_config.sql`：新表 `bl_dashboard_config`（看板勾选配置，end_code OMP/OMS/WMS + owner_key 归属键 + items_json 勾选项数组，`(tenant_id, end_code, owner_key)` 唯一）。本包审核落定，并同批更新平台排期落档（见末条）。
+- **审核结论**：逐列与 `DashboardConfig` 实体对齐（BaseEntity 六列 + end_code varchar(8)/owner_key varchar(128)/items_json text，唯一约束名 `uq_bl_dashboard_config_owner` 与实体 `@UniqueConstraint` 逐字一致）；end_code 三值、owner_key 非空白两 CHECK 与服务层口径一致；items_json 目录成员校验维持服务层（DB 不兜底目录，schema 节已明示）；索引 `idx_bl_dashboard_config_owner` 覆盖配置读面（与唯一约束同列序，为读面命名索引保留）。**落定修正：无**（DDL 与草案一字未动，仅头注转落定）。
+- **空库全链（隔离实例 PG 15526/应用 18126，`scripts/dev-up.sh --seed`）**：日志原文 `Migrating schema "public" to version "20261215010000 - add dashboard config"`、`Successfully applied 26 migrations to schema "public", now at version v20261215010000`；种子装载完成，`dev-smoke.sh` 尾行 `SMOKE ALL PASS`。JDBC 探针回读 `flyway=26`、`tables=125`（124 实体/集合表 + flyway_schema_history）、`cols=9`，约束 4 条（pkey/唯一/两 CHECK）与索引 2 条在册。
+- **真服务看板配置腿**：`GET /api/omp/dashboard/config` 默认回读 `customized=false`（目录默认勾选）；`PUT` 保存两项勾选（顺序/显隐）回 `customized=true`，再 `GET` 回读一致；DB 行落 `OMP|TENANT|[{outbound_order_count…},{inbound_order_count,visible:false…}]`。`GET /api/omp/dashboard/fields` 目录下发正常。
+- **约束探针（直插实测，5 路全符）**：放行 1——OMS 账号归属行。按名拦截 4——重复归属被 `uq_bl_dashboard_config_owner`、非法端被 `ck_bl_dashboard_config_end_code`、空白 owner_key 被 `ck_bl_dashboard_config_owner_key`、items_json null 被 not-null 拦截。事务回滚零残留（residue=0）。
+- **存量升级路径（库 fleex_m26_stock）**：先以 `--spring.flyway.target=20261214180000` 应用 25 支（`Successfully applied 25 migrations … v20261214180000`，ddl-auto=none），再全链启动（validate 口径）：`Successfully applied 1 migration … now at version v20261215010000`，`Started FleexApplication` validate 冷启通过——第 26 支恰应用 1 支、新表空起步。
+- **后端全量回归**：后端根 `mvn -B -ntp -o -DforkCount=1 test`（跑前查无并行 surefire）→ `BUILD SUCCESS`、`Total time: 17:07 min`，分模块 inventory 33 / inbound 59 / outbound 53 / billing 135 / integration 7 / integration-adapters 2 / fleex-app 381 = **670 全绿**（Failures 0 / Errors 0 / Skipped 0；surefire 报告逐模块求和复核一致）。
+- 复验后已停应用与隔离 PG；共享 dev 数据目录实查不存在（`/tmp/fleex-dev-pgdata` 无），第二十六支未曾以草案形态应用共享环境，**无校验和冲突、无需 reset**；其他环境若曾以草案应用，须 reset 后重跑全链。
+- **平台排期落档（Justin 2026-12-15 定）**：原文「排期，我建议按照，shopify, tiktok, ebay,amazon, walmart, temu, shopline的逻辑来」+「每一个申请需要如何实现，到时候你告诉我」——已更新 D0017 第 2 条与影响范围：实现顺序 **Shopify → TikTok → eBay → Amazon → Walmart → Temu → Shopline**（骨架包先行、首个适配器 Shopify），每平台开发者申请前由总控给 Justin 操作清单（申请入口/所需资料/审核周期/需他本人操作的步骤），审核等待与开发并行。落档证据：D0017 第 2 条排期/申请口径段 + 影响范围实现条 + 本节，互引 B2 双路调研报告（`~/workspace/research_notes/platform-api-verification-20261214/report.md`）。
+
+### 落定处置（本批同批完成）
+
+- 迁移文件头改为落定版并注明审核结论与复验摘要（落定修正：无）。
+- `database/migrations/README.md` 第二十六支条目改为已落定：「26 支覆盖全部 124 实体/集合表」。
+- `database/schema/closeout-tables.md` bl_dashboard_config 节去草案注；`database/schema/README.md` 状态行同步第二十六支落定、覆盖 124 表。
+- `backend/fleex-app/src/main/resources/application-dev.yml` 头注迁移口径同步为「26 支，124 表」（仅头注文字）。
+- D0017 平台排期与申请口径落档（见上）。
+
+### 遗留（转总控）
+
+- 任一其他环境如曾以草案形态应用过第二十六支，落定后校验和变化（头注），须 reset 后重跑全链；本机共享 dev 经实查未应用，无此处置。
+- 平台骨架包按排期 Shopify 首发另派；每平台申请前总控给 Justin 操作清单（D0017 申请口径）。
+
+## 2026-12-15 · 第二十七支迁移落定（平台层骨架）（Infra Owner，分支 feat/infra-migration27）
+
+- **背景**：平台层骨架包（backend/README §92，决策 D0017 B2 / 规格 §11.1，排期 Shopify 首发）提出迁移草案 `V20261215030000__add_platform_skeleton_tables.sql`：新表 4 张——`int_platform_connection`（平台×店铺授权状态机六值、OAuth 令牌 AES-GCM 密文、state 哈希、水位、库存同步公式配置、backing 对接连接关联）/ `int_platform_sku_mapping` / `int_platform_location_mapping` / `int_platform_sync_run` + 3 条索引。存量口径：新表空起步、无回填，订单池/配对/inbox/outbox/异常队列复用对接一期表。
+- **审核结论**：逐列与四实体对齐（BaseEntity 六列 + 各业务列类型/长度/可空逐项一致；三唯一约束名 `uq_int_platform_conn_shop`/`uq_int_platform_sku`/`uq_int_platform_location` 与实体 `@UniqueConstraint` 逐字一致；状态/模式/临界动作枚举 CHECK 与实体枚举同集；解绑形状 CHECK（DISABLED 无令牌）与服务层 disconnect 清令牌形态一致；比例 0–1000、数量非负、同步运行六计数非负域与服务层口径一致；跨表无 FK 合全仓约定）。**落定修正：无**（DDL 与草案一字未动，仅头注转落定）。
+- **空库全链（隔离实例 PG 15527/应用 18127，ddl-auto=validate，devseed）**：日志原文 `Migrating schema "public" to version "20261215030000 - add platform skeleton tables"`、`Successfully applied 27 migrations to schema "public", now at version v20261215030000`；健康检查 UP、种子装载完成（tenant=1 customer=5PAE001 warehouse=1），`dev-smoke.sh` 尾行 `SMOKE ALL PASS`。JDBC 回读 flyway=27、public 表=129（128 实体/集合表 + flyway_schema_history）。
+- **真服务平台腿**：OMP 登记 Shopify 店铺连接回 `PENDING_AUTHORIZATION`（backing integrationConnectionId 已建）；SKU 映射/位置映射 PUT upsert 落库（DB 回读 conns=2/sku_maps=1/loc_maps=1）；解绑回 `DISABLED` 且无令牌。**观察登记（转 Backend）**：应用凭证未配置时 `begin-authorization` 回 HTTP 500 通用错——`ShopifyApiException`「Shopify 应用凭证未配置…骨架期不冒充已联通」未映射为明示业务错误，与 backend §92「未配置明示拒绝」口径有别，属后端异常映射小缺陷，非迁移问题，本包不改后端代码。
+- **pg_catalog 实建核对**：列数 connection 32 / sku_mapping 14 / location_mapping 11 / sync_run 20；约束 18 条（connection 8：主键+唯一+六 CHECK；sku/location 各 3；sync_run 4）；命名索引 3 条（`idx_int_platform_conn_tenant_status`/`idx_int_platform_conn_shop`/`idx_int_platform_sync_run_conn`）全数在册，与落定文件逐项相符。
+- **约束探针（直插实测，17 路全符）**：放行 4——待授权、已授权、解绑无令牌、同步运行 PARTIAL 六计数。按名拦截 13——非法状态/库存模式被两枚举 CHECK、DISABLED 带令牌被 `ck_int_platform_conn_disabled_no_token`、比例 1001/负固定量被两域 CHECK、三唯一（店铺/SKU/位置）双插、SKU/位置非法状态、同步运行非法类型/状态/负计数被三 CHECK 拦截。事务回滚零残留（residue=0）。
+- **存量升级路径（库 fleex_m27_stock）**：先以 `--spring.flyway.target=20261215010000` 应用 26 支（`Successfully applied 26 migrations … v20261215010000`，ddl-auto=none），再全链启动（validate 口径）：`Successfully applied 1 migration … now at version v20261215030000`，`Started FleexApplication` validate 冷启通过、健康 UP——第 27 支恰应用 1 支、四新表空起步。
+- **后端全量回归**：后端根 `mvn -B -ntp -o -DforkCount=1 test`（跑前查无并行 surefire）→ `BUILD SUCCESS`、`Total time: 22:44 min`，分模块 inventory 33 / inbound 59 / outbound 53 / billing 135 / integration 7 / integration-adapters 7 / fleex-app 382 = **676 全绿**（基线 676 只增不减，Failures 0 / Errors 0 / Skipped 0；模块汇总行求和复核一致）。
+- 复验后已停应用与隔离 PG；共享 dev 实查 flyway=26（max 20261215010000），第二十七支未曾以草案形态应用共享环境，**无校验和冲突、无需 reset**；其他环境若曾以草案应用，须 reset 后重跑全链。
+
+### 落定处置（本批同批完成）
+
+- 迁移文件头改为落定版并注明审核结论与复验摘要（落定修正：无）。
+- `database/migrations/README.md` 第二十七支条目改为已落定：「27 支覆盖全部 128 实体/集合表」。
+- `database/schema/integration-tables.md` 平台层节去草案注；`database/schema/README.md` 状态行同步第二十七支落定、覆盖 128 表。
+- `backend/fleex-app/src/main/resources/application-dev.yml` 头注迁移口径同步为「27 支，128 表」（仅头注文字）。
+
+### 遗留（转总控）
+
+- 任一其他环境如曾以草案形态应用过第二十七支，落定后校验和变化（头注），须 reset 后重跑全链；本机共享 dev 经实查未应用，无此处置。
+- Backend 接：`begin-authorization` 未配置凭证异常映射为明示业务错误（见真服务平台腿观察登记）；Frontend 平台管理面、QA 平台卷按 backend §92 接续。
+
+## 2026-12-15 · 第二十八支迁移落定（预计到达日期）（Infra Owner，分支 feat/infra-migration28）
+
+- **背景**：A25 前置后端包（backend/README §95，盘点 A25/B11，QA 第 65 轮未覆盖登记）提出迁移草案 `V20261215090000__add_inbound_expected_arrival_date.sql`：无新表，两存量表各增一列——`in_inbound_order.expected_arrival_date`（入库预计到达日期，date 可空、无 DB DEFAULT，省略 = 未申报 null、不回填）与 `int_forecast_pool.expected_arrival_date`（ERP 入库预报申报值，放行转核心入库单同源落库；退件预报恒空）。
+- **审核结论**：两列与实体逐项对齐（`InboundOrder.expectedArrivalDate` / `ForecastPoolEntry.expectedArrivalDate` 均 LocalDate 可空、列名逐字一致；服务层 pushReturn 传 null、pushInbound 申报值落池、放行同源转核心单）。**落定修正一项**（草案 DDL 有别）：类型互斥 CHECK `ck_int_fpool_type_fields` 补退件预报 `expected_arrival_date is null`——预计到达为入库预报专属字段，与第二十五支落定修正② fba=false 同口径，不变量落 DB 兜底；除此一项外 DDL 与草案一字未动，既有 27 支原文未动。存量行新列全 null，约束重建不触存量。
+- **空库全链（隔离实例 PG 15528/应用 18128，ddl-auto=validate，devseed）**：日志原文 `Migrating schema "public" to version "20261215090000 - add inbound expected arrival date"`、`Successfully applied 28 migrations to schema "public", now at version v20261215090000`；健康检查 UP、种子装载完成（tenant=1 customer=5PAE001 warehouse=1），`dev-smoke.sh`（BASE=18128）尾行 `SMOKE ALL PASS`。JDBC 回读 flyway=28、public 表=129（128 实体/集合表 + flyway_schema_history，本支无新表表数不变）。
+- **真服务预计到达腿**：OMS 建单带 `expectedArrivalDate=2026-12-28` 回 IB00000002 同值，OMP 列表与 WMS 详情同源回读 `2026-12-28`，种子单 IB00000001 eta=null 不伪造；OMP 认领读面 `GET /api/omp/claims` 回空分页正常。DB 回读 inbound IB00000001 eta=null / IB00000002 eta=2026-12-28。
+- **pg_catalog 实建核对**：两列均为 `date` / 可空 / 无默认值；`ck_int_fpool_type_fields` 定义含 RETURN 分支 `expected_arrival_date IS NULL`，与落定文件逐项相符。
+- **约束探针（直插实测，5 路全符）**：放行 2——入库预报带 ETA、退件预报 ETA null。按名拦截 3——退件预报带 ETA 被 `ck_int_fpool_type_fields` 拦截、入库预报带 return_type 被既有互斥拦截（不破）、入库单非法日历日 `2026-02-30` 被 date 类型拦截。事务回滚零残留（residue=0）。
+- **存量升级路径（库 fleex_m28_stock）**：先以 `--spring.flyway.target=20261215030000` 应用 27 支（`Successfully applied 27 migrations … v20261215030000`，ddl-auto=none），植入旧口径存量行（入库单 1 行、预报池入库/退件各 1 行），再全链启动（validate 口径）：`Successfully applied 1 migration … now at version v20261215090000`，`Started FleexApplication` validate 冷启通过、健康 UP——第 28 支恰应用 1 支、存量行新列全为空（flyway=28 inboundEtaNull=1 poolEtaNull=2 poolRows=2）。
+- **后端全量回归**：后端根 `mvn -B -ntp -o -DforkCount=1 test`（跑前查无并行 surefire）→ `BUILD SUCCESS`、`Total time: 29:19 min`，分模块 inventory 33 / inbound 59 / outbound 53 / billing 135 / integration 7 / integration-adapters 7 / fleex-app 385 = **679 全绿**（基线 679 只增不减，Failures 0 / Errors 0 / Skipped 0；模块汇总行求和复核一致）。
+- 复验后已停应用与隔离 PG；共享 dev 实查 flyway=27（max 20261215030000），第二十八支未曾以草案形态应用共享环境，**无校验和冲突、无需 reset**；其他环境若曾以草案应用，须 reset 后重跑全链。
+
+### 落定处置（本批同批完成）
+
+- 迁移文件头改为落定版并注明审核结论、落定修正一项与复验摘要。
+- `database/migrations/README.md` 第二十八支条目改为已落定：「28 支覆盖全部 128 实体/集合表（本支无新表，表数不变）」。
+- `database/schema/inbound-tables.md` in_inbound_order 节补 expected_arrival_date 字段行；`database/schema/integration-tables.md` 预报池行补预计到达口径；`database/schema/README.md` 状态行同步第二十八支落定。
+- `backend/fleex-app/src/main/resources/application-dev.yml` 头注迁移口径同步为「28 支，128 表」（仅头注文字）。
+
+### 遗留（转总控）
+
+- 任一其他环境如曾以草案形态应用过第二十八支，落定后校验和变化（头注 + CHECK 修正），须 reset 后重跑全链；本机共享 dev 经实查未应用，无此处置。
+- Frontend 接：OMP 认领监管页、OMS 预报表单/列表与 WMS 入库列表预计到达呈现；QA 接：TC-WP10-001 残腿补转（backend §95 接续）。

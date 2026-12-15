@@ -59,8 +59,18 @@ public class SystemSettingService {
         ExchangeRate saved = rateRepository.save(er);
         auditService.record(tenantId, "EMPLOYEE", operator, "EXCHANGE_RATE_UPDATED",
                 "ExchangeRate", String.valueOf(saved.getId()),
-                fromCurrency + "->" + toCurrency + "=" + rate);
+                fromCurrency + "->" + toCurrency + "=" + formatRate(rate));
         return saved;
+    }
+
+    /**
+     * 审计明细汇率统一呈现（登记小项清理三，QA 第 38 轮登记③ / frontend §38 观察）：
+     * 维护留痕此前为请求值原文、删除留痕为落库 scale-8 形（如 155.01000000），
+     * 两处统一去尾零 plain 形（如 155.01），与前端 mock 数字形同形；仅呈现格式化，
+     * 不改落库值与数值口径。
+     */
+    static String formatRate(BigDecimal rate) {
+        return rate == null ? "null" : rate.stripTrailingZeros().toPlainString();
     }
 
     @Transactional(readOnly = true)
@@ -87,7 +97,7 @@ public class SystemSettingService {
     public void deleteRate(Long tenantId, Long rateId, String operator) {
         ExchangeRate er = rateRepository.findByTenantIdAndId(tenantId, rateId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "汇率不存在: " + rateId));
-        String detail = er.getFromCurrency() + "->" + er.getToCurrency() + "=" + er.getRate();
+        String detail = er.getFromCurrency() + "->" + er.getToCurrency() + "=" + formatRate(er.getRate());
         rateRepository.delete(er);
         auditService.record(tenantId, "EMPLOYEE", operator, "EXCHANGE_RATE_DELETED",
                 "ExchangeRate", String.valueOf(rateId), detail);

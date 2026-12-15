@@ -1,9 +1,47 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMS 客户端 API
-  version: 1.0.27
+  version: 1.0.32
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.32（2026-12-15，A25 前置：入库预计到达服务端
+    字段，盘点 B11）无操作增减（93 个不变）：POST /api/oms/
+    inbound-orders 的 InboundCreate 新增可空字段 expectedArrivalDate
+    （预计到达日期 yyyy-MM-dd，服务端落库）；入库单单头（列表/详情）
+    同步呈现该字段，省略 = null 不伪造（此前 OMS 会话内呈现、刷新
+    即失）。迁移第二十八支草案待 Infra 落定。Backend 按 AGENTS.md
+    §6 升版，需知会 Frontend（OMS 预报表单/列表预计到达接线）与
+    QA（TC-WP10-001 残腿补转）。实现与测试见 backend/README §95。
+    变更记录：1.0.31（2026-12-15，B5 看板字段目录后端，D0017/
+    P0017）新增 4 个操作，OMS 操作数 89 → 93：GET /api/oms/
+    dashboard/fields?account= 字段目录、GET/PUT /api/oms/
+    dashboard/config?account= 勾选配置（客户 UI 自定义字段/顺序/
+    显隐/参数，按客户账号保存）、GET /api/oms/dashboard/values?
+    account= 取值（本客户、子账号仓库范围收窄同首页）。迁移第
+    二十六支草案待 Infra 落定。Backend 按 AGENTS.md §6 升版，
+    需知会 Frontend（客户看板自定义勾选 UI）与 QA（看板卷）。
+    实现与测试见 backend/README §91。
+    变更记录：1.0.30（2026-12-14，A 类包七 A21 OMS 通用费用明细）
+    新增 1 个操作，OMS 操作数 88 → 89：GET /api/oms/billing/
+    generic-fee-records?account= 本客户通用费用明细（账号定归属、
+    未作废记录未出账/已出账，已出账带 billId 与账单总额对账，
+    已作废不出客户面；D0003）。Backend 按 AGENTS.md §6 升版，需
+    知会 Frontend（OMS 账单页通用费用明细区）与 QA（D0003 卷补腿）。
+    变更记录：1.0.29（2026-12-14，A 类包四 A12 逐箱事实）
+    无操作增减（88 个不变）：POST /api/oms/billing/trial 请求
+    TrialRequest 新增可选 boxWeightsLb（逐箱重量 lb 数组，与 OMP
+    试算同形态同口径：ELIGIBLE_BOX_QTY 数合格箱、BOX_QTY 取箱数、
+    省略 = 空箱集、负值/空元素 400）。Backend 按 AGENTS.md §6
+    升版，需知会 Frontend 与 QA（试算卷逐箱腿，OMS/OMP 同值）。
+    变更记录：1.0.28（2026-12-14，首页区间单量/费用卡后端读面，
+    WP-10 盘点 #6/#7）新增 1 个操作，OMS 操作数 87 → 88：GET
+    /api/oms/home/range?account=&from=&to=&feeCaliber= 本客户自定义
+    区间汇总（账号定归属客户、子账号按生效仓库范围收窄；默认近
+    7 日、出/入库双值按创建时间、服务端日期归日、逐仓保留仓库
+    时区与当地时间换算；费用逐币种单列不折算，默认 INCURRED
+    已产生，SETTLED 已结算（已出账）保留可切换；Justin 2026-12-14
+    裁定原文见 backend/README §82）。Backend 按 AGENTS.md §6 升版，
+    需知会 Frontend（OMS 首页区间卡接线）与 QA（TC-WP10-006 剩余腿）。
     变更记录：1.0.27（2026-12-13，首页汇总读面后端包 WP-10 盘点 #1）
     无操作增减（87 个不变）：GET /api/oms/report/stock 响应新增
     approvedProductCount（OMS 可用 SKU = 已审核在册产品数，规格
@@ -1232,6 +1270,20 @@ paths:
         - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
+  /api/oms/billing/generic-fee-records:
+    get:
+      tags: [billing]
+      summary: 本客户通用费用明细（盘点 A21/D0003；账号定归属，未作废记录，已出账带 billId；v1.0.30 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: account, in: query, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: 'GenericFeeRecord[]（docNo/amount/currency/remark/relatedDocType/relatedDocNo/businessDate/status/billId）'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/oms/billing/bills/{id}/confirm:
     post:
       tags: [billing]
@@ -1487,6 +1539,73 @@ paths:
         '400': {$ref: '#/components/responses/Error'}
         '403': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
+  /api/oms/home/range:
+    get:
+      tags: [dashboard]
+      summary: OMS 首页区间汇总（本客户自定义区间单量双值 + 逐币种费用；默认近7日、服务端日期归日、逐仓当地时间留痕；v1.0.28 新增，WP-10 盘点 #6/#7）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+        - {name: from, in: query, required: false, schema: {type: string, format: date}, description: 起始日（含）；与 to 均省略=近7日，只给一端按7日补齐另一端，区间最长366日}
+        - {name: to, in: query, required: false, schema: {type: string, format: date}, description: 结束日（含）；早于 from 回400}
+        - {name: feeCaliber, in: query, required: false, schema: {type: string, enum: [INCURRED, SETTLED], default: INCURRED}, description: 费用口径，默认已产生；SETTLED 为保留的已结算（已出账）口径}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/dashboard/fields:
+    get:
+      tags: [dashboard]
+      summary: 看板字段目录（全量备齐按适用端过滤，前端按 key 映射；D0017 B5）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: account, in: query, required: true, schema: {type: string}, description: 客户账号（配置按账号保存、取值本客户范围）}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/oms/dashboard/config:
+    get:
+      tags: [dashboard]
+      summary: 看板勾选配置读面（无保存回目录默认勾选 customized=false）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: account, in: query, required: true, schema: {type: string}, description: 客户账号（配置按账号保存、取值本客户范围）}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+    put:
+      tags: [dashboard]
+      summary: 保存看板勾选配置（字段/顺序/显隐/参数；key 不在目录/不适用本端/重复回 400）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: account, in: query, required: true, schema: {type: string}, description: 客户账号（配置按账号保存、取值本客户范围）}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  items: {$ref: '#/components/schemas/DashboardConfigItem'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/oms/dashboard/values:
+    get:
+      tags: [dashboard]
+      summary: 看板取值（显式 keys 优先，未给按保存配置可见项；范围口径同首页）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: account, in: query, required: true, schema: {type: string}, description: 客户账号（配置按账号保存、取值本客户范围）}
+        - {name: from, in: query, required: false, schema: {type: string, format: date}, description: 起始日（含）；与 to 均省略=近7日，只给一端按7日补齐，区间最长366日}
+        - {name: to, in: query, required: false, schema: {type: string, format: date}, description: 结束日（含）；早于 from 回400}
+        - {name: keys, in: query, required: false, schema: {type: array, items: {type: string}}, style: form, explode: false, description: 显式字段 key 列表（逗号分隔）；省略=按保存配置/默认可见项}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
 components:
   securitySchemes:
     BearerAuth:
@@ -1523,6 +1642,43 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/ApiResponse'}
   schemas:
+    HomeRangeSummary:
+      type: object
+      description: 首页自定义区间单量/费用汇总（WP-10 盘点 #6/#7；Justin 2026-12-14 裁定：首页可自定义、暂不考虑跨时区归日但后台保留仓库当地时间、费用逐币种单列且默认已产生、后台保留已结算口径、人效暂不做）
+      properties:
+        scope: {type: string, enum: [ALL_TENANT, WAREHOUSE, CUSTOMER], description: OMP=ALL_TENANT 全租户；WMS=WAREHOUSE 当前仓库；OMS=CUSTOMER 本客户（子账号再按生效仓库范围收窄）}
+        warehouseId: {type: integer, format: int64, nullable: true, description: WMS 当前仓库；OMP/OMS 为 null}
+        customerId: {type: integer, format: int64, nullable: true, description: OMS 账号归属客户；OMP/WMS 为 null}
+        from: {type: string, format: date, description: 区间起始日（含）；省略时与 to 共同按默认近 7 日补齐}
+        to: {type: string, format: date, description: 区间结束日（含）；省略时与 from 共同按默认近 7 日补齐}
+        serverTimezone: {type: string, description: 服务端时区 ID；当前归日口径以服务端日期为准}
+        dayAttribution: {type: string, enum: [SERVER_DATE], description: 当前归日方式；仓库当地时间仅在 warehouseBreakdowns 留痕，供未来切换仓库时区归日}
+        inboundOrderCount: {type: integer, format: int64, description: 区间内按创建时间计的入库单数（全部状态）}
+        outboundOrderCount: {type: integer, format: int64, description: 区间内按创建时间计的出库单数（全部状态）}
+        feeCaliber: {type: string, enum: [INCURRED, SETTLED], description: INCURRED=已产生（默认）；SETTLED=已结算（已出账，保留口径）}
+        feeCaliberLabel: {type: string, description: 费用口径中文名，随响应下发}
+        feesByCurrency:
+          type: array
+          description: 逐币种单列、不折算；费用按 businessDate 落区间。已产生=已计价/已出账费用单+未作废通用费用；已结算=已出账费用单+已出账通用费用。通用费用无仓库归属，WMS 当前仓口径不计
+          items:
+            type: object
+            properties:
+              currency: {type: string}
+              amount: {type: number, description: 该币种金额合计（4 位小数口径）}
+              documentCount: {type: integer, format: int64, description: 纳入汇总的费用单/通用费用记录数}
+        warehouseBreakdowns:
+          type: array
+          description: 逐仓单量与仓库当地时间留痕；WMS 恒含当前仓，OMP/OMS 含区间内有单据的仓库
+          items:
+            type: object
+            properties:
+              warehouseId: {type: integer, format: int64}
+              warehouseTimezone: {type: string, description: 仓库实体时区原值}
+              inboundOrderCount: {type: integer, format: int64}
+              outboundOrderCount: {type: integer, format: int64}
+              rangeStartWarehouseLocalTime: {type: string, description: 服务端区间起始时刻换算的仓库当地时间（ISO LocalDateTime）}
+              rangeEndWarehouseLocalTime: {type: string, description: 服务端区间结束排他时刻换算的仓库当地时间（ISO LocalDateTime）}
+              latestOrderCreatedAtWarehouseLocalTime: {type: string, nullable: true, description: 该仓区间内最新入/出库单创建时间换算的仓库当地时间；无单为 null}
     BalanceWarningView:
       type: object
       required: [currency, balance, creditLimit, orderableAmount]
@@ -1532,6 +1688,92 @@ components:
         creditLimit: {type: number, description: 该币种有效授信（P0004 逐币种；到期行按 0；无行按 0）}
         orderableAmount: {type: number, description: 可下单金额 = balance + creditLimit}
         warningBalance: {type: number, nullable: true, description: 预警余额阈值（标量同币种比较）；未配置回 null = 不预警}
+    DashboardFieldCatalog:
+      type: object
+      description: 看板字段目录（D0017 B5 / P0017 规格 §9.2：后端全量备齐、单点维护，前端按 key 一一映射，不各端自维护字段集；按适用端过滤下发）
+      properties:
+        end: {type: string, enum: [OMP, OMS, WMS]}
+        fields:
+          type: array
+          items:
+            type: object
+            properties:
+              key: {type: string, description: 字段标识（前后端映射键）}
+              name: {type: string, description: 字段中文名}
+              category: {type: string, enum: [ORDER, STOCK, FEE, TURNOVER, EXCEPTION, TIMELINESS, MASTER, EFFICIENCY], description: 分类码}
+              categoryLabel: {type: string, description: 分类中文名}
+              unit: {type: string, description: 单位（单/件/个/倍/天/小时/币种金额等）}
+              valueType: {type: string, enum: [COUNT, QTY, AMOUNT_BY_CURRENCY, RATIO, DAYS, HOURS], description: 取值类型；AMOUNT_BY_CURRENCY 时值在 valuesByCurrency}
+              formula: {type: string, description: 公式/口径说明（分子分母、时间窗、状态集明示；公式字段目录默认口径标注）}
+              dataSource: {type: string, description: 数据来源}
+              applicableEnds: {type: array, items: {type: string, enum: [OMP, OMS, WMS]}, description: 适用端}
+              configurableParams:
+                type: array
+                description: 可配参数定义（客户勾选时可调，存入配置 params）
+                items:
+                  type: object
+                  properties:
+                    name: {type: string, description: 参数键（如 windowDays/agedDays/overdueHours/feeCaliber）}
+                    label: {type: string}
+                    type: {type: string, enum: [INTEGER, ENUM]}
+                    defaultValue: {type: string, description: 目录默认值（字符串形态）}
+                    description: {type: string}
+              defaultVisible: {type: boolean, description: 默认是否勾选展示}
+              defaultSortOrder: {type: integer, description: 默认排序}
+              valueStatus: {type: string, enum: [COLLECTED, NOT_COLLECTED], description: NOT_COLLECTED=字段已入目录但采集面未定（人效，D0016），取值 null 明示不臆造}
+    DashboardConfig:
+      type: object
+      description: 看板勾选配置（客户 UI 自定义字段/顺序/显隐/参数；OMS 按客户账号保存、OMP 按租户、WMS 按仓库；无保存记录回目录默认勾选且 customized=false）
+      properties:
+        end: {type: string, enum: [OMP, OMS, WMS]}
+        ownerKey: {type: string, description: 配置归属键（OMS=客户账号，OMP=TENANT，WMS=仓库 id）}
+        customized: {type: boolean, description: 是否已保存自定义配置；false=目录默认勾选}
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/DashboardConfigItem'}
+    DashboardConfigItem:
+      type: object
+      required: [key, visible, sortOrder]
+      properties:
+        key: {type: string, description: 字段 key（须在目录内且适用于本端，否则 400；重复勾选 400）}
+        visible: {type: boolean, description: 是否展示}
+        sortOrder: {type: integer, description: 展示顺序（升序）}
+        params: {type: object, additionalProperties: true, description: 字段可配参数值（如 windowDays/agedDays/feeCaliber），省略=目录默认}
+    DashboardValues:
+      type: object
+      description: 看板取值（三端同源同一目录；范围口径同首页；显式 keys 优先，未给按保存配置可见项，无配置按默认可见项；区间默认近 7 日、服务端日期归日）
+      properties:
+        end: {type: string, enum: [OMP, OMS, WMS]}
+        scope: {type: string, enum: [ALL_TENANT, WAREHOUSE, CUSTOMER]}
+        warehouseId: {type: integer, format: int64, nullable: true}
+        customerId: {type: integer, format: int64, nullable: true}
+        from: {type: string, format: date}
+        to: {type: string, format: date}
+        serverTimezone: {type: string}
+        dayAttribution: {type: string, enum: [SERVER_DATE]}
+        values:
+          type: array
+          items:
+            type: object
+            properties:
+              key: {type: string}
+              name: {type: string}
+              unit: {type: string}
+              valueType: {type: string}
+              value: {type: number, nullable: true, description: 单值字段取值；逐币种字段为 null 看 valuesByCurrency；分母为 0/未采集为 null 并在 note 明示}
+              valuesByCurrency:
+                type: array
+                nullable: true
+                description: 逐币种金额（单值字段为 null）；逐币种单列不折算
+                items:
+                  type: object
+                  properties:
+                    currency: {type: string}
+                    amount: {type: number, description: 该币种金额合计（4 位小数口径）}
+                    documentCount: {type: integer, format: int64}
+              valueStatus: {type: string, enum: [COLLECTED, NOT_COLLECTED]}
+              note: {type: string, nullable: true, description: 口径/无值原因明示}
+              anomaly: {type: boolean, description: 负值响应级 anomaly 标记（P0017，不另设预警条件类型）}
     ApiResponse:
       type: object
       properties:
@@ -1661,6 +1903,7 @@ components:
         addressType: {type: string, enum: [RESIDENTIAL, COMMERCIAL], nullable: true}
         qty: {type: integer, default: 0}
         insuredAmount: {type: number, nullable: true}
+        boxWeightsLb: {type: array, items: {type: number, minimum: 0}, nullable: true, description: 逐箱重量事实（lb，盘点 A12，与 OMP 同口径）；省略/null = 空箱集}
     InboundCreate:
       type: object
       required: [customerId, warehouseId]
@@ -1670,6 +1913,7 @@ components:
         arrivalType: {type: string, nullable: true, description: '省略时服务层默认 CARTON（纸箱到仓，既有缺省到仓方式）；整柜/快递小包须显式传'}
         loadingType: {type: string, nullable: true, enum: [PALLETIZED, FLOOR_LOADED], description: '装柜方式（打板/地堆），整柜卸货费 LOADING_TYPE 条件变量；省略 = 未录入（null，无默认值），条件求值对 null 不命中'}
         trackingNo: {type: string, nullable: true}
+        expectedArrivalDate: {type: string, format: date, nullable: true, description: '预计到达日期（yyyy-MM-dd）；服务端落库三端同源，省略 = 未申报（null，不伪造）'}
         stagingLocationId: {type: integer, format: int64, nullable: true}
         lines:
           type: array

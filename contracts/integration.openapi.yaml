@@ -1,13 +1,47 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · 外部对接推单 API（ERP 推单摄入面）
-  version: 1.0.0
+  version: 1.3.1
   description: |
     对接一期（Justin 2026-12-13 批准五项推荐默认）：卖家 ERP 把飞思博仓
     授权为第三方仓库后主动推单，我方回传状态/跟踪号、供库存查询。
     厂商不锁定：本契约是通用管道面，任何 ERP 按此契约对接；
     具体厂商适配器二期起逐个加（架构设计 2026-12-13 §1.4/§4.1）。
-    变更记录：1.0.0（2026-12-13，对接一期后端包）首版 4 个操作：
+    变更记录：1.3.1（2026-12-15，A25 前置：入库预报预计到达，
+    盘点 B11）无操作增减（13 个不变）：PushInboundForecastRequest
+    新增可选 expectedArrivalDate（预计到达日期 yyyy-MM-dd，非法
+    格式结构化拒绝）；落预报池，放行转核心入库单同源落库，三端
+    同源呈现。迁移第二十八支草案待 Infra 落定。实现与测试见
+    backend/README §95。
+    变更记录：1.3.0（2026-12-15，平台层骨架 D0017 B2，Shopify 首发）
+    +2 操作（共 13 个）：GET /platform-oauth/{platformCode}/callback
+    OAuth 授权回调（code+state+shop 换令牌，state 哈希校验，令牌
+    密文落库不回显）；POST /platform-webhooks/{platformCode} 平台
+    webhook 接收（适配器验签、事件 id 幂等、订单主题进订单池、
+    解绑主题清令牌；Shopify 头 X-Shopify-Shop-Domain/Topic/
+    Webhook-Id/Hmac-Sha256）。平台订单业务身份键=平台:店铺:平台单号，
+    未知 SKU 挂起、平台仓单硬排除，复用一期订单池管道。
+    变更记录：1.2.0（2026-12-14，A 类包二 A2 入库预报/退件预报推单面）
+    +6 操作（共 11 个）：POST /inbound-forecasts、POST /return-forecasts
+    预报推单进预报池（与订单池同一管道纪律：业务身份键必填、同类型内
+    跨来源去重、重复推单返回原单/内容冲突不覆盖、未知 SKU 自动建档
+    待审核整单挂起、仓库配对/范围/停用拦截结构化拒绝 + 异常落点、
+    连接 directRelease 规则可配直通）；放行转核心单据——入库单推进至
+    待入库 SUBMITTED、退件单 FORECAST 未到仓（服务商退件无推单入口，
+    结构化拒绝）；GET 两类预报状态回查（池状态+核心单据状态）；
+    POST 两类预报取消（池内直接取消、已放行入库预报到仓前连带取消
+    入库单、已建退件单明示拒绝）。回传事件新增 FORECAST_ACCEPTED_TO_POOL/
+    FORECAST_HELD/FORECAST_RELEASED/FORECAST_REJECTED/FORECAST_CANCELLED。
+    能力矩阵 documentTypes 扩 INBOUND_FORECAST/RETURN_FORECAST
+    （存量连接声明不回写、推单行为不依赖声明值）。
+    1.1.0（2026-12-14，A 类包一 A1+A3）+1 操作（费用明细拉取，
+    共 5 个）+ 全端点 429 限流响应：per-connection 令牌桶执行能力矩阵
+    rateLimitPerMinute 声明（默认 600 次/分钟），超限回 RATE_LIMITED +
+    重试等待指引，不静默丢单；费用回传双通道——webhook 事件
+    FEE_DETAIL_REPORTED（已计费/已出账出库费用单应收明细，金额/状态
+    变化自动再回传一版）+ 本契约费用明细拉取，同一对外读模型
+    （外部单号+费用项+金额+币种，成本行不对外，未计费不回传）。
+    1.0.0（2026-12-13，对接一期后端包）首版 4 个操作：
     推单摄入/取消请求/状态回查/库存查询。定案口径：① 推单先进销售
     订单池、规则可配直通（接单 ≠ 已提交仓库，回执 status 明示）；
     ② 未知 SKU 自动建档待审核、整单挂起 HELD_SKU_REVIEW；
@@ -19,9 +53,12 @@ info:
     回执（outcome=REJECTED + errors 逐项），不整批回滚。
     回传双通道：webhook 推送（连接配置 callbackUrl 后启用，事件
     ORDER_ACCEPTED_TO_POOL/ORDER_HELD/ORDER_RELEASED/ORDER_REJECTED/
-    ORDER_CANCELLED/ORDER_SHIPPED，签名同推单口径）+ 本契约状态回查拉取。
+    ORDER_CANCELLED/ORDER_SHIPPED/FEE_DETAIL_REPORTED/
+    FORECAST_ACCEPTED_TO_POOL/FORECAST_HELD/FORECAST_RELEASED/
+    FORECAST_REJECTED/FORECAST_CANCELLED，签名同推单口径）
+    + 本契约状态回查/费用明细拉取。
     兼容承诺：加字段不删字段、枚举只增不改义；破坏性变更升大版本
-    并保留旧版本公告期（架构设计 §2.8）。实现与测试见 backend/README §78。
+    并保留旧版本公告期（架构设计 §2.8）。实现与测试见 backend/README §78/§85/§86。
 servers:
   - url: /
 security:
@@ -45,6 +82,7 @@ paths:
         '400': {$ref: '#/components/responses/Error'}
         '401': {$ref: '#/components/responses/Error'}
         '403': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
   /openapi/v1/orders/{externalOrderNo}/cancel:
     post:
       tags: [orders]
@@ -62,6 +100,7 @@ paths:
               schema: {$ref: '#/components/schemas/PushReceiptEnvelope'}
         '401': {$ref: '#/components/responses/Error'}
         '403': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
   /openapi/v1/orders/{externalOrderNo}:
     get:
@@ -80,7 +119,27 @@ paths:
               schema: {$ref: '#/components/schemas/OrderStatusEnvelope'}
         '401': {$ref: '#/components/responses/Error'}
         '403': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
+  /openapi/v1/orders/{externalOrderNo}/fees:
+    get:
+      tags: [orders]
+      summary: 费用明细拉取（已计费/已出账出库费用单应收明细；未计费不回传）
+      parameters:
+        - name: externalOrderNo
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: 费用明细列表（无费用单时为空数组）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FeeDetailEnvelope'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
   /openapi/v1/inventory:
     get:
       tags: [inventory]
@@ -105,6 +164,162 @@ paths:
         '400': {$ref: '#/components/responses/Error'}
         '401': {$ref: '#/components/responses/Error'}
         '403': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+  /openapi/v1/inbound-forecasts:
+    post:
+      tags: [forecasts]
+      summary: 入库预报推单摄入（进预报池；直通连接自动放行建入库单至待入库）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PushInboundForecastRequest'}
+      responses:
+        '200':
+          description: 结构化回执（接单/挂起/拒绝/重复均在此明示）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ForecastReceiptEnvelope'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+  /openapi/v1/inbound-forecasts/{externalForecastNo}:
+    get:
+      tags: [forecasts]
+      summary: 入库预报状态回查（池状态 + 核心入库单状态）
+      parameters:
+        - name: externalForecastNo
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: 预报状态
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ForecastStatusEnvelope'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+  /openapi/v1/inbound-forecasts/{externalForecastNo}/cancel:
+    post:
+      tags: [forecasts]
+      summary: 入库预报取消（池内直接取消；已放行到仓前连带取消入库单；已收货拒绝）
+      parameters:
+        - name: externalForecastNo
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: 取消回执
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ForecastReceiptEnvelope'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+  /openapi/v1/return-forecasts:
+    post:
+      tags: [forecasts]
+      summary: 退件预报推单摄入（进预报池；直通连接自动放行建退件单；服务商退件拒绝）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PushReturnForecastRequest'}
+      responses:
+        '200':
+          description: 结构化回执（接单/挂起/拒绝/重复均在此明示）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ForecastReceiptEnvelope'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+  /openapi/v1/return-forecasts/{externalForecastNo}:
+    get:
+      tags: [forecasts]
+      summary: 退件预报状态回查（池状态 + 核心退件单状态/到仓状态）
+      parameters:
+        - name: externalForecastNo
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: 预报状态
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ForecastStatusEnvelope'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+  /openapi/v1/return-forecasts/{externalForecastNo}/cancel:
+    post:
+      tags: [forecasts]
+      summary: 退件预报取消（池内直接取消；已建退件单明示拒绝）
+      parameters:
+        - name: externalForecastNo
+          in: path
+          required: true
+          schema: {type: string}
+      responses:
+        '200':
+          description: 取消回执
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ForecastReceiptEnvelope'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+  /openapi/v1/platform-oauth/{platformCode}/callback:
+    get:
+      tags: [platform]
+      summary: 平台 OAuth 授权回调（换令牌，state 校验）
+      parameters:
+        - {name: platformCode, in: path, required: true, schema: {type: string}}
+        - {name: code, in: query, required: true, schema: {type: string}}
+        - {name: state, in: query, required: true, schema: {type: string}}
+        - {name: shop, in: query, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: 授权完成（令牌不回显）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PlatformOAuthCallbackEnvelope'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /openapi/v1/platform-webhooks/{platformCode}:
+    post:
+      tags: [platform]
+      summary: 平台 webhook 接收（验签/幂等/进池/解绑）
+      parameters:
+        - {name: platformCode, in: path, required: true, schema: {type: string}}
+        - {name: X-Shopify-Shop-Domain, in: header, required: false, schema: {type: string}}
+        - {name: X-Shopify-Topic, in: header, required: false, schema: {type: string}}
+        - {name: X-Shopify-Webhook-Id, in: header, required: false, schema: {type: string}}
+        - {name: X-Shopify-Hmac-Sha256, in: header, required: false, schema: {type: string}}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: true}
+      responses:
+        '200':
+          description: 摄入回执（进池/重复/排除/解绑/忽略主题明示）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PlatformWebhookReceiptEnvelope'}
+        '401': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
 components:
   securitySchemes:
     appKeySignature:
@@ -203,6 +418,34 @@ components:
         code: {type: string, example: '0'}
         message: {type: string}
         data: {$ref: '#/components/schemas/OrderStatus'}
+    FeeDetailLine:
+      type: object
+      properties:
+        feeItemName: {type: string, nullable: true}
+        qty: {type: integer}
+        unitPrice: {type: number}
+        amount: {type: number}
+        adjustment: {type: boolean, description: 手动调整行标记}
+    FeeDetail:
+      type: object
+      properties:
+        feeDocNo: {type: string, description: 费用单号}
+        externalOrderNo: {type: string}
+        poolDocNo: {type: string}
+        outboundDocNo: {type: string, nullable: true}
+        sourceType: {type: string, enum: [OUTBOUND]}
+        status: {type: string, enum: [BILLED, POSTED], description: 已计费/已出账}
+        currency: {type: string, nullable: true}
+        totalAmount: {type: number}
+        settlementAmount: {type: number, nullable: true}
+        businessDate: {type: string, nullable: true, format: date}
+        lines: {type: array, items: {$ref: '#/components/schemas/FeeDetailLine'}}
+    FeeDetailEnvelope:
+      type: object
+      properties:
+        code: {type: string, example: '0'}
+        message: {type: string}
+        data: {type: array, items: {$ref: '#/components/schemas/FeeDetail'}}
     InventoryView:
       type: object
       properties:
@@ -221,3 +464,121 @@ components:
         code: {type: string, example: '0'}
         message: {type: string}
         data: {type: array, items: {$ref: '#/components/schemas/InventoryView'}}
+
+    PushInboundForecastRequest:
+      type: object
+      required: [externalForecastNo, businessIdentityKey, externalWarehouseCode, lines]
+      properties:
+        externalForecastNo: {type: string, description: ERP 入库预报单号（摄入幂等键）}
+        businessIdentityKey:
+          type: string
+          description: 业务身份键（必填；同预报类型内跨来源去重，填 ERP 稳定预报身份）
+        externalWarehouseCode: {type: string, description: 仓库编码（配对外部仓码或我方仓码）}
+        trackingNo: {type: string, description: 到仓跟踪号}
+        arrivalType:
+          type: string
+          enum: [EXPRESS_PARCEL, CARTON, FCL_20GP, FCL_40GP, FCL_40HQ, FCL_45HQ]
+          description: 到仓方式（省略 = 核心默认 CARTON）
+        loadingType:
+          type: string
+          enum: [PALLETIZED, FLOOR_LOADED]
+          description: 装柜方式（省略 = 未录入，不伪造条件事实）
+        expectedArrivalDate:
+          type: string
+          format: date
+          description: 预计到达日期（yyyy-MM-dd；省略 = 未申报，放行后入库单同源落库）
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: {$ref: '#/components/schemas/PushLine'}
+    PushReturnForecastRequest:
+      type: object
+      required: [externalForecastNo, businessIdentityKey, externalWarehouseCode, returnType, lines]
+      properties:
+        externalForecastNo: {type: string, description: ERP 退件预报单号（摄入幂等键）}
+        businessIdentityKey:
+          type: string
+          description: 业务身份键（必填；同预报类型内跨来源去重，填 ERP 稳定预报身份）
+        externalWarehouseCode: {type: string, description: 仓库编码（配对外部仓码或我方仓码）}
+        trackingNo: {type: string, description: 退件跟踪号}
+        returnType:
+          type: string
+          enum: [BUYER, PLATFORM]
+          description: 退件类型（服务商退件 PROVIDER 无推单入口，传之结构化拒绝）
+        removalOrderNo: {type: string, description: 平台退件移除单号（非必填）}
+        fba: {type: boolean, description: FBA 退件标记}
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: {$ref: '#/components/schemas/PushLine'}
+    ForecastReceipt:
+      type: object
+      properties:
+        outcome:
+          type: string
+          enum: [ACCEPTED, ACCEPTED_HELD, REJECTED, DUPLICATE, DUPLICATE_CONFLICT,
+                 CANCELLED, CANCEL_REJECTED]
+        poolDocNo: {type: string, nullable: true, description: 预报池单号}
+        forecastType: {type: string, enum: [INBOUND, RETURN]}
+        externalForecastNo: {type: string}
+        status:
+          type: string
+          enum: [PENDING_RELEASE, HELD_SKU_REVIEW, RELEASE_HELD, RELEASED,
+                 REJECTED, CANCELLED]
+        duplicate: {type: boolean}
+        errors: {type: array, items: {type: string}}
+        documentDocNo: {type: string, nullable: true, description: 放行后核心单据号（入库单/退件单）}
+    ForecastReceiptEnvelope:
+      type: object
+      properties:
+        code: {type: string, example: '0'}
+        message: {type: string}
+        data: {$ref: '#/components/schemas/ForecastReceipt'}
+    ForecastStatus:
+      type: object
+      properties:
+        poolDocNo: {type: string}
+        forecastType: {type: string, enum: [INBOUND, RETURN]}
+        externalForecastNo: {type: string}
+        poolStatus: {type: string}
+        documentDocNo: {type: string, nullable: true}
+        documentStatus: {type: string, nullable: true, description: 核心单据状态（入库 SUBMITTED 等 / 退件 FORECAST 等）}
+        arrivalStatus: {type: string, nullable: true, description: 退件到仓状态 NOT_ARRIVED/ARRIVED（入库恒空）}
+        trackingNo: {type: string, nullable: true}
+        holdReason: {type: string, nullable: true}
+    ForecastStatusEnvelope:
+      type: object
+      properties:
+        code: {type: string, example: '0'}
+        message: {type: string}
+        data: {$ref: '#/components/schemas/ForecastStatus'}
+    PlatformOAuthCallbackEnvelope:
+      type: object
+      properties:
+        code: {type: string, example: '0'}
+        message: {type: string}
+        data:
+          type: object
+          properties:
+            platformConnectionId: {type: integer, format: int64}
+            platformCode: {type: string}
+            shopCode: {type: string}
+            status: {type: string, enum: [AUTHORIZED]}
+    PlatformWebhookReceiptEnvelope:
+      type: object
+      properties:
+        code: {type: string, example: '0'}
+        message: {type: string}
+        data:
+          type: object
+          properties:
+            outcome:
+              type: string
+              enum: [ACCEPTED, ACCEPTED_HELD, REJECTED, DUPLICATE, DUPLICATE_CONFLICT,
+                     EXCLUDED, DEAUTHORIZED, IGNORED_TOPIC]
+            topic: {type: string}
+            poolDocNo: {type: string, nullable: true}
+            poolStatus: {type: string, nullable: true}
+            duplicate: {type: boolean}

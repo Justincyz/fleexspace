@@ -66,6 +66,12 @@ public class EmployeeService {
         return roleRepository.save(role);
     }
 
+    /** 平台角色列表（盘点 A20：real 新建员工当场选角色的候选源，id 升序、租户隔离）。 */
+    @Transactional(readOnly = true)
+    public List<PlatformRole> listRoles(Long tenantId) {
+        return roleRepository.findByTenantIdOrderByIdAsc(tenantId);
+    }
+
     /** 设置员工数据范围三维（规格 §8.2）：三维分别落值、互不影响，变更写审计。 */
     @Transactional
     public void updateDataScope(Long tenantId, Long employeeId,
