@@ -526,6 +526,9 @@ function submitCreate() {
     feeAmount: null,
     feeDocCode: null,
     abnormalHold: false,
+    routingCarrier: null,
+    routingZone: null,
+    routingTrace: null,
     createdAtIso: new Date().toISOString(),
   }
   orders.value.unshift(order)

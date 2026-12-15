@@ -43,6 +43,16 @@ public final class PlatformCanonical {
     public record AuthorizationStart(String authorizeUrl, String state, Instant stateExpiresAt) {
     }
 
+    /**
+     * custom app token 连通性校验回读的店铺档案（Justin 2026-12-15
+     * 定案：不是 public app，只取客户平台发货信息——客户在自己店铺
+     * 建 custom app 后交付 Admin API access token，我方录入校验）。
+     * scopes 为 token 实际授予范围（逗号分隔，可空）。
+     */
+    public record ShopProfile(String shopCode, String shopName, String currencyCode,
+                              String scopes) {
+    }
+
     /** 标准订单行：卖家 SKU 为 join key（规格 §11.1.1.1）。 */
     public record PlatformOrderLine(String externalLineId, String externalSku, int qty,
                                     String declaredName, BigDecimal declaredUnitPrice) {
@@ -86,6 +96,16 @@ public final class PlatformCanonical {
                                String eventId, String rawBody) {
     }
 
+    /**
+     * webhook 信封：店铺/主题/事件 id/签名。多数平台置于请求头
+     * （通用层标准头组），个别平台置于载荷体与 Authorization 头
+     * （TikTok Shop，第三方转述未核实）——由适配器解析，通用层
+     * 只认本标准对象，不出现平台字段名。
+     */
+    public record WebhookEnvelope(String shopCode, String topic, String eventId,
+                                  String signature) {
+    }
+
     /** 平台适配器总接口：三类能力 + OAuth + webhook 验签，按平台逐个实现。 */
     public interface PlatformAdapter extends IntegrationCanonical.SourceAdapter {
         /** 平台编码（数据值，如 shopify），与 SourcePlatform.code 对齐。 */
@@ -105,8 +125,40 @@ public final class PlatformCanonical {
         /** 刷新令牌组（轮换型平台须原子替换整对，规格 §11.1.2.3）。 */
         OAuthTokens refreshTokens(ShopRef shop, String refreshToken);
 
+        /** 是否支持 custom app token 录入接入（与 OAuth 并存，连接级二选一）。 */
+        default boolean supportsCustomToken() {
+            return false;
+        }
+
+        /**
+         * custom app token 连通性校验：以 token 回读店铺档案并核对
+         * 店铺标识一致；失败抛异常明示原因，通用层不落库不授权。
+         */
+        default ShopProfile verifyCustomToken(ShopRef shop, String accessToken) {
+            throw new UnsupportedOperationException(
+                    platformCode() + " 不支持 custom app token 接入");
+        }
+
         /** webhook 签名校验（算法在适配器内，通用层只看布尔）。 */
         boolean verifyWebhook(String shopCode, String topic, String signature, String rawBody);
+
+        /**
+         * 以连接级 webhook secret 验签（custom app 的 app secret 随店
+         * 不同，密文存连接）；缺省回落全局验签口径。
+         */
+        default boolean verifyWebhookWithSecret(String secret, String shopCode, String topic,
+                                                String signature, String rawBody) {
+            return verifyWebhook(shopCode, topic, signature, rawBody);
+        }
+
+        /**
+         * 解析 webhook 信封（店铺/主题/事件 id/签名）：缺省返回 null，
+         * 通用层走标准头组；信封不在标准头的平台在此解析载荷体。
+         */
+        default WebhookEnvelope parseWebhookEnvelope(Map<String, String> headers,
+                                                     String rawBody) {
+            return null;
+        }
 
         /** 解析订单类 webhook 载荷为标准订单；非订单主题返回 null。 */
         PlatformOrderRecord parseWebhookOrder(String topic, String rawBody);

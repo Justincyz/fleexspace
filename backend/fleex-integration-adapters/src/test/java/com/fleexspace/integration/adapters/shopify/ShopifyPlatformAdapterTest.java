@@ -156,4 +156,39 @@ class ShopifyPlatformAdapterTest {
                 new PlatformCanonical.InventoryLevelCommand("SKU-1",
                         "gid://shopify/InventoryItem/1", "gid://shopify/Location/9", 1)));
     }
+
+    /** custom app token 连通性校验：shop 回读 + 域名核对 + scopes 采集（替身）。 */
+    @Test
+    void customTokenVerifyShopReadbackAndDomainMismatch() throws Exception {
+        assertTrue(adapter.supportsCustomToken());
+        transport.nextResponse = "{\"data\":{\"shop\":{\"name\":\"Demo Store\","
+                + "\"myshopifyDomain\":\"demo.myshopify.com\",\"currencyCode\":\"USD\"},"
+                + "\"currentAppInstallation\":{\"accessScopes\":[{\"handle\":\"read_orders\"},"
+                + "{\"handle\":\"write_fulfillments\"}]}}}";
+        var profile = adapter.verifyCustomToken(shop, "shpat_test_token");
+        assertEquals("demo.myshopify.com", profile.shopCode());
+        assertEquals("Demo Store", profile.shopName());
+        assertEquals("USD", profile.currencyCode());
+        assertEquals("read_orders,write_fulfillments", profile.scopes());
+        assertEquals("shpat_test_token",
+                transport.headers.get(0).get("X-Shopify-Access-Token"));
+
+        // token 属另一店铺：域名不一致明示拒绝，不冒充连通
+        transport.nextResponse = "{\"data\":{\"shop\":{\"name\":\"Other\","
+                + "\"myshopifyDomain\":\"other.myshopify.com\",\"currencyCode\":\"EUR\"},"
+                + "\"currentAppInstallation\":{\"accessScopes\":[]}}}";
+        var ex = assertThrows(ShopifyTransport.ShopifyApiException.class,
+                () -> adapter.verifyCustomToken(shop, "shpat_test_token"));
+        assertTrue(ex.getMessage().contains("other.myshopify.com"), ex.getMessage());
+
+        // custom app webhook 以客户 app secret 验签（与全局 client secret 分开）
+        String body = "{\"id\":1}";
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec("cust-secret".getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        String sig = Base64.getEncoder().encodeToString(
+                mac.doFinal(body.getBytes(StandardCharsets.UTF_8)));
+        assertTrue(adapter.verifyWebhookWithSecret("cust-secret", shop.shopCode(),
+                "orders/create", sig, body));
+        assertFalse(adapter.verifyWebhook(shop.shopCode(), "orders/create", sig, body));
+    }
 }

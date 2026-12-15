@@ -1,7 +1,9 @@
 package com.fleexspace.integration.web;
 
 import com.fleexspace.common.api.ApiResponse;
+import com.fleexspace.integration.canonical.PlatformCanonical;
 import com.fleexspace.integration.domain.PlatformConnection;
+import com.fleexspace.integration.service.PlatformAdapterRegistry;
 import com.fleexspace.integration.service.PlatformConnectionService;
 import com.fleexspace.integration.service.PlatformSyncService;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -32,11 +34,14 @@ public class PlatformWebhookController {
 
     private final PlatformConnectionService connectionService;
     private final PlatformSyncService syncService;
+    private final PlatformAdapterRegistry registry;
 
     public PlatformWebhookController(PlatformConnectionService connectionService,
-                                     PlatformSyncService syncService) {
+                                     PlatformSyncService syncService,
+                                     PlatformAdapterRegistry registry) {
         this.connectionService = connectionService;
         this.syncService = syncService;
+        this.registry = registry;
     }
 
     /** OAuth 授权回调：code + state + shop 换令牌（state 哈希校验在服务层）。 */
@@ -62,8 +67,21 @@ public class PlatformWebhookController {
         String topic = firstHeader(headers, "x-shopify-topic", "x-platform-topic");
         String eventId = firstHeader(headers, "x-shopify-webhook-id", "x-platform-event-id");
         String signature = firstHeader(headers, "x-shopify-hmac-sha256", "x-platform-signature");
+        String body = rawBody == null ? "" : rawBody;
+        // 信封不在标准头的平台（TikTok Shop：载荷体 type/shop_id +
+        // Authorization 头）由适配器解析，通用层只认标准信封对象
+        if (registry.supports(platformCode)) {
+            PlatformCanonical.WebhookEnvelope envelope =
+                    registry.require(platformCode).parseWebhookEnvelope(headers, body);
+            if (envelope != null) {
+                shop = envelope.shopCode() != null ? envelope.shopCode() : shop;
+                topic = envelope.topic() != null ? envelope.topic() : topic;
+                eventId = envelope.eventId() != null ? envelope.eventId() : eventId;
+                signature = envelope.signature() != null ? envelope.signature() : signature;
+            }
+        }
         return ApiResponse.ok(syncService.receiveWebhook(platformCode, shop, topic, eventId,
-                signature, rawBody == null ? "" : rawBody));
+                signature, body));
     }
 
     private static String firstHeader(Map<String, String> headers, String... names) {

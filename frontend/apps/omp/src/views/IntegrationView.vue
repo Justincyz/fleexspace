@@ -96,6 +96,9 @@ import {
   type OrderPoolLine,
   type OrderPoolStatus,
   beginOmpPlatformAuthorization,
+  connectOmpPlatformCustomToken,
+  connectPlatformCustomTokenLocal,
+  PLATFORM_AUTH_METHOD_LABELS,
   beginPlatformAuthorizationLocal,
   changePlatformSyncSettingsLocal,
   confirmOmpPlatformShipment,
@@ -880,6 +883,48 @@ async function beginPlatformAuth(row: PlatformConnection) {
   }
 }
 
+// custom app token 录入（backend §96：客户店铺 token 校验通过即授权，永不回显）
+const platformTokenVisible = ref(false)
+const platformTokenError = ref('')
+const platformTokenTarget = ref<PlatformConnection | null>(null)
+const platformTokenForm = reactive({ accessToken: '', webhookSecret: '' })
+
+function openPlatformToken(row: PlatformConnection) {
+  platformTokenError.value = ''
+  platformTokenTarget.value = row
+  platformTokenForm.accessToken = ''
+  platformTokenForm.webhookSecret = ''
+  platformTokenVisible.value = true
+}
+
+async function submitPlatformToken() {
+  if (!platformTokenTarget.value) return
+  platformTokenError.value = ''
+  const payload = {
+    accessToken: platformTokenForm.accessToken.trim(),
+    webhookSecret: platformTokenForm.webhookSecret.trim() || null,
+  }
+  try {
+    const conn = realMode
+      ? platformConnectionFromDto(
+          await connectOmpPlatformCustomToken(
+            getApiClient(),
+            platformTokenTarget.value.id,
+            payload,
+          ),
+        )
+      : connectPlatformCustomTokenLocal(platformTokenTarget.value.id, payload)
+    upsertPlatformRow(conn)
+    platformTokenVisible.value = false
+    platformTokenForm.accessToken = ''
+    platformTokenForm.webhookSecret = ''
+    ElMessage.success('token 校验通过，平台连接已授权')
+  } catch (error) {
+    // 校验失败原文呈现、弹窗不关闭（token 不落库口径与后端一致）
+    platformTokenError.value = errorText(error)
+  }
+}
+
 async function disconnectPlatform(row: PlatformConnection) {
   pageError.value = ''
   try {
@@ -1365,6 +1410,14 @@ onMounted(loadAll)
               </el-tag>
             </template>
           </el-table-column>
+          <el-table-column label="接入方式" min-width="150">
+            <template #default="{ row }">
+              <span :data-testid="`omp-platform-auth-method-${row.id}`">
+                {{ integrationLabel(PLATFORM_AUTH_METHOD_LABELS, row.authMethod) }}
+                <template v-if="row.hasWebhookSecret">（含 webhook secret）</template>
+              </span>
+            </template>
+          </el-table-column>
           <el-table-column label="授权到期" min-width="160">
             <template #default="{ row }">{{ fmtTime(row.tokenExpiresAtIso) }}</template>
           </el-table-column>
@@ -1380,7 +1433,7 @@ onMounted(loadAll)
               }}
             </template>
           </el-table-column>
-          <el-table-column label="操作" min-width="430" fixed="right">
+          <el-table-column label="操作" min-width="520" fixed="right">
             <template #default="{ row }">
               <el-button
                 size="small"
@@ -1389,6 +1442,14 @@ onMounted(loadAll)
                 @click="beginPlatformAuth(row)"
               >
                 发起授权
+              </el-button>
+              <el-button
+                size="small"
+                :disabled="row.status === 'DISABLED'"
+                :data-testid="`omp-platform-token-${row.id}`"
+                @click="openPlatformToken(row)"
+              >
+                录入 token
               </el-button>
               <el-button
                 size="small"
@@ -2483,6 +2544,58 @@ onMounted(loadAll)
     </el-dialog>
 
     <!-- 平台同步设置 -->
+
+    <el-dialog
+      v-model="platformTokenVisible"
+      title="录入 custom app token"
+      width="560px"
+      data-testid="omp-platform-token-dialog"
+    >
+      <el-alert
+        v-if="platformTokenError"
+        type="error"
+        :closable="false"
+        :title="platformTokenError"
+        data-testid="omp-platform-token-error"
+      />
+      <p class="form-note">
+        客户在自己 Shopify 店铺建 custom app 后交付 Admin API access token；录入先校验 shop
+        回读与店铺一致，通过即授权，token 加密存储永不回显。
+      </p>
+      <el-form label-width="130px">
+        <el-form-item label="Access token">
+          <el-input
+            v-model="platformTokenForm.accessToken"
+            type="password"
+            show-password
+            autocomplete="off"
+            data-testid="omp-platform-token-input"
+          />
+        </el-form-item>
+        <el-form-item label="Webhook secret">
+          <el-input
+            v-model="platformTokenForm.webhookSecret"
+            type="password"
+            show-password
+            autocomplete="off"
+            placeholder="可选：custom app 的 API secret key"
+            data-testid="omp-platform-token-secret-input"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button data-testid="omp-platform-token-cancel" @click="platformTokenVisible = false">
+          取消
+        </el-button>
+        <el-button
+          type="primary"
+          data-testid="omp-platform-token-submit"
+          @click="submitPlatformToken"
+        >
+          校验并接入
+        </el-button>
+      </template>
+    </el-dialog>
     <el-dialog
       v-model="platformSettingsVisible"
       title="平台同步设置"

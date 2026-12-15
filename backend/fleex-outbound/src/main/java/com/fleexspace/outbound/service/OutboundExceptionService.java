@@ -92,8 +92,9 @@ public class OutboundExceptionService {
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "出库单不存在"));
         switch (disposition) {
             case RETURN_TO_PENDING -> {
-                if (exception.getType() == OutboundException.Type.ZONE_WEIGH_VALIDATION) {
-                    // 校验类异常从未锁定：回待提交，改址/改渠道后重新 submit 走校验
+                if (exception.getType() == OutboundException.Type.ZONE_WEIGH_VALIDATION
+                        || exception.getType() == OutboundException.Type.ROUTING_FAILED) {
+                    // 校验/选仓类异常从未锁定：回待提交，改址/改渠道或补货/维护 zone 后重新 submit
                     order.setOmsStatus(OutboundOrder.OmsStatus.PENDING_SUBMIT);
                     order.setWmsStatus(OutboundOrder.WmsStatus.NOT_SYNCED);
                 } else {
@@ -104,7 +105,8 @@ public class OutboundExceptionService {
             }
             case RELEASE_AND_CANCEL -> {
                 // 校验类异常从未锁定（F1），无锁定可释放；波次确认异常的订单有锁定，须释放并留痕
-                if (exception.getType() != OutboundException.Type.ZONE_WEIGH_VALIDATION) {
+                if (exception.getType() != OutboundException.Type.ZONE_WEIGH_VALIDATION
+                        && exception.getType() != OutboundException.Type.ROUTING_FAILED) {
                     inventoryService.releaseForAbnormal(tenantId, order.getDocNo(),
                             "异常处置释放: " + exception.getReason(), operator);
                 }

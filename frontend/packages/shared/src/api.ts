@@ -97,7 +97,9 @@ import type {
   PlatformAuthorizationStart,
   PlatformConfirmShipmentInput,
   PlatformConnection,
+  PlatformAuthMethod,
   PlatformConnectionStatus,
+  PlatformCustomTokenInput,
   PlatformInventoryMode,
   PlatformLocationMapping,
   PlatformLocationMappingInput,
@@ -110,6 +112,13 @@ import type {
   PlatformSyncSettingsInput,
   PlatformThresholdAction,
 } from './platform'
+import type {
+  CarrierZoneInput,
+  CarrierZoneRow,
+  CarrierZoneRule,
+  WarehouseRoutingConfig,
+  WarehouseRoutingConfigInput,
+} from './routing'
 import type {
   CustomerResponsibleEmployeeDto,
   EmployeeDisablePreviewDto,
@@ -1137,6 +1146,10 @@ export interface OutboundOrderDto {
   billingWeightKg?: number | string | null
   labelFileRef: string | null
   waveId: number | null
+  /** 多仓选仓留痕（D0018，契约 OMP v1.0.40）；未启用选仓为 null */
+  routingCarrier?: string | null
+  routingZone?: number | null
+  routingTrace?: string | null
   createdAt?: string
 }
 
@@ -1726,6 +1739,9 @@ export function outboundOrderFromDto(
     feeAmount: null,
     feeDocCode: null,
     abnormalHold: dto.wmsStatus === 'ABNORMAL_HOLD',
+    routingCarrier: dto.routingCarrier ?? null,
+    routingZone: dto.routingZone ?? null,
+    routingTrace: dto.routingTrace ?? null,
     createdAtIso: dto.createdAt ?? '',
   }
 }
@@ -7532,6 +7548,8 @@ export interface PlatformConnectionDto {
   storeId: number | null
   integrationConnectionId: number | null
   status: PlatformConnectionStatus
+  authMethod?: PlatformAuthMethod
+  hasWebhookSecret?: boolean
   scopes: string | null
   tokenExpiresAt: string | null
   refreshExpiresAt: string | null
@@ -7560,6 +7578,8 @@ export function platformConnectionFromDto(dto: PlatformConnectionDto): PlatformC
     storeId: dto.storeId,
     integrationConnectionId: dto.integrationConnectionId,
     status: dto.status,
+    authMethod: dto.authMethod ?? 'OAUTH',
+    hasWebhookSecret: dto.hasWebhookSecret ?? false,
     scopes: dto.scopes,
     tokenExpiresAtIso: dto.tokenExpiresAt,
     refreshExpiresAtIso: dto.refreshExpiresAt,
@@ -7764,4 +7784,62 @@ export function listOmpPlatformSyncRuns(
   id: number,
 ): Promise<PlatformSyncRunDto[]> {
   return client.get<PlatformSyncRunDto[]>(`${PLATFORM_BASE}/${id}/sync-runs`)
+}
+
+/** custom app token 录入（backend §96）：校验通过即授权，token/secret 永不回显 */
+export function connectOmpPlatformCustomToken(
+  client: ApiClient,
+  id: number,
+  payload: PlatformCustomTokenInput,
+): Promise<PlatformConnectionDto> {
+  return client.post<PlatformConnectionDto>(`${PLATFORM_BASE}/${id}/connect-custom-token`, payload)
+}
+
+// ---------------------------------------------------------------------------
+// 多仓选仓（D0018 / 规格 §5.9，契约 OMP v1.0.40，backend/README §97）
+// ---------------------------------------------------------------------------
+
+const ROUTING_BASE = '/api/omp/warehouse-routing'
+
+export function getOmpWarehouseRoutingConfig(
+  client: ApiClient,
+  customerId: number,
+): Promise<WarehouseRoutingConfig> {
+  return client.get<WarehouseRoutingConfig>(`${ROUTING_BASE}/config`, { customerId })
+}
+
+export function saveOmpWarehouseRoutingConfig(
+  client: ApiClient,
+  customerId: number,
+  payload: WarehouseRoutingConfigInput,
+): Promise<WarehouseRoutingConfig> {
+  return client.put<WarehouseRoutingConfig>(`${ROUTING_BASE}/config`, payload, { customerId })
+}
+
+export function listOmpCarrierZones(
+  client: ApiClient,
+  warehouseId: number,
+  carrierCode: string,
+): Promise<CarrierZoneRule[]> {
+  return client.get<CarrierZoneRule[]>(`${ROUTING_BASE}/zones`, { warehouseId, carrierCode })
+}
+
+export function upsertOmpCarrierZone(
+  client: ApiClient,
+  payload: CarrierZoneInput,
+): Promise<CarrierZoneRule> {
+  return client.post<CarrierZoneRule>(`${ROUTING_BASE}/zones`, payload)
+}
+
+export function importOmpCarrierZones(
+  client: ApiClient,
+  warehouseId: number,
+  carrierCode: string,
+  rows: CarrierZoneRow[],
+): Promise<{ imported: number }> {
+  return client.post<{ imported: number }>(`${ROUTING_BASE}/zones/import`, {
+    warehouseId,
+    carrierCode,
+    rows,
+  })
 }

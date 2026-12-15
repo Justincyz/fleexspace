@@ -1076,3 +1076,27 @@ Backend 在分支 `feat/backend-p0005-billing-weights` @ 63697ae 交付 P0005 �
 
 - 任一其他环境如曾以草案形态应用过第二十八支，落定后校验和变化（头注 + CHECK 修正），须 reset 后重跑全链；本机共享 dev 经实查未应用，无此处置。
 - Frontend 接：OMP 认领监管页、OMS 预报表单/列表与 WMS 入库列表预计到达呈现；QA 接：TC-WP10-001 残腿补转（backend §95 接续）。
+
+## 2026-12-15 · 迁移第二十九/三十支落定（custom token + 多仓选仓）（Infra Owner，分支 feat/infra-migration29-30）
+
+- **背景**：Shopify custom app token 接入包（backend/README §96，Justin 定案「不是 public app，只取客户 Shopify 发货信息」/ D0017 B2 补注记）提出第二十九支草案 `V20261215110000__add_platform_custom_token.sql`（`int_platform_connection` 增 auth_method 默认 OAUTH 回填 + webhook_secret_cipher，解绑无令牌 CHECK 扩展覆盖 secret，无新表）；多仓选仓第一阶段后端包（backend/README §97，决策 D0018 / 补丁 P0018 / 规格 §5.9，只做美国）提出第三十支草案 `V20261215113000__add_warehouse_routing.sql`（新表 out_warehouse_routing_config / out_carrier_zone_rule + 出库单留痕三列 + out_exception.type 扩 ROUTING_FAILED）。
+- **审核结论**：两支 DDL 与实体逐项对齐——auth_method varchar(16) 非空、webhook_secret_cipher varchar(2048) 可空与 PlatformConnection 一致；config 10 列 / zone_rule 11 列与 WarehouseRoutingConfig/CarrierZoneRule 一致（两唯一约束名与草案一致）；routing_carrier(32)/routing_zone/routing_trace(2048) 与 OutboundOrder 一致；ROUTING_FAILED 与 OutboundException 枚举一致。**落定修正：无**（两支 DDL 与草案一字未动，仅头注转落定；既有 28 支原文未动）。
+- **空库全链（隔离库 fleex_m2930，共享实例 15457 隔离库/应用 18130，ddl-auto=validate，devseed）**：日志原文 `Migrating schema "public" to version "20261215110000 - add platform custom token"`、`Migrating schema "public" to version "20261215113000 - add warehouse routing"`、`Successfully applied 30 migrations to schema "public", now at version v20261215113000`；健康 UP、种子装载完成，`dev-smoke.sh`（BASE=18130）尾行 `SMOKE ALL PASS`。JDBC 回读 flyway=30、public 表=131（130 实体/集合表 + flyway_schema_history）。
+- **真服务腿**：选仓配置 PUT/回读（customerId=1 enabled USPS priority [1]）、zone 单行维护与查询（仓 1 USPS 90000–96199 zone 2）；平台连接登记回 `status=PENDING_AUTHORIZATION`、`authMethod=OAUTH`、`hasWebhookSecret=false`（令牌不回显）。
+- **pg_catalog 实建核对**：int_platform_connection 34 列、out_warehouse_routing_config 10 列、out_carrier_zone_rule 11 列、out_outbound_order 38 列；`ck_int_platform_conn_auth_method` 两值、`ck_int_platform_conn_disabled_no_token` 含 webhook_secret_cipher、两唯一（uk_out_routing_config_customer / uk_out_carrier_zone_rule_segment）、zone/邮编段两 CHECK、ck_out_exception_type 含 ROUTING_FAILED，与落定文件逐项相符。
+- **约束探针（直插实测，12 路全符）**：放行 5——选仓配置、zone 规则、CUSTOM_TOKEN 连接、解绑清密连接、ROUTING_FAILED 异常。按名拦截 7——配置客户唯一、zone 段唯一、zone=0、邮编段倒置、非法 auth_method、解绑带 secret、非法异常类型。事务回滚零残留（residue=0）。
+- **存量升级路径（库 fleex_m2930_stock）**：先以 `--spring.flyway.target=20261215090000` 应用 28 支（`Successfully applied 28 migrations … v20261215090000`），植入旧口径连接行（stock-shop.myshopify.com AUTHORIZED），再全链 validate 启动：`Successfully applied 2 migrations … now at version v20261215113000`，`Started FleexApplication` validate 冷启通过、健康 UP——存量行 auth_method 回填 OAUTH、webhook_secret_cipher 为空，选仓两新表空起步（flyway=30）。
+- **后端全量回归**：后端根 `mvn -B -ntp -o -DforkCount=1 test`（跑前查无并行 surefire）→ `BUILD SUCCESS`、`Total time: 26:54 min`，分模块 inventory 33 / inbound 59 / outbound 60 / billing 135 / integration 7 / integration-adapters 8 / fleex-app 386 = **688 全绿**（基线 688 只增不减，Failures 0 / Errors 0 / Skipped 0；模块汇总行求和复核一致）。
+- 复验后已停隔离应用；共享 dev 实查 flyway=27（max 20261215030000），第二十八至三十支均未曾以草案形态应用共享环境，**无校验和冲突、无需 reset**；其他环境若曾以草案应用，须 reset 后重跑全链。
+
+### 落定处置（本批同批完成）
+
+- 两支迁移文件头改为落定版并注明审核结论与复验摘要（落定修正：无）。
+- `database/migrations/README.md` 第二十九/三十支条目改为已落定：「30 支覆盖全部 130 实体/集合表」。
+- `database/schema/integration-tables.md` 平台层节去草案注；`database/schema/outbound-tables.md` 补选仓两节；`database/schema/README.md` 状态行同步第二十九/三十支落定、覆盖 130 表。
+- `backend/fleex-app/src/main/resources/application-dev.yml` 头注迁移口径同步为「30 支，130 表」（仅头注文字）。
+
+### 遗留（转总控）
+
+- 任一其他环境如曾以草案形态应用过第二十九/三十支，落定后校验和变化（头注），须 reset 后重跑全链；本机共享 dev 经实查未应用，无此处置。
+- QA 接：平台卷 custom token 腿、选仓卷（backend §96/§97 接续）；真实客户 token 联通与 zone 表数据来源待运营/客户侧。

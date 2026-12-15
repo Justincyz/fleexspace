@@ -98,6 +98,20 @@ class PlatformSkeletonEndpointsTest extends AbstractIntegrationTest {
                                                String rawBody) {
             return "good-sig".equals(signature);
         }
+        @Override public boolean supportsCustomToken() { return true; }
+        @Override public PlatformCanonical.ShopProfile verifyCustomToken(
+                PlatformCanonical.ShopRef shop, String accessToken) {
+            if (!"shpat_good".equals(accessToken)) {
+                throw new IllegalStateException("Shopify GraphQL 错误: [Invalid API key or access token]");
+            }
+            return new PlatformCanonical.ShopProfile(shop.shopCode(), "Custom Demo", "USD",
+                    "read_orders,write_fulfillments");
+        }
+        @Override public boolean verifyWebhookWithSecret(String secret, String shopCode,
+                                                         String topic, String signature,
+                                                         String rawBody) {
+            return "cust-secret".equals(secret) && "cust-sig".equals(signature);
+        }
         @Override public boolean isDeauthorizationEvent(String topic) {
             return "app/uninstalled".equals(topic);
         }
@@ -113,7 +127,8 @@ class PlatformSkeletonEndpointsTest extends AbstractIntegrationTest {
         }
         @Override public PlatformCanonical.OrderPullPage pullOrders(
                 PlatformCanonical.ShopRef shop, String accessToken, Instant since, String cursor) {
-            assertEquals("at-new", accessToken);
+            assertTrue("at-new".equals(accessToken) || "shpat_good".equals(accessToken),
+                    accessToken);
             return new PlatformCanonical.OrderPullPage(List.of(
                     order("gid://shopify/Order/200", pullSku, true),
                     order("gid://shopify/Order/201", pullSku, false)),
@@ -257,11 +272,11 @@ class PlatformSkeletonEndpointsTest extends AbstractIntegrationTest {
         long backingId = created.path("integrationConnectionId").asLong();
         assertTrue(backingId > 0);
 
-        // 未实现平台明示拒绝
+        // 未实现平台明示拒绝（Walmart 已实现，取序列下一位 Temu）
         mockMvc.perform(post("/api/omp/integration/platform-connections")
                         .header("X-Tenant-Id", fx.tid())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(createBody.replace("shopify", "tiktok_shop")))
+                        .content(createBody.replace("shopify", "temu")))
                 .andExpect(status().is4xxClientError());
 
         // 发起授权 + 坏 state 回调拒绝 + 正确回调
@@ -399,5 +414,111 @@ class PlatformSkeletonEndpointsTest extends AbstractIntegrationTest {
         stored = platformConnectionRepository.findById(connId).orElseThrow();
         assertEquals("DISABLED", stored.getStatus().name());
         assertEquals(null, stored.getAccessTokenCipher());
+    }
+
+    /**
+     * custom app token 接入（Justin 2026-12-15 定案：不是 public app，
+     * 只取客户 Shopify 发货信息）：坏 token 明示拒绝不落库；好 token
+     * 校验通过即 AUTHORIZED、密文落库不回显、webhook 以客户 app
+     * secret 验签进池、拉单走同一管道；解绑清 token 与 secret。
+     */
+    @Test
+    void customAppTokenConnectChain() throws Exception {
+        Fx fx = scenario();
+        String shop = "cust" + SEQ.get() + ".myshopify.com";
+        JsonNode created = omp(fx.tid(), post("/api/omp/integration/platform-connections")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(MAPPER.writeValueAsString(Map.of(
+                        "customerId", fx.customer().getId(),
+                        "platformCode", "shopify",
+                        "shopCode", shop,
+                        "warehouseIds", List.of(fx.warehouse().getId()),
+                        "directRelease", false,
+                        "defaultChannelCode", fx.channel()))));
+        long connId = created.path("id").asLong();
+        assertEquals("OAUTH", created.path("authMethod").asText());
+
+        // 坏 token：明示拒绝、状态不进授权、token 不落库、异常有落点
+        String badResp = mockMvc.perform(post(
+                        "/api/omp/integration/platform-connections/" + connId + "/connect-custom-token")
+                        .header("X-Tenant-Id", fx.tid())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"accessToken\":\"shpat_bad\"}"))
+                .andExpect(status().is4xxClientError())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertTrue(badResp.contains("custom app token 校验失败"), badResp);
+        var stored = platformConnectionRepository.findById(connId).orElseThrow();
+        assertEquals("PENDING_AUTHORIZATION", stored.getStatus().name());
+        assertEquals(null, stored.getAccessTokenCipher());
+        assertTrue(exceptionRepository.findByTenantIdOrderByIdDesc(fx.tid()).stream()
+                .anyMatch(e -> e.getReason() != null && e.getReason().contains("custom app token")));
+
+        // 好 token + webhook secret：录入即已授权，响应不回显 token/secret
+        String okResp = mockMvc.perform(post(
+                        "/api/omp/integration/platform-connections/" + connId + "/connect-custom-token")
+                        .header("X-Tenant-Id", fx.tid())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"accessToken\":\"shpat_good\",\"webhookSecret\":\"cust-secret\"}"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertTrue(!okResp.contains("shpat_good") && !okResp.contains("cust-secret"), okResp);
+        JsonNode connected = MAPPER.readTree(okResp).path("data");
+        assertEquals("AUTHORIZED", connected.path("status").asText());
+        assertEquals("CUSTOM_TOKEN", connected.path("authMethod").asText());
+        assertEquals("Custom Demo", connected.path("shopName").asText());
+        assertEquals("read_orders,write_fulfillments", connected.path("scopes").asText());
+        assertTrue(connected.path("hasWebhookSecret").asBoolean());
+        stored = platformConnectionRepository.findById(connId).orElseThrow();
+        assertTrue(stored.getAccessTokenCipher() != null
+                && !stored.getAccessTokenCipher().contains("shpat_good"));
+        assertTrue(stored.getWebhookSecretCipher() != null
+                && !stored.getWebhookSecretCipher().contains("cust-secret"));
+        assertEquals(null, stored.getRefreshTokenCipher());
+        assertEquals(null, stored.getTokenExpiresAt());
+
+        // 已授权 custom 连接不可再走 OAuth 发起（防状态机打架，明示）
+        mockMvc.perform(post("/api/omp/integration/platform-connections/" + connId
+                        + "/begin-authorization").header("X-Tenant-Id", fx.tid()))
+                .andExpect(status().is4xxClientError());
+
+        // 位置映射（订单分仓落点，同骨架链口径）
+        omp(fx.tid(), put("/api/omp/integration/platform-connections/" + connId
+                        + "/location-mappings")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(MAPPER.writeValueAsString(Map.of(
+                        "platformLocationId", "gid://shopify/Location/9",
+                        "warehouseId", fx.warehouse().getId()))));
+
+        // webhook 以客户 app secret 验签进池；全局签名口径不通
+        String whBody = "{\"id\":\"gid://shopify/Order/300\",\"sku\":\""
+                + fx.product().getSku() + "\"}";
+        mockMvc.perform(post("/openapi/v1/platform-webhooks/shopify")
+                        .header("X-Shopify-Shop-Domain", shop)
+                        .header("X-Shopify-Topic", "orders/create")
+                        .header("X-Shopify-Webhook-Id", "evt-c1")
+                        .header("X-Shopify-Hmac-Sha256", "good-sig")
+                        .contentType(MediaType.APPLICATION_JSON).content(whBody))
+                .andExpect(status().isUnauthorized());
+        JsonNode wh = MAPPER.readTree(mockMvc.perform(post("/openapi/v1/platform-webhooks/shopify")
+                        .header("X-Shopify-Shop-Domain", shop)
+                        .header("X-Shopify-Topic", "orders/create")
+                        .header("X-Shopify-Webhook-Id", "evt-c1")
+                        .header("X-Shopify-Hmac-Sha256", "cust-sig")
+                        .contentType(MediaType.APPLICATION_JSON).content(whBody))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8)).path("data");
+        assertEquals("ACCEPTED", wh.path("outcome").asText());
+
+        // 拉单走同一管道（custom token 无刷新）
+        JsonNode pull = omp(fx.tid(), post(
+                "/api/omp/integration/platform-connections/" + connId + "/pull-orders"));
+        assertEquals("SUCCEEDED", pull.path("status").asText());
+
+        // 解绑清 token 与 webhook secret
+        omp(fx.tid(), post("/api/omp/integration/platform-connections/" + connId + "/disconnect"));
+        stored = platformConnectionRepository.findById(connId).orElseThrow();
+        assertEquals("DISABLED", stored.getStatus().name());
+        assertEquals(null, stored.getAccessTokenCipher());
+        assertEquals(null, stored.getWebhookSecretCipher());
     }
 }

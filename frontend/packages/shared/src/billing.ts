@@ -1212,6 +1212,10 @@ export interface GlobalOrderRow {
   warehouseCode: string
   statusLabel: string
   createdAtIso: string
+  /** 多仓选仓留痕（D0018，出库行）；未启用选仓为 null */
+  routingCarrier?: string | null
+  routingZone?: number | null
+  routingTrace?: string | null
 }
 
 /** 全局订单监管（#35）：跨客户只读聚合入库单/出库单，状态标签走状态字典 */
@@ -1231,6 +1235,9 @@ export function globalOrderRows(): GlobalOrderRow[] {
     warehouseCode: o.warehouseCode,
     statusLabel: statusLabel('outboundOms', o.omsStatus),
     createdAtIso: o.createdAtIso,
+    routingCarrier: o.routingCarrier,
+    routingZone: o.routingZone,
+    routingTrace: o.routingTrace,
   }))
   return [...inbound, ...outbound].sort((a, b) => (a.createdAtIso < b.createdAtIso ? 1 : -1))
 }

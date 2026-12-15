@@ -24,7 +24,9 @@ public class OutboundException extends BaseEntity {
         /** 实扣后余额为负（D0007 / 规格 §10.2 #5）：货已出仓不可回滚，负余额必须落异常单 + 预警，不得静默穿透（批次 H02 缺陷修正）。 */
         BALANCE_NEGATIVE,
         /** 实扣金额超过客户限制下单金额（TC-WP06-004 扣费环节二次复核）：提交试算已拦截，此为试算≠实扣时的落点。 */
-        ORDER_LIMIT_EXCEEDED
+        ORDER_LIMIT_EXCEEDED,
+        /** 多仓选仓失败（D0018 / §5.9）：无有货仓或无 zone 数据，不选仓、不锁定，运营补货/维护 zone 后重提。 */
+        ROUTING_FAILED
     }
 
     public enum Status { OPEN, RESOLVED, CANCELLED }

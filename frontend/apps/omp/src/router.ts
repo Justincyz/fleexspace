@@ -81,6 +81,12 @@ export const router = createRouter({
           props: { tab: 'channels' },
         },
         {
+          path: '/logistics/routing',
+          name: 'logistics-routing',
+          component: LogisticsView,
+          props: { tab: 'routing' },
+        },
+        {
           path: '/freight/fuel',
           name: 'freight-fuel',
           component: FreightSetupView,

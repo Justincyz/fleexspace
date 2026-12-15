@@ -546,6 +546,35 @@ export async function integrationAdminFixture(): Promise<IntegrationAdminFixture
   return intAdminCache;
 }
 
+let routingAdminCache: IntegrationAdminFixture | null = null;
+
+/** 具 OMP-6.4 物流优选权限员工夹具（qaauto 无此节点，服务端真校验，第 66 轮）。 */
+export async function routingAdminFixture(): Promise<IntegrationAdminFixture> {
+  if (routingAdminCache) return routingAdminCache;
+  const token = await employeeToken();
+  const suffix = Date.now().toString(36);
+  const role = await api<{ id: number }>('POST', '/api/omp/roles', {
+    token,
+    body: {
+      name: `R66物流优选角色-${suffix}`,
+      ompPermissions: ['OMP-6.4'],
+      wmsPermissions: [],
+    },
+  });
+  const account = `r66route${suffix}`;
+  const password = 'R66Route!2345';
+  await api('POST', '/api/omp/employees', {
+    token,
+    body: { account, name: 'R66物流优选管理员', password, roleId: role.id },
+  });
+  const data = await api<{ token?: string }>('POST', '/api/omp/auth/login', {
+    body: { account, password },
+  });
+  if (!data.token) throw new Error('物流优选管理员夹具登录未回令牌');
+  routingAdminCache = { account, password, token: data.token };
+  return routingAdminCache;
+}
+
 export interface IntegrationConnectionFixture {
   connectionId: number;
   sourceSystemCode: string;

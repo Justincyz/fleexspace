@@ -631,3 +631,13 @@ WITH_E2E=1 ./run-all.sh  # 全量 + 追加浏览器 E2E（qa/e2e B10 页面卷�
   **384 scenarios (384 passed) / 4229 steps
   (4229 passed)** + E2E **55 passed / skipped 0**，
   零产品缺陷；首跑套件口径定性见第 65 轮报告。
+- **Shopify custom token + 多仓选仓核验（第 66 轮）**：
+  新卷 wp10-round66-routing-token 4 场景（token 拒绝
+  两态/异常落点、选仓配置与 zone 守卫、zone 比较与
+  留痕锁定、异常落点与非美国跳过）；E2E 增
+  omp-round66-routing-token 2 例（物流优选面、token
+  弹窗坏录）。custom token 成功路需真实客户 token
+  黑盒不可达登记。收尾门 Playwright API **21 passed**
+  + Cucumber **388 scenarios (388 passed) / 4237
+  steps (4237 passed)** + E2E **57 passed / skipped
+  0**，零产品缺陷；首跑套件口径定性见第 66 轮报告。

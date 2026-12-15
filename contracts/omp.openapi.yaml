@@ -1,9 +1,32 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMP 管理后台 API
-  version: 1.0.38
+  version: 1.0.40
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.40（2026-12-15，多仓选仓第一阶段，合并时顺延，原 1.0.39，决策 D0018 /
+    规格 §5.9，只做美国）新增 5 个操作，OMP 操作数 212 → 217：
+    GET/PUT /api/omp/warehouse-routing/config 按客户选仓配置
+    （策略开关/比较承运商/仓库优先级，权限挂点 OMP-6.4 物流优选）、
+    GET/POST /api/omp/warehouse-routing/zones 承运商 zone 表
+    查询/单行维护、POST /api/omp/warehouse-routing/zones/import
+    整表导入（同仓同承运商替换）。出库单单头新增 routingCarrier/
+    routingZone/routingTrace 选仓留痕（未启用为空）；选仓失败落
+    ROUTING_FAILED 异常单。迁移第三十支草案待 Infra 落定。
+    Backend 按 AGENTS.md §6 升版，需知会 Frontend（物流优选
+    配置面）与 QA（选仓卷）。实现与测试见 backend/README §97。
+    变更记录：1.0.39（2026-12-15，Shopify custom app token 接入，
+    Justin 定案「不是 public app，只取客户 Shopify 发货信息」/
+    D0017 B2 补注记）新增 1 个操作，OMP 操作数 211 → 212：
+    POST /api/omp/integration/platform-connections/{id}/
+    connect-custom-token 录入客户 custom app Admin API access
+    token（+ 可选 webhook app secret），连通性校验（shop 回读 +
+    店铺一致）通过即 AUTHORIZED，校验失败明示拒绝不落库；
+    token/secret 密文落库永不回显。平台连接视图新增 authMethod
+    （OAUTH/CUSTOM_TOKEN 两接入方式并存）与 hasWebhookSecret。
+    迁移第二十九支草案待 Infra 落定。Backend 按 AGENTS.md §6
+    升版，需知会 Frontend（平台连接 token 录入面）与 QA（平台卷
+    custom token 腿）。实现与测试见 backend/README §96。
     变更记录：1.0.38（2026-12-15，A25 前置：OMP 认领读面 + 入库
     预计到达服务端字段，盘点 A25/B11）新增 2 个操作，OMP 操作数
     209 → 211：GET /api/omp/claims 认领单列表（租户维度监管；
@@ -1399,6 +1422,65 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '404': {$ref: '#/components/responses/Error'}
+  /api/omp/warehouse-routing/config:
+    get:
+      tags: [outbound]
+      summary: 按客户选仓配置（策略开关/比较承运商/仓库优先级；未配置 404；权限 OMP-6.4；v1.0.39 新增，D0018）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+    put:
+      tags: [outbound]
+      summary: 保存选仓配置（enabled/carrierCode/priorityWarehouseIds；优先级仓须存在且不重复；v1.0.39 新增，D0018）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [enabled, carrierCode], properties: {enabled: {type: boolean}, carrierCode: {type: string}, priorityWarehouseIds: {type: array, items: {type: integer, format: int64}}}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/warehouse-routing/zones:
+    get:
+      tags: [outbound]
+      summary: 承运商 zone 表查询（仓 × 承运商邮编段→zone；v1.0.39 新增，D0018）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: carrierCode, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+    post:
+      tags: [outbound]
+      summary: zone 单行维护 upsert（邮编段起止/zone 正整数校验；v1.0.39 新增，D0018）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [warehouseId, carrierCode, zipFrom, zipTo, zone], properties: {warehouseId: {type: integer, format: int64}, carrierCode: {type: string}, zipFrom: {type: string}, zipTo: {type: string}, zone: {type: integer}}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/warehouse-routing/zones/import:
+    post:
+      tags: [outbound]
+      summary: zone 表整表导入（同仓同承运商替换，全行校验后落库；v1.0.39 新增，D0018）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [warehouseId, carrierCode, rows], properties: {warehouseId: {type: integer, format: int64}, carrierCode: {type: string}, rows: {type: array, items: {type: object, required: [zipFrom, zipTo, zone], properties: {zipFrom: {type: string}, zipTo: {type: string}, zone: {type: integer}}}}}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
   /api/omp/products:
     get:
       tags: [masterdata]
@@ -3014,6 +3096,19 @@ paths:
         '200': {description: 成功}
         '400': {description: 参数/状态错误}
         '404': {description: 不存在}
+  /api/omp/integration/platform-connections/{id}/connect-custom-token:
+    post:
+      summary: 录入 custom app token 接入（校验通过即授权，token 不回显）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PlatformCustomTokenRequest'}
+      responses:
+        '200': {description: 成功}
+        '400': {description: 参数/状态错误}
+        '401': {description: token 校验失败明示拒绝}
+        '404': {description: 不存在}
   /api/omp/integration/platform-connections/{id}/begin-authorization:
     post:
       summary: 发起 OAuth 授权（回跳转 URL）
@@ -3920,6 +4015,12 @@ components:
         directRelease: {type: boolean}
         defaultChannelCode: {type: string, nullable: true}
         remark: {type: string, nullable: true}
+    PlatformCustomTokenRequest:
+      type: object
+      required: [accessToken]
+      properties:
+        accessToken: {type: string, description: 客户 custom app Admin API access token（密文落库，永不回显）}
+        webhookSecret: {type: string, nullable: true, description: 客户 custom app 的 API secret key（webhook 验签，密文落库，永不回显）}
     PlatformSyncSettingsRequest:
       type: object
       properties:

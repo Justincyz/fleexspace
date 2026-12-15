@@ -77,6 +77,9 @@ function fixtureOrder(customerCode: string, code: string): OutboundOrderRecord {
     feeAmount: null,
     feeDocCode: null,
     abnormalHold: false,
+    routingCarrier: null,
+    routingZone: null,
+    routingTrace: null,
     createdAtIso: '2026-12-06T08:00:00.000Z',
   }
 }

@@ -93,3 +93,51 @@ fleex:
       redirect-uri: ${FLEEX_SHOPIFY_REDIRECT_URI:}
       scopes: ${FLEEX_SHOPIFY_SCOPES:read_orders,write_orders,read_inventory,write_inventory,read_fulfillments,write_fulfillments}
       api-version: ${FLEEX_SHOPIFY_API_VERSION:2025-01}
+    # TikTok Shop（D0017 B2 序列第二位）：Partner Center 申请搁置中
+    # （Justin 2026-12-15），凭证未注入时适配器明示拒绝；接口口径为
+    # 第三方转述未核实，登录态复核后对齐（backend/README §98）。
+    tiktok-shop:
+      enabled: ${FLEEX_TIKTOK_ENABLED:true}
+      app-key: ${FLEEX_TIKTOK_APP_KEY:}
+      app-secret: ${FLEEX_TIKTOK_APP_SECRET:}
+      service-id: ${FLEEX_TIKTOK_SERVICE_ID:}
+      authorize-host: ${FLEEX_TIKTOK_AUTHORIZE_HOST:https://services.tiktokshop.com}
+      auth-host: ${FLEEX_TIKTOK_AUTH_HOST:https://auth.tiktok-shops.com}
+      api-host: ${FLEEX_TIKTOK_API_HOST:https://open-api.tiktokglobalshop.com}
+    # eBay（D0017 B2 序列第三位）：Developers Program 申请未启动，
+    # 凭证未注入时适配器明示拒绝；机制实证、字段转述未核实，
+    # Sandbox 联通后对齐（backend/README §99）。
+    ebay:
+      enabled: ${FLEEX_EBAY_ENABLED:true}
+      client-id: ${FLEEX_EBAY_CLIENT_ID:}
+      client-secret: ${FLEEX_EBAY_CLIENT_SECRET:}
+      redirect-uri: ${FLEEX_EBAY_REDIRECT_URI:}
+      scopes: ${FLEEX_EBAY_SCOPES:https://api.ebay.com/oauth/api_scope/sell.fulfillment https://api.ebay.com/oauth/api_scope/sell.inventory}
+      authorize-host: ${FLEEX_EBAY_AUTHORIZE_HOST:https://auth.ebay.com}
+      api-host: ${FLEEX_EBAY_API_HOST:https://api.ebay.com}
+    # Amazon SP-API（D0017 B2 序列第四位）：Solution Provider 注册与
+    # 角色/PII 审核未启动，凭证未注入时适配器明示拒绝；LWA/角色/RDT/
+    # confirmShipment 机制实证、字段形态转述未核实，沙盒联通后对齐
+    # （backend/README §100）。pii-enabled 仅受限角色审核通过后开启，
+    # 开启后拉单先换 RDT 再调受限操作。
+    amazon:
+      enabled: ${FLEEX_AMAZON_ENABLED:true}
+      client-id: ${FLEEX_AMAZON_CLIENT_ID:}
+      client-secret: ${FLEEX_AMAZON_CLIENT_SECRET:}
+      application-id: ${FLEEX_AMAZON_APPLICATION_ID:}
+      marketplace-ids: ${FLEEX_AMAZON_MARKETPLACE_IDS:}
+      default-product-type: ${FLEEX_AMAZON_DEFAULT_PRODUCT_TYPE:}
+      pii-enabled: ${FLEEX_AMAZON_PII_ENABLED:false}
+      authorize-host: ${FLEEX_AMAZON_AUTHORIZE_HOST:https://sellercentral.amazon.com}
+      lwa-host: ${FLEEX_AMAZON_LWA_HOST:https://api.amazon.com}
+      api-host: ${FLEEX_AMAZON_API_HOST:https://sellingpartnerapi-na.amazon.com}
+    # Walmart Marketplace（D0017 B2 序列第五位）：卖家自有凭证按店
+    # 接入（Client ID/Secret 经 custom token 面录入、密文落库），
+    # 无应用级凭证；Solution Provider App Store OAuth 申请未启动，
+    # 授权面明示拒绝。接口机制实证、字段形态转述未核实，沙盒
+    # （sandbox=true + sandbox host）联通后对齐（backend/README §101）。
+    walmart:
+      enabled: ${FLEEX_WALMART_ENABLED:true}
+      svc-name: ${FLEEX_WALMART_SVC_NAME:Fleexspace}
+      sandbox: ${FLEEX_WALMART_SANDBOX:false}
+      api-host: ${FLEEX_WALMART_API_HOST:https://marketplace.walmartapis.com}

@@ -407,6 +407,10 @@ onMounted(() => {
       >
         <template v-if="detail">
           <p>{{ detail.code }} · {{ detail.customerCode }} · {{ detail.warehouseCode }}</p>
+          <p v-if="detail.routingTrace" data-testid="omp-global-orders-routing-trace">
+            选仓留痕：{{ detail.routingCarrier }} zone {{ detail.routingZone }} ·
+            {{ detail.routingTrace }}
+          </p>
           <el-timeline>
             <el-timeline-item :timestamp="detail.createdAtIso">创建</el-timeline-item>
             <el-timeline-item timestamp="当前">当前状态：{{ detail.statusLabel }}</el-timeline-item>

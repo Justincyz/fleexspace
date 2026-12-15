@@ -34,6 +34,16 @@ public class PlatformConnection extends BaseEntity {
         /** 解绑/停用终态：令牌已清除，存量可查 */ DISABLED
     }
 
+    /**
+     * 接入方式（连接级二选一、并存于同一状态机）：
+     * OAUTH = 我方应用授权码流程（public/custom distribution）；
+     * CUSTOM_TOKEN = 客户在自己店铺建 custom app 交付 Admin API
+     * access token 录入（Justin 2026-12-15 定案：不是 public app，
+     * 只取客户发货信息）。custom token 无 refresh、不过期口径，
+     * webhook 以客户 app secret 验签（密文随连接存）。
+     */
+    public enum AuthMethod { OAUTH, CUSTOM_TOKEN }
+
     /** 库存同步方式（规格 §11.1.6.1：固定比例/固定值）。 */
     public enum InventoryMode { RATIO, FIXED }
 
@@ -64,6 +74,14 @@ public class PlatformConnection extends BaseEntity {
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 24)
     private Status status = Status.PENDING_AUTHORIZATION;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "auth_method", nullable = false, length = 16)
+    private AuthMethod authMethod = AuthMethod.OAUTH;
+
+    /** custom app webhook 验签 secret（AES-GCM 密文，永不回显；OAuth 路径为空）。 */
+    @Column(name = "webhook_secret_cipher", length = 2048)
+    private String webhookSecretCipher;
 
     @Column(length = 1024)
     private String scopes;
@@ -143,6 +161,10 @@ public class PlatformConnection extends BaseEntity {
     public void setIntegrationConnectionId(Long v) { this.integrationConnectionId = v; }
     public Status getStatus() { return status; }
     public void setStatus(Status v) { this.status = v; }
+    public AuthMethod getAuthMethod() { return authMethod; }
+    public void setAuthMethod(AuthMethod v) { this.authMethod = v; }
+    public String getWebhookSecretCipher() { return webhookSecretCipher; }
+    public void setWebhookSecretCipher(String v) { this.webhookSecretCipher = v; }
     public String getScopes() { return scopes; }
     public void setScopes(String v) { this.scopes = v; }
     public String getAccessTokenCipher() { return accessTokenCipher; }

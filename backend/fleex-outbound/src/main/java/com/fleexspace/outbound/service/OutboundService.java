@@ -78,7 +78,7 @@ public class OutboundService {
         }
     }
 
-    public enum SubmitOutcome { SUBMITTED, TRUNCATION_CONFIRMATION_REQUIRED, VALIDATION_FAILED_ABNORMAL }
+    public enum SubmitOutcome { SUBMITTED, TRUNCATION_CONFIRMATION_REQUIRED, VALIDATION_FAILED_ABNORMAL, ROUTING_FAILED_ABNORMAL }
 
     public record TruncationDetail(Long productId, String sku, int requestedQty, int availableQty) {
     }
@@ -152,6 +152,7 @@ public class OutboundService {
     /** D0007 提交试算接缝（WP-09）：装配计费域时非空，提交按试算金额校验；未装配回落过渡口径。 */
     private final org.springframework.beans.factory.ObjectProvider<OutboundSubmitTrialPort> submitTrialPort;
     private final com.fleexspace.platform.service.WarningEvaluationService warningEvaluationService;
+    private final WarehouseRoutingService warehouseRoutingService;
 
     public OutboundService(OutboundOrderRepository orderRepository,
                            OutboundLineRepository lineRepository,
@@ -170,7 +171,8 @@ public class OutboundService {
                            OutboundDocNoGenerator docNoGenerator,
                            WarehouseService warehouseService,
                            org.springframework.beans.factory.ObjectProvider<OutboundSubmitTrialPort> submitTrialPort,
-                           com.fleexspace.platform.service.WarningEvaluationService warningEvaluationService) {
+                           com.fleexspace.platform.service.WarningEvaluationService warningEvaluationService,
+                           WarehouseRoutingService warehouseRoutingService) {
         this.orderRepository = orderRepository;
         this.lineRepository = lineRepository;
         this.parcelRepository = parcelRepository;
@@ -189,6 +191,7 @@ public class OutboundService {
         this.warehouseService = warehouseService;
         this.submitTrialPort = submitTrialPort;
         this.warningEvaluationService = warningEvaluationService;
+        this.warehouseRoutingService = warehouseRoutingService;
     }
 
     /** 预警即时评估接入（P0009）：出库异常单落库点统一评估「订单异常（一件代发）」。 */
@@ -340,6 +343,38 @@ public class OutboundService {
         for (OutboundLine line : lines) {
             requestedByProduct.merge(line.getProductId(), line.getRequestedQty(), Integer::sum);
             skuByProduct.putIfAbsent(line.getProductId(), line.getSku());
+        }
+        // ①.5 多仓选仓（D0018 / §5.9，第一阶段配置化、只做美国）：锁定之前选定发货仓；
+        // 非美国订单/未启用配置回落指定仓口径；选仓失败落异常单、不锁定（异常必有落点）。
+        try {
+            var routing = warehouseRoutingService.route(tenantId, order, requestedByProduct);
+            if (routing.isPresent()) {
+                var r = routing.get();
+                order.setWarehouseId(r.warehouseId());
+                order.setRoutingCarrier(r.carrierCode());
+                order.setRoutingZone(r.zone());
+                order.setRoutingTrace(r.trace());
+                order.setUpdatedBy(operator);
+                orderRepository.save(order);
+            }
+        } catch (WarehouseRoutingService.RoutingFailure failure) {
+            OutboundException exception = new OutboundException();
+            exception.setTenantId(tenantId);
+            exception.setDocNo(docNoGenerator.docNo(tenantId, "OUTBOUND_EXCEPTION", "OEX"));
+            exception.setOutboundOrderId(order.getId());
+            exception.setType(OutboundException.Type.ROUTING_FAILED);
+            exception.setReason(failure.getMessage().length() > 512
+                    ? failure.getMessage().substring(0, 512) : failure.getMessage());
+            exception.setStatus(OutboundException.Status.OPEN);
+            exception.setOmsVisible(true);
+            exception.setCreatedBy(operator);
+            exception.setUpdatedBy(operator);
+            exceptionRepository.save(exception);
+            order.setOmsStatus(OutboundOrder.OmsStatus.ABNORMAL);
+            order.setUpdatedBy(operator);
+            orderRepository.save(order);
+            evaluateOrderException(tenantId, order, operator);
+            return new SubmitResult(SubmitOutcome.ROUTING_FAILED_ABNORMAL, List.of(), failure.getMessage());
         }
         List<TruncationDetail> truncations = new ArrayList<>();
         for (Map.Entry<Long, Integer> e : requestedByProduct.entrySet()) {

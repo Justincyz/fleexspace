@@ -201,3 +201,23 @@
 ## 附：in_fee_document.source_type 取值集扩展（本迁移 ALTER 节）
 
 WP-05 在实体 `FeeDocument.SourceType` 新增 `OUTBOUND`（出库完成时生成出库费用单）。已落定的 WP-04 迁移把 `ck_in_fee_document_source_type` 落成列举式 CHECK（`'INBOUND','RETURN'`），本迁移以 ALTER 换约束扩为（`'INBOUND','RETURN','OUTBOUND'`），不改已落定文件原文（AGENTS.md §8.3）。详见迁移文件文末节与 Infra 评审发现 1。
+
+## out_warehouse_routing_config — 多仓选仓配置（第三十支落定，D0018 / 规格 §5.9）
+
+| 字段 | 类型 | 口径 |
+|---|---|---|
+| customer_id | bigint 非空 | 按客户一份，`(tenant_id, customer_id)` 唯一 `uk_out_routing_config_customer` |
+| enabled | boolean 非空 | 策略开关；停用/未配置回落指定仓口径 |
+| carrier_code | varchar(32) 非空 | 比较用承运商（如 USPS/UPS，第一阶段只做美国） |
+| priority_warehouse_ids | varchar(1024) | 仓库优先级 warehouseId 逗号序列表，同 zone 定序 |
+
+## out_carrier_zone_rule — 承运商 zone 规则（第三十支落定）
+
+| 字段 | 类型 | 口径 |
+|---|---|---|
+| warehouse_id | bigint 非空 | 发货仓 |
+| carrier_code | varchar(32) 非空 | 承运商编码 |
+| zip_from / zip_to | varchar(32) 非空 | 收件邮编段起止（含），`zip_from <= zip_to` CHECK `ck_out_carrier_zone_rule_zip` |
+| zone | integer 非空 | zone 正整数 CHECK `ck_out_carrier_zone_rule_zone`，越小越近 |
+
+段唯一 `uk_out_carrier_zone_rule_segment`（tenant/仓/承运商/邮编段）；索引 `idx_out_carrier_zone_rule_lookup`。zone 表数据由运营按承运商官方表维护/导入，系统不臆造（D0018 待定项）。同批 `out_outbound_order` 增选仓留痕三列 routing_carrier/routing_zone/routing_trace（可空），`out_exception.type` 扩 `ROUTING_FAILED`。

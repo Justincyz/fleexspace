@@ -41,7 +41,7 @@ Backend 提出草案，Infra 已评审、独立复验通过，已落定 2026-12-
 
 | 表 | 实体 | 说明 |
 |---|---|---|
-| `int_platform_connection` | PlatformConnection | 平台×店铺授权状态机（PENDING_AUTHORIZATION/AUTHORIZING/AUTHORIZED/AUTH_EXPIRED/SUSPENDED/DISABLED）；OAuth access/refresh 令牌 AES-GCM 密文（永不回显）、state 只存哈希、订单水位、库存同步公式配置（比例/固定/临界兜底，规格 §11.1.6.1）；integration_connection_id 指向 backing 对接连接（authType=OAUTH，订单池管道身份）；(租户,客户,平台,店铺) 唯一；解绑形状 CHECK（DISABLED 无令牌） |
+| `int_platform_connection` | PlatformConnection | 平台×店铺授权状态机（PENDING_AUTHORIZATION/AUTHORIZING/AUTHORIZED/AUTH_EXPIRED/SUSPENDED/DISABLED）；OAuth access/refresh 令牌 AES-GCM 密文（永不回显）、state 只存哈希、订单水位、库存同步公式配置（比例/固定/临界兜底，规格 §11.1.6.1）；integration_connection_id 指向 backing 对接连接（authType=OAUTH，订单池管道身份）；auth_method OAUTH/CUSTOM_TOKEN 两接入方式并存（custom app token 录入校验即授权、无 refresh，webhook 以客户 app secret 密文验签，第二十九支落定）；(租户,客户,平台,店铺) 唯一；解绑形状 CHECK（DISABLED 无令牌/secret） |
 | `int_platform_sku_mapping` | PlatformSkuMapping | 平台 SKU↔系统产品 + 平台商品/变体/库存项不可变标识（库存回写以不可变 ID 为准）；(租户,连接,平台 SKU) 唯一；维护时同步 upsert int_pairing 供订单池 SKU 解析 |
 | `int_platform_location_mapping` | PlatformLocationMapping | 平台位置↔系统仓（仓库配对）；决定订单分仓落点与库存回写来源仓；(租户,连接,平台位置) 唯一 |
 | `int_platform_sync_run` | PlatformSyncRun | 同步运行记录：ORDER_PULL/INVENTORY_PUSH/FULFILLMENT_CONFIRM/WEBHOOK × RUNNING/SUCCEEDED/PARTIAL/FAILED/SKIPPED，水位区间 + 六计数（fetched/accepted/duplicates/held/rejected/excluded），漂移只登记不自动抹平 |

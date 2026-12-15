@@ -1,12 +1,60 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · 外部对接推单 API（ERP 推单摄入面）
-  version: 1.3.1
+  version: 1.3.5
   description: |
     对接一期（Justin 2026-12-13 批准五项推荐默认）：卖家 ERP 把飞思博仓
     授权为第三方仓库后主动推单，我方回传状态/跟踪号、供库存查询。
     厂商不锁定：本契约是通用管道面，任何 ERP 按此契约对接；
     具体厂商适配器二期起逐个加（架构设计 2026-12-13 §1.4/§4.1）。
+    变更记录：1.3.5（2026-12-15，Walmart Marketplace 适配器 D0017
+    B2 序列第五位）无操作增减（13 个不变）：platformCode 新增已
+    实现值 walmart（卖家 client-credentials 按店接入——客户卖家
+    Client ID/Secret 经 custom token 面以 clientId:clientSecret
+    录入、密文落库不回显，短令牌业务调用时现换不落库；订单拉取
+    进池、库存绝对量回写、发货确认）；WFS 平台仓单硬排除不进池；
+    Solution Provider App Store OAuth 申请未启动，授权面明示
+    PLATFORM_NOT_CONFIGURED 并指引卖家凭证录入；webhook 信封在
+    载荷体（eventType/partnerId），签名口径未核实、无连接级
+    secret 时 fail-closed。机制官方摘要实证、字段形态第三方转述
+    未核实，不冒充已联通。实现与测试见 backend/README §101。
+    需知会 Frontend（平台连接登记 walmart partnerId 口径与卖家
+    凭证录入呈现）与 QA（平台卷 Walmart 腿）。
+    变更记录：1.3.4（2026-12-15，Amazon SP-API 适配器 D0017 B2
+    序列第四位）无操作增减（13 个不变）：platformCode 新增已实现
+    值 amazon（LWA OAuth 按卖家授权、Orders 拉取进池、Listings
+    Items 库存绝对量回写、confirmShipment 发货确认）；PII 口径——
+    收件地址为受限数据，受限角色审核通过后以 Restricted Data
+    Token 调用受限操作，未启用时地址缺失明示留痕、不伪造不丢单；
+    FBA 单（AFN）硬排除不进池；通知经 SQS/EventBridge（非 HTTP
+    webhook），本面承接 SNS 转发形态验签与信封解析，摘要通知不
+    伪造进池。LWA/角色/RDT/confirmShipment 机制官方摘要实证，
+    字段形态第三方转述未核实（Solution Provider 申请未启动），
+    凭证未注入明示 PLATFORM_NOT_CONFIGURED，不冒充已联通。实现
+    与测试见 backend/README §100。需知会 Frontend（平台连接登记
+    amazon 卖家 id 口径）与 QA（平台卷 Amazon 腿）。
+    变更记录：1.3.3（2026-12-15，eBay 适配器 D0017 B2 序列第三位）
+    无操作增减（13 个不变）：platformCode 新增已实现值 ebay
+    （OAuth authorization code 按店授权、Sell Fulfillment 订单拉取
+    进池、Sell Inventory 库存绝对量回写、createShippingFulfillment
+    发货确认）；webhook 信封口径扩展——eBay 主题/事件 id/卖家
+    用户名在载荷体（metadata.topic/notification）、签名在
+    x-ebay-signature 头（ECDSA 公钥验签），通用层口径不变。
+    机制为官方摘要实证、字段形态第三方转述未核实（Developers
+    Program 申请未启动），凭证未注入明示 PLATFORM_NOT_CONFIGURED，
+    不冒充已联通。实现与测试见 backend/README §99。需知会
+    Frontend（平台连接登记 ebay 卖家用户名口径）与 QA（平台卷
+    eBay 腿）。
+    变更记录：1.3.2（2026-12-15，TikTok Shop 适配器 D0017 B2 序列
+    第二位）无操作增减（13 个不变）：platformCode 新增已实现值
+    tiktok_shop（OAuth 按店授权、每请求签名 + shop_cipher、订单
+    拉取进池、库存回写、发货确认）；webhook 信封口径扩展——
+    TikTok 店铺/主题在载荷体（shop_id/type）、签名在 Authorization
+    头，由适配器解析为标准信封，通用层口径不变。接口字段为第三方
+    转述未核实（官方文档未取回、Partner Center 申请搁置），凭证
+    未注入明示 PLATFORM_NOT_CONFIGURED，不冒充已联通。实现与
+    测试见 backend/README §98。需知会 Frontend（平台连接登记
+    tiktok_shop 店铺 id 口径）与 QA（平台卷 TikTok 腿）。
     变更记录：1.3.1（2026-12-15，A25 前置：入库预报预计到达，
     盘点 B11）无操作增减（13 个不变）：PushInboundForecastRequest
     新增可选 expectedArrivalDate（预计到达日期 yyyy-MM-dd，非法
@@ -307,6 +355,7 @@ paths:
         - {name: X-Shopify-Topic, in: header, required: false, schema: {type: string}}
         - {name: X-Shopify-Webhook-Id, in: header, required: false, schema: {type: string}}
         - {name: X-Shopify-Hmac-Sha256, in: header, required: false, schema: {type: string}}
+        - {name: Authorization, in: header, required: false, schema: {type: string}, description: 'TikTok Shop webhook 签名（HMAC-SHA256 hex，转述未核实）；店铺/主题在载荷体 shop_id/type'}
       requestBody:
         required: false
         content:

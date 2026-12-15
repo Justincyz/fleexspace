@@ -104,6 +104,10 @@ export interface OutboundOrderRecord {
    * 列表行未拉详情时缺省 undefined（与「详情已拉、无异常」空数组区分）。
    */
   exceptions?: OutboundExceptionRecord[]
+  /** 多仓选仓留痕（D0018）：比较承运商/选中 zone/候选留痕；未启用选仓为 null */
+  routingCarrier: string | null
+  routingZone: number | null
+  routingTrace: string | null
 }
 
 export interface OutboundExceptionRecord {
@@ -1387,6 +1391,9 @@ export const MOCK_OUTBOUND_ORDERS: OutboundOrderRecord[] = [
     feeAmount: null,
     feeDocCode: null,
     abnormalHold: false,
+    routingCarrier: null,
+    routingZone: null,
+    routingTrace: null,
     createdAtIso: '2026-12-06T01:00:00Z',
   },
   {
@@ -1411,6 +1418,9 @@ export const MOCK_OUTBOUND_ORDERS: OutboundOrderRecord[] = [
     feeAmount: null,
     feeDocCode: null,
     abnormalHold: false,
+    routingCarrier: null,
+    routingZone: null,
+    routingTrace: null,
     createdAtIso: '2026-12-06T01:10:00Z',
   },
   {
@@ -1435,6 +1445,9 @@ export const MOCK_OUTBOUND_ORDERS: OutboundOrderRecord[] = [
     feeAmount: null,
     feeDocCode: null,
     abnormalHold: false,
+    routingCarrier: 'UPS',
+    routingZone: 2,
+    routingTrace: '候选仓[MUSEZIYING:zone5,DEVWH01:zone2] 按 UPS zone 更小选中 DEVWH01',
     createdAtIso: '2026-12-06T01:20:00Z',
   },
   {
@@ -1462,6 +1475,9 @@ export const MOCK_OUTBOUND_ORDERS: OutboundOrderRecord[] = [
     feeAmount: null,
     feeDocCode: null,
     abnormalHold: false,
+    routingCarrier: null,
+    routingZone: null,
+    routingTrace: null,
     createdAtIso: '2026-12-06T01:30:00Z',
   },
   {
@@ -1496,6 +1512,9 @@ export const MOCK_OUTBOUND_ORDERS: OutboundOrderRecord[] = [
     feeAmount: null,
     feeDocCode: null,
     abnormalHold: false,
+    routingCarrier: null,
+    routingZone: null,
+    routingTrace: null,
     createdAtIso: '2026-12-06T01:40:00Z',
   },
   {
@@ -1530,6 +1549,9 @@ export const MOCK_OUTBOUND_ORDERS: OutboundOrderRecord[] = [
     feeAmount: null,
     feeDocCode: null,
     abnormalHold: false,
+    routingCarrier: null,
+    routingZone: null,
+    routingTrace: null,
     createdAtIso: '2026-12-06T01:50:00Z',
   },
   {
@@ -1554,6 +1576,9 @@ export const MOCK_OUTBOUND_ORDERS: OutboundOrderRecord[] = [
     feeAmount: null,
     feeDocCode: null,
     abnormalHold: false,
+    routingCarrier: null,
+    routingZone: null,
+    routingTrace: null,
     createdAtIso: '2026-12-06T02:00:00Z',
   },
   {
@@ -1581,6 +1606,9 @@ export const MOCK_OUTBOUND_ORDERS: OutboundOrderRecord[] = [
     feeAmount: null,
     feeDocCode: null,
     abnormalHold: false,
+    routingCarrier: null,
+    routingZone: null,
+    routingTrace: null,
     createdAtIso: '2026-12-06T02:10:00Z',
   },
   {
@@ -1615,6 +1643,9 @@ export const MOCK_OUTBOUND_ORDERS: OutboundOrderRecord[] = [
     feeAmount: '6.500000',
     feeDocCode: 'FD-OBS2612060009',
     abnormalHold: false,
+    routingCarrier: null,
+    routingZone: null,
+    routingTrace: null,
     createdAtIso: '2026-12-06T00:30:00Z',
   },
   {
@@ -1639,6 +1670,9 @@ export const MOCK_OUTBOUND_ORDERS: OutboundOrderRecord[] = [
     feeAmount: null,
     feeDocCode: null,
     abnormalHold: false,
+    routingCarrier: null,
+    routingZone: null,
+    routingTrace: null,
     createdAtIso: '2026-12-06T02:20:00Z',
   },
   {
@@ -1673,6 +1707,9 @@ export const MOCK_OUTBOUND_ORDERS: OutboundOrderRecord[] = [
     feeAmount: null,
     feeDocCode: null,
     abnormalHold: false,
+    routingCarrier: null,
+    routingZone: null,
+    routingTrace: null,
     createdAtIso: '2026-12-06T02:30:00Z',
   },
   {
@@ -1697,6 +1734,9 @@ export const MOCK_OUTBOUND_ORDERS: OutboundOrderRecord[] = [
     feeAmount: null,
     feeDocCode: null,
     abnormalHold: false,
+    routingCarrier: null,
+    routingZone: null,
+    routingTrace: null,
     createdAtIso: '2026-12-06T02:40:00Z',
   },
 ]

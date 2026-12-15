@@ -141,7 +141,13 @@ public class PlatformSyncService {
                         "平台连接不存在: " + platformCode + "/" + shopCode));
         var adapter = registry.require(platformCode);
         String body = rawBody == null ? "" : rawBody;
-        if (!adapter.verifyWebhook(conn.getShopCode(), topic, signature, body)) {
+        // custom app 连接以客户 app secret 验签（随店不同）；OAuth 走全局口径
+        String connSecret = connectionService.webhookSecret(conn);
+        boolean verified = connSecret != null
+                ? adapter.verifyWebhookWithSecret(connSecret, conn.getShopCode(), topic,
+                        signature, body)
+                : adapter.verifyWebhook(conn.getShopCode(), topic, signature, body);
+        if (!verified) {
             // D-64-01：登记走独立事务，401 抛出回滚本事务时异常落点不丢
             supportService.raiseIndependent(conn.getTenantId(), conn.getIntegrationConnectionId(),
                     null, null,

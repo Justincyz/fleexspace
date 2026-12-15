@@ -54,6 +54,7 @@ public class OmpPlatformController {
     public record PlatformConnectionView(Long id, Long customerId, String platformCode,
                                          String shopCode, String shopName, Long storeId,
                                          Long integrationConnectionId, String status,
+                                         String authMethod, boolean hasWebhookSecret,
                                          String scopes, Instant tokenExpiresAt,
                                          Instant refreshExpiresAt, Instant authorizedAt,
                                          Instant orderWatermark, Instant lastInventorySyncAt,
@@ -66,7 +67,8 @@ public class OmpPlatformController {
     private static PlatformConnectionView view(PlatformConnection c) {
         return new PlatformConnectionView(c.getId(), c.getCustomerId(), c.getPlatformCode(),
                 c.getShopCode(), c.getShopName(), c.getStoreId(), c.getIntegrationConnectionId(),
-                c.getStatus().name(), c.getScopes(), c.getTokenExpiresAt(), c.getRefreshExpiresAt(),
+                c.getStatus().name(), c.getAuthMethod().name(), c.getWebhookSecretCipher() != null,
+                c.getScopes(), c.getTokenExpiresAt(), c.getRefreshExpiresAt(),
                 c.getAuthorizedAt(), c.getOrderWatermark(), c.getLastInventorySyncAt(),
                 c.isInventorySyncEnabled(), c.getInventoryMode().name(), c.getSyncRatioPercent(),
                 c.getFixedQty(), c.getThresholdQty(), c.getThresholdAction().name(),
@@ -135,6 +137,26 @@ public class OmpPlatformController {
             @PathVariable Long id) {
         actor(tenantId, authorization);
         return ApiResponse.ok(view(connectionService.get(tenantId, id)));
+    }
+
+    public record CustomTokenRequest(
+            @NotBlank(message = "custom app access token 不能为空") String accessToken,
+            String webhookSecret) {
+    }
+
+    /**
+     * custom app token 录入（Justin 2026-12-15 定案：不是 public app，
+     * 客户自建 custom app 交付 token）：校验通过即授权，token/secret
+     * 密文落库永不回显；校验失败明示拒绝不落库。
+     */
+    @PostMapping("/{id}/connect-custom-token")
+    public ApiResponse<PlatformConnectionView> connectCustomToken(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable Long id, @Valid @RequestBody CustomTokenRequest req) {
+        var actor = actor(tenantId, authorization);
+        return ApiResponse.ok(view(connectionService.connectCustomToken(tenantId, id,
+                req.accessToken(), req.webhookSecret(), actor.account())));
     }
 
     /** 发起授权：回跳转 URL（state 明文仅本响应，落库为哈希）。 */

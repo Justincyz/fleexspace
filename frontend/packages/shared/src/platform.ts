@@ -15,6 +15,13 @@ export type PlatformMappingStatus = 'ACTIVE' | 'PENDING_REVIEW' | 'DISABLED'
 export type PlatformSyncRunType =
   'ORDER_PULL' | 'INVENTORY_PUSH' | 'FULFILLMENT_CONFIRM' | 'WEBHOOK'
 export type PlatformSyncRunStatus = 'RUNNING' | 'SUCCEEDED' | 'PARTIAL' | 'FAILED' | 'SKIPPED'
+/** 接入方式（backend §96）：OAuth 跳转授权 / 客户 custom app token 录入，二选一同状态机 */
+export type PlatformAuthMethod = 'OAUTH' | 'CUSTOM_TOKEN'
+
+export const PLATFORM_AUTH_METHOD_LABELS: Record<PlatformAuthMethod, string> = {
+  OAUTH: 'OAuth 授权',
+  CUSTOM_TOKEN: 'Custom app token',
+}
 
 /** Justin 2026-12-15 排期：shopify → tiktok → ebay → amazon → walmart → temu → shopline */
 export const PLATFORM_CODES = [
@@ -81,6 +88,8 @@ export interface PlatformConnection {
   storeId: number | null
   integrationConnectionId: number | null
   status: PlatformConnectionStatus
+  authMethod: PlatformAuthMethod
+  hasWebhookSecret: boolean
   scopes: string | null
   tokenExpiresAtIso: string | null
   refreshExpiresAtIso: string | null
@@ -214,6 +223,8 @@ function seedState(): PlatformMockState {
         storeId: null,
         integrationConnectionId: 101,
         status: 'AUTHORIZED',
+        authMethod: 'OAUTH',
+        hasWebhookSecret: false,
         scopes: 'read_orders,write_fulfillments,write_inventory',
         tokenExpiresAtIso: '2026-12-16T02:00:00.000Z',
         refreshExpiresAtIso: '2027-03-15T02:00:00.000Z',
@@ -240,6 +251,8 @@ function seedState(): PlatformMockState {
         storeId: null,
         integrationConnectionId: 102,
         status: 'PENDING_AUTHORIZATION',
+        authMethod: 'OAUTH',
+        hasWebhookSecret: false,
         scopes: null,
         tokenExpiresAtIso: null,
         refreshExpiresAtIso: null,
@@ -353,6 +366,8 @@ export function createPlatformConnectionLocal(
     storeId: input.storeId ?? null,
     integrationConnectionId: mockState.nextId++,
     status: 'PENDING_AUTHORIZATION',
+    authMethod: 'OAUTH',
+    hasWebhookSecret: false,
     scopes: null,
     tokenExpiresAtIso: null,
     refreshExpiresAtIso: null,
@@ -376,6 +391,9 @@ export function createPlatformConnectionLocal(
 
 export function beginPlatformAuthorizationLocal(id: number): PlatformAuthorizationStart {
   const conn = requireConnection(id)
+  if (conn.authMethod === 'CUSTOM_TOKEN' && conn.status === 'AUTHORIZED') {
+    throw new Error('已以 custom app token 接入，不可再走 OAuth 发起；换 token 请重新录入')
+  }
   if (conn.status === 'DISABLED') {
     throw new Error('已解绑连接不可再授权，须重新登记')
   }
@@ -390,9 +408,45 @@ export function beginPlatformAuthorizationLocal(id: number): PlatformAuthorizati
   }
 }
 
+export interface PlatformCustomTokenInput {
+  accessToken: string
+  webhookSecret?: string | null
+}
+
+/**
+ * custom app token 录入（backend §96）：mock 以 token 形态校验模拟 shop 回读——
+ * 空 token 明示、含 invalid 视为校验失败拒绝且不改状态；通过即 AUTHORIZED，
+ * token/secret 不进入模型（永不回显），只落 authMethod/hasWebhookSecret。
+ */
+export function connectPlatformCustomTokenLocal(
+  id: number,
+  input: PlatformCustomTokenInput,
+): PlatformConnection {
+  const conn = requireConnection(id)
+  if (conn.status === 'DISABLED') {
+    throw new Error('已解绑连接不可再授权，须重新登记')
+  }
+  if (!input.accessToken?.trim()) throw new Error('access token 不能为空')
+  if (input.accessToken.trim().toLowerCase().includes('invalid')) {
+    throw new Error('token 校验失败：shop 回读未通过，拒绝录入（token 不落库）')
+  }
+  conn.authMethod = 'CUSTOM_TOKEN'
+  conn.hasWebhookSecret = Boolean(input.webhookSecret?.trim())
+  conn.status = 'AUTHORIZED'
+  conn.scopes = conn.scopes ?? 'read_orders,write_fulfillments,write_inventory'
+  conn.tokenExpiresAtIso = null
+  conn.refreshExpiresAtIso = null
+  conn.authorizedAtIso = nowIso()
+  conn.orderWatermarkIso =
+    conn.orderWatermarkIso ?? new Date(Date.now() - 5 * 86400000).toISOString()
+  conn.updatedAtIso = nowIso()
+  return { ...conn }
+}
+
 export function disconnectPlatformConnectionLocal(id: number): PlatformConnection {
   const conn = requireConnection(id)
   conn.status = 'DISABLED'
+  conn.hasWebhookSecret = false
   conn.scopes = null
   conn.tokenExpiresAtIso = null
   conn.refreshExpiresAtIso = null

@@ -127,6 +127,12 @@ public class PlatformConnectionService {
         if (conn.getStatus() == PlatformConnection.Status.DISABLED) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "已解绑连接不可再授权，须重新登记");
         }
+        if (conn.getAuthMethod() == PlatformConnection.AuthMethod.CUSTOM_TOKEN
+                && conn.getStatus() == PlatformConnection.Status.AUTHORIZED) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "该连接已以 custom app token 接入并授权；换 token 直接重新录入，"
+                            + "改走 OAuth 须先解绑重新登记");
+        }
         String state = CredentialCipher.newSecret();
         conn.setOauthStateHash(CredentialCipher.fingerprint(state));
         conn.setOauthStateExpiresAt(Instant.now().plus(STATE_TTL));
@@ -156,6 +162,8 @@ public class PlatformConnectionService {
         PlatformCanonical.OAuthTokens tokens = registry.require(platformCode)
                 .exchangeCode(shopRef(conn), code);
         applyTokens(conn, tokens);
+        conn.setAuthMethod(PlatformConnection.AuthMethod.OAUTH);
+        conn.setWebhookSecretCipher(null);
         conn.setOauthStateHash(null);
         conn.setOauthStateExpiresAt(null);
         conn.setStatus(PlatformConnection.Status.AUTHORIZED);
@@ -177,8 +185,86 @@ public class PlatformConnectionService {
     }
 
     /**
+     * custom app token 录入接入（Justin 2026-12-15 定案：不是 public
+     * app，只取客户 Shopify 发货信息）：客户在自己店铺建 custom app
+     * 交付 Admin API access token（+ webhook app secret），运营录入。
+     * 先以 token 回读店铺档案校验连通与店铺一致，校验失败明示拒绝、
+     * token 不落库、异常绑 backing 连接落点；校验通过即 AUTHORIZED
+     * （token/secret AES-GCM 密文落库、永不回显，无 refresh 不过期）。
+     * 与 OAuth 并存：连接级二选一，已授权连接重新录入即换 token。
+     */
+    @Transactional
+    public PlatformConnection connectCustomToken(Long tenantId, Long id, String accessToken,
+                                                 String webhookSecret, String operator) {
+        PlatformConnection conn = get(tenantId, id);
+        if (conn.getStatus() == PlatformConnection.Status.DISABLED) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "已解绑连接不可录入 token，须重新登记");
+        }
+        if (blank(accessToken)) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "custom app access token 不能为空");
+        }
+        var adapter = registry.require(conn.getPlatformCode());
+        if (!adapter.supportsCustomToken()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    conn.getPlatformCode() + " 不支持 custom app token 接入，请走 OAuth 授权");
+        }
+        PlatformCanonical.ShopProfile profile;
+        try {
+            profile = adapter.verifyCustomToken(shopRef(conn), accessToken.trim());
+        } catch (RuntimeException e) {
+            // 校验失败：token 不落库、状态不动，异常走独立事务落点（同 D-64-01 口径）
+            supportService.raiseIndependent(tenantId, conn.getIntegrationConnectionId(), null, null,
+                    IntegrationExceptionRecord.Type.VALIDATION_FAILED,
+                    "平台 custom app token 校验失败（" + conn.getPlatformCode() + "/"
+                            + conn.getShopCode() + "）: " + e.getMessage()
+                            + "；出清：核对客户 custom app token 与店铺后重新录入",
+                    operator);
+            throw new BizException(ErrorCode.AUTH_FAILED,
+                    "custom app token 校验失败，未接入: " + e.getMessage());
+        }
+        conn.setAuthMethod(PlatformConnection.AuthMethod.CUSTOM_TOKEN);
+        conn.setAccessTokenCipher(cipher.encrypt(accessToken.trim()));
+        conn.setRefreshTokenCipher(null);
+        conn.setTokenExpiresAt(null);
+        conn.setRefreshExpiresAt(null);
+        conn.setWebhookSecretCipher(blank(webhookSecret) ? null
+                : cipher.encrypt(webhookSecret.trim()));
+        conn.setOauthStateHash(null);
+        conn.setOauthStateExpiresAt(null);
+        if (profile.scopes() != null) {
+            conn.setScopes(profile.scopes());
+        }
+        if (blank(conn.getShopName()) && profile.shopName() != null) {
+            conn.setShopName(profile.shopName());
+        }
+        conn.setStatus(PlatformConnection.Status.AUTHORIZED);
+        conn.setAuthorizedAt(Instant.now());
+        if (conn.getOrderWatermark() == null) {
+            conn.setOrderWatermark(Instant.now().minus(Duration.ofDays(5)));
+        }
+        conn.setUpdatedBy(operator);
+        conn = connectionRepository.save(conn);
+        backingService.setPlatformBackingStatus(tenantId, conn.getIntegrationConnectionId(),
+                IntegrationConnection.Status.ACTIVE, operator);
+        syncStoreAuth(conn, Store.AuthStatus.AUTHORIZED);
+        auditService.record(tenantId, "EMPLOYEE", operator, "PLATFORM_CUSTOM_TOKEN_CONNECTED",
+                "PlatformConnection", String.valueOf(conn.getId()),
+                "platform=" + conn.getPlatformCode() + " shop=" + conn.getShopCode()
+                        + " scopes=" + conn.getScopes());
+        return conn;
+    }
+
+    /** 连接级 webhook secret 明文（仅验签内部使用，永不回显）；未配置回 null。 */
+    @Transactional(readOnly = true)
+    public String webhookSecret(PlatformConnection conn) {
+        return conn.getWebhookSecretCipher() == null ? null
+                : cipher.decrypt(conn.getWebhookSecretCipher());
+    }
+
+    /**
      * 取可用 access token：临期自动刷新（轮换整对原子替换）；
      * 刷新失败置 AUTH_EXPIRED + 异常落点并抛错，不拿旧令牌硬闯。
+     * custom app token 无 refresh 不过期，直接解密使用。
      */
     @Transactional
     public String accessToken(PlatformConnection conn) {
@@ -186,7 +272,8 @@ public class PlatformConnectionService {
             throw new BizException(ErrorCode.FORBIDDEN,
                     "平台连接未授权或已暂停，当前状态: " + conn.getStatus());
         }
-        boolean expiring = conn.getTokenExpiresAt() != null
+        boolean expiring = conn.getAuthMethod() != PlatformConnection.AuthMethod.CUSTOM_TOKEN
+                && conn.getTokenExpiresAt() != null
                 && conn.getTokenExpiresAt().isBefore(Instant.now().plus(REFRESH_AHEAD));
         if (!expiring) {
             return cipher.decrypt(conn.getAccessTokenCipher());
@@ -221,6 +308,7 @@ public class PlatformConnectionService {
         PlatformConnection conn = get(tenantId, id);
         conn.setAccessTokenCipher(null);
         conn.setRefreshTokenCipher(null);
+        conn.setWebhookSecretCipher(null);
         conn.setTokenExpiresAt(null);
         conn.setRefreshExpiresAt(null);
         conn.setOauthStateHash(null);

@@ -135,15 +135,62 @@ public class ShopifyPlatformAdapter implements PlatformCanonical.PlatformAdapter
         }
     }
 
+    /**
+     * custom app token 接入（Justin 2026-12-15 定案）：客户在自己店铺
+     * 建 custom app 交付 Admin API access token，不走我方 public app
+     * 审核。校验 = 以 token 回读 shop + 实际 scopes，并核对
+     * myshopifyDomain 与登记店铺一致（防 token 串店）。
+     */
+    @Override
+    public boolean supportsCustomToken() {
+        return true;
+    }
+
+    @Override
+    public PlatformCanonical.ShopProfile verifyCustomToken(PlatformCanonical.ShopRef shop,
+                                                           String accessToken) {
+        String query = "{ shop { name myshopifyDomain currencyCode }"
+                + " currentAppInstallation { accessScopes { handle } } }";
+        JsonNode data = graphql(shop, accessToken, query, Map.of());
+        JsonNode shopNode = data.path("shop");
+        String domain = text(shopNode, "myshopifyDomain");
+        if (domain == null || !domain.equalsIgnoreCase(shop.shopCode())) {
+            throw new ShopifyTransport.ShopifyApiException(
+                    "custom app token 所属店铺与登记不一致: token 店铺=" + domain
+                            + "，登记店铺=" + shop.shopCode());
+        }
+        List<String> handles = new ArrayList<>();
+        for (JsonNode scope : data.path("currentAppInstallation").path("accessScopes")) {
+            String handle = text(scope, "handle");
+            if (handle != null) {
+                handles.add(handle);
+            }
+        }
+        return new PlatformCanonical.ShopProfile(domain, text(shopNode, "name"),
+                text(shopNode, "currencyCode"),
+                handles.isEmpty() ? null : String.join(",", handles));
+    }
+
     /** webhook 验签：HMAC-SHA256(rawBody, app secret) base64，与头常量时间比较。 */
     @Override
     public boolean verifyWebhook(String shopCode, String topic, String signature, String rawBody) {
-        if (clientSecret == null || clientSecret.isBlank() || signature == null) {
+        return verifyWithSecret(clientSecret, signature, rawBody);
+    }
+
+    /** custom app webhook 以客户 app 的 API secret key 验签（随店不同）。 */
+    @Override
+    public boolean verifyWebhookWithSecret(String secret, String shopCode, String topic,
+                                           String signature, String rawBody) {
+        return verifyWithSecret(secret, signature, rawBody);
+    }
+
+    private boolean verifyWithSecret(String secret, String signature, String rawBody) {
+        if (secret == null || secret.isBlank() || signature == null) {
             return false;
         }
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(clientSecret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
             String expected = Base64.getEncoder().encodeToString(
                     mac.doFinal((rawBody == null ? "" : rawBody).getBytes(StandardCharsets.UTF_8)));
             return MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8),

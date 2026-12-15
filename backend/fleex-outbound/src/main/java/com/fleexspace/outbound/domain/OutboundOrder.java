@@ -155,6 +155,26 @@ public class OutboundOrder extends BaseEntity {
     @Column(name = "settlement_mode", nullable = false, length = 24)
     private String settlementMode = "PLATFORM_SETTLED";
 
+    /**
+     * 多仓选仓留痕（D0018 / 规格 §5.9）：选仓启用时落比较承运商、选中 zone 与
+     * 全候选依据（有货仓集合/各仓 zone/选中理由）；未启用选仓为空。
+     * warehouseId 即选仓结果发货仓，锁定落在该仓。
+     */
+    @Column(name = "routing_carrier", length = 32)
+    private String routingCarrier;
+
+    @Column(name = "routing_zone")
+    private Integer routingZone;
+
+    @Column(name = "routing_trace", length = 2048)
+    private String routingTrace;
+
+    public String getRoutingCarrier() { return routingCarrier; }
+    public void setRoutingCarrier(String v) { this.routingCarrier = v; }
+    public Integer getRoutingZone() { return routingZone; }
+    public void setRoutingZone(Integer v) { this.routingZone = v; }
+    public String getRoutingTrace() { return routingTrace; }
+    public void setRoutingTrace(String v) { this.routingTrace = v; }
     public String getDocNo() { return docNo; }
     public void setDocNo(String v) { this.docNo = v; }
     public Long getCustomerId() { return customerId; }
