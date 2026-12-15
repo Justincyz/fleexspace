@@ -2,14 +2,30 @@
 import { computed, onMounted, ref } from 'vue'
 import {
   ApiError,
+  dateInTimeZone,
+  defaultHomeRange,
   formatDateTimeInTimeZone,
+  formatMoney,
   getApiClient,
+  dashboardConfigLocal,
+  dashboardFieldsLocal,
+  dashboardValuesLocal,
+  getOmpDashboardConfig,
+  getOmpDashboardFields,
+  getOmpDashboardValues,
+  getOmpHomeRange,
   getOmpHomeSummary,
+  saveDashboardConfigLocal,
+  saveOmpDashboardConfig,
   isRealApiMode,
+  ompHomeRangeLocal,
   ompHomeSummaryLocal,
   resolveDisplayTimeZone,
+  type HomeFeeCaliber,
+  type HomeRangeSummary,
   type OmpHomeSummary,
 } from '@fleex/shared'
+import DashboardBoard from '../components/DashboardBoard.vue'
 import { session } from '../session'
 
 /**
@@ -19,6 +35,9 @@ import { session } from '../session'
  * 切换壳，卡上标注）；real 走 GET /api/omp/home/summary（契约 OMP
  * v1.0.30），供数失败错误原文落 omp-home-summary-error、数值呈现 '—'
  * 不回落演示数据；mock 走本地引擎同语义同口径。
+ * 区间单量/费用卡（D0016，盘点 #6/#7，backend/README §82）：自定义
+ * 区间默认近 7 日、单量出/入库双值、费用逐币种单列且默认已产生，
+ * 已结算切换入口保留；real 首拉省略起止由服务端定界并回填选择器。
  */
 const realMode = isRealApiMode()
 const warehouse = computed(() =>
@@ -40,6 +59,53 @@ const summary = computed<OmpHomeSummary | null>(() =>
   realMode ? realSummary.value : ompHomeSummaryLocal(),
 )
 
+const initialRange = defaultHomeRange(
+  dateInTimeZone(new Date().toISOString(), Intl.DateTimeFormat().resolvedOptions().timeZone),
+)
+const rangeValue = ref<[string, string]>([initialRange.from, initialRange.to])
+const feeCaliber = ref<HomeFeeCaliber>('INCURRED')
+const realRange = ref<HomeRangeSummary | null>(null)
+const mockRange = ref<HomeRangeSummary>(
+  ompHomeRangeLocal({ ...initialRange, feeCaliber: feeCaliber.value }),
+)
+const rangeError = ref('')
+const rangeSummary = computed<HomeRangeSummary | null>(() =>
+  realMode ? realRange.value : mockRange.value,
+)
+
+async function loadRange(initial = false) {
+  rangeError.value = ''
+  try {
+    if (realMode) {
+      realRange.value = await getOmpHomeRange(
+        getApiClient(),
+        initial
+          ? { feeCaliber: feeCaliber.value }
+          : { from: rangeValue.value[0], to: rangeValue.value[1], feeCaliber: feeCaliber.value },
+      )
+      rangeValue.value = [realRange.value.from, realRange.value.to]
+    } else {
+      mockRange.value = ompHomeRangeLocal({
+        from: rangeValue.value[0],
+        to: rangeValue.value[1],
+        feeCaliber: feeCaliber.value,
+      })
+    }
+  } catch (error) {
+    rangeError.value =
+      error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  }
+}
+
+function resetRange() {
+  const next = defaultHomeRange(
+    dateInTimeZone(new Date().toISOString(), Intl.DateTimeFormat().resolvedOptions().timeZone),
+  )
+  rangeValue.value = [next.from, next.to]
+  feeCaliber.value = 'INCURRED'
+  void loadRange(true)
+}
+
 const todos = computed(() => {
   const items: string[] = []
   const s = summary.value
@@ -56,7 +122,24 @@ const todos = computed(() => {
   return items
 })
 
+// B5 自定义看板（D0017）：real 走契约 OMP v1.0.36 三面，mock 本地引擎同语义
+const boardFetchFields = () =>
+  realMode ? getOmpDashboardFields(getApiClient()) : Promise.resolve(dashboardFieldsLocal('OMP'))
+const boardFetchConfig = () =>
+  realMode
+    ? getOmpDashboardConfig(getApiClient())
+    : Promise.resolve(dashboardConfigLocal('OMP', 'TENANT'))
+const boardSaveConfig = (items: Parameters<typeof saveOmpDashboardConfig>[1]) =>
+  realMode
+    ? saveOmpDashboardConfig(getApiClient(), items)
+    : Promise.resolve(saveDashboardConfigLocal('OMP', 'TENANT', items))
+const boardFetchValues = () =>
+  realMode
+    ? getOmpDashboardValues(getApiClient())
+    : Promise.resolve(dashboardValuesLocal('OMP', 'TENANT'))
+
 onMounted(async () => {
+  void loadRange(true)
   if (!realMode) return
   try {
     realSummary.value = await getOmpHomeSummary(getApiClient())
@@ -138,6 +221,85 @@ onMounted(async () => {
         </el-card>
       </el-col>
     </el-row>
+    <el-row :gutter="16" class="stat-row">
+      <el-col :span="24">
+        <el-card class="stat-card" data-testid="omp-home-range-card">
+          <template #header>区间单量与费用（全租户）</template>
+          <div class="range-controls">
+            <div data-testid="omp-home-range-picker">
+              <el-date-picker
+                v-model="rangeValue"
+                type="daterange"
+                value-format="YYYY-MM-DD"
+                range-separator="至"
+                start-placeholder="开始日期"
+                end-placeholder="结束日期"
+                :clearable="false"
+              />
+            </div>
+            <el-select
+              v-model="feeCaliber"
+              class="fee-caliber-select"
+              data-testid="omp-home-range-fee-caliber-select"
+            >
+              <el-option label="已产生" value="INCURRED" />
+              <el-option label="已结算（已出账）" value="SETTLED" />
+            </el-select>
+            <el-button type="primary" data-testid="omp-home-range-query" @click="loadRange()">
+              查询
+            </el-button>
+            <el-button data-testid="omp-home-range-reset" @click="resetRange">近 7 日</el-button>
+          </div>
+          <el-alert
+            v-if="rangeError"
+            type="error"
+            show-icon
+            class="warning"
+            :title="rangeError"
+            data-testid="omp-home-range-error"
+          />
+          <div class="range-values">
+            <p data-testid="omp-home-range-inbound-count">
+              入库单量：{{ rangeSummary?.inboundOrderCount ?? '—' }} 单
+            </p>
+            <p data-testid="omp-home-range-outbound-count">
+              出库单量：{{ rangeSummary?.outboundOrderCount ?? '—' }} 单
+            </p>
+            <div data-testid="omp-home-range-fees">
+              <p class="range-fee-title">
+                {{ rangeSummary?.feeCaliberLabel ?? '已产生费用' }}（逐币种单列，不折算）
+              </p>
+              <p
+                v-for="row in rangeSummary?.feesByCurrency ?? []"
+                :key="row.currency"
+                :data-testid="`omp-home-range-fee-${row.currency}`"
+              >
+                {{ formatMoney(row.amount) }} {{ row.currency }}（{{ row.documentCount }} 笔）
+              </p>
+              <p
+                v-if="rangeSummary && !rangeSummary.feesByCurrency.length"
+                class="muted"
+                data-testid="omp-home-range-fees-empty"
+              >
+                暂无费用
+              </p>
+            </div>
+          </div>
+          <p class="muted">
+            单量按创建时间；费用按业务日期。当前按服务端日期归日，仓库当地时间后台留痕。
+          </p>
+        </el-card>
+      </el-col>
+    </el-row>
+    <DashboardBoard
+      prefix="omp"
+      scope-label="全租户"
+      owner-key="TENANT"
+      :fetch-fields="boardFetchFields"
+      :fetch-config="boardFetchConfig"
+      :save-config="boardSaveConfig"
+      :fetch-values="boardFetchValues"
+    />
     <el-row :gutter="16">
       <el-col :span="8">
         <el-card>
@@ -201,6 +363,25 @@ onMounted(async () => {
 .muted {
   color: #8492a6;
   font-size: 13px;
+}
+.range-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.fee-caliber-select {
+  width: 180px;
+}
+.range-values {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  font-size: 15px;
+}
+.range-fee-title {
+  font-weight: 600;
 }
 .todo-list {
   margin: 0;

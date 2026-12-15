@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
+import { confirmBox } from '../confirm'
 import {
   formatMoney,
   MOCK_FREIGHT_TEMPLATES,
@@ -8,6 +9,8 @@ import {
   MOCK_SURCHARGES,
   MOCK_ZONE_SCHEMES,
   parseBandImport,
+  parseBandXlsx,
+  readAnnouncementAttachmentFileBytes,
   parseZoneListImport,
   validateZoneScheme,
   zoneRowMatchType,
@@ -49,6 +52,24 @@ const rowMatchType = (row: ZoneRow) => zoneRowMatchType(row)
 function setRowMatchType(row: ZoneRow, kind: ZoneMatchType) {
   row.matchType = kind
   if (kind === '清单' && !row.listValues) row.listValues = []
+}
+
+// --- 分区行增删（盘点 A17，销 §14.4「分区行编辑器未做增删行」登记） -------------
+// 新行默认区间方式、邮编段为空（无范围行，validateZoneScheme 保存报警口径不变）；
+// 分区/国家与匹配值同为行内可编辑，新行靠行内输入补齐。删行即时生效于编辑态
+// （方案保存口径不变），删至零行允许——空方案由校验面报警、不在此硬拦。
+function addZoneRow() {
+  selectedScheme.value?.rows.push({
+    zone: '',
+    country: '',
+    zipFrom: null,
+    zipTo: null,
+    matchType: '区间',
+  })
+}
+
+function removeZoneRow(index: number) {
+  selectedScheme.value?.rows.splice(index, 1)
 }
 
 // --- 清单批量导入（整体替换该行清单，其余行不动） --------------------------------
@@ -111,18 +132,33 @@ function applyTemplatePipeline(value: BillingWeightParams) {
 }
 const importDialog = ref(false)
 const importText = ref('')
+const importFile = ref<File | null>(null)
 const importErrors = ref<{ row: number; message: string }[]>([])
 
 function openImport() {
   importText.value = ''
+  importFile.value = null
   importErrors.value = []
   importDialog.value = true
+}
+
+function onImportFileChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  importFile.value = input.files?.[0] ?? null
+  importErrors.value = []
 }
 
 async function runImport() {
   const template = selectedTemplate.value
   if (!template) return
-  const { rows, errors } = parseBandImport(importText.value)
+  // 正式 xlsx 文件解析（盘点 A16）：选了文件走文件解析（矩阵式/长表式，
+  // 原子校验口径不变）；未选文件回落粘贴等价文本备选路。
+  const { rows, errors } = importFile.value
+    ? await parseBandXlsx(
+        await readAnnouncementAttachmentFileBytes(importFile.value),
+        template.unit,
+      )
+    : parseBandImport(importText.value)
   importErrors.value = errors
   if (errors.length) {
     // 整文件原子导入：一行不合规全文件失败、一条不落（规格 §7.4）
@@ -130,10 +166,10 @@ async function runImport() {
     return
   }
   try {
-    await ElMessageBox.confirm(
+    await confirmBox(
       `将以导入的 ${rows.length} 行段表覆盖模板「${template.name}」现有段表，继续？`,
       '覆盖导入确认',
-      { type: 'warning' },
+      { testId: 'omp-freight-setup-import-overwrite-dialog', type: 'warning' },
     )
   } catch {
     return // 取消：不覆盖段表、不关弹窗（confirm 取消路 reject 须吞掉，模式同 PricingView）
@@ -177,6 +213,9 @@ async function runImport() {
           >
             <el-option v-for="s in schemes" :key="s.id" :label="s.name" :value="s.id" />
           </el-select>
+          <el-button type="primary" data-testid="omp-freight-setup-zone-row-add" @click="addZoneRow"
+            >添加分区行</el-button
+          >
         </div>
         <el-alert
           v-for="(w, i) in schemeWarnings"
@@ -192,8 +231,24 @@ async function runImport() {
           border
           data-testid="omp-freight-setup-zones-table"
         >
-          <el-table-column prop="zone" label="分区" width="80" />
-          <el-table-column prop="country" label="国家" width="80" />
+          <el-table-column label="分区" width="110">
+            <template #default="{ row, $index }">
+              <el-input
+                v-model="row.zone"
+                placeholder="如 Z2"
+                :data-testid="`omp-freight-setup-zone-row-zone-${$index}`"
+              />
+            </template>
+          </el-table-column>
+          <el-table-column label="国家" width="110">
+            <template #default="{ row, $index }">
+              <el-input
+                v-model="row.country"
+                placeholder="如 US"
+                :data-testid="`omp-freight-setup-zone-row-country-${$index}`"
+              />
+            </template>
+          </el-table-column>
           <el-table-column label="匹配方式" width="120">
             <template #default="{ row, $index }">
               <el-select
@@ -251,6 +306,17 @@ async function runImport() {
               </template>
             </template>
           </el-table-column>
+          <el-table-column label="操作" width="80">
+            <template #default="{ $index }">
+              <el-button
+                link
+                type="danger"
+                :data-testid="`omp-freight-setup-zone-row-delete-${$index}`"
+                @click="removeZoneRow($index)"
+                >删除</el-button
+              >
+            </template>
+          </el-table-column>
         </el-table>
         <p class="note">
           命中优先级：清单精确 &gt; 前缀（长者优先）&gt; 区间（窄者优先）&gt; 无邮编范围行；
@@ -282,7 +348,7 @@ async function runImport() {
               {{ row.mutexGroup ? `${row.mutexGroup}（${row.mutexMode ?? '取大'}）` : '—' }}
             </template>
           </el-table-column>
-          <el-table-column label="携带最低计费重" width="140">
+          <el-table-column label="携带最低计费重（随渠道单位）" width="140">
             <template #default="{ row }">
               {{ row.minBillingWeight != null ? row.minBillingWeight : '—' }}
             </template>
@@ -331,7 +397,7 @@ async function runImport() {
           data-testid="omp-freight-setup-template-table"
         >
           <el-table-column prop="zone" label="分区" width="90" />
-          <el-table-column label="结束重量" width="130">
+          <el-table-column label="结束重量（随模板单位）" width="130">
             <template #default="{ row }">
               {{ row.endWeight }} {{ selectedTemplate?.unit }}
             </template>
@@ -397,7 +463,7 @@ async function runImport() {
         <el-form-item label="附加费">
           <span>{{ surchargeTarget?.name }}</span>
         </el-form-item>
-        <el-form-item label="最低计费重">
+        <el-form-item label="最低计费重（随渠道单位）">
           <el-input-number
             v-model="surchargeMinWeight"
             :min="0"
@@ -434,8 +500,23 @@ async function runImport() {
       data-testid="omp-freight-setup-dialog"
     >
       <p class="muted">
-        每行三列：分区,结束重量,价格（正式环境为 xlsx 文件导入，此处粘贴等价文本）。
+        选择 xlsx
+        文件导入：矩阵式（首行表头，首列结束重量、其余列分区代码）或长表式（分区/结束重量/价格）；
+        结束重量可带 oz/lb/g/kg 后缀。整文件原子校验，任一行不合规全文件失败。
       </p>
+      <div class="toolbar">
+        <!-- eslint-disable-next-line vue/html-self-closing -- 原生 file input 供 QA setInputFiles，Prettier 规范为自闭合 -->
+        <input
+          type="file"
+          accept=".xlsx"
+          data-testid="omp-freight-setup-import-file"
+          @change="onImportFileChange"
+        />
+        <span v-if="importFile" class="muted" data-testid="omp-freight-setup-import-file-name">
+          已选：{{ importFile.name }}
+        </span>
+      </div>
+      <p class="muted">未选文件时可粘贴等价文本（每行三列：分区,结束重量,价格）。</p>
       <el-input
         v-model="importText"
         data-testid="omp-freight-setup-import-input"

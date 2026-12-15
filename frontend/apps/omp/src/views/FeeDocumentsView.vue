@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
+import { confirmBox } from '../confirm'
 import {
   ADJUSTMENT_WARNING,
   ApiError,
@@ -89,7 +90,10 @@ async function submitAdjust() {
   const doc = detail.value
   if (!doc) return
   try {
-    await ElMessageBox.confirm(ADJUSTMENT_WARNING, '手动调整确认', { type: 'warning' })
+    await confirmBox(ADJUSTMENT_WARNING, '手动调整确认', {
+      testId: 'omp-fee-documents-adjust-dialog',
+      type: 'warning',
+    })
   } catch {
     return // 取消即中止，不落调整
   }

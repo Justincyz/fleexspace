@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
+import { confirmBox } from '../confirm'
 import {
   ANNOUNCEMENT_ATTACHMENT_SCAN_LABELS,
   ANNOUNCEMENT_ATTACHMENT_STATUS_LABELS,
@@ -497,11 +498,16 @@ async function publishRow(row: AnnouncementRecord) {
 
 async function discardRow(row: AnnouncementRecord) {
   try {
-    await ElMessageBox.confirm(
+    await confirmBox(
       `废弃公告「${row.title}」？废弃后客户在 OMS 不再可见（公告区与弹窗均不再呈现），` +
         '但公告记录保留在系统中可查。公告不设删除，废弃即终态、不可恢复。',
       '废弃公告',
-      { type: 'warning', confirmButtonText: '确认废弃', cancelButtonText: '取消' },
+      {
+        testId: 'omp-announcements-discard-dialog',
+        type: 'warning',
+        confirmButtonText: '确认废弃',
+        cancelButtonText: '取消',
+      },
     )
   } catch {
     return

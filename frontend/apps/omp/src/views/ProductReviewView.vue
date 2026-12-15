@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
+import { confirmBox } from '../confirm'
 import {
   ApiError,
   approveOmpProduct,
@@ -161,7 +162,9 @@ async function confirmReject() {
 
 async function confirmApprove(row: ReviewRow) {
   try {
-    await ElMessageBox.confirm(`确认审核通过产品 ${row.sku}？`, '产品审核')
+    await confirmBox(`确认审核通过产品 ${row.sku}？`, '产品审核', {
+      testId: 'omp-product-review-approve-dialog',
+    })
   } catch {
     return // 取消：不通过、不改状态（confirm 取消路 reject 须吞掉，模式同 PricingView）
   }

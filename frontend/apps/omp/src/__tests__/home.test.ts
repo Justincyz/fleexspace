@@ -25,6 +25,46 @@ async function settle() {
   await flushPromises()
 }
 
+function byTestId(id: string): HTMLElement | null {
+  return document.body.querySelector<HTMLElement>(`[data-testid="${id}"]`)
+}
+
+async function setHomeRange(start: string, end: string) {
+  const picker = byTestId('omp-home-range-picker')?.querySelector<HTMLElement>(
+    '.el-date-editor--daterange',
+  )
+  if (!picker) throw new Error('未找到首页区间选择器')
+  picker.click()
+  await settle()
+  const inputs = picker.querySelectorAll('input')
+  for (const [input, value] of [
+    [inputs[0], start],
+    [inputs[1], end],
+  ] as const) {
+    ;(input as HTMLInputElement).value = value
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+  ;(inputs[1] as HTMLInputElement).dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+  )
+  await settle()
+}
+
+async function pickFeeCaliber(optionText: string) {
+  const select = byTestId('omp-home-range-fee-caliber-select')
+  if (!select) throw new Error('未找到费用口径选择器')
+  const popperId = select.querySelector('input')?.getAttribute('aria-controls')
+  select.click()
+  await settle()
+  const scope = popperId ? document.getElementById(popperId) : document.body
+  const item = [
+    ...(scope ?? document.body).querySelectorAll<HTMLElement>('.el-select-dropdown__item'),
+  ].find((o) => o.textContent?.includes(optionText))
+  if (!item) throw new Error(`费用口径未出现选项：${optionText}`)
+  item.click()
+  await settle()
+}
+
 describe('OMP 首页看板（第 1 波 #4）', () => {
   it('渲染四张统计卡片，数值与 dashboardSummary 口径一致', async () => {
     const wrapper = await mountPage(HomeView)
@@ -93,6 +133,31 @@ describe('OMP 首页看板（第 1 波 #4）', () => {
           },
         })
       }
+      if (url.includes('/api/omp/home/range')) {
+        const settled = url.includes('feeCaliber=SETTLED')
+        return jsonResponse({
+          code: '0',
+          message: 'ok',
+          data: {
+            scope: 'ALL_TENANT',
+            warehouseId: null,
+            customerId: null,
+            from: '2026-12-08',
+            to: '2026-12-14',
+            serverTimezone: 'Asia/Shanghai',
+            dayAttribution: 'SERVER_DATE',
+            inboundOrderCount: 3,
+            outboundOrderCount: 8,
+            feeCaliber: settled ? 'SETTLED' : 'INCURRED',
+            feeCaliberLabel: settled ? '已结算费用（已出账）' : '已产生费用',
+            feesByCurrency: [
+              { currency: 'EUR', amount: settled ? 2.5 : 12.5, documentCount: settled ? 1 : 2 },
+              { currency: 'USD', amount: settled ? 20 : 30, documentCount: settled ? 1 : 3 },
+            ],
+            warehouseBreakdowns: [],
+          },
+        })
+      }
       return jsonResponse({ code: 'NOT_FOUND', message: 'not found', data: null }, 404)
     })
     vi.stubGlobal('fetch', fetchFn)
@@ -105,6 +170,43 @@ describe('OMP 首页看板（第 1 波 #4）', () => {
     expect(fetchFn.mock.calls.map((c) => String(c[0]))).toContain(
       'http://api.test/api/omp/home/summary',
     )
+    expect(byTestId('omp-home-range-inbound-count')?.textContent).toContain('入库单量：3')
+    expect(byTestId('omp-home-range-outbound-count')?.textContent).toContain('出库单量：8')
+    expect(byTestId('omp-home-range-fee-EUR')?.textContent).toContain('12.5000 EUR')
+    expect(byTestId('omp-home-range-fee-USD')?.textContent).toContain('30.0000 USD')
+    expect(fetchFn.mock.calls.map((c) => String(c[0]))).toContain(
+      'http://api.test/api/omp/home/range?feeCaliber=INCURRED',
+    )
+    await pickFeeCaliber('已结算')
+    byTestId('omp-home-range-query')?.click()
+    await settle()
+    expect(byTestId('omp-home-range-fee-EUR')?.textContent).toContain('2.5000 EUR')
+    expect(fetchFn.mock.calls.map((c) => String(c[0]))).toContain(
+      'http://api.test/api/omp/home/range?from=2026-12-08&to=2026-12-14&feeCaliber=SETTLED',
+    )
+  })
+
+  it('区间卡默认近 7 日，自定义区间与已结算切换同卡呈现', async () => {
+    await mountPage(HomeView)
+    await settle()
+    const inputs = byTestId('omp-home-range-picker')?.querySelectorAll('input')
+    expect(inputs?.[0].value).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    expect(inputs?.[1].value).toMatch(/^\d{4}-\d{2}-\d{2}$/)
+    expect(
+      (Date.parse(inputs?.[1].value ?? '') - Date.parse(inputs?.[0].value ?? '')) / 86_400_000,
+    ).toBe(6)
+    await setHomeRange('2026-11-21', '2026-11-25')
+    byTestId('omp-home-range-query')?.click()
+    await settle()
+    expect(byTestId('omp-home-range-inbound-count')?.textContent).toContain('入库单量：0')
+    expect(byTestId('omp-home-range-outbound-count')?.textContent).toContain('出库单量：0')
+    expect(byTestId('omp-home-range-fee-USD')?.textContent).toContain('93.7600 USD')
+    expect(byTestId('omp-home-range-card')?.textContent).toContain('已产生费用')
+    await pickFeeCaliber('已结算')
+    byTestId('omp-home-range-query')?.click()
+    await settle()
+    expect(byTestId('omp-home-range-fee-USD')?.textContent).toContain('26.8500 USD')
+    expect(byTestId('omp-home-range-card')?.textContent).toContain('已结算费用（已出账）')
   })
 
   it('待办清单含待审核与待激活事项，并标注停用不冻结在途口径', async () => {

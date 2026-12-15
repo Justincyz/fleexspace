@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
+import { confirmBox } from '../confirm'
 import {
   ApiError,
   canCustomerTransition,
+  createOmpCustomer,
   creditLimitFromDto,
   customerFromDto,
   deleteOmpCustomer,
@@ -16,8 +18,9 @@ import {
   isRealApiMode,
   listBindingsLocal,
   listOmpCustomerCreditLimits,
+  listOmpEmployeeCandidates,
   listOmpEmployeeCustomerBindings,
-  listOmpEmployees,
+  listOmpWarehouses,
   MOCK_CUSTOMERS,
   MOCK_CUSTOMER_CREDIT_LIMITS,
   MOCK_WAREHOUSE_RECORDS,
@@ -80,19 +83,20 @@ async function loadRealPage() {
 }
 
 onMounted(() => {
-  if (realMode) void loadRealPage()
-  void loadResponsibility()
+  // real 先落客户页再拉绑定分页（绑定按当前页客户 id 覆盖拉取，见 loadResponsibility）
+  if (realMode) void loadRealPage().then(() => loadResponsibility())
+  else void loadResponsibility()
 })
 
 watch([currentPage, pageSize], () => {
-  if (realMode) void loadRealPage()
+  if (realMode) void loadRealPage().then(() => loadResponsibility())
 })
 const warehouseOptions = MOCK_WAREHOUSE_RECORDS.map((w) => ({ code: w.code, name: w.name }))
 
 // --- 负责员工绑定（P0011，契约 OMP v1.0.23） ---------------------------------
 /**
  * 责任绑客户不绑单据：一客户至多一负责员工，未绑定为显式状态。
- * real 走绑定清单 + 员工列表（候选 size=200 上限）端点；mock 走 shared 责任
+ * real 走绑定清单分页（A7）+ 员工候选专用端点（A8，全量不截断）；mock 走 shared 责任
  * 引擎与员工页同状态。维护权限呈现门控：管理员任意、直属上级改绑下属名下、
  * 本人不得自解绑；后端 403/409 原文为最终判定（双保险）。
  * 绑定辅助加载失败落独立错误区，不阻断客户列表主面。
@@ -164,21 +168,53 @@ function bindingOf(row: CustomerRecord): CustomerResponsibleEmployeeDto | undefi
   return bindings.value.find((b) => b.customerCode === row.code)
 }
 
+/**
+ * 绑定清单分页消费（盘点 A7，契约 OMP v1.0.33）：逐页拉取（size=200）
+ * 直至覆盖当前客户页全部客户 id 或清单耗尽——只为当前页行集供数，
+ * 不全量拉取、不假设客户列表与绑定清单同序；mock 筛选作用于本地
+ * 全量，逐页拉至 total 耗尽（同分页形状、同语义）。
+ */
+async function loadBindingPages(): Promise<CustomerResponsibleEmployeeDto[]> {
+  const rows: CustomerResponsibleEmployeeDto[] = []
+  const wantIds = realMode
+    ? new Set(
+        customers.value
+          .map((row) => realMetaByCode.value.get(row.code)?.id)
+          .filter((id): id is number => id !== undefined),
+      )
+    : null
+  for (let page = 0; ; page += 1) {
+    let items: CustomerResponsibleEmployeeDto[]
+    let total: number
+    if (realMode) {
+      const result = await listOmpEmployeeCustomerBindings(getApiClient(), { page, size: 200 })
+      items = result?.items ?? []
+      total = result?.total ?? items.length
+    } else {
+      const result = listBindingsLocal(mockState, { page, size: 200 })
+      if (!result.ok || !result.value) throw new Error(`[${result.code}] ${result.message}`)
+      items = result.value.items
+      total = result.value.total
+    }
+    rows.push(...items)
+    if (rows.length >= total || items.length === 0) break
+    if (wantIds && [...wantIds].every((id) => rows.some((b) => b.customerId === id))) break
+  }
+  return rows
+}
+
 async function loadResponsibility() {
   bindingError.value = ''
   try {
     if (realMode) {
-      const client = getApiClient()
-      const [bindingRows, employeePage] = await Promise.all([
-        listOmpEmployeeCustomerBindings(client),
-        listOmpEmployees(client, { page: 0, size: 200 }),
+      const [bindingRows, candidates] = await Promise.all([
+        loadBindingPages(),
+        listOmpEmployeeCandidates(getApiClient()),
       ])
-      bindings.value = bindingRows ?? []
-      realEmployees.value = employeePage?.items ?? []
+      bindings.value = bindingRows
+      realEmployees.value = candidates ?? []
     } else {
-      const result = listBindingsLocal(mockState)
-      if (!result.ok || !result.value) throw new Error(`[${result.code}] ${result.message}`)
-      bindings.value = result.value
+      bindings.value = await loadBindingPages()
     }
     bindingsLoaded.value = true
   } catch (error) {
@@ -421,10 +457,10 @@ async function jumpToOms(row: CustomerRecord) {
  */
 async function deleteCustomer(row: CustomerRecord) {
   try {
-    await ElMessageBox.confirm(
+    await confirmBox(
       `确认删除客户 ${row.code}？软删除后该客户在业务列表不可见，客户代码 ${row.code} 永久保留、不再复用。`,
       '删除客户（软删）',
-      { type: 'warning' },
+      { testId: 'omp-customer-delete-dialog', type: 'warning' },
     )
   } catch {
     return // 取消：不删除、不改状态
@@ -506,10 +542,10 @@ async function resetPassword(row: CustomerRecord) {
     return
   }
   try {
-    await ElMessageBox.confirm(
+    await confirmBox(
       `确认重置客户 ${row.code} 管理员（${row.adminAccount}）的密码？重置后须走强制改密流程。`,
       '重置密码',
-      { type: 'warning' },
+      { testId: 'omp-customer-reset-password-dialog', type: 'warning' },
     )
   } catch {
     return // 取消：不重置、不改状态（confirm 取消路 reject 须吞掉，模式同 PricingView）
@@ -537,6 +573,14 @@ const form = reactive<CustomerRecord>({
   frozenAmount: '0.0000',
 })
 
+/** 新建当场选负责员工（盘点 A20）：可空 = 未绑定显式状态，建后同流程绑定 */
+const formResponsibleId = ref<number | ''>('')
+/** real 新建客户的 OMS 管理员初始密码（仅新建时录入，提交后即清，不回显） */
+const formAdminPassword = ref('')
+const createResponsibleCandidates = computed(() =>
+  employeeCandidates.value.filter((e) => e.status === 'ENABLED'),
+)
+
 function openCreate() {
   editingCode.value = null
   Object.assign(form, {
@@ -556,6 +600,8 @@ function openCreate() {
     orderLimitAmount: '0.0000',
     frozenAmount: '0.0000',
   })
+  formResponsibleId.value = ''
+  formAdminPassword.value = ''
   dialogVisible.value = true
 }
 
@@ -727,18 +773,78 @@ async function saveCreditLimit() {
   }
 }
 
-function saveCustomer() {
+async function saveCustomer() {
   if (!form.name.trim()) return ElMessage.error('客户名称不能为空')
   if (!form.adminAccount.trim()) return ElMessage.error('管理员账号不能为空')
-  if (editingCode.value === null) {
-    customers.value.push({ ...form, balances: { ...form.balances } })
-    ElMessage.success(`客户 ${form.code} 已创建（系统已自动生成 1 对 API Key，见 OMS API 信息页）`)
-  } else {
+  if (editingCode.value !== null) {
     const original = customers.value.find((c) => c.code === editingCode.value)
     if (original) Object.assign(original, { ...form, balances: { ...form.balances } })
     ElMessage.success('客户已保存')
+    dialogVisible.value = false
+    return
   }
-  dialogVisible.value = false
+  const responsibleId = formResponsibleId.value === '' ? null : formResponsibleId.value
+  if (!realMode) {
+    const row = { ...form, balances: { ...form.balances } }
+    customers.value.push(row)
+    if (responsibleId !== null) {
+      const customerId = ensureMockCustomer(row)
+      const result = setCustomerBindingLocal(mockState, customerId, responsibleId, actor.value)
+      if (!result.ok) {
+        ElMessage.warning(
+          `客户 ${form.code} 已创建，但负责员工绑定失败：[${result.code}] ${result.message}`,
+        )
+        dialogVisible.value = false
+        return
+      }
+      mockVersion.value += 1
+      await loadResponsibility()
+    }
+    ElMessage.success(`客户 ${form.code} 已创建（系统已自动生成 1 对 API Key，见 OMS API 信息页）`)
+    dialogVisible.value = false
+    return
+  }
+  // real：真建客户（POST /api/omp/customers）后同流程绑定负责员工（盘点 A20）
+  if (!formAdminPassword.value) return ElMessage.error('管理员初始密码不能为空')
+  try {
+    const warehouses = await listOmpWarehouses(getApiClient())
+    const idByCode = new Map(warehouses.map((w) => [w.code, w.id]))
+    const usableWarehouseIds: number[] = []
+    for (const code of form.usableWarehouses) {
+      const id = idByCode.get(code)
+      if (id === undefined) return ElMessage.error(`可用仓库 ${code} 在服务端目录中不存在`)
+      usableWarehouseIds.push(id)
+    }
+    const dto = await createOmpCustomer(getApiClient(), {
+      name: form.name.trim(),
+      company: form.company || null,
+      country: form.country || null,
+      adminAccount: form.adminAccount.trim(),
+      adminPassword: formAdminPassword.value,
+      productReviewExempt: form.productReviewExempt,
+      usableWarehouseIds,
+    })
+    formAdminPassword.value = ''
+    if (responsibleId !== null) {
+      try {
+        await setOmpCustomerResponsibleEmployee(getApiClient(), dto.id, responsibleId)
+      } catch (error) {
+        const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+        ElMessage.warning(`客户 ${dto.code} 已创建，但负责员工绑定失败：${text}`)
+        dialogVisible.value = false
+        await loadRealPage()
+        await loadResponsibility()
+        return
+      }
+    }
+    ElMessage.success(`客户 ${dto.code} 已创建（系统已自动生成 1 对 API Key，见 OMS API 信息页）`)
+    dialogVisible.value = false
+    await loadRealPage()
+    await loadResponsibility()
+  } catch (error) {
+    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    ElMessage.error(`客户创建失败：${text}`)
+  }
 }
 </script>
 
@@ -977,6 +1083,31 @@ function saveCustomer() {
             :disabled="editingCode !== null"
             data-testid="omp-customer-admin-account-input"
           />
+        </el-form-item>
+        <el-form-item v-if="realMode && editingCode === null" label="管理员初始密码">
+          <el-input
+            v-model="formAdminPassword"
+            type="password"
+            show-password
+            autocomplete="new-password"
+            data-testid="omp-customer-admin-password-input"
+          />
+        </el-form-item>
+        <el-form-item v-if="editingCode === null" label="负责员工">
+          <el-select
+            v-model="formResponsibleId"
+            placeholder="可空（未绑定，建后可在客户面绑定）"
+            clearable
+            class="full-width"
+            data-testid="omp-customer-responsible-select"
+          >
+            <el-option
+              v-for="e in createResponsibleCandidates"
+              :key="e.id"
+              :label="`${e.name}（${e.account}）`"
+              :value="e.id"
+            />
+          </el-select>
         </el-form-item>
         <el-form-item label="可用仓库">
           <el-select

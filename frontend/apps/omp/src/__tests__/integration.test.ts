@@ -24,10 +24,10 @@ beforeEach(() => {
 })
 
 /**
- * OMP 对接管理页 · mock 模式（对接一期 D0015/P0015，契约 OMP v1.0.28，
+ * OMP 对接管理页 · mock 模式（对接一期 D0015/P0015，契约 OMP v1.0.32，
  * 菜单 omp.tools.push-records / OMP-11.7）：连接种子呈现与状态标签、
- * 审核开通凭证回执明文仅弹窗一次（关闭后页面不残留）、订单池状态
- * 呈现与放行、接口异常出清、回传死信重放。real 模式同形状走契约端点。
+ * 审核开通凭证回执明文仅弹窗一次（关闭后页面不残留）、订单池/预报池状态
+ * 呈现与放行、预报池运营拒绝、接口异常出清、回传死信重放。real 模式同形状走契约端点。
  */
 
 async function settle() {
@@ -135,6 +135,58 @@ describe('OMP 对接管理页 · mock 模式', () => {
     // 拒绝后终态：该行拒绝按钮转禁用、放行入口消失
     expect((byTestId('omp-integration-pool-reject-1') as HTMLButtonElement).disabled).toBe(true)
     expect(document.body.querySelector('[data-testid="omp-integration-pool-release-1"]')).toBeNull()
+  })
+
+  it('预报池页签：入/退类型与状态呈现，入库放行回填核心单号，挂起待审放行被拒明示', async () => {
+    await mountPage(IntegrationView)
+    await clickTab('预报池')
+    const text = document.body.textContent ?? ''
+    expect(text).toContain('入库预报')
+    expect(text).toContain('退件预报')
+    expect(text).toContain('待放行')
+    expect(text).toContain('挂起待审')
+    expect(text).toContain('摄入拒绝')
+    byTestId('omp-integration-forecast-detail-3').click()
+    await settle()
+    expect(document.body.textContent).toContain('LX-RETURN-3001')
+    byTestId('omp-integration-forecast-release-1').click()
+    await settle()
+    expect(document.body.textContent).toContain('IB202612140001')
+    byTestId('omp-integration-forecast-release-2').click()
+    await settle()
+    expect(byTestId('omp-integration-error').textContent).toContain('SKU 待审核挂起，不可放行')
+  })
+
+  it('预报池拒绝：原因必填弹窗、运营/摄入拒绝区分、已放行与终态按钮禁用', async () => {
+    await mountPage(IntegrationView)
+    await clickTab('预报池')
+    expect((byTestId('omp-integration-forecast-reject-4') as HTMLButtonElement).disabled).toBe(true)
+    expect((byTestId('omp-integration-forecast-reject-5') as HTMLButtonElement).disabled).toBe(true)
+    expect((byTestId('omp-integration-forecast-reject-3') as HTMLButtonElement).disabled).toBe(
+      false,
+    )
+    byTestId('omp-integration-forecast-reject-3').click()
+    await settle()
+    byTestId('omp-integration-forecast-reject-confirm').click()
+    await settle()
+    expect(byTestId('omp-integration-forecast-reject-error').textContent).toContain(
+      '拒绝原因不能为空',
+    )
+    const host = byTestId('omp-integration-forecast-reject-reason-input')
+    const textarea = (
+      host.tagName === 'TEXTAREA' ? host : host.querySelector('textarea')
+    ) as HTMLTextAreaElement
+    textarea.value = '退件已改走其他仓'
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    await settle()
+    byTestId('omp-integration-forecast-reject-confirm').click()
+    await settle()
+    const text = document.body.textContent ?? ''
+    expect(text).toContain('运营拒绝: 退件已改走其他仓')
+    expect((byTestId('omp-integration-forecast-reject-3') as HTMLButtonElement).disabled).toBe(true)
+    expect(
+      document.body.querySelector('[data-testid="omp-integration-forecast-release-3"]'),
+    ).toBeNull()
   })
 
   it('接口异常页签：待处理队列出清留痕', async () => {

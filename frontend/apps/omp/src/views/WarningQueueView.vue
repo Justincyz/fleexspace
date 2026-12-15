@@ -12,7 +12,7 @@ import {
   handleWarningMessageLocal,
   isRealApiMode,
   listOmpCustomers,
-  listOmpEmployees,
+  listOmpEmployeeCandidates,
   listOmpWarehouses,
   listWarningMessages,
   listWarningRules,
@@ -145,12 +145,13 @@ async function loadDirectories() {
     listWarningRules(client),
     listOmpWarehouses(client),
     listOmpCustomers(client),
-    listOmpEmployees(client, { page: 0, size: 200 }),
+    // 处理人候选走候选专用端点全量下发（盘点 A8，不受列表 size=200 截断）
+    listOmpEmployeeCandidates(client),
   ])
   ruleOptions.value = rules.map((r) => ({ id: r.id, name: r.name }))
   warehouseOptions.value = warehouses.map((w) => ({ id: w.id, code: w.code, name: w.name }))
   customerOptions.value = customers.map((c) => ({ id: c.id, code: c.code, name: c.name }))
-  handlerOptions.value = employees.items.map((e) => ({ id: e.id, name: e.name }))
+  handlerOptions.value = employees.map((e) => ({ id: e.id, name: e.name }))
 }
 
 async function loadMessages() {

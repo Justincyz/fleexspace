@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
+import { confirmBox } from '../confirm'
 import {
   adjustmentExplanation,
   ALL_CHANNELS,
@@ -440,12 +441,29 @@ async function savePlan() {
       `同客户同仓同时段已有应收方案「${overlap.name}（${overlap.code}）」，硬拦截：只允许一份`,
     )
   }
+  // 缩短有效期保存确认（TC-WP07-017，盘点 A15）：与废弃同属计费影响动作，
+  // 提示文案沿领星实测「未计费业务费用将按最新内容计费」（后端同口径须确认）；
+  // 仅编辑既有方案且止日变早时触发，新建/延长/不变不弹框
+  const editingOriginal =
+    editingPlanId.value === null ? undefined : plans.value.find((p) => p.id === editingPlanId.value)
+  if (editingOriginal && planForm.validTo < editingOriginal.validTo) {
+    try {
+      await confirmBox(
+        `缩短方案「${planForm.name}」有效期至 ${planForm.validTo} 后，未计费业务费用将按最新内容计费，确认保存？`,
+        '缩短有效期（计费影响确认）',
+        { testId: 'omp-pricing-shorten-validity-dialog', type: 'warning' },
+      )
+    } catch {
+      return // 取消：停留在编辑弹窗，不保存
+    }
+  }
   // 「乘」调整二次确认：把换算结果摆明，防止把 1.20% 误当 ×1.2（TC-WP07-005）
   const multiply = planForm.adjustments.filter((a) => a.type === '乘' && a.value !== 0)
   if (multiply.length) {
     const text = multiply.map((a) => adjustmentExplanation(a, feeBasePrice(a.feeItemId))).join('；')
     try {
-      await ElMessageBox.confirm(`请确认百分比调整的字面换算：${text}`, '乘调整二次确认', {
+      await confirmBox(`请确认百分比调整的字面换算：${text}`, '乘调整二次确认', {
+        testId: 'omp-pricing-multiply-adjust-dialog',
         type: 'warning',
       })
     } catch {
@@ -479,10 +497,10 @@ function advancePlan(row: PricingPlan, to: PricingPlan['status']) {
 
 async function discardPlan(row: PricingPlan) {
   try {
-    await ElMessageBox.confirm(
+    await confirmBox(
       `废弃方案「${row.name}」后，该方案覆盖时段的未计费业务费用将无方案可依，确认废弃？`,
       '废弃方案（计费影响警告）',
-      { type: 'warning' },
+      { testId: 'omp-pricing-discard-plan-dialog', type: 'warning' },
     )
   } catch {
     return // 取消废弃：状态不变（勿让 confirm 的 reject 变成未处理异常）

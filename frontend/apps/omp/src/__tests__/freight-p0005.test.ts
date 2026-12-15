@@ -87,6 +87,41 @@ describe('OMP 运费设置 · 分区行三方式编辑器（P0005）', () => {
     await setInnerInput('omp-freight-setup-zone-row-prefix-2', '')
     expect(wrapper.text()).toContain('前缀为空')
   })
+
+  it(
+    '分区行增删（盘点 A17）：添加行可填分区/国家/邮编段，删除行即时移除',
+    { timeout: 20000 },
+    async () => {
+      const wrapper = await mountPage(FreightSetupView, { tab: 'zones' })
+      await switchSchemeToP0005()
+      const rowsBefore = document.body.querySelectorAll(
+        '[data-testid^="omp-freight-setup-zone-row-delete-"]',
+      ).length
+      byTestId('omp-freight-setup-zone-row-add').click()
+      await settle()
+      const newIndex = rowsBefore
+      // 新行默认区间方式：分区/国家/段起止均可填
+      await setInnerInput(`omp-freight-setup-zone-row-zone-${newIndex}`, 'Z9')
+      await setInnerInput(`omp-freight-setup-zone-row-country-${newIndex}`, 'US')
+      await setInnerInput(`omp-freight-setup-zone-row-from-${newIndex}`, '10000')
+      await setInnerInput(`omp-freight-setup-zone-row-to-${newIndex}`, '19999')
+      // 分区为行内输入值（非文本节点），按输入框值断言新行已落编辑态
+      const zoneHost = byTestId(`omp-freight-setup-zone-row-zone-${newIndex}`)
+      const zoneInput =
+        zoneHost instanceof HTMLInputElement ? zoneHost : zoneHost.querySelector('input')
+      expect(zoneInput?.value).toBe('Z9')
+      // 删除新行：行数回落、Z9 不再呈现
+      byTestId(`omp-freight-setup-zone-row-delete-${newIndex}`).click()
+      await settle()
+      expect(
+        document.body.querySelectorAll('[data-testid^="omp-freight-setup-zone-row-delete-"]'),
+      ).toHaveLength(rowsBefore)
+      expect(wrapper.text()).not.toContain('Z9')
+      expect(
+        document.body.querySelector(`[data-testid="omp-freight-setup-zone-row-zone-${newIndex}"]`),
+      ).toBeNull()
+    },
+  )
 })
 
 describe('OMP 运费设置 · 模板管线参数与附加费承载（P0005）', () => {

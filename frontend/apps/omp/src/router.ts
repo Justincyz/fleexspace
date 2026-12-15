@@ -23,6 +23,7 @@ import WarningQueueView from './views/WarningQueueView.vue'
 import TasksView from './views/TasksView.vue'
 import GlobalOrdersView from './views/GlobalOrdersView.vue'
 import InventoryProductsView from './views/InventoryProductsView.vue'
+import InventoryGlobalView from './views/InventoryGlobalView.vue'
 import OpsView from './views/OpsView.vue'
 import AuditLogsView from './views/AuditLogsView.vue'
 import SourcePlatformsView from './views/SourcePlatformsView.vue'
@@ -165,6 +166,19 @@ export const router = createRouter({
           path: '/inventory/products',
           name: 'global-inventory-products',
           component: InventoryProductsView,
+        },
+        // 全局库存 · 箱库存 / 退货库存（菜单 omp.global-inventory.boxes/returns，盘点 A19 落真页）
+        {
+          path: '/inventory/boxes',
+          name: 'global-inventory-boxes',
+          component: InventoryGlobalView,
+          props: { tab: 'boxes' },
+        },
+        {
+          path: '/inventory/returns',
+          name: 'global-inventory-returns',
+          component: InventoryGlobalView,
+          props: { tab: 'returns' },
         },
         {
           path: '/orders/arrival',

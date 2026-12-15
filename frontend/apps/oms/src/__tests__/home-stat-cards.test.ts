@@ -31,6 +31,42 @@ function byTestId(id: string): HTMLElement | null {
   return document.body.querySelector<HTMLElement>(`[data-testid="${id}"]`)
 }
 
+async function setHomeRange(start: string, end: string) {
+  const picker = byTestId('oms-home-range-picker')?.querySelector<HTMLElement>(
+    '.el-date-editor--daterange',
+  )
+  if (!picker) throw new Error('未找到首页区间选择器')
+  picker.click()
+  await settle()
+  const inputs = picker.querySelectorAll('input')
+  for (const [input, value] of [
+    [inputs[0], start],
+    [inputs[1], end],
+  ] as const) {
+    ;(input as HTMLInputElement).value = value
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+  ;(inputs[1] as HTMLInputElement).dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+  )
+  await settle()
+}
+
+async function pickFeeCaliber(optionText: string) {
+  const select = byTestId('oms-home-range-fee-caliber-select')
+  if (!select) throw new Error('未找到费用口径选择器')
+  const popperId = select.querySelector('input')?.getAttribute('aria-controls')
+  select.click()
+  await settle()
+  const scope = popperId ? document.getElementById(popperId) : document.body
+  const item = [
+    ...(scope ?? document.body).querySelectorAll<HTMLElement>('.el-select-dropdown__item'),
+  ].find((o) => o.textContent?.includes(optionText))
+  if (!item) throw new Error(`费用口径未出现选项：${optionText}`)
+  item.click()
+  await settle()
+}
+
 describe('OMS 首页统计卡 testid · mock 模式', () => {
   beforeEach(() => {
     seedSession({ account: 'musetest', customerCode: '5PAE001' })
@@ -52,6 +88,25 @@ describe('OMS 首页统计卡 testid · mock 模式', () => {
     expect(byTestId('oms-home-stock-caliber-note')?.textContent).toContain('OMS 在库总数含在途')
     expect(byTestId('oms-home-exceptions-card')?.textContent).toContain('异常订单')
     expect(byTestId('oms-home-exceptions-count')?.textContent).toContain('待处置异常：1 单')
+  })
+
+  it('区间卡本客户自定义单量与逐币种费用，已结算可切换', async () => {
+    await mountPage(HomeView)
+    await settle()
+    await setHomeRange('2026-12-03', '2026-12-06')
+    byTestId('oms-home-range-query')?.click()
+    await settle()
+    expect(byTestId('oms-home-range-inbound-count')?.textContent).toContain('入库单量：3')
+    expect(byTestId('oms-home-range-outbound-count')?.textContent).toContain('出库单量：11')
+    await setHomeRange('2026-11-21', '2026-11-25')
+    byTestId('oms-home-range-query')?.click()
+    await settle()
+    expect(byTestId('oms-home-range-fee-USD')?.textContent).toContain('67.3500 USD')
+    await pickFeeCaliber('已结算')
+    byTestId('oms-home-range-query')?.click()
+    await settle()
+    expect(byTestId('oms-home-range-fee-USD')?.textContent).toContain('26.8500 USD')
+    expect(byTestId('oms-home-range-card')?.textContent).toContain('本客户')
   })
 })
 
@@ -100,6 +155,29 @@ describe('OMS 首页统计卡 testid · real 模式', () => {
         )
       }
       if (url.includes('/api/oms/outbound-orders/exceptions')) return jsonResponse(ok([]))
+      if (url.includes('/api/oms/home/range')) {
+        const settled = url.includes('feeCaliber=SETTLED')
+        return jsonResponse(
+          ok({
+            scope: 'CUSTOMER',
+            warehouseId: null,
+            customerId: 11,
+            from: '2026-12-08',
+            to: '2026-12-14',
+            serverTimezone: 'Asia/Shanghai',
+            dayAttribution: 'SERVER_DATE',
+            inboundOrderCount: 1,
+            outboundOrderCount: 5,
+            feeCaliber: settled ? 'SETTLED' : 'INCURRED',
+            feeCaliberLabel: settled ? '已结算费用（已出账）' : '已产生费用',
+            feesByCurrency: [
+              { currency: 'EUR', amount: settled ? 1.25 : 3.75, documentCount: 1 },
+              { currency: 'USD', amount: settled ? 6 : 10, documentCount: settled ? 1 : 2 },
+            ],
+            warehouseBreakdowns: [],
+          }),
+        )
+      }
       if (url.includes('/api/oms/announcements')) return jsonResponse(ok([]))
       return jsonResponse(ok(null), 404)
     })
@@ -115,5 +193,19 @@ describe('OMS 首页统计卡 testid · real 模式', () => {
     expect(byTestId('oms-home-stock-available-sku')?.textContent).toContain('含系统自动生成产品')
     expect(byTestId('oms-home-stock-caliber-note')?.textContent).toContain('OMS 在库总数含在途')
     expect(byTestId('oms-home-exceptions-count')?.textContent).toContain('待处置异常：0 单')
+    expect(byTestId('oms-home-range-inbound-count')?.textContent).toContain('入库单量：1')
+    expect(byTestId('oms-home-range-outbound-count')?.textContent).toContain('出库单量：5')
+    expect(byTestId('oms-home-range-fee-EUR')?.textContent).toContain('3.7500 EUR')
+    expect(byTestId('oms-home-range-fee-USD')?.textContent).toContain('10.0000 USD')
+    expect(fetchFn.mock.calls.map((c) => String(c[0]))).toContain(
+      'http://api.test/api/oms/home/range?account=musetest&feeCaliber=INCURRED',
+    )
+    await pickFeeCaliber('已结算')
+    byTestId('oms-home-range-query')?.click()
+    await settle()
+    expect(byTestId('oms-home-range-fee-EUR')?.textContent).toContain('1.2500 EUR')
+    expect(fetchFn.mock.calls.map((c) => String(c[0]))).toContain(
+      'http://api.test/api/oms/home/range?account=musetest&from=2026-12-08&to=2026-12-14&feeCaliber=SETTLED',
+    )
   })
 })

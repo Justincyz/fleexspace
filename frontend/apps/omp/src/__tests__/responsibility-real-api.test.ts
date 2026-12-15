@@ -223,31 +223,47 @@ function stubFetch(options: { previewBlocked?: boolean; bindingForbidden?: boole
         }),
       )
     }
+    if (path === '/api/omp/employees/candidates') {
+      return jsonResponse(ok(EMPLOYEES))
+    }
     if (path === '/api/omp/employee-customer-bindings') {
-      return jsonResponse(
-        ok([
-          {
-            customerId: 11,
-            customerCode: '5PAE001',
-            customerName: '客户一',
-            customerStatus: 'ACTIVE',
-            employeeId: 2,
-            employeeAccount: 'omp.ops',
-            employeeName: '运营专员',
-            warnings: [],
-          },
-          {
-            customerId: 12,
-            customerCode: '5PAE002',
-            customerName: '客户二',
-            customerStatus: 'ACTIVE',
-            employeeId: null,
-            employeeAccount: null,
-            employeeName: null,
-            warnings: [],
-          },
-        ]),
-      )
+      // A7 分页形状：首屏 200 行填充不覆盖当前客户页，次页才含 11/12，
+      // 页面须逐页拉取直至覆盖当前页客户 id（total 402 不全量拉完）
+      const page = Number(url.searchParams.get('page') ?? 0)
+      const size = Number(url.searchParams.get('size') ?? 50)
+      const filler = Array.from({ length: 200 }, (_, i) => ({
+        customerId: 1000 + i,
+        customerCode: `FILL${i}`,
+        customerName: '填充客户',
+        customerStatus: 'ACTIVE',
+        employeeId: null,
+        employeeAccount: null,
+        employeeName: null,
+        warnings: [],
+      }))
+      const realRows = [
+        {
+          customerId: 11,
+          customerCode: '5PAE001',
+          customerName: '客户一',
+          customerStatus: 'ACTIVE',
+          employeeId: 2,
+          employeeAccount: 'omp.ops',
+          employeeName: '运营专员',
+          warnings: [],
+        },
+        {
+          customerId: 12,
+          customerCode: '5PAE002',
+          customerName: '客户二',
+          customerStatus: 'ACTIVE',
+          employeeId: null,
+          employeeAccount: null,
+          employeeName: null,
+          warnings: [],
+        },
+      ]
+      return jsonResponse(ok({ items: page === 0 ? filler : realRows, total: 402, page, size }))
     }
     const bindingMatch = path.match(/^\/api\/omp\/customers\/(\d+)\/responsible-employee$/)
     if (bindingMatch) {
@@ -518,6 +534,14 @@ describe('P0011 客户面 real', () => {
     await settle()
     const post = calls.find((c) => c.url.includes('/customers/12/responsible-employee'))
     expect(post?.body).toEqual({ employeeId: 3 })
+    // A7/A8：绑定清单逐页拉取覆盖当前页（page=0→1 后停，不拉满 total）、
+    // 绑定目标候选走候选端点，员工列表 size=200 候选拉取退役
+    const bindingCalls = calls.filter((c) => c.url.includes('/employee-customer-bindings'))
+    expect(bindingCalls.some((c) => c.url.includes('page=0'))).toBe(true)
+    expect(bindingCalls.some((c) => c.url.includes('page=1'))).toBe(true)
+    expect(bindingCalls.some((c) => c.url.includes('page=2'))).toBe(false)
+    expect(calls.some((c) => c.url.includes('/api/omp/employees/candidates'))).toBe(true)
+    expect(calls.some((c) => c.url.includes('/api/omp/employees?'))).toBe(false)
   })
 
   it('绑定 403 原文呈现于弹窗', async () => {

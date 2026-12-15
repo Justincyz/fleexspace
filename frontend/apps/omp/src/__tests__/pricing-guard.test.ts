@@ -233,4 +233,82 @@ describe('OMP 报价设置 · 防误配交互（第 2 波 QA 销项 S3-1）', { 
       Array.from(row.querySelectorAll('button')).some((b) => b.textContent?.trim() === '废弃'),
     ).toBe(false)
   })
+
+  it('废弃确认框带 testid（盘点 A14）：框本体与确认/取消按钮按 testid 定位', async () => {
+    await mountPage(PricingView, { tab: 'plans' })
+    bodyButton('废弃', planRow('QS26112100')).click()
+    await settle()
+    const box = document.body.querySelector('[data-testid="omp-pricing-discard-plan-dialog"]')
+    expect(box).not.toBeNull()
+    expect(
+      document.body.querySelector('[data-testid="omp-pricing-discard-plan-dialog-confirm"]'),
+    ).not.toBeNull()
+    const cancel = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="omp-pricing-discard-plan-dialog-cancel"]',
+    )
+    expect(cancel).not.toBeNull()
+    cancel?.click()
+    await settle()
+    expect(planRow('QS26112100').textContent).not.toContain('已废弃')
+  })
+
+  it('缩短有效期保存先弹计费影响确认，取消不保存、确认才落库（TC-WP07-017，盘点 A15）', async () => {
+    await mountPage(PricingView, { tab: 'plans' })
+    bodyButton('更新', planRow('QS26112100')).click()
+    await settle()
+    const dialog = openDialog('编辑报价方案')
+    // QS26112100 原止日 2026-12-31 → 改早为 2026-12-01（缩短）
+    await setDatePicker(dialog, 'omp-pricing-plan-valid-to-picker', '2026-12-01')
+    bodyButton('保存', dialog).click()
+    await settle()
+    const box = document.body.querySelector('[data-testid="omp-pricing-shorten-validity-dialog"]')
+    expect(box).not.toBeNull()
+    expect(box?.textContent).toContain('未计费业务费用将按最新内容计费')
+    // 取消：不保存，列表止日不变
+    document.body
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="omp-pricing-shorten-validity-dialog-cancel"]',
+      )
+      ?.click()
+    await settle()
+    expect(planRow('QS26112100').textContent).toContain('2026-12-31')
+    // 再次保存并确认：止日落库
+    bodyButton('保存', openDialog('编辑报价方案')).click()
+    await settle()
+    document.body
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="omp-pricing-shorten-validity-dialog-confirm"]',
+      )
+      ?.click()
+    await settle()
+    expect(planRow('QS26112100').textContent).toContain('2026-12-01')
+  })
+
+  it('延长有效期保存不弹确认框、直接落库（TC-WP07-017 仅缩短触发）', async () => {
+    await mountPage(PricingView, { tab: 'plans' })
+    bodyButton('更新', planRow('QS26112100')).click()
+    await settle()
+    const dialog = openDialog('编辑报价方案')
+    await setDatePicker(dialog, 'omp-pricing-plan-valid-to-picker', '2027-06-30')
+    bodyButton('保存', dialog).click()
+    await settle()
+    expect(
+      document.body.querySelector('[data-testid="omp-pricing-shorten-validity-dialog"]'),
+    ).toBeNull()
+    expect(planRow('QS26112100').textContent).toContain('2027-06-30')
+  })
 })
+
+/** 给外包 div 承载 testid 的 el-date-picker 输入日期（键入 + Enter 确认，与真实操作等价） */
+async function setDatePicker(scope: HTMLElement, testId: string, value: string) {
+  const host = scope.querySelector<HTMLElement>(`[data-testid="${testId}"]`)
+  const input = host?.querySelector<HTMLInputElement>('input')
+  if (!input) throw new Error(`未找到日期输入框：${testId}`)
+  input.focus()
+  input.value = value
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  input.dispatchEvent(new Event('change', { bubbles: true }))
+  input.blur()
+  await settle()
+}

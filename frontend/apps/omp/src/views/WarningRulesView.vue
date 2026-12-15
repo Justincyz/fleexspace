@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
+import { confirmBox } from '../confirm'
 import {
   ApiError,
   createWarningRule,
@@ -245,10 +246,10 @@ async function toggleEnabled(row: WarningRuleViewDto, value: boolean | string | 
 
 async function removeRule(row: WarningRuleViewDto) {
   try {
-    await ElMessageBox.confirm(
+    await confirmBox(
       `删除预警规则「${row.name}」？已产生的预警消息为历史记录保留，不随删除。`,
       '删除预警规则',
-      { type: 'warning' },
+      { testId: 'omp-warning-rules-delete-dialog', type: 'warning' },
     )
   } catch {
     return

@@ -189,6 +189,7 @@ describe('OMS 入库建单 loadingType · real 模式', () => {
       warehouseId: 21,
       loadingType: 'FLOOR_LOADED',
       trackingNo: 'MUSETEST-LT-REAL-1',
+      expectedArrivalDate: null,
       lines: [{ productId: 31, forecastQty: 1 }],
     })
     await selectRowByText('MUSETEST-LT-REAL-1')

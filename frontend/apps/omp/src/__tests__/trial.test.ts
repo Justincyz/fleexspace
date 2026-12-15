@@ -50,6 +50,22 @@ describe('OMP 费用试算（第 2 波 #16）', () => {
     expect(text).toContain('0.5000')
   })
 
+  it('A12 逐箱重量输入面：合法逐箱事实进试算、负值拦截明示', async () => {
+    const wrapper = await mountPage(TrialView)
+    const boxInput = wrapper.find('[data-testid="omp-trial-box-weights-input"]')
+    expect(boxInput.exists()).toBe(true)
+    await boxInput.setValue('10, 50, 80')
+    const btn = wrapper.findAll('button').find((b) => b.text() === '试算')
+    await btn?.trigger('click')
+    await nextTick()
+    // 当前方案无合格箱费项，逐箱事实不改变既有锚点总计
+    expect(wrapper.text()).toContain('试算总计 6.5000')
+    await boxInput.setValue('10, -1')
+    await btn?.trigger('click')
+    await nextTick()
+    expect(document.body.textContent).toContain('逐箱重量须为非负数字')
+  })
+
   it('未匹配分区时明示 warning、总计为 0（不拦截口径）', async () => {
     const wrapper = await mountPage(TrialView)
     // 切到鲸达通方案 + 其 USPS 物流费，邮编填分区外 60601

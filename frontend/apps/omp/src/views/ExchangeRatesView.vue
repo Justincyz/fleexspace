@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
+import { confirmBox } from '../confirm'
 import {
   ApiError,
   deleteExchangeRateLocal,
@@ -178,11 +179,11 @@ async function saveRate() {
 
 async function removeRate(row: ExchangeRateRecord) {
   try {
-    await ElMessageBox.confirm(
+    await confirmBox(
       `删除汇率 ${row.fromCurrency} → ${row.toCurrency}（${row.rate}）？删除为物理删除，` +
         '删除后列表不再呈现；删除动作将记入操作日志（审计留痕）。',
       '删除汇率',
-      { type: 'warning' },
+      { testId: 'omp-exchange-rates-delete-dialog', type: 'warning' },
     )
   } catch {
     return

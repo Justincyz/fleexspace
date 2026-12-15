@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
+import { confirmBox } from '../confirm'
 import {
   ApiError,
   BILL_STATUS_LABELS,
@@ -294,10 +295,10 @@ async function runWriteOff() {
 
 async function runDiscard(bill: BillRecord) {
   try {
-    await ElMessageBox.confirm(
+    await confirmBox(
       '废弃后账单内费用单将回滚为已计费、通用费用记录回滚为未出账，过账等额冲回，确定废弃？',
       '废弃账单',
-      { type: 'warning' },
+      { testId: 'omp-bill-discard-dialog', type: 'warning' },
     )
   } catch {
     return

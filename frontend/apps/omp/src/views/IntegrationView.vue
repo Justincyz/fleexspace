@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
+import { confirmBox } from '../confirm'
 import {
   abandonIntegrationMessageLocal,
   abandonOmpIntegrationMessage,
@@ -14,8 +15,14 @@ import {
   disableOmpIntegrationConnection,
   dispatchIntegrationLocal,
   dispatchOmpIntegration,
+  FORECAST_POOL_STATUS_LABELS,
+  FORECAST_TYPE_LABELS,
+  forecastPoolDetailLocal,
+  forecastPoolEntryFromDto,
+  forecastPoolRejectKindLabel,
   formatDateTimeInTimeZone,
   getApiClient,
+  getOmpForecastPoolDetail,
   getOmpOrderPoolDetail,
   INTEGRATION_CONNECTION_STATUS_LABELS,
   INTEGRATION_ENVIRONMENT_LABELS,
@@ -31,6 +38,7 @@ import {
   integrationLabel,
   integrationMessageFromDto,
   integrationMockState,
+  isForecastPoolRejectable,
   isOrderPoolRejectable,
   isRealApiMode,
   listIntegrationExceptionsLocal,
@@ -41,6 +49,8 @@ import {
   listOmpIntegrationExceptions,
   listOmpIntegrationMessages,
   listOmpIntegrationPairings,
+  listForecastPoolLocal,
+  listOmpForecastPool,
   listOmpOrderPool,
   listOmpWarehouses,
   listOrderPoolLocal,
@@ -50,8 +60,12 @@ import {
   orderPoolDetailLocal,
   orderPoolEntryFromDto,
   orderPoolRejectKindLabel,
+  rejectForecastPoolLocal,
+  rejectOmpForecastPool,
   rejectOmpOrderPool,
   rejectOrderPoolLocal,
+  releaseForecastPoolLocal,
+  releaseOmpForecastPool,
   releaseOmpOrderPool,
   releaseOrderPoolLocal,
   replayIntegrationMessageLocal,
@@ -65,6 +79,10 @@ import {
   updateOmpIntegrationConnection,
   upsertIntegrationPairingLocal,
   upsertOmpIntegrationPairing,
+  type ForecastPoolEntry,
+  type ForecastPoolLine,
+  type ForecastPoolStatus,
+  type ForecastType,
   type IntegrationConnection,
   type IntegrationConnectionStatus,
   type IntegrationCredentialReceipt,
@@ -77,6 +95,53 @@ import {
   type OrderPoolEntry,
   type OrderPoolLine,
   type OrderPoolStatus,
+  beginOmpPlatformAuthorization,
+  beginPlatformAuthorizationLocal,
+  changePlatformSyncSettingsLocal,
+  confirmOmpPlatformShipment,
+  confirmPlatformShipmentLocal,
+  createOmpPlatformConnection,
+  createPlatformConnectionLocal,
+  disconnectOmpPlatformConnection,
+  disconnectPlatformConnectionLocal,
+  listOmpPlatformConnections,
+  listOmpPlatformLocationMappings,
+  listOmpPlatformSkuMappings,
+  listOmpPlatformSyncRuns,
+  listPlatformConnectionsLocal,
+  listPlatformLocationMappingsLocal,
+  listPlatformSkuMappingsLocal,
+  listPlatformSyncRunsLocal,
+  PLATFORM_CODES,
+  PLATFORM_CODE_LABELS,
+  PLATFORM_CONNECTION_STATUS_LABELS,
+  PLATFORM_INVENTORY_MODE_LABELS,
+  PLATFORM_MAPPING_STATUS_LABELS,
+  PLATFORM_SYNC_RUN_STATUS_LABELS,
+  PLATFORM_SYNC_RUN_TYPE_LABELS,
+  PLATFORM_THRESHOLD_ACTION_LABELS,
+  platformAuthorizationStartFromDto,
+  platformConnectionFromDto,
+  platformLocationMappingFromDto,
+  platformSkuMappingFromDto,
+  platformSyncRunFromDto,
+  pullOmpPlatformOrders,
+  pullPlatformOrdersLocal,
+  pushOmpPlatformInventory,
+  pushPlatformInventoryLocal,
+  updateOmpPlatformSyncSettings,
+  upsertOmpPlatformLocationMapping,
+  upsertOmpPlatformSkuMapping,
+  upsertPlatformLocationMappingLocal,
+  upsertPlatformSkuMappingLocal,
+  type PlatformAuthorizationStart,
+  type PlatformConnection,
+  type PlatformConnectionStatus,
+  type PlatformInventoryMode,
+  type PlatformLocationMapping,
+  type PlatformSkuMapping,
+  type PlatformSyncRun,
+  type PlatformThresholdAction,
 } from '@fleex/shared'
 import { session } from '../session'
 
@@ -87,7 +152,9 @@ import { session } from '../session'
  * 一次、列表永不回显；暂停/恢复/停用/轮换；直通规则/回调地址/仓库
  * 范围维护）/ 配对中心（仓库/渠道/SKU 三件套）/ 订单池（待放行/挂起
  * 待审/放行受阻放行与运营拒绝——原因必填弹窗、终态与已放行拒绝按钮
- * 禁用、holdReason 运营拒绝/摄入拒绝分类呈现）/ 接口异常队列（出清
+ * 禁用、holdReason 运营拒绝/摄入拒绝分类呈现）/ 预报池（盘点 A2：
+ * 入库/退件预报同池、类型与状态双筛选、类型专属字段呈现、放行回填
+ * 核心单据号、运营拒绝同订单池口径）/ 接口异常队列（双落点呈现、出清
  * 留痕）/ 回传消息记录
  * （死信重放/放弃 + 手动冲刷）。校验以后端回执原文为准（real 走
  * ApiError 透传、mock 走 shared 本地引擎同文），错误一律
@@ -234,10 +301,10 @@ async function submitCreate() {
 async function approveConnection(row: IntegrationConnection) {
   pageError.value = ''
   try {
-    await ElMessageBox.confirm(
+    await confirmBox(
       `审核开通连接「${row.sourceSystemCode}」并签发凭证？Secret 明文仅在回执中出现一次。`,
       '审核开通',
-      { type: 'warning' },
+      { testId: 'omp-integration-approve-dialog', type: 'warning' },
     )
   } catch {
     return
@@ -255,10 +322,10 @@ async function approveConnection(row: IntegrationConnection) {
 async function rotateSecret(row: IntegrationConnection) {
   pageError.value = ''
   try {
-    await ElMessageBox.confirm(
+    await confirmBox(
       `轮换连接「${row.sourceSystemCode}」的凭证？旧 Secret 立即失效，须通知对方更新。`,
       '轮换凭证',
-      { type: 'warning' },
+      { testId: 'omp-integration-rotate-secret-dialog', type: 'warning' },
     )
   } catch {
     return
@@ -281,10 +348,10 @@ async function changeConnectionStatus(
   pageError.value = ''
   if (target === 'DISABLED') {
     try {
-      await ElMessageBox.confirm(
+      await confirmBox(
         `停用连接「${row.sourceSystemCode}」？停用为终态，凭证立即失效，存量单据仍可查。`,
         '停用连接',
-        { type: 'warning' },
+        { testId: 'omp-integration-disable-dialog', type: 'warning' },
       )
     } catch {
       return
@@ -503,6 +570,106 @@ async function submitPoolReject() {
 }
 
 // ---------------------------------------------------------------------------
+// 预报池（盘点 A2，契约 OMP v1.0.32）
+// ---------------------------------------------------------------------------
+
+const forecastStatusFilter = ref<ForecastPoolStatus | ''>('')
+const forecastTypeFilter = ref<ForecastType | ''>('')
+const forecastRows = ref<ForecastPoolEntry[]>([])
+const forecastDetailVisible = ref(false)
+const forecastDetailEntry = ref<ForecastPoolEntry | null>(null)
+const forecastDetailLines = ref<ForecastPoolLine[]>([])
+const forecastDetailError = ref('')
+
+async function loadForecastPool() {
+  const status = forecastStatusFilter.value || undefined
+  const forecastType = forecastTypeFilter.value || undefined
+  forecastRows.value = realMode
+    ? (await listOmpForecastPool(getApiClient(), status, forecastType)).map(
+        forecastPoolEntryFromDto,
+      )
+    : listForecastPoolLocal(status, forecastType).map((e) => ({ ...e }))
+}
+
+async function openForecastDetail(row: ForecastPoolEntry) {
+  forecastDetailError.value = ''
+  forecastDetailVisible.value = true
+  try {
+    if (realMode) {
+      const detail = await getOmpForecastPoolDetail(getApiClient(), row.id)
+      forecastDetailEntry.value = forecastPoolEntryFromDto(detail.entry)
+      forecastDetailLines.value = detail.lines
+    } else {
+      const detail = forecastPoolDetailLocal(row.id)
+      forecastDetailEntry.value = { ...detail.entry }
+      forecastDetailLines.value = detail.lines.map((l) => ({ ...l }))
+    }
+  } catch (error) {
+    forecastDetailError.value = errorText(error)
+  }
+}
+
+async function releaseForecast(row: ForecastPoolEntry) {
+  pageError.value = ''
+  try {
+    const entry = realMode
+      ? forecastPoolEntryFromDto(await releaseOmpForecastPool(getApiClient(), row.id))
+      : { ...releaseForecastPoolLocal(row.id) }
+    const index = forecastRows.value.findIndex((e) => e.id === entry.id)
+    if (index >= 0) forecastRows.value.splice(index, 1, entry)
+    if (forecastDetailEntry.value?.id === entry.id) forecastDetailEntry.value = entry
+    ElMessage.success(`预报池单 ${entry.docNo} 已放行转核心单据 ${entry.documentDocNo ?? ''}`)
+  } catch (error) {
+    pageError.value = errorText(error)
+    // 放行受阻后端已落挂起状态，刷新呈现真实状态与原因
+    await loadForecastPool().catch(() => undefined)
+  }
+}
+
+// 运营拒绝预报（契约 OMP v1.0.32）：原因必填弹窗，终态不可逆
+const forecastRejectDialogVisible = ref(false)
+const forecastRejectTarget = ref<ForecastPoolEntry | null>(null)
+const forecastRejectForm = reactive({ reason: '' })
+const forecastRejectError = ref('')
+
+function openForecastReject(row: ForecastPoolEntry) {
+  forecastRejectTarget.value = row
+  forecastRejectForm.reason = ''
+  forecastRejectError.value = ''
+  forecastRejectDialogVisible.value = true
+}
+
+async function submitForecastReject() {
+  if (!forecastRejectTarget.value) return
+  forecastRejectError.value = ''
+  try {
+    const entry = realMode
+      ? forecastPoolEntryFromDto(
+          await rejectOmpForecastPool(
+            getApiClient(),
+            forecastRejectTarget.value.id,
+            forecastRejectForm.reason.trim(),
+          ),
+        )
+      : {
+          ...rejectForecastPoolLocal(
+            forecastRejectTarget.value.id,
+            forecastRejectForm.reason,
+            operator.value,
+          ),
+        }
+    const index = forecastRows.value.findIndex((e) => e.id === entry.id)
+    if (index >= 0) forecastRows.value.splice(index, 1, entry)
+    if (forecastDetailEntry.value?.id === entry.id) forecastDetailEntry.value = entry
+    forecastRejectDialogVisible.value = false
+    ElMessage.success(`预报池单 ${entry.docNo} 已运营拒绝（终态不可逆）`)
+  } catch (error) {
+    // 校验/状态冲突原文呈现，弹窗不关闭以便修正原因或核对状态
+    forecastRejectError.value = errorText(error)
+  }
+}
+
+// ---------------------------------------------------------------------------
 // 接口异常队列
 // ---------------------------------------------------------------------------
 
@@ -580,7 +747,8 @@ async function replayMessage(row: IntegrationMessage) {
 async function abandonMessage(row: IntegrationMessage) {
   pageError.value = ''
   try {
-    await ElMessageBox.confirm('确认放弃该回传消息？放弃为出清动作，记录留痕不删除。', '放弃消息', {
+    await confirmBox('确认放弃该回传消息？放弃为出清动作，记录留痕不删除。', '放弃消息', {
+      testId: 'omp-integration-abandon-message-dialog',
       type: 'warning',
     })
   } catch {
@@ -612,11 +780,394 @@ async function dispatchMessages() {
 
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// 平台连接（D0017 B2，契约 OMP v1.0.37 平台 14 操作）：登记/授权发起/
+// 状态/同步设置/映射维护/同步记录/手动拉单·库存回写·发货确认。
+// 令牌不回显；未配置凭证后端回 PLATFORM_NOT_CONFIGURED 明示错误原文呈现。
+// ---------------------------------------------------------------------------
+
+const platformConnections = ref<PlatformConnection[]>(
+  realMode ? [] : listPlatformConnectionsLocal(),
+)
+const platformStatusFilter = ref<PlatformConnectionStatus | ''>('')
+const visiblePlatformConnections = computed(() =>
+  platformStatusFilter.value
+    ? platformConnections.value.filter((c) => c.status === platformStatusFilter.value)
+    : platformConnections.value,
+)
+
+async function loadPlatformConnections() {
+  platformConnections.value = realMode
+    ? (await listOmpPlatformConnections(getApiClient())).map(platformConnectionFromDto)
+    : listPlatformConnectionsLocal()
+}
+
+function upsertPlatformRow(conn: PlatformConnection) {
+  const index = platformConnections.value.findIndex((c) => c.id === conn.id)
+  if (index >= 0) platformConnections.value.splice(index, 1, { ...conn })
+  else platformConnections.value = [{ ...conn }, ...platformConnections.value]
+}
+
+// 登记平台连接
+const platformCreateVisible = ref(false)
+const platformCreateError = ref('')
+const platformCreateForm = reactive({
+  customerId: undefined as number | undefined,
+  platformCode: 'shopify',
+  shopCode: '',
+  shopName: '',
+  warehouseIds: [] as number[],
+  directRelease: false,
+  defaultChannelCode: '',
+  remark: '',
+})
+
+function openPlatformCreate() {
+  platformCreateError.value = ''
+  platformCreateForm.customerId = undefined
+  platformCreateForm.platformCode = 'shopify'
+  platformCreateForm.shopCode = ''
+  platformCreateForm.shopName = ''
+  platformCreateForm.warehouseIds = []
+  platformCreateForm.directRelease = false
+  platformCreateForm.defaultChannelCode = ''
+  platformCreateForm.remark = ''
+  platformCreateVisible.value = true
+}
+
+async function submitPlatformCreate() {
+  platformCreateError.value = ''
+  const payload = {
+    customerId: platformCreateForm.customerId as number,
+    platformCode: platformCreateForm.platformCode,
+    shopCode: platformCreateForm.shopCode.trim(),
+    shopName: platformCreateForm.shopName.trim() || null,
+    warehouseIds: [...platformCreateForm.warehouseIds],
+    directRelease: platformCreateForm.directRelease,
+    defaultChannelCode: platformCreateForm.defaultChannelCode.trim() || null,
+    remark: platformCreateForm.remark.trim() || null,
+  }
+  try {
+    const conn = realMode
+      ? platformConnectionFromDto(await createOmpPlatformConnection(getApiClient(), payload))
+      : createPlatformConnectionLocal(payload)
+    upsertPlatformRow(conn)
+    platformCreateVisible.value = false
+    ElMessage.success('平台连接已登记，待发起授权')
+  } catch (error) {
+    platformCreateError.value = errorText(error)
+  }
+}
+
+// 授权发起（跳转 URL 弹窗呈现，运营在新窗口完成店铺授权）
+const platformAuthVisible = ref(false)
+const platformAuthStart = ref<PlatformAuthorizationStart | null>(null)
+const platformAuthTarget = ref<PlatformConnection | null>(null)
+
+async function beginPlatformAuth(row: PlatformConnection) {
+  pageError.value = ''
+  try {
+    platformAuthStart.value = realMode
+      ? platformAuthorizationStartFromDto(
+          await beginOmpPlatformAuthorization(getApiClient(), row.id),
+        )
+      : beginPlatformAuthorizationLocal(row.id)
+    platformAuthTarget.value = row
+    platformAuthVisible.value = true
+    await loadPlatformConnections()
+  } catch (error) {
+    pageError.value = errorText(error)
+  }
+}
+
+async function disconnectPlatform(row: PlatformConnection) {
+  pageError.value = ''
+  try {
+    await confirmBox(
+      `解绑平台连接「${row.platformCode} / ${row.shopCode}」？令牌将被清除、停止新同步，须重新登记才能再授权。`,
+      '解绑平台连接',
+      { testId: 'omp-platform-disconnect-dialog', type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  try {
+    const conn = realMode
+      ? platformConnectionFromDto(await disconnectOmpPlatformConnection(getApiClient(), row.id))
+      : disconnectPlatformConnectionLocal(row.id)
+    upsertPlatformRow(conn)
+    ElMessage.success('平台连接已解绑')
+  } catch (error) {
+    pageError.value = errorText(error)
+  }
+}
+
+// 同步设置
+const platformSettingsVisible = ref(false)
+const platformSettingsError = ref('')
+const platformSettingsTarget = ref<PlatformConnection | null>(null)
+const platformSettingsForm = reactive({
+  inventorySyncEnabled: false,
+  inventoryMode: 'RATIO' as PlatformInventoryMode,
+  syncRatioPercent: 100,
+  fixedQty: 0,
+  thresholdQty: 0,
+  thresholdAction: 'SKIP' as PlatformThresholdAction,
+  defaultChannelCode: '',
+})
+
+function openPlatformSettings(row: PlatformConnection) {
+  platformSettingsError.value = ''
+  platformSettingsTarget.value = row
+  platformSettingsForm.inventorySyncEnabled = row.inventorySyncEnabled
+  platformSettingsForm.inventoryMode = row.inventoryMode
+  platformSettingsForm.syncRatioPercent = row.syncRatioPercent
+  platformSettingsForm.fixedQty = row.fixedQty
+  platformSettingsForm.thresholdQty = row.thresholdQty
+  platformSettingsForm.thresholdAction = row.thresholdAction
+  platformSettingsForm.defaultChannelCode = row.defaultChannelCode ?? ''
+  platformSettingsVisible.value = true
+}
+
+async function submitPlatformSettings() {
+  if (!platformSettingsTarget.value) return
+  platformSettingsError.value = ''
+  const payload = {
+    inventorySyncEnabled: platformSettingsForm.inventorySyncEnabled,
+    inventoryMode: platformSettingsForm.inventoryMode,
+    syncRatioPercent: platformSettingsForm.syncRatioPercent,
+    fixedQty: platformSettingsForm.fixedQty,
+    thresholdQty: platformSettingsForm.thresholdQty,
+    thresholdAction: platformSettingsForm.thresholdAction,
+    defaultChannelCode: platformSettingsForm.defaultChannelCode.trim() || null,
+  }
+  try {
+    const conn = realMode
+      ? platformConnectionFromDto(
+          await updateOmpPlatformSyncSettings(
+            getApiClient(),
+            platformSettingsTarget.value.id,
+            payload,
+          ),
+        )
+      : changePlatformSyncSettingsLocal(platformSettingsTarget.value.id, payload)
+    upsertPlatformRow(conn)
+    platformSettingsVisible.value = false
+    ElMessage.success('同步设置已保存')
+  } catch (error) {
+    platformSettingsError.value = errorText(error)
+  }
+}
+
+// 映射维护（SKU + 位置）
+const platformMappingsVisible = ref(false)
+const platformMappingsError = ref('')
+const platformMappingsTarget = ref<PlatformConnection | null>(null)
+const platformSkuMappings = ref<PlatformSkuMapping[]>([])
+const platformLocationMappings = ref<PlatformLocationMapping[]>([])
+const platformSkuForm = reactive({
+  platformSku: '',
+  platformProductId: '',
+  platformVariantId: '',
+  platformInventoryItemId: '',
+  productId: undefined as number | undefined,
+})
+const platformLocationForm = reactive({
+  platformLocationId: '',
+  platformLocationCode: '',
+  warehouseId: undefined as number | undefined,
+})
+
+async function loadPlatformMappings() {
+  if (!platformMappingsTarget.value) return
+  const id = platformMappingsTarget.value.id
+  if (realMode) {
+    const client = getApiClient()
+    const [sku, location] = await Promise.all([
+      listOmpPlatformSkuMappings(client, id),
+      listOmpPlatformLocationMappings(client, id),
+    ])
+    platformSkuMappings.value = sku.map(platformSkuMappingFromDto)
+    platformLocationMappings.value = location.map(platformLocationMappingFromDto)
+  } else {
+    platformSkuMappings.value = listPlatformSkuMappingsLocal(id)
+    platformLocationMappings.value = listPlatformLocationMappingsLocal(id)
+  }
+}
+
+async function openPlatformMappings(row: PlatformConnection) {
+  pageError.value = ''
+  platformMappingsError.value = ''
+  platformMappingsTarget.value = row
+  platformSkuForm.platformSku = ''
+  platformSkuForm.platformProductId = ''
+  platformSkuForm.platformVariantId = ''
+  platformSkuForm.platformInventoryItemId = ''
+  platformSkuForm.productId = undefined
+  platformLocationForm.platformLocationId = ''
+  platformLocationForm.platformLocationCode = ''
+  platformLocationForm.warehouseId = undefined
+  try {
+    await loadPlatformMappings()
+    platformMappingsVisible.value = true
+  } catch (error) {
+    pageError.value = errorText(error)
+  }
+}
+
+async function submitPlatformSkuMapping() {
+  if (!platformMappingsTarget.value) return
+  platformMappingsError.value = ''
+  const payload = {
+    platformSku: platformSkuForm.platformSku.trim(),
+    platformProductId: platformSkuForm.platformProductId.trim() || null,
+    platformVariantId: platformSkuForm.platformVariantId.trim() || null,
+    platformInventoryItemId: platformSkuForm.platformInventoryItemId.trim() || null,
+    productId: platformSkuForm.productId ?? null,
+  }
+  try {
+    if (realMode) {
+      await upsertOmpPlatformSkuMapping(getApiClient(), platformMappingsTarget.value.id, payload)
+    } else {
+      upsertPlatformSkuMappingLocal(platformMappingsTarget.value.id, payload)
+    }
+    await loadPlatformMappings()
+    ElMessage.success('SKU 映射已保存')
+  } catch (error) {
+    platformMappingsError.value = errorText(error)
+  }
+}
+
+async function submitPlatformLocationMapping() {
+  if (!platformMappingsTarget.value) return
+  platformMappingsError.value = ''
+  const payload = {
+    platformLocationId: platformLocationForm.platformLocationId.trim(),
+    platformLocationCode: platformLocationForm.platformLocationCode.trim() || null,
+    warehouseId: platformLocationForm.warehouseId as number,
+  }
+  try {
+    if (realMode) {
+      await upsertOmpPlatformLocationMapping(
+        getApiClient(),
+        platformMappingsTarget.value.id,
+        payload,
+      )
+    } else {
+      upsertPlatformLocationMappingLocal(platformMappingsTarget.value.id, payload)
+    }
+    await loadPlatformMappings()
+    ElMessage.success('位置映射已保存')
+  } catch (error) {
+    platformMappingsError.value = errorText(error)
+  }
+}
+
+// 同步记录 + 手动触发
+const platformRunsVisible = ref(false)
+const platformRunsTarget = ref<PlatformConnection | null>(null)
+const platformSyncRuns = ref<PlatformSyncRun[]>([])
+
+async function loadPlatformRuns() {
+  if (!platformRunsTarget.value) return
+  const id = platformRunsTarget.value.id
+  platformSyncRuns.value = realMode
+    ? (await listOmpPlatformSyncRuns(getApiClient(), id)).map(platformSyncRunFromDto)
+    : listPlatformSyncRunsLocal(id)
+}
+
+async function openPlatformRuns(row: PlatformConnection) {
+  pageError.value = ''
+  platformRunsTarget.value = row
+  try {
+    await loadPlatformRuns()
+    platformRunsVisible.value = true
+  } catch (error) {
+    pageError.value = errorText(error)
+  }
+}
+
+function platformRunSummary(run: PlatformSyncRun): string {
+  return `${integrationLabel(PLATFORM_SYNC_RUN_TYPE_LABELS, run.runType)} ${integrationLabel(PLATFORM_SYNC_RUN_STATUS_LABELS, run.status)}：拉取 ${run.fetched}，接受 ${run.accepted}，重复 ${run.duplicates}，挂起 ${run.held}，拒绝 ${run.rejected}，排除 ${run.excluded}${run.errorMessage ? `（${run.errorMessage}）` : ''}`
+}
+
+async function triggerPlatformSync(row: PlatformConnection, kind: 'pull' | 'push') {
+  pageError.value = ''
+  try {
+    const run = realMode
+      ? platformSyncRunFromDto(
+          kind === 'pull'
+            ? await pullOmpPlatformOrders(getApiClient(), row.id)
+            : await pushOmpPlatformInventory(getApiClient(), row.id),
+        )
+      : kind === 'pull'
+        ? pullPlatformOrdersLocal(row.id)
+        : pushPlatformInventoryLocal(row.id)
+    ElMessage.success(platformRunSummary(run))
+    await loadPlatformConnections()
+  } catch (error) {
+    pageError.value = errorText(error)
+  }
+}
+
+// 发货确认
+const platformConfirmVisible = ref(false)
+const platformConfirmError = ref('')
+const platformConfirmTarget = ref<PlatformConnection | null>(null)
+const platformConfirmForm = reactive({
+  platformOrderId: '',
+  platformFulfillmentRef: '',
+  carrierName: '',
+  trackingNo: '',
+  notifyCustomer: true,
+})
+
+function openPlatformConfirm(row: PlatformConnection) {
+  platformConfirmError.value = ''
+  platformConfirmTarget.value = row
+  platformConfirmForm.platformOrderId = ''
+  platformConfirmForm.platformFulfillmentRef = ''
+  platformConfirmForm.carrierName = ''
+  platformConfirmForm.trackingNo = ''
+  platformConfirmForm.notifyCustomer = true
+  platformConfirmVisible.value = true
+}
+
+async function submitPlatformConfirm() {
+  if (!platformConfirmTarget.value) return
+  platformConfirmError.value = ''
+  const payload = {
+    platformOrderId: platformConfirmForm.platformOrderId.trim(),
+    platformFulfillmentRef: platformConfirmForm.platformFulfillmentRef.trim() || null,
+    carrierName: platformConfirmForm.carrierName.trim() || null,
+    trackingNo: platformConfirmForm.trackingNo.trim(),
+    notifyCustomer: platformConfirmForm.notifyCustomer,
+  }
+  try {
+    const run = realMode
+      ? platformSyncRunFromDto(
+          await confirmOmpPlatformShipment(getApiClient(), platformConfirmTarget.value.id, payload),
+        )
+      : confirmPlatformShipmentLocal(platformConfirmTarget.value.id, payload)
+    platformConfirmVisible.value = false
+    ElMessage.success(platformRunSummary(run))
+  } catch (error) {
+    platformConfirmError.value = errorText(error)
+  }
+}
+
 async function loadAll() {
   pageError.value = ''
   try {
     await loadDirectories()
-    await Promise.all([loadConnections(), loadPool(), loadExceptions(), loadMessages()])
+    await Promise.all([
+      loadConnections(),
+      loadPool(),
+      loadForecastPool(),
+      loadExceptions(),
+      loadMessages(),
+      loadPlatformConnections(),
+    ])
   } catch (error) {
     pageError.value = errorText(error)
   }
@@ -630,7 +1181,8 @@ onMounted(loadAll)
     <div class="page-head">
       <h2>对接管理</h2>
       <span class="page-note">
-        ERP 推单通用管道运维面：连接审核开通、配对、订单池放行、接口异常与回传消息
+        ERP
+        推单通用管道与平台层运维面：连接审核开通、平台连接授权/映射/同步、订单池/预报池放行、接口异常与回传消息
       </span>
     </div>
     <el-alert
@@ -768,6 +1320,135 @@ onMounted(loadAll)
         </el-table>
       </el-tab-pane>
 
+      <!-- 平台连接（D0017 B2） -->
+      <el-tab-pane label="平台连接" name="platform-connections">
+        <div class="toolbar">
+          <el-select
+            v-model="platformStatusFilter"
+            clearable
+            placeholder="全部状态"
+            data-testid="omp-platform-status-select"
+          >
+            <el-option
+              v-for="(label, value) in PLATFORM_CONNECTION_STATUS_LABELS"
+              :key="value"
+              :label="label"
+              :value="value"
+            />
+          </el-select>
+          <el-button type="primary" data-testid="omp-platform-create" @click="openPlatformCreate">
+            登记平台连接
+          </el-button>
+          <el-button data-testid="omp-platform-refresh" @click="loadPlatformConnections">
+            刷新
+          </el-button>
+        </div>
+        <el-table :data="visiblePlatformConnections" data-testid="omp-platform-table">
+          <el-table-column label="平台" min-width="110">
+            <template #default="{ row }">
+              {{ integrationLabel(PLATFORM_CODE_LABELS, row.platformCode) }}
+            </template>
+          </el-table-column>
+          <el-table-column label="店铺" min-width="200">
+            <template #default="{ row }">
+              <div>{{ row.shopCode }}</div>
+              <div v-if="row.shopName" class="form-note">{{ row.shopName }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column label="客户" min-width="160">
+            <template #default="{ row }">{{ customerLabel(row.customerId) }}</template>
+          </el-table-column>
+          <el-table-column label="状态" min-width="110">
+            <template #default="{ row }">
+              <el-tag :data-testid="`omp-platform-status-${row.id}`">
+                {{ integrationLabel(PLATFORM_CONNECTION_STATUS_LABELS, row.status) }}
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="授权到期" min-width="160">
+            <template #default="{ row }">{{ fmtTime(row.tokenExpiresAtIso) }}</template>
+          </el-table-column>
+          <el-table-column label="拉单水位" min-width="160">
+            <template #default="{ row }">{{ fmtTime(row.orderWatermarkIso) }}</template>
+          </el-table-column>
+          <el-table-column label="库存回写" min-width="150">
+            <template #default="{ row }">
+              {{
+                row.inventorySyncEnabled
+                  ? `${integrationLabel(PLATFORM_INVENTORY_MODE_LABELS, row.inventoryMode)} ${row.inventoryMode === 'RATIO' ? `${row.syncRatioPercent}%` : row.fixedQty}`
+                  : '未启用'
+              }}
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" min-width="430" fixed="right">
+            <template #default="{ row }">
+              <el-button
+                size="small"
+                :disabled="row.status === 'DISABLED'"
+                :data-testid="`omp-platform-authorize-${row.id}`"
+                @click="beginPlatformAuth(row)"
+              >
+                发起授权
+              </el-button>
+              <el-button
+                size="small"
+                :data-testid="`omp-platform-settings-${row.id}`"
+                @click="openPlatformSettings(row)"
+              >
+                同步设置
+              </el-button>
+              <el-button
+                size="small"
+                :data-testid="`omp-platform-mappings-${row.id}`"
+                @click="openPlatformMappings(row)"
+              >
+                映射
+              </el-button>
+              <el-button
+                size="small"
+                :data-testid="`omp-platform-runs-${row.id}`"
+                @click="openPlatformRuns(row)"
+              >
+                同步记录
+              </el-button>
+              <el-button
+                size="small"
+                :disabled="row.status !== 'AUTHORIZED'"
+                :data-testid="`omp-platform-pull-${row.id}`"
+                @click="triggerPlatformSync(row, 'pull')"
+              >
+                拉单
+              </el-button>
+              <el-button
+                size="small"
+                :disabled="row.status !== 'AUTHORIZED'"
+                :data-testid="`omp-platform-push-${row.id}`"
+                @click="triggerPlatformSync(row, 'push')"
+              >
+                回写库存
+              </el-button>
+              <el-button
+                size="small"
+                :disabled="row.status !== 'AUTHORIZED'"
+                :data-testid="`omp-platform-confirm-shipment-${row.id}`"
+                @click="openPlatformConfirm(row)"
+              >
+                发货确认
+              </el-button>
+              <el-button
+                size="small"
+                type="danger"
+                :disabled="row.status === 'DISABLED'"
+                :data-testid="`omp-platform-disconnect-${row.id}`"
+                @click="disconnectPlatform(row)"
+              >
+                解绑
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-tab-pane>
+
       <!-- 订单池 -->
       <el-tab-pane label="订单池" name="pool">
         <div class="toolbar">
@@ -853,6 +1534,112 @@ onMounted(loadAll)
         </el-table>
       </el-tab-pane>
 
+      <!-- 预报池 -->
+      <el-tab-pane label="预报池" name="forecast-pool">
+        <div class="toolbar">
+          <el-select
+            v-model="forecastTypeFilter"
+            clearable
+            placeholder="全部类型"
+            data-testid="omp-integration-forecast-type-select"
+            @change="loadForecastPool"
+          >
+            <el-option
+              v-for="(label, value) in FORECAST_TYPE_LABELS"
+              :key="value"
+              :label="label"
+              :value="value"
+            />
+          </el-select>
+          <el-select
+            v-model="forecastStatusFilter"
+            clearable
+            placeholder="全部状态"
+            data-testid="omp-integration-forecast-status-select"
+            @change="loadForecastPool"
+          >
+            <el-option
+              v-for="(label, value) in FORECAST_POOL_STATUS_LABELS"
+              :key="value"
+              :label="label"
+              :value="value"
+            />
+          </el-select>
+          <el-button data-testid="omp-integration-forecast-refresh" @click="loadForecastPool">
+            刷新
+          </el-button>
+        </div>
+        <el-table :data="forecastRows" data-testid="omp-integration-forecast-table">
+          <el-table-column prop="docNo" label="池单号" min-width="160" />
+          <el-table-column label="预报类型" width="100">
+            <template #default="{ row }">
+              {{ integrationLabel(FORECAST_TYPE_LABELS, row.forecastType) }}
+            </template>
+          </el-table-column>
+          <el-table-column prop="externalForecastNo" label="外部预报号" min-width="160" />
+          <el-table-column prop="businessIdentityKey" label="业务身份键" min-width="190" />
+          <el-table-column label="客户" min-width="150">
+            <template #default="{ row }">{{ customerLabel(row.customerId) }}</template>
+          </el-table-column>
+          <el-table-column label="仓库" width="110">
+            <template #default="{ row }">{{ warehouseLabel(row.warehouseId) }}</template>
+          </el-table-column>
+          <el-table-column label="状态" width="100">
+            <template #default="{ row }">
+              {{ integrationLabel(FORECAST_POOL_STATUS_LABELS, row.status) }}
+            </template>
+          </el-table-column>
+          <el-table-column label="挂起/受阻/拒绝原因" min-width="240">
+            <template #default="{ row }">
+              <el-tag
+                v-if="forecastPoolRejectKindLabel(row)"
+                size="small"
+                :type="forecastPoolRejectKindLabel(row) === '运营拒绝' ? 'danger' : 'warning'"
+                class="reject-kind-tag"
+              >
+                {{ forecastPoolRejectKindLabel(row) }}
+              </el-tag>
+              {{ row.holdReason ?? '—' }}
+            </template>
+          </el-table-column>
+          <el-table-column label="核心单据号" min-width="140">
+            <template #default="{ row }">{{ row.documentDocNo ?? '—' }}</template>
+          </el-table-column>
+          <el-table-column label="创建时间" min-width="160">
+            <template #default="{ row }">{{ fmtTime(row.createdAtIso) }}</template>
+          </el-table-column>
+          <el-table-column label="操作" min-width="200" fixed="right">
+            <template #default="{ row }">
+              <el-button
+                link
+                :data-testid="`omp-integration-forecast-detail-${row.id}`"
+                @click="openForecastDetail(row)"
+              >
+                详情
+              </el-button>
+              <el-button
+                v-if="isForecastPoolRejectable(row.status)"
+                link
+                type="primary"
+                :data-testid="`omp-integration-forecast-release-${row.id}`"
+                @click="releaseForecast(row)"
+              >
+                放行
+              </el-button>
+              <el-button
+                link
+                type="danger"
+                :disabled="!isForecastPoolRejectable(row.status)"
+                :data-testid="`omp-integration-forecast-reject-${row.id}`"
+                @click="openForecastReject(row)"
+              >
+                拒绝
+              </el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+      </el-tab-pane>
+
       <!-- 接口异常 -->
       <el-tab-pane label="接口异常" name="exceptions">
         <div class="toolbar">
@@ -884,10 +1671,16 @@ onMounted(loadAll)
           <el-table-column label="连接" width="90">
             <template #default="{ row }">#{{ row.connectionId }}</template>
           </el-table-column>
-          <el-table-column label="池单" width="90">
-            <template #default="{ row }">{{
-              row.poolEntryId ? `#${row.poolEntryId}` : '—'
-            }}</template>
+          <el-table-column label="落点池单" min-width="130">
+            <template #default="{ row }">
+              {{
+                row.poolEntryId
+                  ? `订单池 #${row.poolEntryId}`
+                  : row.forecastPoolEntryId
+                    ? `预报池 #${row.forecastPoolEntryId}`
+                    : '—'
+              }}
+            </template>
           </el-table-column>
           <el-table-column label="责任人" width="110">
             <template #default="{ row }">{{ row.ownerAccount ?? '—' }}</template>
@@ -1374,6 +2167,145 @@ onMounted(loadAll)
       </template>
     </el-dialog>
 
+    <!-- 预报池详情 -->
+    <el-drawer
+      v-model="forecastDetailVisible"
+      :title="`预报池详情 · ${forecastDetailEntry?.docNo ?? ''}`"
+      size="640px"
+      data-testid="omp-integration-forecast-drawer"
+    >
+      <el-alert
+        v-if="forecastDetailError"
+        :title="forecastDetailError"
+        type="error"
+        show-icon
+        :closable="false"
+        data-testid="omp-integration-forecast-detail-error"
+      />
+      <el-descriptions v-if="forecastDetailEntry" :column="2" border>
+        <el-descriptions-item label="预报类型">
+          {{ integrationLabel(FORECAST_TYPE_LABELS, forecastDetailEntry.forecastType) }}
+        </el-descriptions-item>
+        <el-descriptions-item label="状态">
+          {{ integrationLabel(FORECAST_POOL_STATUS_LABELS, forecastDetailEntry.status) }}
+        </el-descriptions-item>
+        <el-descriptions-item label="外部预报号">{{
+          forecastDetailEntry.externalForecastNo
+        }}</el-descriptions-item>
+        <el-descriptions-item label="业务身份键">{{
+          forecastDetailEntry.businessIdentityKey
+        }}</el-descriptions-item>
+        <el-descriptions-item label="跟踪号">{{
+          forecastDetailEntry.trackingNo ?? '—'
+        }}</el-descriptions-item>
+        <el-descriptions-item label="核心单据号">{{
+          forecastDetailEntry.documentDocNo ?? '—'
+        }}</el-descriptions-item>
+        <template v-if="forecastDetailEntry.forecastType === 'INBOUND'">
+          <el-descriptions-item label="到仓方式">{{
+            forecastDetailEntry.arrivalType ?? '—'
+          }}</el-descriptions-item>
+          <el-descriptions-item label="装柜方式">{{
+            forecastDetailEntry.loadingType ?? '—'
+          }}</el-descriptions-item>
+        </template>
+        <template v-else>
+          <el-descriptions-item label="退件类型">{{
+            forecastDetailEntry.returnType ?? '—'
+          }}</el-descriptions-item>
+          <el-descriptions-item label="平台移除单号">{{
+            forecastDetailEntry.removalOrderNo ?? '—'
+          }}</el-descriptions-item>
+          <el-descriptions-item label="FBA">{{
+            forecastDetailEntry.fba ? '是' : '否'
+          }}</el-descriptions-item>
+        </template>
+        <el-descriptions-item label="挂起/受阻/拒绝原因" :span="2">
+          <el-tag
+            v-if="forecastPoolRejectKindLabel(forecastDetailEntry)"
+            size="small"
+            :type="
+              forecastPoolRejectKindLabel(forecastDetailEntry) === '运营拒绝' ? 'danger' : 'warning'
+            "
+            class="reject-kind-tag"
+          >
+            {{ forecastPoolRejectKindLabel(forecastDetailEntry) }}
+          </el-tag>
+          {{ forecastDetailEntry.holdReason ?? '—' }}
+        </el-descriptions-item>
+      </el-descriptions>
+      <el-table :data="forecastDetailLines" data-testid="omp-integration-forecast-lines-table">
+        <el-table-column prop="externalSku" label="对方 SKU" min-width="160" />
+        <el-table-column label="系统 SKU" min-width="160">
+          <template #default="{ row }">{{ row.systemSku ?? '—' }}</template>
+        </el-table-column>
+        <el-table-column prop="qty" label="数量" width="80" />
+        <el-table-column prop="skuStatus" label="SKU 解析状态" min-width="140" />
+      </el-table>
+      <div v-if="forecastDetailEntry" class="drawer-actions">
+        <el-button
+          v-if="isForecastPoolRejectable(forecastDetailEntry.status)"
+          type="primary"
+          data-testid="omp-integration-forecast-drawer-release"
+          @click="releaseForecast(forecastDetailEntry)"
+        >
+          放行转核心单据
+        </el-button>
+        <el-button
+          type="danger"
+          :disabled="!isForecastPoolRejectable(forecastDetailEntry.status)"
+          data-testid="omp-integration-forecast-drawer-reject"
+          @click="openForecastReject(forecastDetailEntry)"
+        >
+          运营拒绝
+        </el-button>
+      </div>
+    </el-drawer>
+
+    <!-- 预报池运营拒绝 -->
+    <el-dialog
+      v-model="forecastRejectDialogVisible"
+      :title="`运营拒绝预报 · ${forecastRejectTarget?.docNo ?? ''}`"
+      width="520px"
+      data-testid="omp-integration-forecast-reject-dialog"
+    >
+      <el-alert
+        v-if="forecastRejectError"
+        :title="forecastRejectError"
+        type="error"
+        show-icon
+        :closable="false"
+        data-testid="omp-integration-forecast-reject-error"
+      />
+      <p class="resolve-reason">
+        拒绝后为终态不可逆，不可再放行；名下接口异常随单出清，拒绝原因随 FORECAST_REJECTED
+        回传对方。
+      </p>
+      <el-input
+        v-model="forecastRejectForm.reason"
+        type="textarea"
+        maxlength="512"
+        show-word-limit
+        placeholder="拒绝原因（必填，留痕并回传对方）"
+        data-testid="omp-integration-forecast-reject-reason-input"
+      />
+      <template #footer>
+        <el-button
+          data-testid="omp-integration-forecast-reject-cancel"
+          @click="forecastRejectDialogVisible = false"
+        >
+          取消
+        </el-button>
+        <el-button
+          type="danger"
+          data-testid="omp-integration-forecast-reject-confirm"
+          @click="submitForecastReject"
+        >
+          确认拒绝
+        </el-button>
+      </template>
+    </el-dialog>
+
     <!-- 异常出清 -->
     <el-dialog
       v-model="resolveDialogVisible"
@@ -1409,6 +2341,458 @@ onMounted(loadAll)
           @click="submitResolve"
         >
           确认出清
+        </el-button>
+      </template>
+    </el-dialog>
+    <!-- 登记平台连接 -->
+    <el-dialog
+      v-model="platformCreateVisible"
+      title="登记平台连接（待授权）"
+      width="560px"
+      data-testid="omp-platform-create-dialog"
+    >
+      <el-alert
+        v-if="platformCreateError"
+        :title="platformCreateError"
+        type="error"
+        show-icon
+        :closable="false"
+        data-testid="omp-platform-create-error"
+      />
+      <el-form label-width="110px">
+        <el-form-item label="客户">
+          <el-select
+            v-model="platformCreateForm.customerId"
+            placeholder="选择客户"
+            data-testid="omp-platform-create-customer-select"
+          >
+            <el-option
+              v-for="c in customers"
+              :key="c.id"
+              :label="`${c.code} ${c.name}`"
+              :value="c.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="平台">
+          <el-select
+            v-model="platformCreateForm.platformCode"
+            data-testid="omp-platform-create-platform-select"
+          >
+            <el-option
+              v-for="code in PLATFORM_CODES"
+              :key="code"
+              :label="PLATFORM_CODE_LABELS[code]"
+              :value="code"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="店铺标识">
+          <el-input
+            v-model="platformCreateForm.shopCode"
+            placeholder="如 demo.myshopify.com"
+            data-testid="omp-platform-create-shop-input"
+          />
+        </el-form-item>
+        <el-form-item label="店铺名称">
+          <el-input
+            v-model="platformCreateForm.shopName"
+            data-testid="omp-platform-create-shop-name-input"
+          />
+        </el-form-item>
+        <el-form-item label="仓库范围">
+          <el-select
+            v-model="platformCreateForm.warehouseIds"
+            multiple
+            placeholder="选择仓库（空 = 不限）"
+            data-testid="omp-platform-create-warehouse-select"
+          >
+            <el-option
+              v-for="w in warehouses"
+              :key="w.id"
+              :label="`${w.code} ${w.name}`"
+              :value="w.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="直通放行">
+          <el-switch
+            v-model="platformCreateForm.directRelease"
+            data-testid="omp-platform-create-direct-switch"
+          />
+          <span class="form-note">平台订单进池后自动放行（未知 SKU 仍挂起待审）</span>
+        </el-form-item>
+        <el-form-item label="默认渠道">
+          <el-input
+            v-model="platformCreateForm.defaultChannelCode"
+            data-testid="omp-platform-create-channel-input"
+          />
+        </el-form-item>
+        <el-form-item label="备注">
+          <el-input
+            v-model="platformCreateForm.remark"
+            data-testid="omp-platform-create-remark-input"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button data-testid="omp-platform-create-cancel" @click="platformCreateVisible = false">
+          取消
+        </el-button>
+        <el-button
+          type="primary"
+          data-testid="omp-platform-create-submit"
+          @click="submitPlatformCreate"
+        >
+          登记
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 授权发起结果 -->
+    <el-dialog
+      v-model="platformAuthVisible"
+      title="发起平台授权"
+      width="560px"
+      data-testid="omp-platform-auth-dialog"
+    >
+      <p v-if="platformAuthTarget">
+        店铺 {{ platformAuthTarget.shopCode }}：在新窗口打开授权链接，由店铺管理员完成授权； 链接 15
+        分钟内有效（至
+        {{ platformAuthStart ? fmtTime(platformAuthStart.stateExpiresAtIso) : '—' }}）。
+      </p>
+      <div v-if="platformAuthStart" class="credential-box" data-testid="omp-platform-auth-url">
+        {{ platformAuthStart.authorizeUrl }}
+      </div>
+      <template #footer>
+        <el-button data-testid="omp-platform-auth-close" @click="platformAuthVisible = false">
+          关闭
+        </el-button>
+        <el-button
+          v-if="platformAuthStart"
+          type="primary"
+          tag="a"
+          :href="platformAuthStart.authorizeUrl"
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid="omp-platform-auth-open"
+        >
+          打开授权链接
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 平台同步设置 -->
+    <el-dialog
+      v-model="platformSettingsVisible"
+      title="平台同步设置"
+      width="560px"
+      data-testid="omp-platform-settings-dialog"
+    >
+      <el-alert
+        v-if="platformSettingsError"
+        :title="platformSettingsError"
+        type="error"
+        show-icon
+        :closable="false"
+        data-testid="omp-platform-settings-error"
+      />
+      <el-form label-width="130px">
+        <el-form-item label="库存回写">
+          <el-switch
+            v-model="platformSettingsForm.inventorySyncEnabled"
+            data-testid="omp-platform-settings-inventory-switch"
+          />
+        </el-form-item>
+        <el-form-item label="回写方式">
+          <el-select
+            v-model="platformSettingsForm.inventoryMode"
+            data-testid="omp-platform-settings-mode-select"
+          >
+            <el-option
+              v-for="(label, value) in PLATFORM_INVENTORY_MODE_LABELS"
+              :key="value"
+              :label="label"
+              :value="value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="同步比例 %">
+          <el-input-number
+            v-model="platformSettingsForm.syncRatioPercent"
+            :min="0"
+            :max="1000"
+            data-testid="omp-platform-settings-ratio-input"
+          />
+        </el-form-item>
+        <el-form-item label="固定量">
+          <el-input-number
+            v-model="platformSettingsForm.fixedQty"
+            :min="0"
+            data-testid="omp-platform-settings-fixed-input"
+          />
+        </el-form-item>
+        <el-form-item label="临界量">
+          <el-input-number
+            v-model="platformSettingsForm.thresholdQty"
+            :min="0"
+            data-testid="omp-platform-settings-threshold-input"
+          />
+        </el-form-item>
+        <el-form-item label="临界动作">
+          <el-select
+            v-model="platformSettingsForm.thresholdAction"
+            data-testid="omp-platform-settings-threshold-action-select"
+          >
+            <el-option
+              v-for="(label, value) in PLATFORM_THRESHOLD_ACTION_LABELS"
+              :key="value"
+              :label="label"
+              :value="value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="默认渠道">
+          <el-input
+            v-model="platformSettingsForm.defaultChannelCode"
+            data-testid="omp-platform-settings-channel-input"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button
+          data-testid="omp-platform-settings-cancel"
+          @click="platformSettingsVisible = false"
+        >
+          取消
+        </el-button>
+        <el-button
+          type="primary"
+          data-testid="omp-platform-settings-submit"
+          @click="submitPlatformSettings"
+        >
+          保存
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 平台映射维护 -->
+    <el-dialog
+      v-model="platformMappingsVisible"
+      title="平台映射维护"
+      width="820px"
+      data-testid="omp-platform-mappings-dialog"
+    >
+      <el-alert
+        v-if="platformMappingsError"
+        :title="platformMappingsError"
+        type="error"
+        show-icon
+        :closable="false"
+        data-testid="omp-platform-mappings-error"
+      />
+      <h4>SKU 映射</h4>
+      <el-table :data="platformSkuMappings" data-testid="omp-platform-sku-mapping-table">
+        <el-table-column prop="platformSku" label="平台 SKU" min-width="140" />
+        <el-table-column prop="systemSku" label="系统 SKU" min-width="140" />
+        <el-table-column prop="productId" label="产品 ID" min-width="90" />
+        <el-table-column label="状态" min-width="90">
+          <template #default="{ row }">
+            {{ integrationLabel(PLATFORM_MAPPING_STATUS_LABELS, row.status) }}
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-form :inline="true" class="mapping-form">
+        <el-form-item label="平台 SKU">
+          <el-input
+            v-model="platformSkuForm.platformSku"
+            data-testid="omp-platform-sku-mapping-sku-input"
+          />
+        </el-form-item>
+        <el-form-item label="产品 ID">
+          <el-input-number
+            v-model="platformSkuForm.productId"
+            :min="1"
+            data-testid="omp-platform-sku-mapping-product-input"
+          />
+        </el-form-item>
+        <el-form-item label="Variant ID">
+          <el-input
+            v-model="platformSkuForm.platformVariantId"
+            data-testid="omp-platform-sku-mapping-variant-input"
+          />
+        </el-form-item>
+        <el-form-item label="InventoryItem ID">
+          <el-input
+            v-model="platformSkuForm.platformInventoryItemId"
+            data-testid="omp-platform-sku-mapping-inventory-item-input"
+          />
+        </el-form-item>
+        <el-button
+          type="primary"
+          data-testid="omp-platform-sku-mapping-submit"
+          @click="submitPlatformSkuMapping"
+        >
+          保存 SKU 映射
+        </el-button>
+      </el-form>
+      <h4>位置映射（平台位置 ↔ 系统仓）</h4>
+      <el-table :data="platformLocationMappings" data-testid="omp-platform-location-mapping-table">
+        <el-table-column prop="platformLocationId" label="平台位置标识" min-width="220" />
+        <el-table-column prop="platformLocationCode" label="位置编码" min-width="140" />
+        <el-table-column label="系统仓" min-width="140">
+          <template #default="{ row }">{{ warehouseLabel(row.warehouseId) }}</template>
+        </el-table-column>
+        <el-table-column label="状态" min-width="90">
+          <template #default="{ row }">
+            {{ integrationLabel(PLATFORM_MAPPING_STATUS_LABELS, row.status) }}
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-form :inline="true" class="mapping-form">
+        <el-form-item label="平台位置标识">
+          <el-input
+            v-model="platformLocationForm.platformLocationId"
+            data-testid="omp-platform-location-mapping-id-input"
+          />
+        </el-form-item>
+        <el-form-item label="位置编码">
+          <el-input
+            v-model="platformLocationForm.platformLocationCode"
+            data-testid="omp-platform-location-mapping-code-input"
+          />
+        </el-form-item>
+        <el-form-item label="系统仓">
+          <el-select
+            v-model="platformLocationForm.warehouseId"
+            placeholder="选择仓库"
+            data-testid="omp-platform-location-mapping-warehouse-select"
+          >
+            <el-option
+              v-for="w in warehouses"
+              :key="w.id"
+              :label="`${w.code} ${w.name}`"
+              :value="w.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-button
+          type="primary"
+          data-testid="omp-platform-location-mapping-submit"
+          @click="submitPlatformLocationMapping"
+        >
+          保存位置映射
+        </el-button>
+      </el-form>
+      <template #footer>
+        <el-button
+          data-testid="omp-platform-mappings-close"
+          @click="platformMappingsVisible = false"
+        >
+          关闭
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 平台同步记录 -->
+    <el-dialog
+      v-model="platformRunsVisible"
+      title="平台同步记录"
+      width="900px"
+      data-testid="omp-platform-runs-dialog"
+    >
+      <el-table :data="platformSyncRuns" data-testid="omp-platform-runs-table">
+        <el-table-column label="类型" min-width="100">
+          <template #default="{ row }">
+            {{ integrationLabel(PLATFORM_SYNC_RUN_TYPE_LABELS, row.runType) }}
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" min-width="100">
+          <template #default="{ row }">
+            {{ integrationLabel(PLATFORM_SYNC_RUN_STATUS_LABELS, row.status) }}
+          </template>
+        </el-table-column>
+        <el-table-column prop="fetched" label="拉取" min-width="70" />
+        <el-table-column prop="accepted" label="接受" min-width="70" />
+        <el-table-column prop="duplicates" label="重复" min-width="70" />
+        <el-table-column prop="held" label="挂起" min-width="70" />
+        <el-table-column prop="rejected" label="拒绝" min-width="70" />
+        <el-table-column prop="excluded" label="排除" min-width="70" />
+        <el-table-column label="开始时间" min-width="160">
+          <template #default="{ row }">{{ fmtTime(row.startedAtIso) }}</template>
+        </el-table-column>
+        <el-table-column prop="errorMessage" label="说明" min-width="180" />
+      </el-table>
+      <template #footer>
+        <el-button data-testid="omp-platform-runs-refresh" @click="loadPlatformRuns"
+          >刷新</el-button
+        >
+        <el-button data-testid="omp-platform-runs-close" @click="platformRunsVisible = false">
+          关闭
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 平台发货确认 -->
+    <el-dialog
+      v-model="platformConfirmVisible"
+      title="平台发货确认（tracking 回传）"
+      width="560px"
+      data-testid="omp-platform-confirm-dialog"
+    >
+      <el-alert
+        v-if="platformConfirmError"
+        :title="platformConfirmError"
+        type="error"
+        show-icon
+        :closable="false"
+        data-testid="omp-platform-confirm-error"
+      />
+      <el-form label-width="130px">
+        <el-form-item label="平台订单号">
+          <el-input
+            v-model="platformConfirmForm.platformOrderId"
+            data-testid="omp-platform-confirm-order-input"
+          />
+        </el-form-item>
+        <el-form-item label="履约引用">
+          <el-input
+            v-model="platformConfirmForm.platformFulfillmentRef"
+            data-testid="omp-platform-confirm-ref-input"
+          />
+        </el-form-item>
+        <el-form-item label="承运商">
+          <el-input
+            v-model="platformConfirmForm.carrierName"
+            data-testid="omp-platform-confirm-carrier-input"
+          />
+        </el-form-item>
+        <el-form-item label="跟踪号">
+          <el-input
+            v-model="platformConfirmForm.trackingNo"
+            data-testid="omp-platform-confirm-tracking-input"
+          />
+        </el-form-item>
+        <el-form-item label="通知客户">
+          <el-switch
+            v-model="platformConfirmForm.notifyCustomer"
+            data-testid="omp-platform-confirm-notify-switch"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button
+          data-testid="omp-platform-confirm-cancel"
+          @click="platformConfirmVisible = false"
+        >
+          取消
+        </el-button>
+        <el-button
+          type="primary"
+          data-testid="omp-platform-confirm-submit"
+          @click="submitPlatformConfirm"
+        >
+          确认发货
         </el-button>
       </template>
     </el-dialog>
@@ -1448,6 +2832,9 @@ onMounted(loadAll)
 }
 .reject-kind-tag {
   margin-right: 6px;
+}
+.mapping-form {
+  margin-top: 12px;
 }
 .resolve-reason {
   margin: 0 0 12px;

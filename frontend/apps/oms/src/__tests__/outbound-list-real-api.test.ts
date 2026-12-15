@@ -246,6 +246,67 @@ describe('OMS 出库单列表联调 real 模式', { timeout: 30000 }, () => {
     expect(wrapper.find('[data-testid="oms-outbound-detail-error"]').exists()).toBe(false)
   })
 
+  it('详情异常记录：exceptions[] 映射进页面状态并在详情区呈现（盘点 A18，含已出清）', async () => {
+    const fetchMock = vi.fn(async (input: string, _init?: RequestInit) => {
+      void _init
+      const url = input
+      if (url.includes('/api/oms/outbound-orders/selectable-products')) {
+        return jsonResponse(ok([]))
+      }
+      if (url.includes('/api/oms/outbound-orders/9')) {
+        return jsonResponse(
+          ok({
+            order: { ...PENDING, omsStatus: 'ABNORMAL' },
+            waveCode: null,
+            lines: [],
+            parcels: [],
+            exceptions: [
+              {
+                id: 71,
+                docNo: 'EXC2612070001',
+                outboundOrderId: 9,
+                type: 'BALANCE_NEGATIVE',
+                reason: '余额不足，校验失败落异常',
+                status: 'OPEN',
+                omsVisible: true,
+                disposition: null,
+                dispositionNote: null,
+                createdAt: '2026-12-07T01:00:00Z',
+              },
+              {
+                id: 72,
+                docNo: null,
+                outboundOrderId: 9,
+                type: 'ORDER_LIMIT_EXCEEDED',
+                reason: '超下单限额（已出清）',
+                status: 'RESOLVED',
+                omsVisible: true,
+                disposition: '已出清',
+                dispositionNote: null,
+              },
+            ],
+          }),
+        )
+      }
+      if (url.includes('/api/oms/outbound-orders')) {
+        return jsonResponse(ok([{ order: PENDING, waveCode: null }]))
+      }
+      throw new Error(`未预期的请求: ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const wrapper = await mountPage(OutboundView)
+    await settle()
+    await wrapper.findAll('.el-table__row')[0]!.trigger('click')
+    await settle()
+    const table = wrapper.find('[data-testid="oms-outbound-exceptions-table"]')
+    expect(table.exists()).toBe(true)
+    expect(table.text()).toContain('BALANCE_NEGATIVE')
+    expect(table.text()).toContain('余额不足，校验失败落异常')
+    expect(table.text()).toContain('待处理')
+    expect(table.text()).toContain('ORDER_LIMIT_EXCEEDED')
+    expect(table.text()).toContain('已出清')
+  })
+
   it('详情波次未入波次：waveCode 为 null 时呈现「未入波次」，不回落 waveId 数值', async () => {
     const fetchMock = vi.fn(async (input: string, _init?: RequestInit) => {
       void _init

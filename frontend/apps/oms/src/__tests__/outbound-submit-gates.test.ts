@@ -18,8 +18,9 @@ import { mountPage, seedSession } from './helpers'
  * - 5PAE901 复演批次 H02：余额 31.6000、授信 0 → 可下单 31.600000；
  * - 5PAE902 余额充足（500）但限制下单金额 50.0000。
  * 两户共用同一夹具订单（0.337kg × 89 件、ch-no-service、90210）——同源试算精确落
- * 112.000000（运费段 20 + 操作费 89 + 出库处理费 2.5 档 + JDT 订单处理费 0.5，
- * 已由 shared 层实测验证），真实驱动列表「提交」按钮，断言 ElMessage 明示透传
+ * 114.500000（运费段 20 + 操作费 89 + 出库处理费 5 档 + JDT 订单处理费 0.5；
+ * 票总重 29.993kg = 66.13lb 落 60–120lb 档，盘点 A11 单位对齐后口径——
+ * 对齐前 kg 数值误作 lb 落 2.5 档得 112），真实驱动列表「提交」按钮，断言 ElMessage 明示透传
  * `[错误码] 文案` 且文案含试算与门槛两金额。
  */
 
@@ -155,22 +156,22 @@ describe(
     timeout: 30000,
   },
   () => {
-    it('TC-WP06-003 ★ H02 复演：余额 31.6 提交试算 112 的单 → [ORDERABLE_INSUFFICIENT] 明示两金额且不锁定', async () => {
+    it('TC-WP06-003 ★ H02 复演：余额 31.6 提交试算 114.5 的单 → [ORDERABLE_INSUFFICIENT] 明示两金额且不锁定', async () => {
       const wrapper = await submitFixtureOrder('5PAE901', 'OBS-FIXTURE-H02')
       const text = messageText()
       expect(text).toContain('[ORDERABLE_INSUFFICIENT]')
-      expect(text).toContain('112.000000')
+      expect(text).toContain('114.500000')
       expect(text).toContain('31.600000')
       // 拦截后订单仍待提交（未成单、未锁定）
       const row = wrapper.findAll('tr').find((r) => r.text().includes('OBS-FIXTURE-H02'))
       expect(row?.text()).toContain('待提交')
     })
 
-    it('TC-WP06-004 限制下单金额：试算 112 超限额 50 → [ORDER_LIMIT_EXCEEDED] 明示两金额', async () => {
+    it('TC-WP06-004 限制下单金额：试算 114.5 超限额 50 → [ORDER_LIMIT_EXCEEDED] 明示两金额', async () => {
       const wrapper = await submitFixtureOrder('5PAE902', 'OBS-FIXTURE-LIMIT')
       const text = messageText()
       expect(text).toContain('[ORDER_LIMIT_EXCEEDED]')
-      expect(text).toContain('112.000000')
+      expect(text).toContain('114.500000')
       expect(text).toContain('50.0000')
       const row = wrapper.findAll('tr').find((r) => r.text().includes('OBS-FIXTURE-LIMIT'))
       expect(row?.text()).toContain('待提交')

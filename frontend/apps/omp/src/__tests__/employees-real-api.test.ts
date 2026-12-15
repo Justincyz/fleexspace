@@ -180,6 +180,9 @@ function stubFetch(seeds: EmployeeSeed[] = BASE_EMPLOYEES) {
         }),
       )
     }
+    if (url.pathname === '/api/omp/employees/candidates' && method === 'GET') {
+      return jsonResponse(ok([...store.values()].sort((a, b) => a.id - b.id)))
+    }
     const scopeMatch = url.pathname.match(/^\/api\/omp\/employees\/(\d+)\/data-scope$/)
     if (scopeMatch) return jsonResponse(ok(store.get(Number(scopeMatch[1]))))
     const statusMatch = url.pathname.match(/^\/api\/omp\/employees\/(\d+)\/status$/)

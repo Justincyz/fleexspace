@@ -177,10 +177,8 @@ function stubFetch() {
         ]),
       )
     }
-    if (url.pathname === '/api/omp/employees') {
-      return jsonResponse(
-        ok({ items: [{ id: 31, name: '平台管理员' }], total: 1, page: 0, size: 200 }),
-      )
+    if (url.pathname === '/api/omp/employees/candidates') {
+      return jsonResponse(ok([{ id: 31, name: '平台管理员' }]))
     }
     if (url.pathname === '/api/omp/warning-messages' && method === 'GET') {
       const status = url.searchParams.get('status')
@@ -266,7 +264,7 @@ describe('OMP 预警消息队列页 · real 模式', () => {
     expect(wrapper.text()).toContain('波次单')
     expect(wrapper.text()).toContain('波次跨客户')
     // 目录端点各拉一次
-    expect(calls.some((c) => c.url.includes('/api/omp/employees'))).toBe(true)
+    expect(calls.some((c) => c.url.includes('/api/omp/employees/candidates'))).toBe(true)
     expect(calls.some((c) => c.url.includes('/api/omp/warning-rules'))).toBe(true)
   })
 

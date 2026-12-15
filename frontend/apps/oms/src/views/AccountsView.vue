@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
+import { confirmBox } from '../confirm'
 import {
   ApiError,
   createOmsRole,
@@ -125,11 +126,10 @@ function saveSubAccount() {
 
 /** 子账号密码重置在 OMS 系统设置 → 账号管理（§8.3）；验证码发主账号手机 */
 async function resetPassword(row: SubAccountRecord) {
-  await ElMessageBox.confirm(
-    `确认重置子账号 ${row.account} 的密码？验证码将发送到主账号手机。`,
-    '重置密码',
-    { type: 'warning' },
-  )
+  await confirmBox(`确认重置子账号 ${row.account} 的密码？验证码将发送到主账号手机。`, '重置密码', {
+    testId: 'oms-accounts-reset-password-dialog',
+    type: 'warning',
+  })
   ElMessage.success(`子账号 ${row.account} 密码已重置（Mock）`)
 }
 
@@ -421,10 +421,10 @@ async function submitRealScope() {
 async function toggleRealStatus(row: OmsAccountDto) {
   const toEnabled = !row.enabled
   try {
-    await ElMessageBox.confirm(
+    await confirmBox(
       `确认${toEnabled ? '启用' : '停用'}子账号 ${row.account}？${toEnabled ? '' : '停用即失效：其会话下一次请求即被拒绝。'}`,
       toEnabled ? '启用子账号' : '停用子账号',
-      { type: 'warning' },
+      { testId: 'oms-accounts-toggle-status-dialog', type: 'warning' },
     )
   } catch {
     return

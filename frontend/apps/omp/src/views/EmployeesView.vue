@@ -20,8 +20,10 @@ import {
   isHighestAdminActor,
   isRealApiMode,
   listOmpCustomers,
+  listOmpEmployeeCandidates,
   listOmpEmployees,
   listOmpResponsibilityVacuumTodos,
+  listOmpRoles,
   listOmpWarehouses,
   listVacuumTodosLocal,
   MOCK_CUSTOMERS,
@@ -42,6 +44,7 @@ import {
   type EmployeeDisableResultDto,
   type EmployeeDto,
   type EmployeeStatus,
+  type PlatformRoleOptionDto,
   type ResponsibilityActor,
   type ResponsibilityFallbackDto,
   type ResponsibilityVacuumTodoDto,
@@ -56,7 +59,7 @@ import { session } from '../session'
  * 管理员、原因必填+二次确认）、数据范围真空待办队列。
  * real 模式判定真源为后端端点；mock 模式走 shared 责任引擎同语义供数
  * （三维唯一可见/解析链/不可达标红与后端逐项同源），跨页与客户面同状态。
- * 候选员工集 real 取列表 size=200 上限（契约无候选专用端点，超限登记 §51）。
+ * 候选员工集 real 走候选专用端点全量下发（盘点 A8，契约 OMP v1.0.33，§51 登记①销项）。
  */
 const realMode = isRealApiMode()
 const roles = MOCK_PLATFORM_ROLES
@@ -220,7 +223,7 @@ const emergencyFallbackId = ref<number | ''>('')
 const emergencySecondConfirm = ref(false)
 const emergencyError = ref('')
 
-/** 全部员工候选集（real 列表 size=200；mock 状态全量） */
+/** 全部员工候选集（real 候选端点全量；mock 状态全量） */
 const allRealEmployees = ref<EmployeeDto[]>([])
 const allEmployees = computed<EmployeeRef[]>(() => {
   if (realMode) {
@@ -711,7 +714,10 @@ const realCreateForm = reactive({
   name: '',
   password: '',
   superiorId: '' as number | '',
+  roleId: '' as number | '',
 })
+/** real 角色候选（盘点 A20，契约 OMP v1.0.35 GET /api/omp/roles） */
+const realRoleOptions = ref<PlatformRoleOptionDto[]>([])
 
 function realFail(error: unknown) {
   realError.value = errorText(error)
@@ -736,11 +742,10 @@ async function loadRealList() {
   }
 }
 
-/** 候选集（上级/兜底/转交目标选择器）：列表上限 200，失败不阻断主列表 */
+/** 候选集（上级/兜底/转交目标选择器）：候选端点全量下发不截断，失败不阻断主列表 */
 async function loadAllRealEmployees() {
   try {
-    const page = await listOmpEmployees(getApiClient(), { page: 0, size: 200 })
-    allRealEmployees.value = page.items
+    allRealEmployees.value = (await listOmpEmployeeCandidates(getApiClient())) ?? []
   } catch {
     allRealEmployees.value = []
   }
@@ -865,10 +870,16 @@ async function enableRealEmployee(employee: EmployeeRef) {
   }
 }
 
-function openRealCreate() {
+async function openRealCreate() {
   realCreateError.value = ''
-  Object.assign(realCreateForm, { account: '', name: '', password: '', superiorId: '' })
+  Object.assign(realCreateForm, { account: '', name: '', password: '', superiorId: '', roleId: '' })
   realCreateVisible.value = true
+  try {
+    realRoleOptions.value = (await listOmpRoles(getApiClient())) ?? []
+  } catch (error) {
+    realRoleOptions.value = []
+    realCreateError.value = `角色候选加载失败：${errorText(error)}`
+  }
 }
 
 async function submitRealCreate() {
@@ -883,6 +894,7 @@ async function submitRealCreate() {
       name: realCreateForm.name.trim(),
       password: realCreateForm.password,
       superiorEmployeeId: realCreateForm.superiorId === '' ? null : realCreateForm.superiorId,
+      roleId: realCreateForm.roleId === '' ? null : realCreateForm.roleId,
     })
     realCreateForm.password = ''
     realCreateVisible.value = false
@@ -1288,6 +1300,17 @@ onMounted(async () => {
               autocomplete="new-password"
               data-testid="omp-employees-real-create-password-input"
             />
+          </el-form-item>
+          <el-form-item label="角色">
+            <el-select
+              v-model="realCreateForm.roleId"
+              placeholder="可空（建后走角色面）"
+              clearable
+              class="full-width"
+              data-testid="omp-employees-real-create-role-select"
+            >
+              <el-option v-for="r in realRoleOptions" :key="r.id" :label="r.name" :value="r.id" />
+            </el-select>
           </el-form-item>
           <el-form-item label="直属上级">
             <el-select

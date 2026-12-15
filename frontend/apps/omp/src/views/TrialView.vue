@@ -30,6 +30,7 @@ const form = reactive({
   width: 8,
   height: 5,
   qty: 1,
+  boxWeightsLb: '',
   date: '2026-12-01',
 })
 
@@ -86,6 +87,15 @@ function runTrial() {
     width: f.unit === 'kg' ? form.width : inToCm(form.width),
     height: f.unit === 'kg' ? form.height : inToCm(form.height),
   }
+  // 逐箱重量事实（盘点 A12）：逗号分隔 lb，ELIGIBLE_BOX_QTY 按上限数合格箱；
+  // 留空 = 空箱集（合格箱数 0，与后端试算 boxWeightsLb 省略同口径）
+  const boxWeightsLb = form.boxWeightsLb
+    .split(/[,，\s]+/)
+    .filter((t) => t.trim() !== '')
+    .map((t) => Number(t))
+  if (boxWeightsLb.some((w) => !Number.isFinite(w) || w < 0)) {
+    return ElMessage.error('逐箱重量须为非负数字（lb），以逗号分隔')
+  }
   const lines: TrialLine[] = []
   let totalMicro = 0n
   for (const unit of ['kg', 'lb'] as const) {
@@ -96,6 +106,8 @@ function runTrial() {
       channelCode: f.channelCode,
       qty: form.qty,
       ticketWeight: unit === 'kg' ? weightKg : kgToLb(weightKg),
+      boxWeightsLb,
+      adjustments: p.adjustments,
       ...dimsCm,
     })
     lines.push(...part.lines)
@@ -145,7 +157,7 @@ function runTrial() {
           data-testid="omp-trial-zip-input"
         />
       </el-form-item>
-      <el-form-item label="实重">
+      <el-form-item :label="`实重（${freight?.unit ?? 'kg'}）`">
         <el-input-number
           v-model="form.actualWeight"
           :min="0"
@@ -154,7 +166,7 @@ function runTrial() {
         />
         <span class="muted">{{ freight?.unit }}（随物流费单位）</span>
       </el-form-item>
-      <el-form-item label="尺寸">
+      <el-form-item :label="`尺寸（${freight?.unit === 'kg' ? 'cm' : 'in'}）`">
         <el-input-number v-model="form.length" :min="0" data-testid="omp-trial-length-input" />
         <span class="sep">×</span>
         <el-input-number v-model="form.width" :min="0" data-testid="omp-trial-width-input" />
@@ -164,6 +176,15 @@ function runTrial() {
       </el-form-item>
       <el-form-item label="件数">
         <el-input-number v-model="form.qty" :min="1" data-testid="omp-trial-qty-input" />
+      </el-form-item>
+      <el-form-item label="逐箱重量（lb）">
+        <el-input
+          v-model="form.boxWeightsLb"
+          style="width: 260px"
+          placeholder="如 10, 50, 80（lb，逗号分隔；留空 = 无逐箱事实）"
+          data-testid="omp-trial-box-weights-input"
+        />
+        <span class="muted">按合格箱数计费的费用项据此数箱（≤ 单箱上限）</span>
       </el-form-item>
       <el-form-item label="计费日期">
         <!-- el-date-picker 不透传 data-testid 到根元素，外包 div 承载标记（§53 口径） -->
