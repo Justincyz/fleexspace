@@ -76,4 +76,21 @@ public interface InboundOrderRepository extends JpaRepository<InboundOrder, Long
     // WMS 首页队列计数（WP-10 盘点 #5）
     long countByTenantIdAndWarehouseIdAndStatusIn(Long tenantId, Long warehouseId,
             java.util.Collection<com.fleexspace.inbound.domain.InboundOrder.Status> statuses);
+
+    /**
+     * 首页区间单量（WP-10 盘点 #6）：按创建时间 [from, toExclusive) 逐仓计数并回最新创建时间，
+     * 供响应换算仓库当地时间。customerId=null 为全租户；restrictWarehouses=false 不限仓。
+     */
+    @Query("select o.warehouseId, count(o), max(o.createdAt) from InboundOrder o"
+            + " where o.tenantId = :tenantId"
+            + " and (:customerId is null or o.customerId = :customerId)"
+            + " and (:restrictWarehouses = false or o.warehouseId in :warehouseIds)"
+            + " and o.createdAt >= :from and o.createdAt < :toExclusive"
+            + " group by o.warehouseId")
+    List<Object[]> homeRangeCountsByWarehouse(@Param("tenantId") Long tenantId,
+                                              @Param("customerId") Long customerId,
+                                              @Param("restrictWarehouses") boolean restrictWarehouses,
+                                              @Param("warehouseIds") java.util.Collection<Long> warehouseIds,
+                                              @Param("from") java.time.Instant from,
+                                              @Param("toExclusive") java.time.Instant toExclusive);
 }

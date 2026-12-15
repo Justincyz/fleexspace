@@ -6,6 +6,7 @@ import com.fleexspace.integration.canonical.IntegrationCanonical;
 import com.fleexspace.integration.domain.IntegrationConnection;
 import com.fleexspace.integration.domain.IntegrationExceptionRecord;
 import com.fleexspace.integration.domain.IntegrationMessage;
+import com.fleexspace.integration.domain.ForecastPoolEntry;
 import com.fleexspace.integration.domain.OrderPoolEntry;
 import com.fleexspace.integration.repo.IntegrationConnectionRepository;
 import com.fleexspace.integration.repo.IntegrationMessageRepository;
@@ -31,6 +32,12 @@ public class IntegrationOutboxService {
 
     /** 最大发送尝试次数（次数与时限双上限，超限进死信）。 */
     static final int MAX_ATTEMPTS = 8;
+
+    /**
+     * 出站背压（盘点 A1，架构设计 §2.10 per-connection 公平调度）：
+     * 单轮冲刷每连接最多发送条数，超出部分留待下轮，单连接积压不饿死其他连接。
+     */
+    static final int MAX_DISPATCH_PER_CONNECTION_PER_RUN = 50;
 
     /** 回调传输接缝：生产为 HTTP 实现，测试以替身验证（不伪造已对接真实对方）。 */
     public interface CallbackTransport {
@@ -85,31 +92,77 @@ public class IntegrationOutboxService {
     public IntegrationMessage enqueue(Long tenantId, OrderPoolEntry pool,
                                       IntegrationCanonical.IntegrationEventType eventType,
                                       String payloadJson, String operator) {
+        return enqueueReturningNew(tenantId, pool, eventType, payloadJson, operator).message();
+    }
+
+    /** 入队结果：created=false 表示同事件同内容已入队（幂等命中，未重复入队）。 */
+    public record EnqueueResult(IntegrationMessage message, boolean created) {
+    }
+
+    @Transactional
+    public EnqueueResult enqueueReturningNew(Long tenantId, OrderPoolEntry pool,
+                                             IntegrationCanonical.IntegrationEventType eventType,
+                                             String payloadJson, String operator) {
         String dedupKey = pool.getDocNo() + ":" + eventType.name() + ":"
                 + CredentialCipher.fingerprint(payloadJson).substring(0, 16);
-        return messageRepository.findByTenantIdAndDedupKey(tenantId, dedupKey)
-                .orElseGet(() -> {
-                    IntegrationConnection conn = connectionRepository
-                            .findByTenantIdAndId(tenantId, pool.getConnectionId()).orElse(null);
-                    IntegrationMessage msg = new IntegrationMessage();
-                    msg.setTenantId(tenantId);
-                    msg.setDirection(IntegrationMessage.Direction.OUTBOUND);
-                    msg.setConnectionId(pool.getConnectionId());
-                    msg.setMessageType(eventType.name());
-                    msg.setDedupKey(dedupKey);
-                    msg.setPoolEntryId(pool.getId());
-                    msg.setExternalRef(pool.getExternalOrderNo());
-                    msg.setPayloadJson(payloadJson);
-                    msg.setPayloadFingerprint(CredentialCipher.fingerprint(payloadJson));
-                    msg.setStatus(conn == null || conn.getCallbackUrl() == null
-                            ? IntegrationMessage.Status.WAITING_ENDPOINT
-                            : IntegrationMessage.Status.PENDING);
-                    msg.setNextRetryAt(Instant.now());
-                    msg.setOwnerAccount(conn == null ? operator : conn.getApprovedBy());
-                    msg.setCreatedBy(operator);
-                    msg.setUpdatedBy(operator);
-                    return messageRepository.save(msg);
-                });
+        var existing = messageRepository.findByTenantIdAndDedupKey(tenantId, dedupKey);
+        if (existing.isPresent()) {
+            return new EnqueueResult(existing.get(), false);
+        }
+        IntegrationConnection conn = connectionRepository
+                .findByTenantIdAndId(tenantId, pool.getConnectionId()).orElse(null);
+        IntegrationMessage msg = new IntegrationMessage();
+        msg.setTenantId(tenantId);
+        msg.setDirection(IntegrationMessage.Direction.OUTBOUND);
+        msg.setConnectionId(pool.getConnectionId());
+        msg.setMessageType(eventType.name());
+        msg.setDedupKey(dedupKey);
+        msg.setPoolEntryId(pool.getId());
+        msg.setExternalRef(pool.getExternalOrderNo());
+        msg.setPayloadJson(payloadJson);
+        msg.setPayloadFingerprint(CredentialCipher.fingerprint(payloadJson));
+        msg.setStatus(conn == null || conn.getCallbackUrl() == null
+                ? IntegrationMessage.Status.WAITING_ENDPOINT
+                : IntegrationMessage.Status.PENDING);
+        msg.setNextRetryAt(Instant.now());
+        msg.setOwnerAccount(conn == null ? operator : conn.getApprovedBy());
+        msg.setCreatedBy(operator);
+        msg.setUpdatedBy(operator);
+        IntegrationMessage created = messageRepository.save(msg);
+        return new EnqueueResult(created, true);
+    }
+
+    /** 预报池回传事件入队（盘点 A2）：dedup/等待端点口径与订单池同源，落点绑预报池条目。 */
+    @Transactional
+    public IntegrationMessage enqueueForForecast(Long tenantId, ForecastPoolEntry pool,
+                                                 IntegrationCanonical.IntegrationEventType eventType,
+                                                 String payloadJson, String operator) {
+        String dedupKey = pool.getDocNo() + ":" + eventType.name() + ":"
+                + CredentialCipher.fingerprint(payloadJson).substring(0, 16);
+        var existing = messageRepository.findByTenantIdAndDedupKey(tenantId, dedupKey);
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+        IntegrationConnection conn = connectionRepository
+                .findByTenantIdAndId(tenantId, pool.getConnectionId()).orElse(null);
+        IntegrationMessage msg = new IntegrationMessage();
+        msg.setTenantId(tenantId);
+        msg.setDirection(IntegrationMessage.Direction.OUTBOUND);
+        msg.setConnectionId(pool.getConnectionId());
+        msg.setMessageType(eventType.name());
+        msg.setDedupKey(dedupKey);
+        msg.setForecastPoolEntryId(pool.getId());
+        msg.setExternalRef(pool.getExternalForecastNo());
+        msg.setPayloadJson(payloadJson);
+        msg.setPayloadFingerprint(CredentialCipher.fingerprint(payloadJson));
+        msg.setStatus(conn == null || conn.getCallbackUrl() == null
+                ? IntegrationMessage.Status.WAITING_ENDPOINT
+                : IntegrationMessage.Status.PENDING);
+        msg.setNextRetryAt(Instant.now());
+        msg.setOwnerAccount(conn == null ? operator : conn.getApprovedBy());
+        msg.setCreatedBy(operator);
+        msg.setUpdatedBy(operator);
+        return messageRepository.save(msg);
     }
 
     public record DispatchResult(int sent, int retried, int deadLettered, int waiting) {
@@ -127,7 +180,13 @@ public class IntegrationOutboxService {
                 tenantId, IntegrationMessage.Direction.OUTBOUND,
                 IntegrationMessage.Status.WAITING_ENDPOINT));
         int sent = 0, retried = 0, dead = 0, waiting = 0;
+        Map<Long, Integer> dispatchedPerConnection = new java.util.HashMap<>();
         for (IntegrationMessage msg : due) {
+            int used = dispatchedPerConnection.getOrDefault(msg.getConnectionId(), 0);
+            if (used >= MAX_DISPATCH_PER_CONNECTION_PER_RUN) {
+                continue;
+            }
+            dispatchedPerConnection.put(msg.getConnectionId(), used + 1);
             String outcome = dispatchOne(tenantId, msg.getId(), operator);
             switch (outcome) {
                 case "SENT" -> sent++;

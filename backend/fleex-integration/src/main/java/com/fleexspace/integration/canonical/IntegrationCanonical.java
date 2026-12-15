@@ -72,6 +72,13 @@ public final class IntegrationCanonical {
         ORDER_CANCELLED,
         ORDER_SHIPPED,
         INVENTORY_QUERIED,
+        // 预报来源侧（盘点 A2：入库预报/退件预报推单，与订单池同管道纪律）
+        FORECAST_PUSHED,
+        FORECAST_ACCEPTED_TO_POOL,
+        FORECAST_HELD,
+        FORECAST_RELEASED,
+        FORECAST_REJECTED,
+        FORECAST_CANCELLED,
         // 执行侧（二期启用，一期只定义词汇）
         EXECUTION_ACCEPTED,
         EXECUTION_REJECTED,
@@ -115,13 +122,13 @@ public final class IntegrationCanonical {
             boolean idempotencyKeySupported,
             int rateLimitPerMinute) {
 
-        /** 一期 ERP 推单摄入端能力声明（我方对外契约面，非厂商）。 */
+        /** ERP 推单摄入端能力声明（我方对外契约面，非厂商；盘点 A2 扩入库/退件预报）。 */
         public static CapabilityMatrix erpPushInbound() {
             return new CapabilityMatrix(
-                    Set.of("OUTBOUND_ORDER"),
+                    Set.of("OUTBOUND_ORDER", "INBOUND_FORECAST", "RETURN_FORECAST"),
                     false, true, true, true,
                     "QUERY_ON_DEMAND",
-                    "NONE_PHASE1",
+                    "FEE_DETAIL_CALLBACK",
                     true, true, 600);
         }
     }

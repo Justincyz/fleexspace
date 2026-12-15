@@ -1,0 +1,401 @@
+package com.fleexspace.integration.service;
+
+import com.fleexspace.common.error.BizException;
+import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.integration.canonical.PlatformCanonical;
+import com.fleexspace.integration.domain.IntegrationConnection;
+import com.fleexspace.integration.domain.IntegrationExceptionRecord;
+import com.fleexspace.integration.domain.IntegrationMessage;
+import com.fleexspace.integration.domain.PlatformConnection;
+import com.fleexspace.integration.domain.PlatformLocationMapping;
+import com.fleexspace.integration.domain.PlatformSkuMapping;
+import com.fleexspace.integration.domain.PlatformSyncRun;
+import com.fleexspace.integration.repo.IntegrationMessageRepository;
+import com.fleexspace.integration.repo.PlatformConnectionRepository;
+import com.fleexspace.integration.repo.PlatformLocationMappingRepository;
+import com.fleexspace.integration.repo.PlatformSkuMappingRepository;
+import com.fleexspace.integration.repo.PlatformSyncRunRepository;
+import com.fleexspace.inventory.service.InventoryQueryService;
+import com.fleexspace.masterdata.repo.WarehouseRepository;
+import com.fleexspace.platform.service.AuditService;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.List;
+
+/**
+ * 平台同步运行面（D0017 B2）：订单拉取（水位对账）/ webhook 摄入 /
+ * 库存回写（绝对量 + 比例/固定/临界公式）/ 发货确认。
+ * 订单一律进对接一期订单池（未知 SKU 挂起、业务身份键=
+ * 平台:店铺:平台单号防双通道重复）；平台仓单硬排除不进池；
+ * 每次运行落 int_platform_sync_run，失败绑异常队列不静默。
+ */
+@Service
+public class PlatformSyncService {
+
+    public record WebhookReceipt(String outcome, String topic, String poolDocNo,
+                                 String poolStatus, boolean duplicate) {
+    }
+
+    private final PlatformConnectionRepository connectionRepository;
+    private final PlatformSkuMappingRepository skuMappingRepository;
+    private final PlatformLocationMappingRepository locationMappingRepository;
+    private final PlatformSyncRunRepository runRepository;
+    private final IntegrationMessageRepository messageRepository;
+    private final PlatformConnectionService connectionService;
+    private final IntegrationConnectionService backingService;
+    private final IntegrationSupportService supportService;
+    private final OrderPoolService poolService;
+    private final PlatformAdapterRegistry registry;
+    private final InventoryQueryService inventoryQueryService;
+    private final WarehouseRepository warehouseRepository;
+    private final AuditService auditService;
+
+    public PlatformSyncService(PlatformConnectionRepository connectionRepository,
+                               PlatformSkuMappingRepository skuMappingRepository,
+                               PlatformLocationMappingRepository locationMappingRepository,
+                               PlatformSyncRunRepository runRepository,
+                               IntegrationMessageRepository messageRepository,
+                               PlatformConnectionService connectionService,
+                               IntegrationConnectionService backingService,
+                               IntegrationSupportService supportService,
+                               OrderPoolService poolService,
+                               PlatformAdapterRegistry registry,
+                               InventoryQueryService inventoryQueryService,
+                               WarehouseRepository warehouseRepository,
+                               AuditService auditService) {
+        this.connectionRepository = connectionRepository;
+        this.skuMappingRepository = skuMappingRepository;
+        this.locationMappingRepository = locationMappingRepository;
+        this.runRepository = runRepository;
+        this.messageRepository = messageRepository;
+        this.connectionService = connectionService;
+        this.backingService = backingService;
+        this.supportService = supportService;
+        this.poolService = poolService;
+        this.registry = registry;
+        this.inventoryQueryService = inventoryQueryService;
+        this.warehouseRepository = warehouseRepository;
+        this.auditService = auditService;
+    }
+
+    // ------------------------------------------------------------ 订单拉取
+
+    /** 水位拉取一轮：分页走完才推进水位；任一单失败整轮 PARTIAL 且水位不推进（重拉幂等）。 */
+    public PlatformSyncRun pullOrders(Long tenantId, Long connectionId, String operator) {
+        PlatformConnection conn = connectionService.get(tenantId, connectionId);
+        PlatformSyncRun run = startRun(conn, PlatformSyncRun.RunType.ORDER_PULL, operator);
+        run.setWatermarkFrom(conn.getOrderWatermark());
+        try {
+            String token = connectionService.accessToken(conn);
+            var adapter = registry.require(conn.getPlatformCode());
+            String cursor = null;
+            Instant maxWatermark = conn.getOrderWatermark();
+            int guard = 0;
+            do {
+                PlatformCanonical.OrderPullPage page = adapter.pullOrders(
+                        PlatformConnectionService.shopRef(conn), token,
+                        conn.getOrderWatermark(), cursor);
+                for (PlatformCanonical.PlatformOrderRecord record : page.orders()) {
+                    run.setFetched(run.getFetched() + 1);
+                    ingest(conn, record, null, run, operator);
+                    if (record.platformUpdatedAt() != null
+                            && (maxWatermark == null
+                                    || record.platformUpdatedAt().isAfter(maxWatermark))) {
+                        maxWatermark = record.platformUpdatedAt();
+                    }
+                }
+                if (page.watermark() != null
+                        && (maxWatermark == null || page.watermark().isAfter(maxWatermark))) {
+                    maxWatermark = page.watermark();
+                }
+                cursor = page.nextCursor();
+            } while (cursor != null && ++guard < 100);
+            boolean partial = run.getRejected() > 0;
+            if (!partial && maxWatermark != null) {
+                conn.setOrderWatermark(maxWatermark);
+                conn.setUpdatedBy(operator);
+                connectionRepository.save(conn);
+                run.setWatermarkTo(maxWatermark);
+            }
+            return finishRun(run, partial ? PlatformSyncRun.Status.PARTIAL
+                    : PlatformSyncRun.Status.SUCCEEDED, null, operator);
+        } catch (RuntimeException e) {
+            return finishRun(run, PlatformSyncRun.Status.FAILED, e.getMessage(), operator);
+        }
+    }
+
+    // ------------------------------------------------------------ webhook
+
+    /**
+     * webhook 摄入：边缘验签 → inbox 幂等（事件 id）→ 订单主题进池 /
+     * 解绑主题清令牌。验签失败 401 且登记异常，不进业务队列。
+     */
+    @Transactional
+    public WebhookReceipt receiveWebhook(String platformCode, String shopCode, String topic,
+                                         String eventId, String signature, String rawBody) {
+        PlatformConnection conn = connectionRepository
+                .findByPlatformCodeAndShopCode(platformCode, shopCode == null ? "" : shopCode.toLowerCase())
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                        "平台连接不存在: " + platformCode + "/" + shopCode));
+        var adapter = registry.require(platformCode);
+        String body = rawBody == null ? "" : rawBody;
+        if (!adapter.verifyWebhook(conn.getShopCode(), topic, signature, body)) {
+            // D-64-01：登记走独立事务，401 抛出回滚本事务时异常落点不丢
+            supportService.raiseIndependent(conn.getTenantId(), conn.getIntegrationConnectionId(),
+                    null, null,
+                    IntegrationExceptionRecord.Type.VALIDATION_FAILED,
+                    "平台 webhook 验签失败（" + platformCode + "/" + topic + "），已拒绝摄入",
+                    "platform-webhook");
+            throw new BizException(ErrorCode.AUTH_FAILED, "webhook 签名校验失败");
+        }
+        String dedupKey = "WH:" + conn.getId() + ":" + (eventId == null || eventId.isBlank()
+                ? CredentialCipher.fingerprint(body).substring(0, 32) : eventId.trim());
+        if (messageRepository.findByTenantIdAndDedupKey(conn.getTenantId(), dedupKey).isPresent()) {
+            return new WebhookReceipt("DUPLICATE", topic, null, null, true);
+        }
+        IntegrationMessage inbox = new IntegrationMessage();
+        inbox.setTenantId(conn.getTenantId());
+        inbox.setDirection(IntegrationMessage.Direction.INBOUND);
+        inbox.setConnectionId(conn.getIntegrationConnectionId());
+        inbox.setMessageType("PLATFORM_WEBHOOK:" + topic);
+        inbox.setDedupKey(dedupKey);
+        inbox.setExternalRef(eventId);
+        inbox.setStatus(IntegrationMessage.Status.RECEIVED);
+        inbox.setPayloadJson(body.length() > 8000 ? body.substring(0, 8000) : body);
+        inbox.setPayloadFingerprint(CredentialCipher.fingerprint(body));
+        inbox.setCreatedBy("platform-webhook");
+        inbox.setUpdatedBy("platform-webhook");
+        inbox = messageRepository.save(inbox);
+
+        WebhookReceipt receipt;
+        if (adapter.isDeauthorizationEvent(topic)) {
+            connectionService.disconnect(conn.getTenantId(), conn.getId(), "platform-webhook",
+                    "平台解绑/卸载事件: " + topic);
+            receipt = new WebhookReceipt("DEAUTHORIZED", topic, null, null, false);
+        } else {
+            PlatformCanonical.PlatformOrderRecord record = adapter.parseWebhookOrder(topic, body);
+            if (record == null) {
+                receipt = new WebhookReceipt("IGNORED_TOPIC", topic, null, null, false);
+            } else {
+                PlatformSyncRun run = startRun(conn, PlatformSyncRun.RunType.WEBHOOK,
+                        "platform-webhook");
+                run.setFetched(1);
+                OrderPoolService.PushReceipt pushed = ingest(conn, record, body, run,
+                        "platform-webhook");
+                finishRun(run, run.getRejected() > 0 ? PlatformSyncRun.Status.PARTIAL
+                        : PlatformSyncRun.Status.SUCCEEDED, null, "platform-webhook");
+                receipt = new WebhookReceipt(pushed == null ? "EXCLUDED" : pushed.outcome(), topic,
+                        pushed == null ? null : pushed.poolDocNo(),
+                        pushed == null ? null : pushed.status(), pushed != null && pushed.duplicate());
+            }
+        }
+        inbox.setStatus(IntegrationMessage.Status.PROCESSED);
+        inbox.setOutcome(receipt.outcome());
+        inbox.setUpdatedBy("platform-webhook");
+        messageRepository.save(inbox);
+        return receipt;
+    }
+
+    // ------------------------------------------------------------ 库存回写
+
+    /**
+     * 库存回写一轮：映射 × 位置逐项算目标量（比例向下取整/固定值/
+     * 临界兜底，规格 §11.1.6.1）→ 适配器绝对量设置。
+     * 未启用同步明示 SKIPPED，不假报已同步。
+     */
+    public PlatformSyncRun pushInventory(Long tenantId, Long connectionId, String operator) {
+        PlatformConnection conn = connectionService.get(tenantId, connectionId);
+        PlatformSyncRun run = startRun(conn, PlatformSyncRun.RunType.INVENTORY_PUSH, operator);
+        if (!conn.isInventorySyncEnabled()) {
+            return finishRun(run, PlatformSyncRun.Status.SKIPPED,
+                    "店铺库存同步开关未启用（规格 §11.1.3 店铺级开关）", operator);
+        }
+        try {
+            String token = connectionService.accessToken(conn);
+            var adapter = registry.require(conn.getPlatformCode());
+            List<PlatformLocationMapping> locations = locationMappingRepository
+                    .findByTenantIdAndPlatformConnectionId(tenantId, connectionId).stream()
+                    .filter(m -> m.getStatus() == PlatformLocationMapping.Status.ACTIVE).toList();
+            List<PlatformSkuMapping> skus = skuMappingRepository
+                    .findByTenantIdAndPlatformConnectionId(tenantId, connectionId).stream()
+                    .filter(m -> m.getStatus() == PlatformSkuMapping.Status.ACTIVE
+                            && m.getProductId() != null).toList();
+            for (PlatformLocationMapping location : locations) {
+                for (PlatformSkuMapping sku : skus) {
+                    run.setFetched(run.getFetched() + 1);
+                    int available = Math.max(0, inventoryQueryService.stockOf(tenantId,
+                            conn.getCustomerId(), location.getWarehouseId(), sku.getProductId())
+                            .positiveAvailable());
+                    Integer target = targetQty(conn, available);
+                    if (target == null) {
+                        run.setExcluded(run.getExcluded() + 1);
+                        continue;
+                    }
+                    try {
+                        adapter.setStock(PlatformConnectionService.shopRef(conn), token,
+                                new PlatformCanonical.InventoryLevelCommand(sku.getPlatformSku(),
+                                        sku.getPlatformInventoryItemId(),
+                                        location.getPlatformLocationId(), target));
+                        run.setAccepted(run.getAccepted() + 1);
+                    } catch (RuntimeException e) {
+                        run.setRejected(run.getRejected() + 1);
+                        supportService.raise(tenantId, conn.getIntegrationConnectionId(), null,
+                                location.getWarehouseId(),
+                                IntegrationExceptionRecord.Type.CALLBACK_FAILED,
+                                "库存回写失败（" + sku.getPlatformSku() + "@"
+                                        + location.getPlatformLocationId() + "）: " + e.getMessage(),
+                                operator);
+                    }
+                }
+            }
+            conn.setLastInventorySyncAt(Instant.now());
+            conn.setUpdatedBy(operator);
+            connectionRepository.save(conn);
+            return finishRun(run, run.getRejected() > 0 ? PlatformSyncRun.Status.PARTIAL
+                    : PlatformSyncRun.Status.SUCCEEDED, null, operator);
+        } catch (RuntimeException e) {
+            return finishRun(run, PlatformSyncRun.Status.FAILED, e.getMessage(), operator);
+        }
+    }
+
+    /** 目标量公式（规格 §11.1.6.1）；null = 临界兜底「不同步」。 */
+    static Integer targetQty(PlatformConnection conn, int positiveAvailable) {
+        if (conn.getInventoryMode() == PlatformConnection.InventoryMode.FIXED) {
+            return Math.max(0, conn.getFixedQty());
+        }
+        int scaled = (int) Math.floor(positiveAvailable * conn.getSyncRatioPercent() / 100.0);
+        if (scaled <= conn.getThresholdQty()) {
+            return switch (conn.getThresholdAction()) {
+                case SKIP -> null;
+                case SYNC_SYSTEM -> positiveAvailable;
+                case SYNC_FIXED -> Math.max(0, conn.getFixedQty());
+            };
+        }
+        return scaled;
+    }
+
+    // ------------------------------------------------------------ 发货确认
+
+    /** 发货确认 + tracking 回传（骨架手动触发面；出库完成自动触发登记接续）。 */
+    public PlatformSyncRun confirmShipment(Long tenantId, Long connectionId,
+                                           PlatformCanonical.ShipmentConfirmation confirmation,
+                                           String operator) {
+        PlatformConnection conn = connectionService.get(tenantId, connectionId);
+        PlatformSyncRun run = startRun(conn, PlatformSyncRun.RunType.FULFILLMENT_CONFIRM, operator);
+        run.setFetched(1);
+        try {
+            String token = connectionService.accessToken(conn);
+            registry.require(conn.getPlatformCode()).confirmShipment(
+                    PlatformConnectionService.shopRef(conn), token, confirmation);
+            run.setAccepted(1);
+            auditService.record(tenantId, "EMPLOYEE", operator, "PLATFORM_SHIPMENT_CONFIRMED",
+                    "PlatformConnection", String.valueOf(conn.getId()),
+                    "platformOrder=" + confirmation.platformOrderId()
+                            + " tracking=" + confirmation.trackingNo());
+            return finishRun(run, PlatformSyncRun.Status.SUCCEEDED, null, operator);
+        } catch (RuntimeException e) {
+            run.setRejected(1);
+            supportService.raise(tenantId, conn.getIntegrationConnectionId(), null, null,
+                    IntegrationExceptionRecord.Type.CALLBACK_FAILED,
+                    "发货确认回传失败（" + confirmation.platformOrderId() + "）: " + e.getMessage(),
+                    operator);
+            return finishRun(run, PlatformSyncRun.Status.FAILED, e.getMessage(), operator);
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public List<PlatformSyncRun> runs(Long tenantId, Long connectionId) {
+        return runRepository.findByTenantIdAndPlatformConnectionIdOrderByIdDesc(tenantId,
+                connectionId);
+    }
+
+    /** 调度面：逐租户授权连接拉单 + 库存回写（总开关默认关，部署开启）。 */
+    public int syncTenant(Long tenantId, String operator) {
+        int count = 0;
+        for (PlatformConnection conn : connectionRepository.findByTenantIdAndStatus(tenantId,
+                PlatformConnection.Status.AUTHORIZED)) {
+            pullOrders(tenantId, conn.getId(), operator);
+            if (conn.isInventorySyncEnabled()) {
+                pushInventory(tenantId, conn.getId(), operator);
+            }
+            count++;
+        }
+        return count;
+    }
+
+    // ------------------------------------------------------------ 摄入共用
+
+    private OrderPoolService.PushReceipt ingest(PlatformConnection conn,
+                                                PlatformCanonical.PlatformOrderRecord record,
+                                                String rawBody, PlatformSyncRun run,
+                                                String operator) {
+        if (!record.fulfillable()) {
+            // 平台仓单/他人位置硬排除（规格 §11.1.4.3）：计数留痕，不进池
+            run.setExcluded(run.getExcluded() + 1);
+            return null;
+        }
+        IntegrationConnection backing = backingService.get(conn.getTenantId(),
+                conn.getIntegrationConnectionId());
+        String warehouseCode = resolveWarehouseCode(conn, record.platformLocationId());
+        List<OrderPoolService.PushLine> lines = record.lines().stream()
+                .map(l -> new OrderPoolService.PushLine(l.externalSku(), l.qty(), l.declaredName(),
+                        null, null, null, null, l.declaredUnitPrice()))
+                .toList();
+        var cmd = new OrderPoolService.PushOrderCommand(
+                record.platformOrderId(),
+                conn.getPlatformCode() + ":" + conn.getShopCode() + ":" + record.platformOrderId(),
+                record.platformOrderNo(), conn.getShopCode(),
+                warehouseCode, conn.getDefaultChannelCode(),
+                record.recipientName(), record.recipientCountry(), record.recipientState(),
+                record.recipientCity(), record.recipientAddress(), record.recipientZip(),
+                record.declaredAmount(), record.declaredCurrency(), lines);
+        String payload = rawBody != null ? rawBody
+                : "platformOrderId=" + record.platformOrderId()
+                        + " rawStatus=" + record.rawStatus();
+        OrderPoolService.PushReceipt receipt = poolService.push(backing, cmd, payload);
+        switch (receipt.outcome()) {
+            case "ACCEPTED" -> run.setAccepted(run.getAccepted() + 1);
+            case "ACCEPTED_HELD" -> run.setHeld(run.getHeld() + 1);
+            case "DUPLICATE", "DUPLICATE_CONFLICT" -> run.setDuplicates(run.getDuplicates() + 1);
+            default -> run.setRejected(run.getRejected() + 1);
+        }
+        return receipt;
+    }
+
+    private String resolveWarehouseCode(PlatformConnection conn, String platformLocationId) {
+        if (platformLocationId == null || platformLocationId.isBlank()) {
+            return null;
+        }
+        return locationMappingRepository
+                .findByTenantIdAndPlatformConnectionIdAndPlatformLocationId(conn.getTenantId(),
+                        conn.getId(), platformLocationId)
+                .filter(m -> m.getStatus() == PlatformLocationMapping.Status.ACTIVE)
+                .flatMap(m -> warehouseRepository.findByTenantIdAndId(conn.getTenantId(),
+                        m.getWarehouseId()))
+                .map(w -> w.getCode())
+                .orElse(platformLocationId);
+    }
+
+    private PlatformSyncRun startRun(PlatformConnection conn, PlatformSyncRun.RunType type,
+                                     String operator) {
+        PlatformSyncRun run = new PlatformSyncRun();
+        run.setTenantId(conn.getTenantId());
+        run.setPlatformConnectionId(conn.getId());
+        run.setRunType(type);
+        run.setCreatedBy(operator);
+        run.setUpdatedBy(operator);
+        return runRepository.save(run);
+    }
+
+    private PlatformSyncRun finishRun(PlatformSyncRun run, PlatformSyncRun.Status status,
+                                      String error, String operator) {
+        run.setStatus(status);
+        run.setErrorMessage(error == null ? null
+                : error.length() > 1000 ? error.substring(0, 1000) : error);
+        run.setFinishedAt(Instant.now());
+        run.setUpdatedBy(operator);
+        return runRepository.save(run);
+    }
+}

@@ -45,19 +45,22 @@ public class IntegrationConnectionService {
     private final WarehouseRepository warehouseRepository;
     private final CredentialCipher cipher;
     private final AuditService auditService;
+    private final ConnectionRateLimiter rateLimiter;
 
     public IntegrationConnectionService(IntegrationConnectionRepository connectionRepository,
                                         IntegrationConnectionWarehouseRepository scopeRepository,
                                         CustomerRepository customerRepository,
                                         WarehouseRepository warehouseRepository,
                                         CredentialCipher cipher,
-                                        AuditService auditService) {
+                                        AuditService auditService,
+                                        ConnectionRateLimiter rateLimiter) {
         this.connectionRepository = connectionRepository;
         this.scopeRepository = scopeRepository;
         this.customerRepository = customerRepository;
         this.warehouseRepository = warehouseRepository;
         this.cipher = cipher;
         this.auditService = auditService;
+        this.rateLimiter = rateLimiter;
     }
 
     /** 登记连接（待审核）：不发凭证，审核通过才开通。 */
@@ -104,6 +107,74 @@ public class IntegrationConnectionService {
                 "IntegrationConnection", String.valueOf(conn.getId()),
                 "customerId=" + cmd.customerId() + " source=" + conn.getSourceSystemCode());
         return conn;
+    }
+
+    /**
+     * 平台店铺 backing 连接（D0017 B2）：订单池管道身份，authType=OAUTH，
+     * 不签发 AppKey/Secret（平台令牌在 int_platform_connection 保险库）；
+     * 登记即 PENDING_REVIEW，平台授权完成才转 ACTIVE（activatePlatformBacking）。
+     * sourceSystemCode=平台:店铺 使 (客户,来源,环境) 唯一约束容纳多店。
+     */
+    @Transactional
+    public IntegrationConnection createPlatformBacking(Long tenantId, Long customerId,
+                                                       String platformCode, String shopCode,
+                                                       List<Long> warehouseIds, boolean directRelease,
+                                                       String operator) {
+        String source = platformCode + ":" + shopCode;
+        if (connectionRepository.existsByTenantIdAndCustomerIdAndSourceSystemCodeAndEnvironment(
+                tenantId, customerId, source, IntegrationCanonical.Environment.PRODUCTION)) {
+            throw new BizException(ErrorCode.DUPLICATE_CODE, "该店铺已有平台连接: " + source);
+        }
+        if (warehouseIds == null || warehouseIds.isEmpty()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "平台连接必须声明仓库范围（至少一个仓库）");
+        }
+        for (Long warehouseId : warehouseIds) {
+            warehouseRepository.findByTenantIdAndId(tenantId, warehouseId)
+                    .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "仓库不存在: " + warehouseId));
+        }
+        IntegrationConnection conn = new IntegrationConnection();
+        conn.setTenantId(tenantId);
+        conn.setCustomerId(customerId);
+        conn.setSourceSystemCode(source);
+        conn.setAdapterId(platformCode + "-source");
+        conn.setAuthType(IntegrationCanonical.AuthType.OAUTH);
+        conn.setDirectRelease(directRelease);
+        conn.setCapabilityJson(platformCapabilityJson());
+        conn.setCreatedBy(operator);
+        conn.setUpdatedBy(operator);
+        conn = connectionRepository.save(conn);
+        replaceScope(tenantId, conn.getId(), warehouseIds, operator);
+        auditService.record(tenantId, "EMPLOYEE", operator, "PLATFORM_CONNECTION_CREATED",
+                "IntegrationConnection", String.valueOf(conn.getId()), "source=" + source);
+        return conn;
+    }
+
+    /** 平台授权完成/解绑时同步 backing 连接状态（不签发凭证）。 */
+    @Transactional
+    public IntegrationConnection setPlatformBackingStatus(Long tenantId, Long connectionId,
+                                                          IntegrationConnection.Status target, String operator) {
+        IntegrationConnection conn = get(tenantId, connectionId);
+        conn.setStatus(target);
+        if (target == IntegrationConnection.Status.ACTIVE && conn.getApprovedAt() == null) {
+            conn.setApprovedBy(operator);
+            conn.setApprovedAt(Instant.now());
+        }
+        conn.setUpdatedBy(operator);
+        return connectionRepository.save(conn);
+    }
+
+    private static String platformCapabilityJson() {
+        var cap = com.fleexspace.integration.canonical.PlatformCanonical.platformChannel();
+        return "{\"documentTypes\":" + cap.documentTypes().stream().sorted()
+                .map(t -> "\"" + t + "\"").toList()
+                + ",\"parcelLevelTracking\":" + cap.parcelLevelTracking()
+                + ",\"actualWeightDims\":" + cap.actualWeightDims()
+                + ",\"structuredExceptions\":" + cap.structuredExceptions()
+                + ",\"inventorySyncMode\":\"" + cap.inventorySyncMode() + "\""
+                + ",\"feeDataForm\":\"" + cap.feeDataForm() + "\""
+                + ",\"callbackSupported\":" + cap.callbackSupported()
+                + ",\"idempotencyKeySupported\":" + cap.idempotencyKeySupported()
+                + ",\"rateLimitPerMinute\":" + cap.rateLimitPerMinute() + "}";
     }
 
     /** 运营审核开通：签发 AppKey/Secret + 回调签名密钥（明文仅回执一次）。 */
@@ -234,6 +305,15 @@ public class IntegrationConnectionService {
         if (!CredentialCipher.constantTimeEquals(expected, signature.trim().toLowerCase())) {
             throw new BizException(ErrorCode.AUTH_FAILED, "签名校验失败");
         }
+        // 入站背压（盘点 A1，架构设计 §2.10）：验签通过后按连接令牌桶限流，
+        // 超限回 429 + 重试指引，不静默丢单；未鉴权流量不耗连接配额。
+        ConnectionRateLimiter.Decision decision =
+                rateLimiter.tryAcquire(conn.getId(), conn.getCapabilityJson());
+        if (!decision.allowed()) {
+            throw new BizException(ErrorCode.RATE_LIMITED,
+                    "连接请求超过限流上限 " + decision.limitPerMinute()
+                            + " 次/分钟，请在 " + decision.retryAfterSeconds() + " 秒后重试");
+        }
         return conn;
     }
 
@@ -284,7 +364,7 @@ public class IntegrationConnectionService {
 
     private static String capabilityJson() {
         var cap = IntegrationCanonical.CapabilityMatrix.erpPushInbound();
-        return "{\"documentTypes\":" + cap.documentTypes().stream()
+        return "{\"documentTypes\":" + cap.documentTypes().stream().sorted()
                 .map(t -> "\"" + t + "\"").toList()
                 + ",\"parcelLevelTracking\":" + cap.parcelLevelTracking()
                 + ",\"actualWeightDims\":" + cap.actualWeightDims()

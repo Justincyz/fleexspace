@@ -1,7 +1,11 @@
 package com.fleexspace.inbound.repo;
 
 import com.fleexspace.inbound.domain.ClaimOrder;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import java.util.Collection;
 import java.util.List;
@@ -14,6 +18,25 @@ public interface ClaimOrderRepository extends JpaRepository<ClaimOrder, Long> {
     List<ClaimOrder> findByTenantIdAndCustomerId(Long tenantId, Long customerId);
 
     List<ClaimOrder> findByTenantIdAndStatus(Long tenantId, ClaimOrder.Status status);
+
+    /**
+     * OMP 认领单列表（租户维度监管，盘点 A25）：status / customerId / warehouseId
+     * 可选筛选（null = 不过滤），keywordPattern 为服务层组装的大小写不敏感 like
+     * 模式（命中 docNo 或 trackingNo，null = 不过滤），按 id 降序服务端分页。
+     */
+    @Query("select c from ClaimOrder c where c.tenantId = :tenantId"
+            + " and (:status is null or c.status = :status)"
+            + " and (:customerId is null or c.customerId = :customerId)"
+            + " and (:warehouseId is null or c.warehouseId = :warehouseId)"
+            + " and (:keywordPattern is null or lower(c.docNo) like :keywordPattern"
+            + " or lower(c.trackingNo) like :keywordPattern)"
+            + " order by c.id desc")
+    Page<ClaimOrder> pageForTenant(@Param("tenantId") Long tenantId,
+                                   @Param("status") ClaimOrder.Status status,
+                                   @Param("customerId") Long customerId,
+                                   @Param("warehouseId") Long warehouseId,
+                                   @Param("keywordPattern") String keywordPattern,
+                                   Pageable pageable);
 
     /** 异常件队列汇集用（WMS 异常件处理后端包）：按仓 + 状态集取认领单。 */
     List<ClaimOrder> findByTenantIdAndWarehouseIdAndStatusIn(Long tenantId, Long warehouseId,

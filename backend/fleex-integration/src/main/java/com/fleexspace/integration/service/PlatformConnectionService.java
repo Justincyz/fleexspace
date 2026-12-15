@@ -1,0 +1,401 @@
+package com.fleexspace.integration.service;
+
+import com.fleexspace.common.error.BizException;
+import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.integration.canonical.PlatformCanonical;
+import com.fleexspace.integration.domain.IntegrationConnection;
+import com.fleexspace.integration.domain.IntegrationExceptionRecord;
+import com.fleexspace.integration.domain.IntegrationPairing;
+import com.fleexspace.integration.domain.PlatformConnection;
+import com.fleexspace.integration.domain.PlatformLocationMapping;
+import com.fleexspace.integration.domain.PlatformSkuMapping;
+import com.fleexspace.integration.repo.PlatformConnectionRepository;
+import com.fleexspace.integration.repo.PlatformLocationMappingRepository;
+import com.fleexspace.integration.repo.PlatformSkuMappingRepository;
+import com.fleexspace.masterdata.domain.Product;
+import com.fleexspace.masterdata.repo.CustomerRepository;
+import com.fleexspace.masterdata.repo.ProductRepository;
+import com.fleexspace.masterdata.repo.WarehouseRepository;
+import com.fleexspace.platform.domain.Store;
+import com.fleexspace.platform.repo.StoreRepository;
+import com.fleexspace.platform.service.AuditService;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+
+/**
+ * 平台连接与授权生命周期（D0017 B2 / 规格 §11.1.2.3）：
+ * 登记（建 backing 订单池连接）→ 发起授权（state 哈希落库）→
+ * 回调换令牌（密文落库、backing 转 ACTIVE、店铺授权状态同步）→
+ * 刷新（轮换整对原子替换，失败置 AUTH_EXPIRED + 异常落点）→
+ * 解绑（清令牌、停新同步，已生成单据不受影响）。
+ */
+@Service
+public class PlatformConnectionService {
+
+    static final Duration STATE_TTL = Duration.ofMinutes(15);
+    /** access token 提前刷新窗口。 */
+    static final Duration REFRESH_AHEAD = Duration.ofMinutes(5);
+
+    public record CreateCommand(Long customerId, String platformCode, String shopCode,
+                                String shopName, Long storeId, List<Long> warehouseIds,
+                                boolean directRelease, String defaultChannelCode, String remark) {
+    }
+
+    private final PlatformConnectionRepository connectionRepository;
+    private final PlatformSkuMappingRepository skuMappingRepository;
+    private final PlatformLocationMappingRepository locationMappingRepository;
+    private final IntegrationConnectionService backingService;
+    private final IntegrationSupportService supportService;
+    private final PlatformAdapterRegistry registry;
+    private final CredentialCipher cipher;
+    private final CustomerRepository customerRepository;
+    private final WarehouseRepository warehouseRepository;
+    private final ProductRepository productRepository;
+    private final StoreRepository storeRepository;
+    private final AuditService auditService;
+
+    public PlatformConnectionService(PlatformConnectionRepository connectionRepository,
+                                     PlatformSkuMappingRepository skuMappingRepository,
+                                     PlatformLocationMappingRepository locationMappingRepository,
+                                     IntegrationConnectionService backingService,
+                                     IntegrationSupportService supportService,
+                                     PlatformAdapterRegistry registry,
+                                     CredentialCipher cipher,
+                                     CustomerRepository customerRepository,
+                                     WarehouseRepository warehouseRepository,
+                                     ProductRepository productRepository,
+                                     StoreRepository storeRepository,
+                                     AuditService auditService) {
+        this.connectionRepository = connectionRepository;
+        this.skuMappingRepository = skuMappingRepository;
+        this.locationMappingRepository = locationMappingRepository;
+        this.backingService = backingService;
+        this.supportService = supportService;
+        this.registry = registry;
+        this.cipher = cipher;
+        this.customerRepository = customerRepository;
+        this.warehouseRepository = warehouseRepository;
+        this.productRepository = productRepository;
+        this.storeRepository = storeRepository;
+        this.auditService = auditService;
+    }
+
+    @Transactional
+    public PlatformConnection create(Long tenantId, CreateCommand cmd, String operator) {
+        if (cmd.customerId() == null || blank(cmd.platformCode()) || blank(cmd.shopCode())) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "客户、平台编码与店铺标识不能为空");
+        }
+        registry.require(cmd.platformCode().trim());
+        customerRepository.findByTenantIdAndId(tenantId, cmd.customerId())
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "客户不存在: " + cmd.customerId()));
+        String platform = cmd.platformCode().trim();
+        String shop = cmd.shopCode().trim().toLowerCase();
+        if (connectionRepository.existsByTenantIdAndCustomerIdAndPlatformCodeAndShopCode(
+                tenantId, cmd.customerId(), platform, shop)) {
+            throw new BizException(ErrorCode.DUPLICATE_CODE, "该客户在此平台下已有此店铺连接: " + shop);
+        }
+        IntegrationConnection backing = backingService.createPlatformBacking(tenantId, cmd.customerId(),
+                platform, shop, cmd.warehouseIds(), cmd.directRelease(), operator);
+        PlatformConnection conn = new PlatformConnection();
+        conn.setTenantId(tenantId);
+        conn.setCustomerId(cmd.customerId());
+        conn.setPlatformCode(platform);
+        conn.setShopCode(shop);
+        conn.setShopName(cmd.shopName());
+        conn.setStoreId(cmd.storeId());
+        conn.setIntegrationConnectionId(backing.getId());
+        conn.setDefaultChannelCode(blankToNull(cmd.defaultChannelCode()));
+        conn.setRemark(cmd.remark());
+        conn.setCreatedBy(operator);
+        conn.setUpdatedBy(operator);
+        conn = connectionRepository.save(conn);
+        auditService.record(tenantId, "EMPLOYEE", operator, "PLATFORM_CONNECTION_REGISTERED",
+                "PlatformConnection", String.valueOf(conn.getId()),
+                "platform=" + platform + " shop=" + shop);
+        return conn;
+    }
+
+    /** 发起授权：生成 state（哈希落库、15 分钟有效），回跳转 URL。 */
+    @Transactional
+    public PlatformCanonical.AuthorizationStart beginAuthorization(Long tenantId, Long id,
+                                                                   String operator) {
+        PlatformConnection conn = get(tenantId, id);
+        if (conn.getStatus() == PlatformConnection.Status.DISABLED) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "已解绑连接不可再授权，须重新登记");
+        }
+        String state = CredentialCipher.newSecret();
+        conn.setOauthStateHash(CredentialCipher.fingerprint(state));
+        conn.setOauthStateExpiresAt(Instant.now().plus(STATE_TTL));
+        conn.setStatus(PlatformConnection.Status.AUTHORIZING);
+        conn.setUpdatedBy(operator);
+        connectionRepository.save(conn);
+        String url = registry.require(conn.getPlatformCode())
+                .buildAuthorizeUrl(shopRef(conn), state);
+        return new PlatformCanonical.AuthorizationStart(url, state, conn.getOauthStateExpiresAt());
+    }
+
+    /** 授权回调：验 state → 换令牌 → 密文落库 → backing ACTIVE。 */
+    @Transactional
+    public PlatformConnection completeAuthorization(String platformCode, String shopCode,
+                                                    String code, String state) {
+        PlatformConnection conn = connectionRepository
+                .findByPlatformCodeAndShopCode(platformCode, shopCode.toLowerCase())
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                        "平台连接不存在: " + platformCode + "/" + shopCode));
+        if (conn.getOauthStateHash() == null || state == null
+                || !CredentialCipher.constantTimeEquals(conn.getOauthStateHash(),
+                        CredentialCipher.fingerprint(state))
+                || conn.getOauthStateExpiresAt() == null
+                || conn.getOauthStateExpiresAt().isBefore(Instant.now())) {
+            throw new BizException(ErrorCode.AUTH_FAILED, "OAuth state 校验失败或已过期，请重新发起授权");
+        }
+        PlatformCanonical.OAuthTokens tokens = registry.require(platformCode)
+                .exchangeCode(shopRef(conn), code);
+        applyTokens(conn, tokens);
+        conn.setOauthStateHash(null);
+        conn.setOauthStateExpiresAt(null);
+        conn.setStatus(PlatformConnection.Status.AUTHORIZED);
+        conn.setAuthorizedAt(Instant.now());
+        if (conn.getOrderWatermark() == null) {
+            // 首次同步窗口（规格 §11.1.4.1：授权当天同步 5 天内，系统参数口径先行常量）
+            conn.setOrderWatermark(Instant.now().minus(Duration.ofDays(5)));
+        }
+        conn.setUpdatedBy("platform-oauth");
+        conn = connectionRepository.save(conn);
+        backingService.setPlatformBackingStatus(conn.getTenantId(),
+                conn.getIntegrationConnectionId(), IntegrationConnection.Status.ACTIVE,
+                "platform-oauth");
+        syncStoreAuth(conn, Store.AuthStatus.AUTHORIZED);
+        auditService.record(conn.getTenantId(), "INTEGRATION", "platform:" + platformCode,
+                "PLATFORM_AUTHORIZED", "PlatformConnection", String.valueOf(conn.getId()),
+                "shop=" + conn.getShopCode());
+        return conn;
+    }
+
+    /**
+     * 取可用 access token：临期自动刷新（轮换整对原子替换）；
+     * 刷新失败置 AUTH_EXPIRED + 异常落点并抛错，不拿旧令牌硬闯。
+     */
+    @Transactional
+    public String accessToken(PlatformConnection conn) {
+        if (conn.getStatus() != PlatformConnection.Status.AUTHORIZED) {
+            throw new BizException(ErrorCode.FORBIDDEN,
+                    "平台连接未授权或已暂停，当前状态: " + conn.getStatus());
+        }
+        boolean expiring = conn.getTokenExpiresAt() != null
+                && conn.getTokenExpiresAt().isBefore(Instant.now().plus(REFRESH_AHEAD));
+        if (!expiring) {
+            return cipher.decrypt(conn.getAccessTokenCipher());
+        }
+        return refresh(conn, "platform-refresh").accessToken();
+    }
+
+    @Transactional
+    public PlatformCanonical.OAuthTokens refresh(PlatformConnection conn, String operator) {
+        if (conn.getRefreshTokenCipher() == null) {
+            markAuthExpired(conn, "无 refresh token，须重新授权", operator);
+            throw new BizException(ErrorCode.AUTH_FAILED, "平台令牌已过期且无 refresh token，请重新授权");
+        }
+        PlatformCanonical.OAuthTokens tokens;
+        try {
+            tokens = registry.require(conn.getPlatformCode())
+                    .refreshTokens(shopRef(conn), cipher.decrypt(conn.getRefreshTokenCipher()));
+        } catch (RuntimeException e) {
+            markAuthExpired(conn, "令牌刷新失败: " + e.getMessage(), operator);
+            throw new BizException(ErrorCode.AUTH_FAILED, "平台令牌刷新失败，已置授权异常: " + e.getMessage());
+        }
+        applyTokens(conn, tokens);
+        conn.setStatus(PlatformConnection.Status.AUTHORIZED);
+        conn.setUpdatedBy(operator);
+        connectionRepository.save(conn);
+        return tokens;
+    }
+
+    /** 解绑/卸载：清令牌、backing 停用；存量池单/出库单不受影响。 */
+    @Transactional
+    public PlatformConnection disconnect(Long tenantId, Long id, String operator, String reason) {
+        PlatformConnection conn = get(tenantId, id);
+        conn.setAccessTokenCipher(null);
+        conn.setRefreshTokenCipher(null);
+        conn.setTokenExpiresAt(null);
+        conn.setRefreshExpiresAt(null);
+        conn.setOauthStateHash(null);
+        conn.setOauthStateExpiresAt(null);
+        conn.setStatus(PlatformConnection.Status.DISABLED);
+        conn.setUpdatedBy(operator);
+        conn = connectionRepository.save(conn);
+        backingService.setPlatformBackingStatus(tenantId, conn.getIntegrationConnectionId(),
+                IntegrationConnection.Status.DISABLED, operator);
+        syncStoreAuth(conn, Store.AuthStatus.UNAUTHORIZED);
+        auditService.record(tenantId, "EMPLOYEE", operator, "PLATFORM_DISCONNECTED",
+                "PlatformConnection", String.valueOf(conn.getId()), reason == null ? "" : reason);
+        return conn;
+    }
+
+    @Transactional
+    public PlatformConnection changeSyncSettings(Long tenantId, Long id, Boolean inventorySyncEnabled,
+                                                 PlatformConnection.InventoryMode mode,
+                                                 Integer ratioPercent, Integer fixedQty,
+                                                 Integer thresholdQty,
+                                                 PlatformConnection.ThresholdAction thresholdAction,
+                                                 String defaultChannelCode, String operator) {
+        PlatformConnection conn = get(tenantId, id);
+        if (inventorySyncEnabled != null) conn.setInventorySyncEnabled(inventorySyncEnabled);
+        if (mode != null) conn.setInventoryMode(mode);
+        if (ratioPercent != null) {
+            if (ratioPercent < 0 || ratioPercent > 1000) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED, "同步比例须在 0–1000% 之间");
+            }
+            conn.setSyncRatioPercent(ratioPercent);
+        }
+        if (fixedQty != null) conn.setFixedQty(Math.max(0, fixedQty));
+        if (thresholdQty != null) conn.setThresholdQty(Math.max(0, thresholdQty));
+        if (thresholdAction != null) conn.setThresholdAction(thresholdAction);
+        if (defaultChannelCode != null) conn.setDefaultChannelCode(blankToNull(defaultChannelCode));
+        conn.setUpdatedBy(operator);
+        return connectionRepository.save(conn);
+    }
+
+    // ------------------------------------------------------------ 映射维护
+
+    @Transactional
+    public PlatformSkuMapping upsertSkuMapping(Long tenantId, Long connectionId, String platformSku,
+                                               String platformProductId, String platformVariantId,
+                                               String platformInventoryItemId, Long productId,
+                                               String operator) {
+        PlatformConnection conn = get(tenantId, connectionId);
+        if (blank(platformSku)) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "平台 SKU 不能为空");
+        }
+        Product product = null;
+        if (productId != null) {
+            product = productRepository.findByTenantIdAndId(tenantId, productId)
+                    .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "产品不存在: " + productId));
+            if (!product.getCustomerId().equals(conn.getCustomerId())) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED, "产品不属于该店铺客户");
+            }
+        }
+        PlatformSkuMapping mapping = skuMappingRepository
+                .findByTenantIdAndPlatformConnectionIdAndPlatformSku(tenantId, connectionId,
+                        platformSku.trim())
+                .orElseGet(PlatformSkuMapping::new);
+        mapping.setTenantId(tenantId);
+        mapping.setPlatformConnectionId(connectionId);
+        mapping.setPlatformSku(platformSku.trim());
+        mapping.setPlatformProductId(blankToNull(platformProductId));
+        mapping.setPlatformVariantId(blankToNull(platformVariantId));
+        mapping.setPlatformInventoryItemId(blankToNull(platformInventoryItemId));
+        mapping.setProductId(product == null ? null : product.getId());
+        mapping.setSystemSku(product == null ? null : product.getSku());
+        mapping.setStatus(product == null ? PlatformSkuMapping.Status.PENDING_REVIEW
+                : PlatformSkuMapping.Status.ACTIVE);
+        mapping.setCreatedBy(mapping.getCreatedBy() == null ? operator : mapping.getCreatedBy());
+        mapping.setUpdatedBy(operator);
+        mapping = skuMappingRepository.save(mapping);
+        if (product != null) {
+            // 订单池 SKU 解析同源：配对中心同步 upsert
+            supportService.upsertPairing(tenantId, conn.getIntegrationConnectionId(),
+                    IntegrationPairing.PairingType.SKU, platformSku.trim(),
+                    product.getId(), product.getSku(), operator);
+        }
+        return mapping;
+    }
+
+    @Transactional
+    public PlatformLocationMapping upsertLocationMapping(Long tenantId, Long connectionId,
+                                                         String platformLocationId,
+                                                         String platformLocationCode,
+                                                         Long warehouseId, String operator) {
+        PlatformConnection conn = get(tenantId, connectionId);
+        if (blank(platformLocationId) || warehouseId == null) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "平台位置标识与系统仓不能为空");
+        }
+        var warehouse = warehouseRepository.findByTenantIdAndId(tenantId, warehouseId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "仓库不存在: " + warehouseId));
+        PlatformLocationMapping mapping = locationMappingRepository
+                .findByTenantIdAndPlatformConnectionIdAndPlatformLocationId(tenantId, connectionId,
+                        platformLocationId.trim())
+                .orElseGet(PlatformLocationMapping::new);
+        mapping.setTenantId(tenantId);
+        mapping.setPlatformConnectionId(connectionId);
+        mapping.setPlatformLocationId(platformLocationId.trim());
+        mapping.setPlatformLocationCode(blankToNull(platformLocationCode));
+        mapping.setWarehouseId(warehouseId);
+        mapping.setStatus(PlatformLocationMapping.Status.ACTIVE);
+        mapping.setCreatedBy(mapping.getCreatedBy() == null ? operator : mapping.getCreatedBy());
+        mapping.setUpdatedBy(operator);
+        mapping = locationMappingRepository.save(mapping);
+        supportService.upsertPairing(tenantId, conn.getIntegrationConnectionId(),
+                IntegrationPairing.PairingType.WAREHOUSE, platformLocationId.trim(),
+                warehouseId, warehouse.getCode(), operator);
+        return mapping;
+    }
+
+    @Transactional(readOnly = true)
+    public PlatformConnection get(Long tenantId, Long id) {
+        return connectionRepository.findByTenantIdAndId(tenantId, id)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "平台连接不存在: " + id));
+    }
+
+    @Transactional(readOnly = true)
+    public List<PlatformConnection> list(Long tenantId) {
+        return connectionRepository.findByTenantIdOrderByIdDesc(tenantId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<PlatformSkuMapping> skuMappings(Long tenantId, Long connectionId) {
+        return skuMappingRepository.findByTenantIdAndPlatformConnectionId(tenantId, connectionId);
+    }
+
+    @Transactional(readOnly = true)
+    public List<PlatformLocationMapping> locationMappings(Long tenantId, Long connectionId) {
+        return locationMappingRepository.findByTenantIdAndPlatformConnectionId(tenantId, connectionId);
+    }
+
+    public static PlatformCanonical.ShopRef shopRef(PlatformConnection conn) {
+        return new PlatformCanonical.ShopRef(conn.getPlatformCode(), conn.getShopCode(),
+                conn.getShopName());
+    }
+
+    private void applyTokens(PlatformConnection conn, PlatformCanonical.OAuthTokens tokens) {
+        conn.setAccessTokenCipher(cipher.encrypt(tokens.accessToken()));
+        conn.setRefreshTokenCipher(tokens.refreshToken() == null ? null
+                : cipher.encrypt(tokens.refreshToken()));
+        conn.setTokenExpiresAt(tokens.accessExpiresAt());
+        conn.setRefreshExpiresAt(tokens.refreshExpiresAt());
+        if (tokens.scopes() != null) {
+            conn.setScopes(tokens.scopes());
+        }
+    }
+
+    private void markAuthExpired(PlatformConnection conn, String reason, String operator) {
+        conn.setStatus(PlatformConnection.Status.AUTH_EXPIRED);
+        conn.setUpdatedBy(operator);
+        connectionRepository.save(conn);
+        supportService.raise(conn.getTenantId(), conn.getIntegrationConnectionId(), null, null,
+                IntegrationExceptionRecord.Type.CALLBACK_FAILED,
+                "平台授权异常（" + conn.getPlatformCode() + "/" + conn.getShopCode() + "）: " + reason
+                        + "；出清：重新授权",
+                operator);
+        syncStoreAuth(conn, Store.AuthStatus.EXPIRED);
+    }
+
+    private void syncStoreAuth(PlatformConnection conn, Store.AuthStatus status) {
+        if (conn.getStoreId() == null) {
+            return;
+        }
+        storeRepository.findByTenantIdAndId(conn.getTenantId(), conn.getStoreId()).ifPresent(store -> {
+            store.setAuthStatus(status);
+            store.setConnectionId(String.valueOf(conn.getId()));
+            store.setCredentialRef("int_platform_connection:" + conn.getId());
+            storeRepository.save(store);
+        });
+    }
+
+    private static boolean blank(String v) { return v == null || v.isBlank(); }
+    private static String blankToNull(String v) { return blank(v) ? null : v.trim(); }
+}

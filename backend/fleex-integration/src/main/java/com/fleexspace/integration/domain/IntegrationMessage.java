@@ -59,6 +59,10 @@ public class IntegrationMessage extends BaseEntity {
     @Column(name = "pool_entry_id")
     private Long poolEntryId;
 
+    /** 预报池落点（盘点 A2；与订单池 pool_entry_id 分开，不混义）。 */
+    @Column(name = "forecast_pool_entry_id")
+    private Long forecastPoolEntryId;
+
     @Column(name = "external_ref", length = 128)
     private String externalRef;
 
@@ -101,6 +105,8 @@ public class IntegrationMessage extends BaseEntity {
     public void setDedupKey(String v) { this.dedupKey = v; }
     public Long getPoolEntryId() { return poolEntryId; }
     public void setPoolEntryId(Long v) { this.poolEntryId = v; }
+    public Long getForecastPoolEntryId() { return forecastPoolEntryId; }
+    public void setForecastPoolEntryId(Long v) { this.forecastPoolEntryId = v; }
     public String getExternalRef() { return externalRef; }
     public void setExternalRef(String v) { this.externalRef = v; }
     public Status getStatus() { return status; }

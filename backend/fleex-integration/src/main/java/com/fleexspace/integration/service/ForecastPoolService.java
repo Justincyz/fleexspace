@@ -1,0 +1,917 @@
+package com.fleexspace.integration.service;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fleexspace.common.error.BizException;
+import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.inbound.domain.InboundOrder;
+import com.fleexspace.inbound.domain.ReturnOrder;
+import com.fleexspace.inbound.repo.InboundOrderRepository;
+import com.fleexspace.inbound.repo.ReturnOrderRepository;
+import com.fleexspace.inbound.service.InboundService;
+import com.fleexspace.inbound.service.ReturnService;
+import com.fleexspace.integration.canonical.IntegrationCanonical;
+import com.fleexspace.integration.domain.ForecastPoolEntry;
+import com.fleexspace.integration.domain.ForecastPoolLine;
+import com.fleexspace.integration.domain.IntegrationConnection;
+import com.fleexspace.integration.domain.IntegrationExceptionRecord;
+import com.fleexspace.integration.domain.IntegrationMessage;
+import com.fleexspace.integration.domain.IntegrationPairing;
+import com.fleexspace.integration.repo.ForecastPoolEntryRepository;
+import com.fleexspace.integration.repo.ForecastPoolLineRepository;
+import com.fleexspace.integration.repo.IntegrationMessageRepository;
+import com.fleexspace.masterdata.domain.Product;
+import com.fleexspace.masterdata.domain.Warehouse;
+import com.fleexspace.masterdata.repo.ProductRepository;
+import com.fleexspace.masterdata.repo.WarehouseRepository;
+import com.fleexspace.outbound.service.OutboundDocNoGenerator;
+import com.fleexspace.platform.service.AuditService;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 预报池与预报推单摄入（盘点 A2，规格 §11.3 同管道纪律）：
+ * 入库预报/退件预报先进预报池（接单 ≠ 已建入库/退件单）、连接 directRelease
+ * 规则可配直通、未知 SKU 自动建档待审核整单挂起、业务身份键强制去重
+ * （同预报类型内）、重复推单返回原单、校验失败结构化回执 + 异常落点。
+ * 放行转核心单据走同一建单链：入库单建单→提交→审核推进至待入库
+ * （SUBMITTED，收货作业面可见），退件单建单为 FORECAST 未到仓；
+ * 停用仓/产品归属等核心校验不因来源绕过。服务商退件无推单入口
+ * （系统自动归类，批次 L3 口径），摄入结构化拒绝。
+ */
+@Service
+public class ForecastPoolService {
+
+    /** 明细行上限与订单池同口径（契约 maxItems 100）。 */
+    static final int MAX_LINES = 100;
+
+    public record InboundForecastCommand(String externalForecastNo, String businessIdentityKey,
+                                         String externalWarehouseCode, String trackingNo,
+                                         String arrivalType, String loadingType,
+                                         List<OrderPoolService.PushLine> lines,
+                                         String expectedArrivalDate) {
+    }
+
+    public record ReturnForecastCommand(String externalForecastNo, String businessIdentityKey,
+                                        String externalWarehouseCode, String trackingNo,
+                                        String returnType, String removalOrderNo, Boolean fba,
+                                        List<OrderPoolService.PushLine> lines) {
+    }
+
+    /** 结构化回执：逐单成败明示，不整批回滚。 */
+    public record ForecastReceipt(String outcome, String poolDocNo, String forecastType,
+                                  String externalForecastNo, String status, boolean duplicate,
+                                  List<String> errors, String documentDocNo) {
+    }
+
+    public record ForecastPoolView(ForecastPoolEntry entry, List<ForecastPoolLine> lines) {
+    }
+
+    public record ForecastStatusView(String poolDocNo, String forecastType,
+                                     String externalForecastNo, String poolStatus,
+                                     String documentDocNo, String documentStatus,
+                                     String arrivalStatus, String trackingNo,
+                                     String holdReason) {
+    }
+
+    /** 两类预报归一后的摄入形态（类型专属字段互斥落池）。 */
+    private record Normalized(ForecastPoolEntry.ForecastType type, String externalForecastNo,
+                              String businessIdentityKey, String externalWarehouseCode,
+                              String trackingNo, String arrivalType, String loadingType,
+                              String expectedArrivalDate,
+                              String returnType, String removalOrderNo, boolean fba,
+                              List<OrderPoolService.PushLine> lines) {
+    }
+
+    private final ForecastPoolEntryRepository poolRepository;
+    private final ForecastPoolLineRepository lineRepository;
+    private final IntegrationMessageRepository messageRepository;
+    private final IntegrationConnectionService connectionService;
+    private final IntegrationSupportService supportService;
+    private final IntegrationOutboxService outboxService;
+    private final ProductRepository productRepository;
+    private final WarehouseRepository warehouseRepository;
+    private final InboundService inboundService;
+    private final ReturnService returnService;
+    private final InboundOrderRepository inboundOrderRepository;
+    private final ReturnOrderRepository returnOrderRepository;
+    private final OutboundDocNoGenerator docNoGenerator;
+    private final AuditService auditService;
+    private final TransactionTemplate tx;
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
+    public ForecastPoolService(ForecastPoolEntryRepository poolRepository,
+                               ForecastPoolLineRepository lineRepository,
+                               IntegrationMessageRepository messageRepository,
+                               IntegrationConnectionService connectionService,
+                               IntegrationSupportService supportService,
+                               IntegrationOutboxService outboxService,
+                               ProductRepository productRepository,
+                               WarehouseRepository warehouseRepository,
+                               InboundService inboundService,
+                               ReturnService returnService,
+                               InboundOrderRepository inboundOrderRepository,
+                               ReturnOrderRepository returnOrderRepository,
+                               OutboundDocNoGenerator docNoGenerator,
+                               AuditService auditService,
+                               PlatformTransactionManager transactionManager) {
+        this.poolRepository = poolRepository;
+        this.lineRepository = lineRepository;
+        this.messageRepository = messageRepository;
+        this.connectionService = connectionService;
+        this.supportService = supportService;
+        this.outboxService = outboxService;
+        this.productRepository = productRepository;
+        this.warehouseRepository = warehouseRepository;
+        this.inboundService = inboundService;
+        this.returnService = returnService;
+        this.inboundOrderRepository = inboundOrderRepository;
+        this.returnOrderRepository = returnOrderRepository;
+        this.docNoGenerator = docNoGenerator;
+        this.auditService = auditService;
+        this.tx = new TransactionTemplate(transactionManager);
+    }
+
+    // ------------------------------------------------------------ 摄入
+
+    public ForecastReceipt pushInbound(IntegrationConnection conn, InboundForecastCommand cmd,
+                                       String rawBody) {
+        return push(conn, new Normalized(ForecastPoolEntry.ForecastType.INBOUND,
+                cmd.externalForecastNo(), cmd.businessIdentityKey(), cmd.externalWarehouseCode(),
+                cmd.trackingNo(), cmd.arrivalType(), cmd.loadingType(),
+                cmd.expectedArrivalDate(), null, null, false,
+                cmd.lines()), rawBody);
+    }
+
+    public ForecastReceipt pushReturn(IntegrationConnection conn, ReturnForecastCommand cmd,
+                                      String rawBody) {
+        return push(conn, new Normalized(ForecastPoolEntry.ForecastType.RETURN,
+                cmd.externalForecastNo(), cmd.businessIdentityKey(), cmd.externalWarehouseCode(),
+                cmd.trackingNo(), null, null, null, cmd.returnType(), cmd.removalOrderNo(),
+                Boolean.TRUE.equals(cmd.fba()), cmd.lines()), rawBody);
+    }
+
+    /**
+     * 预报推单摄入：inbox 落痕 → 双键幂等查重 → 结构校验 → 仓库/SKU 配对解析
+     * → 进池（待放行/挂起/拒绝）→ 回传接单事件 → 直通规则自动放行。
+     */
+    private ForecastReceipt push(IntegrationConnection conn, Normalized cmd, String rawBody) {
+        String operator = "integration:" + conn.getSourceSystemCode();
+        String fingerprint = CredentialCipher.fingerprint(rawBody == null ? "" : rawBody);
+        ForecastReceipt receipt = tx.execute(
+                status -> ingest(conn, cmd, rawBody, fingerprint, operator));
+        // 直通放行在摄入事务外执行（放行失败不回滚接单事实）
+        if (receipt != null && conn.isDirectRelease()
+                && ForecastPoolEntry.Status.PENDING_RELEASE.name().equals(receipt.status())) {
+            try {
+                ForecastPoolEntry released = release(conn.getTenantId(),
+                        poolRepository.findByTenantIdAndConnectionIdAndForecastTypeAndExternalForecastNo(
+                                        conn.getTenantId(), conn.getId(), cmd.type(),
+                                        cmd.externalForecastNo().trim())
+                                .orElseThrow().getId(), operator);
+                return new ForecastReceipt(receipt.outcome(), receipt.poolDocNo(),
+                        receipt.forecastType(), receipt.externalForecastNo(),
+                        released.getStatus().name(), receipt.duplicate(), receipt.errors(),
+                        released.getDocumentDocNo());
+            } catch (BizException e) {
+                return new ForecastReceipt(receipt.outcome(), receipt.poolDocNo(),
+                        receipt.forecastType(), receipt.externalForecastNo(),
+                        ForecastPoolEntry.Status.RELEASE_HELD.name(), receipt.duplicate(),
+                        List.of(e.getMessage()), receipt.documentDocNo());
+            }
+        }
+        return receipt;
+    }
+
+    private ForecastReceipt ingest(IntegrationConnection conn, Normalized cmd, String rawBody,
+                                   String fingerprint, String operator) {
+        Long tenantId = conn.getTenantId();
+        List<String> errors = validateStructure(cmd);
+        String externalNo = cmd.externalForecastNo() == null ? "" : cmd.externalForecastNo().trim();
+
+        // inbox 落痕（dedupKey 唯一；重复推单命中原记录）
+        String dedupKey = "IN-FC:" + conn.getId() + ":" + cmd.type() + ":"
+                + (externalNo.isEmpty() ? fingerprint.substring(0, 32) : externalNo);
+        IntegrationMessage inbox = messageRepository.findByTenantIdAndDedupKey(tenantId, dedupKey)
+                .orElse(null);
+        if (inbox == null) {
+            inbox = new IntegrationMessage();
+            inbox.setTenantId(tenantId);
+            inbox.setDirection(IntegrationMessage.Direction.INBOUND);
+            inbox.setConnectionId(conn.getId());
+            inbox.setMessageType(IntegrationCanonical.IntegrationEventType.FORECAST_PUSHED.name());
+            inbox.setDedupKey(dedupKey);
+            inbox.setExternalRef(externalNo);
+            inbox.setStatus(IntegrationMessage.Status.RECEIVED);
+            inbox.setPayloadJson(truncate(rawBody));
+            inbox.setPayloadFingerprint(fingerprint);
+            inbox.setCreatedBy(operator);
+            inbox.setUpdatedBy(operator);
+            inbox = messageRepository.save(inbox);
+        }
+
+        // 幂等查重一：同连接同类型同外部预报号 → 返回原单（内容变更明示冲突，不覆盖）
+        if (!externalNo.isEmpty()) {
+            var existing = poolRepository
+                    .findByTenantIdAndConnectionIdAndForecastTypeAndExternalForecastNo(
+                            tenantId, conn.getId(), cmd.type(), externalNo);
+            if (existing.isPresent()) {
+                return duplicateReceipt(conn, existing.get(), fingerprint, operator,
+                        "同连接重复推单，返回原单");
+            }
+        }
+        // 幂等查重二：业务身份键同类型跨来源去重
+        if (cmd.businessIdentityKey() != null && !cmd.businessIdentityKey().isBlank()) {
+            var existing = poolRepository
+                    .findByTenantIdAndCustomerIdAndForecastTypeAndBusinessIdentityKey(
+                            tenantId, conn.getCustomerId(), cmd.type(),
+                            cmd.businessIdentityKey().trim());
+            if (existing.isPresent()) {
+                return duplicateReceipt(conn, existing.get(), fingerprint, operator,
+                        "业务身份键已存在（双通道同预报去重），返回原单");
+            }
+        }
+
+        if (!errors.isEmpty()) {
+            inbox.setStatus(IntegrationMessage.Status.PROCESSED);
+            inbox.setOutcome("REJECTED");
+            inbox.setLastError(String.join("；", errors));
+            inbox.setUpdatedBy(operator);
+            messageRepository.save(inbox);
+            supportService.raiseForForecast(tenantId, conn.getId(), null, null,
+                    IntegrationExceptionRecord.Type.VALIDATION_FAILED,
+                    "预报推单结构校验失败（" + cmd.type() + " " + externalNo + "）: "
+                            + String.join("；", errors),
+                    ownerOf(conn, operator));
+            return new ForecastReceipt("REJECTED", null, cmd.type().name(), externalNo,
+                    ForecastPoolEntry.Status.REJECTED.name(), false, errors, null);
+        }
+
+        // 仓库解析：配对优先，其次我方仓码直达；须在连接仓库范围内且启用
+        Warehouse warehouse = resolveWarehouse(conn, cmd.externalWarehouseCode());
+        List<String> rejectReasons = new ArrayList<>();
+        if (warehouse == null) {
+            rejectReasons.add("仓库配对缺失或仓库不存在: " + cmd.externalWarehouseCode());
+        } else if (!connectionService.warehouseInScope(tenantId, conn.getId(), warehouse.getId())) {
+            rejectReasons.add("仓库不在连接范围内: " + warehouse.getCode());
+        } else if (!warehouse.isEnabled()) {
+            rejectReasons.add("仓库已停用，不可新建业务单据: " + warehouse.getCode());
+        }
+
+        ForecastPoolEntry pool = new ForecastPoolEntry();
+        pool.setTenantId(tenantId);
+        pool.setDocNo(docNoGenerator.docNo(tenantId, "FORECAST_POOL", "FPOOL"));
+        pool.setForecastType(cmd.type());
+        pool.setConnectionId(conn.getId());
+        pool.setCustomerId(conn.getCustomerId());
+        pool.setWarehouseId(warehouse == null ? null : warehouse.getId());
+        pool.setExternalForecastNo(externalNo);
+        pool.setBusinessIdentityKey(cmd.businessIdentityKey().trim());
+        pool.setSettlementMode(conn.getSettlementMode());
+        pool.setExternalWarehouseCode(cmd.externalWarehouseCode());
+        pool.setTrackingNo(blankToNull(cmd.trackingNo()));
+        pool.setArrivalType(blankToNull(cmd.arrivalType()));
+        pool.setExpectedArrivalDate(cmd.expectedArrivalDate() == null
+                || cmd.expectedArrivalDate().isBlank() ? null
+                : java.time.LocalDate.parse(cmd.expectedArrivalDate().trim()));
+        pool.setLoadingType(blankToNull(cmd.loadingType()));
+        pool.setReturnType(blankToNull(cmd.returnType()));
+        pool.setRemovalOrderNo(blankToNull(cmd.removalOrderNo()));
+        pool.setFba(cmd.fba());
+        pool.setPayloadFingerprint(fingerprint);
+        pool.setPayloadJson(truncate(rawBody));
+        pool.setCreatedBy(operator);
+        pool.setUpdatedBy(operator);
+        pool = poolRepository.save(pool);
+
+        boolean skuHeld = false;
+        List<String> skuNotes = new ArrayList<>();
+        for (OrderPoolService.PushLine pushLine : cmd.lines()) {
+            ForecastPoolLine line = resolveLine(conn, pool, pushLine, operator);
+            lineRepository.save(line);
+            if (line.getSkuStatus() != ForecastPoolLine.SkuStatus.KNOWN) {
+                skuHeld = true;
+                skuNotes.add(line.getExternalSku() + ": " + line.getSkuStatus());
+            }
+        }
+
+        if (!rejectReasons.isEmpty()) {
+            pool.setStatus(ForecastPoolEntry.Status.REJECTED);
+            pool.setHoldReason(String.join("；", rejectReasons));
+            pool.setUpdatedBy(operator);
+            pool = poolRepository.save(pool);
+            supportService.raiseForForecast(tenantId, conn.getId(), pool.getId(),
+                    pool.getWarehouseId(),
+                    IntegrationExceptionRecord.Type.PAIRING_MISSING,
+                    "预报推单拦截（" + externalNo + "）: " + pool.getHoldReason(),
+                    ownerOf(conn, operator));
+            finishInbox(inbox, pool, "REJECTED", operator);
+            enqueuePoolEvent(conn, pool,
+                    IntegrationCanonical.IntegrationEventType.FORECAST_REJECTED, operator);
+            return receiptOf(pool, "REJECTED", false, rejectReasons);
+        }
+
+        if (skuHeld) {
+            pool.setStatus(ForecastPoolEntry.Status.HELD_SKU_REVIEW);
+            pool.setHoldReason("SKU 待审核/不可下单挂起: " + String.join("；", skuNotes));
+            pool.setUpdatedBy(operator);
+            pool = poolRepository.save(pool);
+            supportService.raiseForForecast(tenantId, conn.getId(), pool.getId(),
+                    pool.getWarehouseId(),
+                    IntegrationExceptionRecord.Type.SKU_PENDING_REVIEW,
+                    "未知/待审 SKU 挂起（" + externalNo + "）: " + pool.getHoldReason()
+                            + "；出清：产品审核通过后放行",
+                    ownerOf(conn, operator));
+            finishInbox(inbox, pool, "HELD_SKU_REVIEW", operator);
+            enqueuePoolEvent(conn, pool,
+                    IntegrationCanonical.IntegrationEventType.FORECAST_HELD, operator);
+            return receiptOf(pool, "ACCEPTED_HELD", false, skuNotes);
+        }
+
+        pool.setStatus(ForecastPoolEntry.Status.PENDING_RELEASE);
+        pool.setUpdatedBy(operator);
+        pool = poolRepository.save(pool);
+        finishInbox(inbox, pool, "ACCEPTED_TO_POOL", operator);
+        enqueuePoolEvent(conn, pool,
+                IntegrationCanonical.IntegrationEventType.FORECAST_ACCEPTED_TO_POOL, operator);
+        auditService.record(tenantId, "INTEGRATION", operator,
+                "INTEGRATION_FORECAST_PUSHED", "ForecastPoolEntry", String.valueOf(pool.getId()),
+                "poolDocNo=" + pool.getDocNo() + " type=" + pool.getForecastType()
+                        + " external=" + externalNo);
+        return receiptOf(pool, "ACCEPTED", false, List.of());
+    }
+
+    private ForecastReceipt duplicateReceipt(IntegrationConnection conn, ForecastPoolEntry existing,
+                                             String fingerprint, String operator, String note) {
+        boolean contentChanged = !existing.getPayloadFingerprint().equals(fingerprint);
+        if (contentChanged) {
+            supportService.raiseForForecast(conn.getTenantId(), conn.getId(), existing.getId(),
+                    existing.getWarehouseId(),
+                    IntegrationExceptionRecord.Type.IDENTITY_CONFLICT,
+                    "重复预报推单内容与原单不一致（" + existing.getExternalForecastNo()
+                            + "）：禁止重推覆盖，原单保持不变，变更须走取消/变更指令",
+                    ownerOf(conn, operator));
+        }
+        return receiptOf(existing, contentChanged ? "DUPLICATE_CONFLICT" : "DUPLICATE", true,
+                contentChanged ? List.of(note + "；内容不一致已登记异常队列") : List.of(note));
+    }
+
+    private List<String> validateStructure(Normalized cmd) {
+        List<String> errors = new ArrayList<>();
+        if (cmd.externalForecastNo() == null || cmd.externalForecastNo().isBlank()) {
+            errors.add("externalForecastNo（ERP 预报单号）必填");
+        }
+        if (cmd.businessIdentityKey() == null || cmd.businessIdentityKey().isBlank()) {
+            errors.add("businessIdentityKey（业务身份键）必填：填 ERP 稳定预报身份，同类型内跨来源去重");
+        }
+        if (cmd.externalWarehouseCode() == null || cmd.externalWarehouseCode().isBlank()) {
+            errors.add("externalWarehouseCode（仓库编码）必填");
+        }
+        if (cmd.type() == ForecastPoolEntry.ForecastType.INBOUND) {
+            if (cmd.arrivalType() != null && !cmd.arrivalType().isBlank()
+                    && !isEnum(InboundOrder.ArrivalType.class, cmd.arrivalType())) {
+                errors.add("arrivalType（到仓方式）不合法: " + cmd.arrivalType());
+            }
+            if (cmd.loadingType() != null && !cmd.loadingType().isBlank()
+                    && !isEnum(InboundOrder.LoadingType.class, cmd.loadingType())) {
+                errors.add("loadingType（装柜方式）不合法: " + cmd.loadingType());
+            }
+            if (cmd.expectedArrivalDate() != null && !cmd.expectedArrivalDate().isBlank()) {
+                try {
+                    java.time.LocalDate.parse(cmd.expectedArrivalDate().trim());
+                } catch (java.time.format.DateTimeParseException e) {
+                    errors.add("expectedArrivalDate（预计到达日期）须为 yyyy-MM-dd: "
+                            + cmd.expectedArrivalDate());
+                }
+            }
+        } else {
+            if (cmd.returnType() == null || cmd.returnType().isBlank()) {
+                errors.add("returnType（退件类型）必填：BUYER 买家退件 / PLATFORM 平台退件");
+            } else if ("PROVIDER".equals(cmd.returnType().trim())) {
+                errors.add("服务商退件无人工/推单建单入口：由系统按原路退回自动归类产生");
+            } else if (!isEnum(ReturnOrder.Type.class, cmd.returnType())) {
+                errors.add("returnType（退件类型）不合法: " + cmd.returnType());
+            }
+        }
+        if (cmd.lines() == null || cmd.lines().isEmpty()) {
+            errors.add("lines（明细行）至少一行");
+        } else {
+            if (cmd.lines().size() > MAX_LINES) {
+                errors.add("明细行数不能超过 " + MAX_LINES + " 行");
+            }
+            for (OrderPoolService.PushLine line : cmd.lines()) {
+                if (line.externalSku() == null || line.externalSku().isBlank()) {
+                    errors.add("明细 externalSku 不能为空");
+                }
+                if (line.qty() <= 0) {
+                    errors.add("明细 qty 必须为正: " + line.externalSku());
+                }
+            }
+        }
+        return errors;
+    }
+
+    private static <E extends Enum<E>> boolean isEnum(Class<E> type, String value) {
+        try {
+            Enum.valueOf(type, value.trim());
+            return true;
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private Warehouse resolveWarehouse(IntegrationConnection conn, String externalCode) {
+        if (externalCode == null || externalCode.isBlank()) {
+            return null;
+        }
+        var pairing = supportService.findPairing(conn.getTenantId(), conn.getId(),
+                IntegrationPairing.PairingType.WAREHOUSE, externalCode);
+        if (pairing.isPresent() && pairing.get().getInternalRefId() != null
+                && pairing.get().getStatus() == IntegrationPairing.Status.ACTIVE) {
+            return warehouseRepository.findByTenantIdAndId(conn.getTenantId(),
+                    pairing.get().getInternalRefId()).orElse(null);
+        }
+        return warehouseRepository.findByTenantIdAndCode(conn.getTenantId(), externalCode.trim())
+                .orElse(null);
+    }
+
+    /** SKU 解析：配对 → 系统 SKU 直达 → 未知自动建档待审核（定案②同口径）。 */
+    private ForecastPoolLine resolveLine(IntegrationConnection conn, ForecastPoolEntry pool,
+                                         OrderPoolService.PushLine pushLine, String operator) {
+        Long tenantId = conn.getTenantId();
+        ForecastPoolLine line = new ForecastPoolLine();
+        line.setTenantId(tenantId);
+        line.setForecastPoolEntryId(pool.getId());
+        line.setExternalSku(pushLine.externalSku().trim());
+        line.setQty(pushLine.qty());
+        line.setDeclaredName(pushLine.declaredName());
+        line.setDeclaredLengthCm(pushLine.declaredLengthCm());
+        line.setDeclaredWidthCm(pushLine.declaredWidthCm());
+        line.setDeclaredHeightCm(pushLine.declaredHeightCm());
+        line.setDeclaredWeightKg(pushLine.declaredWeightKg());
+        line.setDeclaredUnitPrice(pushLine.declaredUnitPrice());
+        line.setCreatedBy(operator);
+        line.setUpdatedBy(operator);
+
+        Product product = null;
+        var pairing = supportService.findPairing(tenantId, conn.getId(),
+                IntegrationPairing.PairingType.SKU, pushLine.externalSku());
+        if (pairing.isPresent() && pairing.get().getInternalRefId() != null) {
+            product = productRepository.findByTenantIdAndId(tenantId,
+                    pairing.get().getInternalRefId()).orElse(null);
+        }
+        if (product == null) {
+            product = productRepository.findByTenantIdAndCustomerId(tenantId, conn.getCustomerId())
+                    .stream().filter(p -> p.getSku().equals(pushLine.externalSku().trim()))
+                    .findFirst().orElse(null);
+            if (product != null && pairing.isEmpty()) {
+                supportService.upsertPairing(tenantId, conn.getId(),
+                        IntegrationPairing.PairingType.SKU, pushLine.externalSku(),
+                        product.getId(), product.getSku(), operator);
+            }
+        }
+        if (product == null) {
+            // 未知 SKU 自动建档待审核：申报值落申报轨，实测值待新品维护；整单挂起
+            product = new Product();
+            product.setTenantId(tenantId);
+            product.setCustomerId(conn.getCustomerId());
+            product.setSku(pushLine.externalSku().trim());
+            product.setName(pushLine.declaredName() == null || pushLine.declaredName().isBlank()
+                    ? pushLine.externalSku().trim() : pushLine.declaredName());
+            product.setLengthCm(pushLine.declaredLengthCm());
+            product.setWidthCm(pushLine.declaredWidthCm());
+            product.setHeightCm(pushLine.declaredHeightCm());
+            product.setWeightKg(pushLine.declaredWeightKg());
+            product.setDeclaredPrice(pushLine.declaredUnitPrice());
+            product.setStatus(Product.Status.PENDING_REVIEW);
+            product.setNewPending(true);
+            product.setCreatedBy(operator);
+            product.setUpdatedBy(operator);
+            product = productRepository.save(product);
+            IntegrationPairing pending = supportService.upsertPairing(tenantId, conn.getId(),
+                    IntegrationPairing.PairingType.SKU, pushLine.externalSku(),
+                    product.getId(), product.getSku(), operator);
+            pending.setStatus(IntegrationPairing.Status.PENDING_REVIEW);
+            line.setProductId(product.getId());
+            line.setSystemSku(product.getSku());
+            line.setSkuStatus(ForecastPoolLine.SkuStatus.AUTO_CREATED_PENDING_REVIEW);
+            return line;
+        }
+        line.setProductId(product.getId());
+        line.setSystemSku(product.getSku());
+        boolean orderable = product.getStatus() == Product.Status.APPROVED && !product.isRetired();
+        line.setSkuStatus(orderable ? ForecastPoolLine.SkuStatus.KNOWN
+                : ForecastPoolLine.SkuStatus.NOT_ORDERABLE);
+        return line;
+    }
+
+    // ------------------------------------------------------------ 放行
+
+    /**
+     * 放行转核心单据：复检 SKU 审核态 → 建单（已有则复用续推，防重复建单）。
+     * 入库预报推进至待入库 SUBMITTED（草稿→待审核→待入库，收货面可见）；
+     * 退件预报建单即 FORECAST 未到仓。核心校验受阻落 RELEASE_HELD 明示
+     * + 异常队列，不假报已建单。
+     */
+    public ForecastPoolEntry release(Long tenantId, Long poolEntryId, String operator) {
+        ForecastPoolEntry pool = getEntry(tenantId, poolEntryId);
+        if (pool.getStatus() == ForecastPoolEntry.Status.RELEASED) {
+            return pool;
+        }
+        if (pool.getStatus() == ForecastPoolEntry.Status.REJECTED
+                || pool.getStatus() == ForecastPoolEntry.Status.CANCELLED) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "当前状态不可放行: " + pool.getStatus());
+        }
+        // SKU 复检：审核通过后挂起自动解除
+        List<ForecastPoolLine> lines = lineRepository
+                .findByTenantIdAndForecastPoolEntryIdOrderByIdAsc(tenantId, poolEntryId);
+        List<String> blocked = new ArrayList<>();
+        for (ForecastPoolLine line : lines) {
+            Product product = productRepository.findByTenantIdAndId(tenantId, line.getProductId())
+                    .orElse(null);
+            boolean orderable = product != null
+                    && product.getStatus() == Product.Status.APPROVED && !product.isRetired();
+            if (!orderable) {
+                blocked.add(line.getExternalSku() + " 产品未审核通过或已废弃");
+            } else if (line.getSkuStatus() != ForecastPoolLine.SkuStatus.KNOWN) {
+                tx.executeWithoutResult(s -> {
+                    ForecastPoolLine fresh = lineRepository.findById(line.getId()).orElseThrow();
+                    fresh.setSkuStatus(ForecastPoolLine.SkuStatus.KNOWN);
+                    fresh.setUpdatedBy(operator);
+                    lineRepository.save(fresh);
+                });
+            }
+        }
+        if (!blocked.isEmpty()) {
+            markHeld(tenantId, poolEntryId, ForecastPoolEntry.Status.HELD_SKU_REVIEW,
+                    "SKU 待审核挂起: " + String.join("；", blocked), operator);
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "SKU 待审核挂起，不可放行: " + String.join("；", blocked));
+        }
+
+        try {
+            if (pool.getForecastType() == ForecastPoolEntry.ForecastType.INBOUND) {
+                releaseInbound(tenantId, pool, lines, operator);
+            } else {
+                releaseReturn(tenantId, pool, lines, operator);
+            }
+        } catch (BizException e) {
+            markHeld(tenantId, poolEntryId, ForecastPoolEntry.Status.RELEASE_HELD,
+                    "放行受阻: " + e.getMessage(), operator);
+            IntegrationConnection conn = connectionService.get(tenantId, pool.getConnectionId());
+            supportService.raiseForForecast(tenantId, pool.getConnectionId(), poolEntryId,
+                    pool.getWarehouseId(),
+                    IntegrationExceptionRecord.Type.RELEASE_BLOCKED,
+                    "预报放行受阻（" + pool.getExternalForecastNo() + "）: " + e.getMessage(),
+                    ownerOf(conn, operator));
+            throw e;
+        }
+
+        ForecastPoolEntry released = tx.execute(s -> {
+            ForecastPoolEntry fresh = poolRepository.findByTenantIdAndId(tenantId, poolEntryId)
+                    .orElseThrow();
+            fresh.setStatus(ForecastPoolEntry.Status.RELEASED);
+            fresh.setHoldReason(null);
+            fresh.setReleasedAt(java.time.Instant.now());
+            fresh.setUpdatedBy(operator);
+            return poolRepository.save(fresh);
+        });
+        IntegrationConnection conn = connectionService.get(tenantId, pool.getConnectionId());
+        enqueuePoolEvent(conn, released,
+                IntegrationCanonical.IntegrationEventType.FORECAST_RELEASED, operator);
+        auditService.record(tenantId, "EMPLOYEE", operator, "INTEGRATION_FORECAST_RELEASED",
+                "ForecastPoolEntry", String.valueOf(poolEntryId),
+                "poolDocNo=" + released.getDocNo() + " document=" + released.getDocumentDocNo());
+        return released;
+    }
+
+    private void releaseInbound(Long tenantId, ForecastPoolEntry pool,
+                                List<ForecastPoolLine> lines, String operator) {
+        Long documentId = pool.getDocumentId();
+        if (documentId == null) {
+            InboundOrder order = inboundService.createOrder(tenantId,
+                    new InboundService.CreateInboundCommand(pool.getCustomerId(),
+                            pool.getWarehouseId(),
+                            pool.getArrivalType() == null ? null
+                                    : InboundOrder.ArrivalType.valueOf(pool.getArrivalType()),
+                            pool.getTrackingNo(), null,
+                            lines.stream().map(l -> new InboundService.LineSpec(
+                                    l.getProductId(), l.getQty())).toList(),
+                            pool.getLoadingType() == null ? null
+                                    : InboundOrder.LoadingType.valueOf(pool.getLoadingType()),
+                            pool.getExpectedArrivalDate()),
+                    operator);
+            documentId = order.getId();
+            linkDocument(tenantId, pool.getId(), order.getId(), order.getDocNo(), operator);
+        }
+        // 续推推进：草稿→提交→审核至待入库；已收货后状态视为已放行事实不回退
+        InboundOrder order = inboundOrderRepository.findByTenantIdAndId(tenantId, documentId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                        "关联入库单不存在: " + pool.getDocumentDocNo()));
+        switch (order.getStatus()) {
+            case DRAFT -> {
+                inboundService.submit(tenantId, documentId, operator);
+                inboundService.approve(tenantId, documentId, operator);
+            }
+            case PENDING_REVIEW -> inboundService.approve(tenantId, documentId, operator);
+            case SUBMITTED, RECEIVING, RECEIVED, PUTAWAY_IN_PROGRESS, COMPLETED -> {
+                // 已达待入库或更后，放行事实成立
+            }
+            default -> throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "关联入库单状态不可放行推进: " + order.getStatus());
+        }
+    }
+
+    private void releaseReturn(Long tenantId, ForecastPoolEntry pool,
+                               List<ForecastPoolLine> lines, String operator) {
+        if (pool.getDocumentId() != null) {
+            return;
+        }
+        ReturnOrder order = returnService.createReturn(tenantId,
+                new ReturnService.CreateReturnCommand(
+                        ReturnOrder.Type.valueOf(pool.getReturnType()),
+                        pool.getCustomerId(), pool.getWarehouseId(), pool.getTrackingNo(),
+                        pool.getRemovalOrderNo(), pool.isFba(),
+                        lines.stream().map(l -> new ReturnService.LineSpec(
+                                l.getProductId(), l.getQty())).toList()),
+                operator);
+        linkDocument(tenantId, pool.getId(), order.getId(), order.getDocNo(), operator);
+    }
+
+    private void linkDocument(Long tenantId, Long poolEntryId, Long documentId,
+                              String documentDocNo, String operator) {
+        tx.executeWithoutResult(s -> {
+            ForecastPoolEntry fresh = poolRepository.findByTenantIdAndId(tenantId, poolEntryId)
+                    .orElseThrow();
+            fresh.setDocumentId(documentId);
+            fresh.setDocumentDocNo(documentDocNo);
+            fresh.setUpdatedBy(operator);
+            poolRepository.save(fresh);
+        });
+    }
+
+    /**
+     * 运营拒绝：待放行/挂起待审/放行受阻可拒绝，原因必填留痕
+     * （holdReason「运营拒绝: …」）；REJECTED 终态不可逆，已放行/已拒绝/
+     * 已取消再拒绝回 409。放行受阻已建入库草稿的连带取消（与 ERP 取消同口径），
+     * 草稿不可取消则整单不可拒绝不假报。名下 OPEN 接口异常随单出清，
+     * 回传 FORECAST_REJECTED 经 outbox。
+     */
+    public ForecastPoolEntry reject(Long tenantId, Long poolEntryId, String reason,
+                                    String operator) {
+        if (reason == null || reason.isBlank()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "拒绝原因不能为空");
+        }
+        String trimmed = reason.trim();
+        ForecastPoolEntry pool = getEntry(tenantId, poolEntryId);
+        requireRejectable(pool);
+        if (pool.getDocumentId() != null) {
+            cancelLinkedInbound(tenantId, pool, operator, true);
+        }
+        String fromStatus = pool.getStatus().name();
+        ForecastPoolEntry rejected = tx.execute(s -> {
+            ForecastPoolEntry fresh = poolRepository.findByTenantIdAndId(tenantId, poolEntryId)
+                    .orElseThrow();
+            requireRejectable(fresh);
+            fresh.setStatus(ForecastPoolEntry.Status.REJECTED);
+            fresh.setHoldReason("运营拒绝: " + trimmed);
+            fresh.setUpdatedBy(operator);
+            return poolRepository.save(fresh);
+        });
+        supportService.resolveOpenForForecastEntry(tenantId, poolEntryId,
+                "预报池运营拒绝出清: " + trimmed, operator);
+        IntegrationConnection conn = connectionService.get(tenantId, pool.getConnectionId());
+        enqueuePoolEvent(conn, rejected,
+                IntegrationCanonical.IntegrationEventType.FORECAST_REJECTED, operator);
+        auditService.record(tenantId, "EMPLOYEE", operator, "INTEGRATION_FORECAST_REJECTED",
+                "ForecastPoolEntry", String.valueOf(poolEntryId),
+                "poolDocNo=" + rejected.getDocNo() + " from=" + fromStatus
+                        + " reason=" + trimmed);
+        return rejected;
+    }
+
+    private static void requireRejectable(ForecastPoolEntry pool) {
+        switch (pool.getStatus()) {
+            case PENDING_RELEASE, HELD_SKU_REVIEW, RELEASE_HELD -> {
+            }
+            default -> throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "当前状态不可拒绝: " + pool.getStatus()
+                            + "（已放行请走取消，已拒绝/已取消为终态不可逆）");
+        }
+    }
+
+    /**
+     * 取消请求：池内未放行直接取消；已放行入库预报到仓前连带取消入库单
+     * （核心取消状态集内）；已收货/已放行退件单无直接取消路径，明示拒绝
+     * 不假报。取消后名下 OPEN 接口异常随单出清。
+     */
+    public ForecastReceipt cancel(IntegrationConnection conn,
+                                  ForecastPoolEntry.ForecastType type,
+                                  String externalForecastNo, String operator) {
+        Long tenantId = conn.getTenantId();
+        ForecastPoolEntry pool = poolRepository
+                .findByTenantIdAndConnectionIdAndForecastTypeAndExternalForecastNo(
+                        tenantId, conn.getId(), type, externalForecastNo)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                        "预报不存在: " + externalForecastNo));
+        if (pool.getStatus() == ForecastPoolEntry.Status.CANCELLED) {
+            return receiptOf(pool, "CANCELLED", true, List.of("已取消，重复取消返回原状态"));
+        }
+        if (pool.getStatus() == ForecastPoolEntry.Status.REJECTED) {
+            return receiptOf(pool, "CANCEL_REJECTED", false,
+                    List.of("预报已被拒绝（终态），不可取消"));
+        }
+        if (pool.getDocumentId() != null) {
+            if (pool.getForecastType() == ForecastPoolEntry.ForecastType.RETURN) {
+                return receiptOf(pool, "CANCEL_REJECTED", false,
+                        List.of("退件单已建单，无直接取消路径，请联系运营处置"));
+            }
+            try {
+                cancelLinkedInbound(tenantId, pool, operator, false);
+            } catch (BizException e) {
+                return receiptOf(pool, "CANCEL_REJECTED", false, List.of(e.getMessage()));
+            }
+        }
+        ForecastPoolEntry cancelled = tx.execute(s -> {
+            ForecastPoolEntry fresh = poolRepository.findByTenantIdAndId(tenantId, pool.getId())
+                    .orElseThrow();
+            fresh.setStatus(ForecastPoolEntry.Status.CANCELLED);
+            fresh.setUpdatedBy(operator);
+            return poolRepository.save(fresh);
+        });
+        supportService.resolveOpenForForecastEntry(tenantId, pool.getId(),
+                "预报取消出清", operator);
+        enqueuePoolEvent(conn, cancelled,
+                IntegrationCanonical.IntegrationEventType.FORECAST_CANCELLED, operator);
+        return receiptOf(cancelled, "CANCELLED", false, List.of());
+    }
+
+    /** 连带取消已建入库单（核心两段式取消收口）；不可取消按 strict 抛错或明示。 */
+    private void cancelLinkedInbound(Long tenantId, ForecastPoolEntry pool, String operator,
+                                     boolean strict) {
+        if (pool.getForecastType() != ForecastPoolEntry.ForecastType.INBOUND
+                || pool.getDocumentId() == null) {
+            if (strict) {
+                throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                        "关联单据不可取消，不可拒绝");
+            }
+            return;
+        }
+        InboundOrder order = inboundOrderRepository
+                .findByTenantIdAndId(tenantId, pool.getDocumentId()).orElse(null);
+        if (order == null || order.getStatus() == InboundOrder.Status.CANCELLED) {
+            return;
+        }
+        try {
+            if (order.getStatus() == InboundOrder.Status.CANCELLING) {
+                inboundService.completeCancel(tenantId, order.getId(), operator);
+            } else {
+                inboundService.cancel(tenantId, order.getId(), operator);
+                inboundService.completeCancel(tenantId, order.getId(), operator);
+            }
+        } catch (BizException e) {
+            if (strict) {
+                throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                        "关联入库单不可取消，不可拒绝: " + e.getMessage());
+            }
+            throw e;
+        }
+    }
+
+    // ------------------------------------------------------------ 回查/查询
+
+    @Transactional(readOnly = true)
+    public ForecastStatusView statusOf(IntegrationConnection conn,
+                                       ForecastPoolEntry.ForecastType type,
+                                       String externalForecastNo) {
+        Long tenantId = conn.getTenantId();
+        ForecastPoolEntry pool = poolRepository
+                .findByTenantIdAndConnectionIdAndForecastTypeAndExternalForecastNo(
+                        tenantId, conn.getId(), type, externalForecastNo)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                        "预报不存在: " + externalForecastNo));
+        String documentStatus = null;
+        String arrivalStatus = null;
+        if (pool.getDocumentId() != null) {
+            if (pool.getForecastType() == ForecastPoolEntry.ForecastType.INBOUND) {
+                documentStatus = inboundOrderRepository
+                        .findByTenantIdAndId(tenantId, pool.getDocumentId())
+                        .map(o -> o.getStatus().name()).orElse(null);
+            } else {
+                var order = returnOrderRepository
+                        .findByTenantIdAndId(tenantId, pool.getDocumentId()).orElse(null);
+                if (order != null) {
+                    documentStatus = order.getStatus().name();
+                    arrivalStatus = order.getArrivalStatus().name();
+                }
+            }
+        }
+        return new ForecastStatusView(pool.getDocNo(), pool.getForecastType().name(),
+                pool.getExternalForecastNo(), pool.getStatus().name(), pool.getDocumentDocNo(),
+                documentStatus, arrivalStatus, pool.getTrackingNo(), pool.getHoldReason());
+    }
+
+    @Transactional(readOnly = true)
+    public ForecastPoolEntry getEntry(Long tenantId, Long poolEntryId) {
+        return poolRepository.findByTenantIdAndId(tenantId, poolEntryId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                        "预报池条目不存在: " + poolEntryId));
+    }
+
+    @Transactional(readOnly = true)
+    public ForecastPoolView getView(Long tenantId, Long poolEntryId) {
+        ForecastPoolEntry entry = getEntry(tenantId, poolEntryId);
+        return new ForecastPoolView(entry, lineRepository
+                .findByTenantIdAndForecastPoolEntryIdOrderByIdAsc(tenantId, poolEntryId));
+    }
+
+    @Transactional(readOnly = true)
+    public List<ForecastPoolEntry> list(Long tenantId, ForecastPoolEntry.Status status,
+                                        ForecastPoolEntry.ForecastType forecastType) {
+        if (status != null && forecastType != null) {
+            return poolRepository.findByTenantIdAndStatusAndForecastTypeOrderByIdDesc(
+                    tenantId, status, forecastType);
+        }
+        if (status != null) {
+            return poolRepository.findByTenantIdAndStatusOrderByIdDesc(tenantId, status);
+        }
+        if (forecastType != null) {
+            return poolRepository.findByTenantIdAndForecastTypeOrderByIdDesc(tenantId, forecastType);
+        }
+        return poolRepository.findByTenantIdOrderByIdDesc(tenantId);
+    }
+
+    // ------------------------------------------------------------ 内部
+
+    private void markHeld(Long tenantId, Long poolEntryId, ForecastPoolEntry.Status status,
+                          String reason, String operator) {
+        tx.executeWithoutResult(s -> {
+            ForecastPoolEntry fresh = poolRepository.findByTenantIdAndId(tenantId, poolEntryId)
+                    .orElseThrow();
+            fresh.setStatus(status);
+            fresh.setHoldReason(reason);
+            fresh.setUpdatedBy(operator);
+            poolRepository.save(fresh);
+        });
+    }
+
+    private void finishInbox(IntegrationMessage inbox, ForecastPoolEntry pool, String outcome,
+                             String operator) {
+        inbox.setStatus(IntegrationMessage.Status.PROCESSED);
+        inbox.setOutcome(outcome);
+        inbox.setForecastPoolEntryId(pool.getId());
+        inbox.setUpdatedBy(operator);
+        messageRepository.save(inbox);
+    }
+
+    /** 回传事件载荷：canonical 字段，含预报类型与核心单据号（已放行时）。 */
+    private void enqueuePoolEvent(IntegrationConnection conn, ForecastPoolEntry pool,
+                                  IntegrationCanonical.IntegrationEventType eventType,
+                                  String operator) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("eventType", eventType.name());
+        payload.put("poolDocNo", pool.getDocNo());
+        payload.put("forecastType", pool.getForecastType().name());
+        payload.put("externalForecastNo", pool.getExternalForecastNo());
+        payload.put("businessIdentityKey", pool.getBusinessIdentityKey());
+        payload.put("poolStatus", pool.getStatus().name());
+        payload.put("documentDocNo", pool.getDocumentDocNo());
+        payload.put("holdReason", pool.getHoldReason());
+        payload.put("occurredAt", java.time.Instant.now().toString());
+        try {
+            outboxService.enqueueForForecast(conn.getTenantId(), pool, eventType,
+                    objectMapper.writeValueAsString(payload), operator);
+        } catch (Exception e) {
+            throw new IllegalStateException("回传载荷序列化失败", e);
+        }
+    }
+
+    private ForecastReceipt receiptOf(ForecastPoolEntry pool, String outcome, boolean duplicate,
+                                      List<String> errors) {
+        return new ForecastReceipt(outcome, pool.getDocNo(), pool.getForecastType().name(),
+                pool.getExternalForecastNo(), pool.getStatus().name(), duplicate, errors,
+                pool.getDocumentDocNo());
+    }
+
+    private static String ownerOf(IntegrationConnection conn, String fallback) {
+        return conn.getApprovedBy() == null ? fallback : conn.getApprovedBy();
+    }
+
+    private static String blankToNull(String v) {
+        return v == null || v.isBlank() ? null : v.trim();
+    }
+
+    private static String truncate(String v) {
+        if (v == null) {
+            return null;
+        }
+        return v.length() <= 8000 ? v : v.substring(0, 8000);
+    }
+}

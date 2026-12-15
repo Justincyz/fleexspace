@@ -183,6 +183,27 @@ class PutawayZoneGuardInboundTest extends AbstractInboundTest {
                 "拆箱转产品仍走内核入账（同库位正品区，不误伤）");
     }
 
+    // ------------------------------------------------ 盘点 A5：按箱上架库位归属
+
+    @Test
+    void boxPutawayIntoOtherWarehouseLocation_blocked() {
+        WarehouseFixture fx = newWarehouseFixture("W476");
+        WarehouseFixture other = newWarehouseFixture("W477");
+        Customer customer = newCustomer();
+        Product product = newProduct(customer, "SKU476-1");
+
+        BizException ex = assertThrows(BizException.class, () -> boxInventoryService.putawayBox(
+                TENANT, new BoxInventoryService.PutawayBoxCommand(customer.getId(), fx.warehouse().getId(),
+                        product.getId(), other.positiveLocation().getId(), "BOX476", 1, 6, "PB-476"),
+                OPERATOR));
+        assertEquals(ErrorCode.VALIDATION_FAILED, ex.errorCode());
+        assertTrue(ex.getMessage().contains("库位不属于该仓库"),
+                "文案须明示归属: " + ex.getMessage());
+        assertEquals(0, boxInventoryService.listAvailable(
+                TENANT, customer.getId(), fx.warehouse().getId(), product.getId()).size(),
+                "被拦不得落箱库存行");
+    }
+
     // ------------------------------------------------ 异常件转次品不误伤
 
     @Test

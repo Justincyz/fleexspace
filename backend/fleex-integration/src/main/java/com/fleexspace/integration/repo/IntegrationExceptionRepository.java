@@ -13,4 +13,6 @@ public interface IntegrationExceptionRepository extends JpaRepository<Integratio
     List<IntegrationExceptionRecord> findByTenantIdOrderByIdDesc(Long tenantId);
     List<IntegrationExceptionRecord> findByTenantIdAndPoolEntryIdAndStatus(
             Long tenantId, Long poolEntryId, IntegrationExceptionRecord.Status status);
+    List<IntegrationExceptionRecord> findByTenantIdAndForecastPoolEntryIdAndStatus(
+            Long tenantId, Long forecastPoolEntryId, IntegrationExceptionRecord.Status status);
 }

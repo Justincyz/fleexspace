@@ -2,6 +2,8 @@ package com.fleexspace.inbound.repo;
 
 import com.fleexspace.inbound.domain.FeeDocument;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import java.util.List;
 import java.util.Optional;
@@ -28,4 +30,27 @@ public interface FeeDocumentRepository extends JpaRepository<FeeDocument, Long> 
 
     /** 客户费用单列表（WP-10 REST 查询入口：OMP 监管与 OMS 客户自查同源）。 */
     List<FeeDocument> findByTenantIdAndCustomerIdOrderByIdAsc(Long tenantId, Long customerId);
+
+    /**
+     * 首页区间费用卡（WP-10 盘点 #7）：按 businessDate 落区间、逐币种汇总。
+     * settled=false 为已产生（totalAmount）；settled=true 为已结算/已出账
+     * （settlementAmount 优先、空则 totalAmount）。状态集由服务层按口径下发。
+     */
+    @Query("select f.currency, sum(case when :settled = true"
+            + " then coalesce(f.settlementAmount, f.totalAmount) else f.totalAmount end), count(f)"
+            + " from FeeDocument f"
+            + " where f.tenantId = :tenantId"
+            + " and (:customerId is null or f.customerId = :customerId)"
+            + " and (:restrictWarehouses = false or f.warehouseId in :warehouseIds)"
+            + " and f.status in :statuses and f.currency is not null"
+            + " and f.businessDate >= :from and f.businessDate <= :to"
+            + " group by f.currency")
+    List<Object[]> homeRangeFeesByCurrency(@Param("tenantId") Long tenantId,
+                                           @Param("customerId") Long customerId,
+                                           @Param("restrictWarehouses") boolean restrictWarehouses,
+                                           @Param("warehouseIds") java.util.Collection<Long> warehouseIds,
+                                           @Param("statuses") java.util.Collection<FeeDocument.Status> statuses,
+                                           @Param("settled") boolean settled,
+                                           @Param("from") java.time.LocalDate from,
+                                           @Param("to") java.time.LocalDate to);
 }

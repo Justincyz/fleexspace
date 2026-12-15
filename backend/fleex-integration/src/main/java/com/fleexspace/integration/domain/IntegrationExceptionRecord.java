@@ -36,6 +36,10 @@ public class IntegrationExceptionRecord extends BaseEntity {
     @Column(name = "pool_entry_id")
     private Long poolEntryId;
 
+    /** 预报池落点（盘点 A2；与订单池 pool_entry_id 分开，不混义）。 */
+    @Column(name = "forecast_pool_entry_id")
+    private Long forecastPoolEntryId;
+
     @Column(name = "warehouse_id")
     private Long warehouseId;
 
@@ -67,6 +71,8 @@ public class IntegrationExceptionRecord extends BaseEntity {
     public void setConnectionId(Long v) { this.connectionId = v; }
     public Long getPoolEntryId() { return poolEntryId; }
     public void setPoolEntryId(Long v) { this.poolEntryId = v; }
+    public Long getForecastPoolEntryId() { return forecastPoolEntryId; }
+    public void setForecastPoolEntryId(Long v) { this.forecastPoolEntryId = v; }
     public Long getWarehouseId() { return warehouseId; }
     public void setWarehouseId(Long v) { this.warehouseId = v; }
     public Type getType() { return type; }

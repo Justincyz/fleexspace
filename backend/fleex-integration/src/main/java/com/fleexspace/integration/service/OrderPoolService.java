@@ -13,6 +13,9 @@ import com.fleexspace.integration.domain.OrderPoolLine;
 import com.fleexspace.integration.repo.IntegrationMessageRepository;
 import com.fleexspace.integration.repo.OrderPoolEntryRepository;
 import com.fleexspace.integration.repo.OrderPoolLineRepository;
+import com.fleexspace.inbound.domain.FeeDocument;
+import com.fleexspace.inbound.domain.FeeDocumentLine;
+import com.fleexspace.inbound.repo.FeeDocumentRepository;
 import com.fleexspace.inventory.service.InventoryQueryService;
 import com.fleexspace.masterdata.domain.Product;
 import com.fleexspace.masterdata.domain.Warehouse;
@@ -82,6 +85,18 @@ public class OrderPoolService {
                                 int inTransit, String caliber, Instant dataTime) {
     }
 
+    /** 费用明细对外读模型（架构设计 §3.3：外部单号+费用项+金额+币种+计费依据摘要，稳定契约面）。 */
+    public record FeeDetailLineView(String feeItemName, int qty, BigDecimal unitPrice,
+                                    BigDecimal amount, boolean adjustment) {
+    }
+
+    public record FeeDetailView(String feeDocNo, String externalOrderNo, String poolDocNo,
+                                String outboundDocNo, String sourceType, String status,
+                                String currency, BigDecimal totalAmount,
+                                BigDecimal settlementAmount, String businessDate,
+                                List<FeeDetailLineView> lines) {
+    }
+
     private final OrderPoolEntryRepository poolRepository;
     private final OrderPoolLineRepository lineRepository;
     private final IntegrationMessageRepository messageRepository;
@@ -95,6 +110,7 @@ public class OrderPoolService {
     private final OutboundParcelRepository parcelRepository;
     private final InventoryQueryService inventoryQueryService;
     private final OutboundDocNoGenerator docNoGenerator;
+    private final FeeDocumentRepository feeDocumentRepository;
     private final AuditService auditService;
     private final TransactionTemplate tx;
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -112,6 +128,7 @@ public class OrderPoolService {
                             OutboundParcelRepository parcelRepository,
                             InventoryQueryService inventoryQueryService,
                             OutboundDocNoGenerator docNoGenerator,
+                            FeeDocumentRepository feeDocumentRepository,
                             AuditService auditService,
                             PlatformTransactionManager transactionManager) {
         this.poolRepository = poolRepository;
@@ -127,6 +144,7 @@ public class OrderPoolService {
         this.parcelRepository = parcelRepository;
         this.inventoryQueryService = inventoryQueryService;
         this.docNoGenerator = docNoGenerator;
+        this.feeDocumentRepository = feeDocumentRepository;
         this.auditService = auditService;
         this.tx = new TransactionTemplate(transactionManager);
     }
@@ -246,6 +264,10 @@ public class OrderPoolService {
         pool.setPlatformOrderNo(blankToNull(cmd.platformOrderNo()));
         pool.setStoreCode(blankToNull(cmd.storeCode()));
         pool.setSettlementMode(conn.getSettlementMode());
+        // 平台渠道单标记 CHANNEL_STORE（D0017 B2），ERP 推单维持 ERP_CONNECTION
+        pool.setSourceType(conn.getAuthType() == IntegrationCanonical.AuthType.OAUTH
+                ? IntegrationCanonical.SourceType.CHANNEL_STORE
+                : IntegrationCanonical.SourceType.ERP_CONNECTION);
         pool.setExternalWarehouseCode(cmd.externalWarehouseCode());
         pool.setExternalChannelCode(cmd.externalChannelCode());
         pool.setChannelCode(channelCode);
@@ -738,6 +760,85 @@ public class OrderPoolService {
             synced++;
         }
         return synced;
+    }
+
+    /**
+     * 费用回传同步（盘点 A3，架构设计 §3.3）：RELEASED/SHIPPED 池单名下已计费/
+     * 已出账的出库费用单 → 回传 FEE_DETAIL_REPORTED（应收行明细，成本行不对外）。
+     * 载荷确定性构造（不含当前时刻），outbox dedup 保证同内容只入队一次；
+     * 费用单金额/状态变化（调整、出账）产生新载荷指纹，自动再回传一版。
+     * 未计费（UNBILLED）费用单不回传，不把未定金额报给对方。
+     *
+     * @return 本轮新入队的费用回传条数
+     */
+    public int syncFeeDetails(Long tenantId, String operator) {
+        List<OrderPoolEntry> pools = poolRepository.findByTenantIdAndStatusIn(tenantId,
+                List.of(OrderPoolEntry.Status.RELEASED, OrderPoolEntry.Status.SHIPPED));
+        int enqueued = 0;
+        for (OrderPoolEntry pool : pools) {
+            if (pool.getOutboundOrderId() == null) {
+                continue;
+            }
+            for (FeeDocument fee : billedOutboundFees(tenantId, pool.getOutboundOrderId())) {
+                String payload = feePayloadJson(pool, fee);
+                var result = outboxService.enqueueReturningNew(tenantId, pool,
+                        IntegrationCanonical.IntegrationEventType.FEE_DETAIL_REPORTED,
+                        payload, operator);
+                if (result.created()) {
+                    enqueued++;
+                }
+            }
+        }
+        return enqueued;
+    }
+
+    /** 费用明细拉取面（回传双通道之拉取面，与 webhook 同一读模型）。 */
+    @Transactional(readOnly = true)
+    public List<FeeDetailView> feeDetailsOf(IntegrationConnection conn, String externalOrderNo) {
+        OrderPoolEntry pool = poolRepository
+                .findByTenantIdAndConnectionIdAndExternalOrderNo(
+                        conn.getTenantId(), conn.getId(), externalOrderNo)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                        "订单不存在: " + externalOrderNo));
+        if (pool.getOutboundOrderId() == null) {
+            return List.of();
+        }
+        return billedOutboundFees(conn.getTenantId(), pool.getOutboundOrderId()).stream()
+                .map(fee -> feeDetailView(pool, fee)).toList();
+    }
+
+    private List<FeeDocument> billedOutboundFees(Long tenantId, Long outboundOrderId) {
+        return feeDocumentRepository
+                .findByTenantIdAndSourceTypeAndSourceId(
+                        tenantId, FeeDocument.SourceType.OUTBOUND, outboundOrderId)
+                .stream()
+                .filter(f -> f.getStatus() == FeeDocument.Status.BILLED
+                        || f.getStatus() == FeeDocument.Status.POSTED)
+                .toList();
+    }
+
+    private FeeDetailView feeDetailView(OrderPoolEntry pool, FeeDocument fee) {
+        List<FeeDetailLineView> lines = fee.getLines().stream()
+                .filter(l -> l.getSide() == FeeDocumentLine.Side.RECEIVABLE)
+                .map(l -> new FeeDetailLineView(l.getFeeItemName(), l.getQty(),
+                        l.getUnitPrice(), l.getAmount(), l.isAdjustment()))
+                .toList();
+        return new FeeDetailView(fee.getDocNo(), pool.getExternalOrderNo(), pool.getDocNo(),
+                pool.getOutboundDocNo(), fee.getSourceType().name(), fee.getStatus().name(),
+                fee.getCurrency(), fee.getTotalAmount(), fee.getSettlementAmount(),
+                fee.getBusinessDate() == null ? null : fee.getBusinessDate().toString(), lines);
+    }
+
+    private String feePayloadJson(OrderPoolEntry pool, FeeDocument fee) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("eventType",
+                IntegrationCanonical.IntegrationEventType.FEE_DETAIL_REPORTED.name());
+        payload.put("feeDetail", feeDetailView(pool, fee));
+        try {
+            return objectMapper.writeValueAsString(payload);
+        } catch (Exception e) {
+            throw new IllegalStateException("费用回传载荷序列化失败", e);
+        }
     }
 
     /** 库存查询回传面：正品可用口径 + 数据时间标注，不把旧快照当实时承诺（§2.4）。 */

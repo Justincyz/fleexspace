@@ -22,6 +22,8 @@ class ErpPushInboundAdapterTest {
         assertEquals("erp-push-inbound", adapter.adapterId());
         assertEquals(IntegrationCanonical.AdapterRole.SOURCE, adapter.role());
         assertTrue(adapter.capabilities().documentTypes().contains("OUTBOUND_ORDER"));
+        assertTrue(adapter.capabilities().documentTypes().contains("INBOUND_FORECAST"));
+        assertTrue(adapter.capabilities().documentTypes().contains("RETURN_FORECAST"));
         assertTrue(adapter.capabilities().idempotencyKeySupported());
         assertTrue(adapter.capabilities().callbackSupported());
     }

@@ -51,6 +51,14 @@ public class InboundOrder extends BaseEntity {
     @Column(length = 64)
     private String trackingNo;
 
+    /**
+     * 预计到达日期（盘点 B11/A25）：入库预报时客户/ERP 申报的预计到仓日历日，
+     * 服务端落库、三端同源呈现（此前 OMS 会话内呈现、刷新即失）。可空：
+     * 省略 = 未申报（null），不以创建时间等任何日期伪造。
+     */
+    @Column(name = "expected_arrival_date")
+    private java.time.LocalDate expectedArrivalDate;
+
     /** 收货暂存库位（已收货未上架的物理落点，规格 §6.1 在途口径的落点之一）。 */
     @Column
     private Long stagingLocationId;
@@ -85,6 +93,8 @@ public class InboundOrder extends BaseEntity {
     public void setLoadingType(LoadingType v) { this.loadingType = v; }
     public String getTrackingNo() { return trackingNo; }
     public void setTrackingNo(String v) { this.trackingNo = v; }
+    public java.time.LocalDate getExpectedArrivalDate() { return expectedArrivalDate; }
+    public void setExpectedArrivalDate(java.time.LocalDate v) { this.expectedArrivalDate = v; }
     public Long getStagingLocationId() { return stagingLocationId; }
     public void setStagingLocationId(Long v) { this.stagingLocationId = v; }
     public Status getStatus() { return status; }

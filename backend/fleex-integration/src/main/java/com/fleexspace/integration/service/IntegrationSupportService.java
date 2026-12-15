@@ -8,6 +8,7 @@ import com.fleexspace.integration.repo.IntegrationExceptionRepository;
 import com.fleexspace.integration.repo.IntegrationPairingRepository;
 import com.fleexspace.platform.service.AuditService;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
@@ -95,6 +96,37 @@ public class IntegrationSupportService {
         return exceptionRepository.save(record);
     }
 
+    /**
+     * 独立事务异常登记（D-64-01）：调用方登记后抛错拒绝（如 webhook 验签失败 401）
+     * 时，登记不随调用方事务回滚——异常必有落点，拒绝行为不变。
+     */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public IntegrationExceptionRecord raiseIndependent(Long tenantId, Long connectionId,
+                                                       Long poolEntryId, Long warehouseId,
+                                                       IntegrationExceptionRecord.Type type,
+                                                       String reason, String ownerAccount) {
+        return raise(tenantId, connectionId, poolEntryId, warehouseId, type, reason, ownerAccount);
+    }
+
+    /** 预报池异常落点（盘点 A2）：绑连接 + 预报池条目/仓库 + 责任人，与订单池落点分开不混义。 */
+    @Transactional
+    public IntegrationExceptionRecord raiseForForecast(Long tenantId, Long connectionId,
+                                                      Long forecastPoolEntryId, Long warehouseId,
+                                                      IntegrationExceptionRecord.Type type,
+                                                      String reason, String ownerAccount) {
+        IntegrationExceptionRecord record = new IntegrationExceptionRecord();
+        record.setTenantId(tenantId);
+        record.setConnectionId(connectionId);
+        record.setForecastPoolEntryId(forecastPoolEntryId);
+        record.setWarehouseId(warehouseId);
+        record.setType(type);
+        record.setReason(reason == null ? "" : reason);
+        record.setOwnerAccount(ownerAccount);
+        record.setCreatedBy(ownerAccount);
+        record.setUpdatedBy(ownerAccount);
+        return exceptionRepository.save(record);
+    }
+
     @Transactional
     public IntegrationExceptionRecord resolve(Long tenantId, Long exceptionId, String resolution,
                                               String operator) {
@@ -138,6 +170,29 @@ public class IntegrationSupportService {
             auditService.record(tenantId, "EMPLOYEE", operator, "INTEGRATION_EXCEPTION_RESOLVED",
                     "OrderPoolEntry", String.valueOf(poolEntryId),
                     "随订单池终态出清 " + open.size() + " 条 resolution=" + resolution);
+        }
+        return open.size();
+    }
+
+    /** 预报池终态出清（盘点 A2）：运营拒绝后名下 OPEN 异常随单出清，同订单池口径。 */
+    @Transactional
+    public int resolveOpenForForecastEntry(Long tenantId, Long forecastPoolEntryId,
+                                           String resolution, String operator) {
+        List<IntegrationExceptionRecord> open = exceptionRepository
+                .findByTenantIdAndForecastPoolEntryIdAndStatus(tenantId, forecastPoolEntryId,
+                        IntegrationExceptionRecord.Status.OPEN);
+        for (IntegrationExceptionRecord record : open) {
+            record.setStatus(IntegrationExceptionRecord.Status.RESOLVED);
+            record.setResolvedBy(operator);
+            record.setResolvedAt(Instant.now());
+            record.setResolution(resolution);
+            record.setUpdatedBy(operator);
+            exceptionRepository.save(record);
+        }
+        if (!open.isEmpty()) {
+            auditService.record(tenantId, "EMPLOYEE", operator, "INTEGRATION_EXCEPTION_RESOLVED",
+                    "ForecastPoolEntry", String.valueOf(forecastPoolEntryId),
+                    "随预报池终态出清 " + open.size() + " 条 resolution=" + resolution);
         }
         return open.size();
     }

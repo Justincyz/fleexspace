@@ -38,12 +38,20 @@ public class InboundService {
 
     public record CreateInboundCommand(Long customerId, Long warehouseId, InboundOrder.ArrivalType arrivalType,
                                        String trackingNo, Long stagingLocationId, List<LineSpec> lines,
-                                       InboundOrder.LoadingType loadingType) {
+                                       InboundOrder.LoadingType loadingType,
+                                       java.time.LocalDate expectedArrivalDate) {
 
-        /** 兼容既有六参调用（装柜方式未录入 = null）：loadingType 为可空录入字段、无默认口径（见 createOrder）。 */
+        /** 兼容既有六参调用（装柜方式/预计到达未录入 = null）：两字段均可空、无默认口径（见 createOrder）。 */
         public CreateInboundCommand(Long customerId, Long warehouseId, InboundOrder.ArrivalType arrivalType,
                                     String trackingNo, Long stagingLocationId, List<LineSpec> lines) {
-            this(customerId, warehouseId, arrivalType, trackingNo, stagingLocationId, lines, null);
+            this(customerId, warehouseId, arrivalType, trackingNo, stagingLocationId, lines, null, null);
+        }
+
+        /** 兼容既有七参调用（预计到达未录入 = null，盘点 B11/A25）。 */
+        public CreateInboundCommand(Long customerId, Long warehouseId, InboundOrder.ArrivalType arrivalType,
+                                    String trackingNo, Long stagingLocationId, List<LineSpec> lines,
+                                    InboundOrder.LoadingType loadingType) {
+            this(customerId, warehouseId, arrivalType, trackingNo, stagingLocationId, lines, loadingType, null);
         }
     }
 
@@ -137,6 +145,8 @@ public class InboundService {
         // 伪造条件事实、让整柜卸货费的 LOADING_TYPE 条件假命中；费用项条件按 null 不命中处理。
         order.setLoadingType(cmd.loadingType());
         order.setTrackingNo(cmd.trackingNo());
+        // 预计到达日期（盘点 B11/A25）：申报值原样落库，省略 = null 不伪造。
+        order.setExpectedArrivalDate(cmd.expectedArrivalDate());
         order.setStagingLocationId(cmd.stagingLocationId());
         order.setStatus(InboundOrder.Status.DRAFT);
         order.setCreatedBy(operator);

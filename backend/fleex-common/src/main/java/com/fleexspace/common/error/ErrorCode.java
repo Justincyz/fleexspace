@@ -66,7 +66,13 @@ public enum ErrorCode {
     /** 同客户 × 同仓 × 同时段只允许一份同类型总报价方案（规格 §7.1 硬约束，批次 C 实测） */
     PLAN_OVERLAP("PLAN_OVERLAP", "该客户在该仓库同时段已存在同类型报价方案"),
     /** 配置期二次确认：方案调整（乘百分比）/ 废弃 / 缩短有效期等有计费影响的操作须明示结果并确认（TC-WP07-005/002/017） */
-    CONFIRMATION_REQUIRED("CONFIRMATION_REQUIRED", "该操作有计费影响，须确认后执行");
+    CONFIRMATION_REQUIRED("CONFIRMATION_REQUIRED", "该操作有计费影响，须确认后执行"),
+
+    /** 外部对接限流（盘点 A1，架构设计 §2.10）：per-connection 令牌桶超限，带重试指引，不静默丢单 */
+    RATE_LIMITED("RATE_LIMITED", "请求过于频繁，已触发连接限流，请稍后重试"),
+
+    /** 平台应用凭证未配置（D0017 B2）：开发者申请/凭证注入未完成时发起授权等动作明示拒绝，非 500 */
+    PLATFORM_NOT_CONFIGURED("PLATFORM_NOT_CONFIGURED", "平台应用凭证未配置，请完成开发者申请并注入凭证后重试");
 
     private final String code;
     private final String defaultMessage;
