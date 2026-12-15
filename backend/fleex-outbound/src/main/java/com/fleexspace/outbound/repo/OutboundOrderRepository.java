@@ -2,6 +2,8 @@ package com.fleexspace.outbound.repo;
 
 import com.fleexspace.outbound.domain.OutboundOrder;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import java.util.List;
 import java.util.Optional;
@@ -45,4 +47,21 @@ public interface OutboundOrderRepository extends JpaRepository<OutboundOrder, Lo
     // WMS 首页队列计数（WP-10 盘点 #5）
     long countByTenantIdAndWarehouseIdAndWmsStatusIn(Long tenantId, Long warehouseId,
             java.util.Collection<com.fleexspace.outbound.domain.OutboundOrder.WmsStatus> statuses);
+
+    /**
+     * 首页区间单量（WP-10 盘点 #6）：按创建时间 [from, toExclusive) 逐仓计数并回最新创建时间，
+     * 供响应换算仓库当地时间。customerId=null 为全租户；restrictWarehouses=false 不限仓。
+     */
+    @Query("select o.warehouseId, count(o), max(o.createdAt) from OutboundOrder o"
+            + " where o.tenantId = :tenantId"
+            + " and (:customerId is null or o.customerId = :customerId)"
+            + " and (:restrictWarehouses = false or o.warehouseId in :warehouseIds)"
+            + " and o.createdAt >= :from and o.createdAt < :toExclusive"
+            + " group by o.warehouseId")
+    List<Object[]> homeRangeCountsByWarehouse(@Param("tenantId") Long tenantId,
+                                              @Param("customerId") Long customerId,
+                                              @Param("restrictWarehouses") boolean restrictWarehouses,
+                                              @Param("warehouseIds") java.util.Collection<Long> warehouseIds,
+                                              @Param("from") java.time.Instant from,
+                                              @Param("toExclusive") java.time.Instant toExclusive);
 }

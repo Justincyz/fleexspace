@@ -85,6 +85,22 @@ public class InventoryQueryService {
                 posTotal, posAvailable, posLocked, defTotal, defAvailable, defLocked);
     }
 
+    /**
+     * 退货库存列表（盘点 A19，OMP-12.3 全局库存 · 退货库存读面）：退货处置后
+     * 落次品库存行（质量 DEFECTIVE，规格 §6.1 次品独立行、不可出库），本面按
+     * 客户 × 仓 × 产品回尚有存量（qty_total > 0）的次品账本行（库位/批次粒度），
+     * 与产品库存汇总 defective* 三列同源（行集求和 = 汇总次品三列）。FNSKU 维度
+     * 本期账本未建模，不在此面冒充。
+     */
+    @Transactional(readOnly = true)
+    public List<Inventory> returnStock(Long tenantId, Long customerId, Long warehouseId, Long productId) {
+        return inventoryRepository
+                .findByTenantIdAndCustomerIdAndWarehouseIdAndProductId(tenantId, customerId, warehouseId, productId)
+                .stream()
+                .filter(r -> r.getQuality() == Inventory.Quality.DEFECTIVE && r.getQtyTotal() > 0)
+                .toList();
+    }
+
     /** 流水重演：某库存行的流水 delta_total 之和（与账本 qty_total 对账用，F4 同源校验） */
     @Transactional(readOnly = true)
     public long replayTotal(Long tenantId, Long inventoryId) {

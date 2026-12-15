@@ -95,6 +95,25 @@ public class InventoryService {
      * 移库 completeTransfer 的目标质量由目标库区反推、天然匹配；盘点/调整只动既有行不换落点，
      * 均不在本守卫范围。
      */
+    /**
+     * 库位归属守卫（盘点 A5，backend §33 相邻观察收口）：库位须属单据仓库，
+     * locationId ↔ warehouseId 一致性在内核一处收口——putaway 入账、移库目标库位、
+     * 按库位盘点范围、按箱上架（BoxInventoryService 同调本守卫）共用；
+     * 异常件路径服务层 requireLocationInWarehouse 先行校验、文案与本守卫同式。
+     * 系统虚拟库位是异常落点（规格 §1.2 第一原则「异常必有落点」）：归属不豁免——
+     * 本仓虚拟库位照常放行（质量豁免见 assertQualityMatchesZone），他仓虚拟库位同样拦截，
+     * 异常落点不跨仓。库位/库区不存在回 NOT_FOUND（与质量守卫同式）。
+     */
+    public void assertLocationInWarehouse(Long tenantId, Long warehouseId, Long locationId) {
+        Location location = locationRepository.findByTenantIdAndId(tenantId, locationId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "库位不存在: " + locationId));
+        Zone zone = zoneRepository.findByTenantIdAndId(tenantId, location.getZoneId())
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "库区不存在: " + location.getZoneId()));
+        if (!zone.getWarehouseId().equals(warehouseId)) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "库位不属于该仓库");
+        }
+    }
+
     public void assertQualityMatchesZone(Long tenantId, Long locationId, Inventory.Quality quality) {
         Location location = locationRepository.findByTenantIdAndId(tenantId, locationId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "库位不存在: " + locationId));
@@ -116,13 +135,14 @@ public class InventoryService {
     /**
      * 上架入库（WP-04 入库链的落点）：同 客户×仓×产品×库位×批次×质量 归并一行；
      * 批次号 = 上架日期（batchDate 由上架完成日传入）。次品落 DEFECTIVE_IN 流水（F4 一等类型）。
-     * 入账前先过质量↔库区守卫（D-23-01），被拦时账本与流水分毫不动。
+     * 入账前先过库位归属守卫（盘点 A5）与质量↔库区守卫（D-23-01），被拦时账本与流水分毫不动。
      */
     @Transactional
     public Inventory putaway(Long tenantId, PutawayCommand cmd, String operator) {
         if (cmd.qty() <= 0) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "上架数量必须为正: " + cmd.qty());
         }
+        assertLocationInWarehouse(tenantId, cmd.warehouseId(), cmd.locationId());
         assertQualityMatchesZone(tenantId, cmd.locationId(), cmd.quality());
         Inventory row = inventoryRepository
                 .findByTenantIdAndCustomerIdAndWarehouseIdAndProductIdAndLocationIdAndBatchNoAndQuality(
@@ -337,6 +357,8 @@ public class InventoryService {
             throw new BizException(ErrorCode.INSUFFICIENT_STOCK,
                     "源行可用库存不足：可用 " + source.getQtyAvailable() + "，需 " + qty);
         }
+        // 移库为仓内动作：目标库位须属源行仓库（盘点 A5），被拦时源行分毫不动
+        assertLocationInWarehouse(tenantId, source.getWarehouseId(), toLocationId);
         Location targetLocation = locationRepository.findByTenantIdAndId(tenantId, toLocationId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "目标库位不存在: " + toLocationId));
         Zone targetZone = zoneRepository.findByTenantIdAndId(tenantId, targetLocation.getZoneId())
@@ -430,6 +452,8 @@ public class InventoryService {
                 if (locationId == null) {
                     throw new BizException(ErrorCode.VALIDATION_FAILED, "按库位盘点必须给 locationId");
                 }
+                // 盘点库位须属盘点仓（盘点 A5）：归属不一致明示，不以「范围内无库存」掩盖
+                assertLocationInWarehouse(tenantId, warehouseId, locationId);
                 yield inventoryRepository.findByTenantIdAndCustomerIdAndWarehouseIdAndLocationId(
                         tenantId, customerId, warehouseId, locationId);
             }

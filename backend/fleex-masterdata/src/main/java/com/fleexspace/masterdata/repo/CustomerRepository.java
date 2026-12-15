@@ -5,6 +5,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -20,6 +21,14 @@ public interface CustomerRepository extends JpaRepository<Customer, Long> {
 
     /** 服务端分页版（契约 OMP v1.0.4）：与列表版同口径（排除软删），分页下推数据库。 */
     Page<Customer> findByTenantIdAndDeletedFalse(Long tenantId, Pageable pageable);
+
+    /** 绑定清单分页（盘点 A7）：按员工名下客户 id 集分页，软删不入清单。 */
+    Page<Customer> findByTenantIdAndDeletedFalseAndIdIn(Long tenantId, Collection<Long> ids,
+                                                        Pageable pageable);
+
+    /** 绑定清单分页（盘点 A7）：未绑定客户 = 排除已绑定 id 集，软删不入清单。 */
+    Page<Customer> findByTenantIdAndDeletedFalseAndIdNotIn(Long tenantId, Collection<Long> ids,
+                                                           Pageable pageable);
     List<Customer> findByTenantIdAndStatusNot(Long tenantId, Customer.Status status);
     /** WMS 筛选口径：排除软删 + 按状态过滤 */
     List<Customer> findByTenantIdAndDeletedFalseAndStatusNot(Long tenantId, Customer.Status status);
