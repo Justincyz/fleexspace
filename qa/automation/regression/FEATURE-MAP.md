@@ -46,8 +46,15 @@
 | `features/announcements.feature` | TC-WP01-014 公告腿（P0010 定案并入规格 §10.4 + D0012；依据 = 契约 OMP v1.0.22 / OMS v1.0.22 + backend README §67 + frontend README §45）：状态机全腿（草稿回读字段集/草稿编辑/发布落 publishedAt/已发布编辑 409 原文/重复发布 409/已发布废弃/废弃终态编辑与重复废弃双拦原文/草稿直废/DELETE 集合与单条均 405 无删除面/废弃后 OMP 可回读）/ 发布面校验（名称·正文 BV 中文、SPECIFIC 空集 400、目标客户不存在 404「客户不存在」；附件元数据四拦腿第 55 轮随 D0014 双写退役改写为「保存携带元数据不落附件」腿，文件体腿见 announcement-attachments 卷）/ OMP 列表筛选（状态 + 关键字圈定、创建时间倒序、倒置窗 400 原文）/ 受众定界（ALL 全见、SPECIFIC 目标外不可见、草稿与废弃不可见、子账号同见、OMS 回读恰六展示字段最小披露）/ 弹窗确认（待确认集进出、主/子账号互不代偿、他客户不代偿、幂等 confirmedAt 毫秒级不变、不可见 ack 404「公告不存在」不泄露、不存在 404、account 错配 403、无令牌 401；未知账号 ACCOUNT_NOT_FOUND 严格模式黑盒不可达、由后端单测覆盖，feature 头登记——同第 37 轮先例） | ✅ 第 41 轮落地（2026-12-10，5 场景）；`./run-all.sh` 从零严格模式全套绿（API 21 例 + Cucumber 300 场景 / 3271 步）；菜单三方同步独立复核 + 迁移 18 基线复核见 `qa/reports/QA核验报告-第41轮-公告模块转化.md` 与第 41 轮落地注记；**TC-WP01-014 三腿至此收官（汇率/公告全转、品牌按 D0011 关闭），WP-01 卷口径更新见 WP-01 行与第 41 轮落地注记** |
 | `features/announcement-attachments.feature` | 公告附件文件体全链自建核验卷（D0014 本地持久卷首发 + 规格 §10.4 第 7 条；依据 = 契约 OMP/OMS v1.0.26 + backend README §76 + frontend README §60）：全链（草稿上传 READY/NOT_SCANNED 如实/探测类型/实际字节/无 storageKey、草稿 OMS 下载 404、发布后受众内下载逐字节一致 + nosniff/探测 Content-Type/attachment/no-store 安全头、受众外 404、已发布上传 409 原文/移除 409、废弃 OMS 失权 404 + OMP 追溯下载仍可）/ 安全腿（改名伪装/双扩展名/白名单外/空文件/非 OOXML xlsx/加密 zip/实际超 10MB 原文 + 真 xlsx 放行）/ 数量上限 10 原文 + 草稿移除 REMOVED 留痕清单 9 + 腾名额再传 / 存量 LEGACY_UNAVAILABLE 呈现 downloadable=false + 下载 404 + 不阻塞发布（DbTool 夹具直插存量行、After 删除，feature 头登记）/ 权限门（无权限上传 403 FORBIDDEN、编辑 OMP-7.2.3 可上传不可追溯 403、详情 OMP-7.2.1 可下载不可移除 403；上传主体为 REST 建具公告权限员工，qaauto 无 OMP-7） | ✅ 第 55 轮落地（2026-12-13，5 场景）；E2E 页面腿 omp/oms-announcement-attachments 各 1 例；数字与核验见 `qa/reports/QA核验报告-第55轮-公告附件全链核验与转化.md` |
 | `features/integration-phase1.feature` | 外部对接一期 ERP 推单通用管道全链自建核验卷（D0015 五项定案 + P0015 + 架构设计 §1.5/§2；依据 = 契约 integration v1.0.0 / OMP v1.0.28 + backend README §78/§79 + frontend README §62/§63）：全链（登记待审核不发凭证/审核开通 secret 仅回执一次列表不回显/签名错 401/推单进池/摄入幂等 DUPLICATE/内容冲突不覆盖/业务身份键跨连接去重/缺身份键结构化拒绝/放行建单双标记/状态回查/库存查询正品口径/已提交取消拒绝/回调替身接单+放行事件签名可验）/ 直通自动放行 + 未知 SKU 建档待审核挂起（异常落点绑责任人/放行 400/审核+新品维护+上架解除/异常出清留痕重复 409）/ 运营拒绝三态（空原因 400/运营拒绝前缀/重复拒绝与拒绝后放行双 409/挂起拒绝异常随单出清/已放行拒绝 409/ORDER_REJECTED 回传含原因）/ 降级死信（无端点 WAITING_ENDPOINT 不伪造/回查拉取可用/对方 400 死信+异常落点/重放送达）/ 凭证生命周期（暂停 403/恢复/轮换旧 secret 401/停用 403 存量可查）/ 配对中心（外部仓码+SKU 配对命中/未配对仓码结构化拒绝）；对接管理主体为 REST 建具 OMP-11.7 权限员工（qaauto 无此节点），回调替身为本机 HTTP 接收器 | ✅ 第 56 轮落地（2026-12-13，6 场景）；E2E 页面腿 omp-integration 2 例（四页签关键路径）；数字与核验见 `qa/reports/QA核验报告-第56轮-外部对接一期全链核验与转化.md` |
+| `features/integration-exec.feature` | 外部对接执行层补齐核验卷（盘点 A1/A2/A3；依据 = 契约 integration v1.2.0 / OMP v1.0.32 + backend README §85/§86 + frontend README §67）：A1 限流（默认声明 600/分钟突发打满令牌桶 429 RATE_LIMITED+重试指引/他连接隔离/未鉴权不耗配额）/ A3 费用回传（未计费拉取为空不伪造/出库全链计费后拉取面应收明细行合计=结算额且成本行不对外/FEE_DETAIL_REPORTED 回调签名可验同单/重复 dispatch dedup 不重复入队）/ A2 入库预报全链（进池 FPOOL/重复返回原单/冲突不覆盖/身份键跨连接去重/缺身份键结构化拒绝/未配对仓码进池拦截异常绑预报池落点/OMP 双筛选/放行 IB 至 SUBMITTED/连带取消入库单/重复取消 duplicate/FORECAST 三事件回调）/ A2 退件与挂起拒绝（直通 RI FORECAST 未到仓/已建退件取消明示拒绝/服务商退件结构化拒绝/未知 SKU 挂起异常落点/挂起放行与空原因双 400/运营拒绝异常随单出清/终态 409/池内取消/FORECAST_HELD·REJECTED·CANCELLED 回传/消息双落点分开不混义）；复用第 56 轮连接与回调替身造景 | ✅ 第 60 轮落地（2026-12-14，4 场景）；E2E omp-integration 增预报池页签例（双筛选/详情/放行回填/终态禁用/运营拒绝/异常双落点呈现，36→37 例）；数字与核验见 `qa/reports/QA核验报告-第60轮-对接执行层补齐核验.md` |
+| `features/backlog-a7a12.feature` | 盘点 A7/A8 + A11/A12 核验卷（依据 = 盘点 A7/A8/A11/A12 + 契约 OMP v1.0.34 / OMS v1.0.29 + backend README §87/§88 + frontend README §68/§69）：A7 绑定清单分页形状（按员工筛选两页不重不漏/升序/越界空页/未绑定显式 null/默认 page0·size50/非法分页与互斥 400）/ A8 候选全量（DbTool 夹具 205 名全量下发不截断/尾行/id 升序/无 passwordHash/status·keyword 收窄/清理零残留）/ A11·A12 试算五标量判别（freeQty/min/max/全额减免/dimDivisor 6000 vs 缺省）+ 逐箱合格箱（[10,50,80]lb 上限 50 含等于得 4、OMP/OMS 同值、省略空集不出线、负值双端 400）/ 门槛单位判别（29.993kg=66.13lb 落 5 档、操作构成 94.5，运费段 20 为 mock 不冒充真链总计）；页面腿在 qa/e2e omp-trial-box-weights spec | ✅ 第 61 轮落地（2026-12-14，4 场景）；E2E 增试算页逐箱例（默认锚点/合法逐箱/负值拦截，37→38 例）；数字与核验见 `qa/reports/QA核验报告-第61轮-A7A8与A11A12核验.md` |
+| `features/backlog-a5a21.feature` | 盘点 A5 + A19/A20/A21 后端读面核验卷（依据 = 盘点 A5/A19/A20/A21 + 契约 OMP v1.0.35 / OMS v1.0.30 + backend README §89/§90 + frontend README §70/§71）：A5 跨仓库位四入口（上架入账/移库目标/按库位盘点/按箱上架跨仓均 400 VALIDATION_FAILED「库位不属于该仓库」、拦截后账本/源行/箱行分毫不动、本仓普通与虚拟落点放行）/ A19 箱·退货读面（退货只回次品行且合计与 defectiveTotal 同源、新产品两读面空集）/ A20 角色候选（只回 id+name、升序）/ A21 OMS 通用费用明细（账号定界、已作废隐藏、未知账号严格令牌 403 先行登记）；页面腿在 qa/e2e omp/oms-backlog-a14a21 spec（A14 确认框 testid/A15 缩短确认/A17 分区行增删/A18 详情异常表/A19 箱退货页/A20 新建当场选/A21 明细页） | ✅ 第 62 轮落地（2026-12-14，2 场景）；E2E 增 omp/oms-backlog-a14a21 6 例（38→44 例）；数字与核验见 `qa/reports/QA核验报告-第62轮-A5与A14至A21核验.md` |
+| `features/round63-b1b5.feature` | 第 63 轮 B4 病毒扫描 + B5 看板字段目录核验卷（D0017 B4/B5；依据 = 契约 OMP v1.0.36 / OMS v1.0.31 / WMS v1.0.24 + backend README §91 + frontend README §74 + database/README ClamAV 节）：ClamAV（正常附件 PASSED、EICAR zip QUARANTINED/INFECTED 不可下载且发布复检 400 拦截；停 clamd 上传 fail-closed 拒收不留行、重启恢复 PASSED；两栈后端强制 provider=clamav、旧附件卷 NOT_SCANNED 断言改 PASSED）/ 看板目录三端（OMP 47 字段同源、OMS 无主数据人效、WMS 无在途余额、公式明示、agedDays 参数、人效 NOT_COLLECTED）/ 勾选保存（顺序显隐参数持久、归属隔离、非法重复不适用三路 400、场景末恢复默认）/ 取值（ALL_TENANT/CUSTOMER/WAREHOUSE 范围、周转三公式逐值勾稽、逐币种单列、人效 null）；页面腿在 qa/e2e omp/oms/wms-round63-b1b5 spec（B1 锁藏/B3 单位/B5 勾选/A16 xlsx 两式） | ✅ 第 63 轮落地（2026-12-15，5 场景）；E2E 增三端 round63-b1b5 7 例（44→51 例）；数字与核验见 `qa/reports/QA核验报告-第63轮-B1至B5与A16核验.md` |
+| `features/round64-platform.feature` | 第 64 轮平台层骨架核验卷（D0017 B2；依据 = 契约 OMP v1.0.37 / integration v1.3.0 + backend README §92/§93 + frontend README §75）：登记授权状态机（待授权/店铺归一/backing/令牌不回显、重复 409、未实现平台带排期拒绝、无仓范围 400、未配置凭证 400 PLATFORM_NOT_CONFIGURED 不残留 AUTHORIZING、回调坏 state 401、解绑后不可再授权 409）/ webhook 验签进池（坏签名 401、好签名 CHANNEL_STORE 进池+业务身份键、重复事件 DUPLICATE、已履约 EXCLUDED、未知主题 IGNORED_TOPIC、卸载 DEAUTHORIZED、webhook 运行计数）/ 映射与同步设置（SKU 待审核→同键激活、位置映射、比例越界双路 400 不落值、合法设置回读）/ 手动三触发（未授权拉单/发货确认 FAILED、库存未启用 SKIPPED 启用后 FAILED、同步记录六计数、解绑清令牌）；QA 两栈只注入测试用 webhook secret、应用凭证未配置口径；页面腿在 qa/e2e omp-platform spec（七平台选项/未配置明示/设置钳制/映射/记录/解绑） | ✅ 第 64 轮落地（2026-12-15，4 场景 + D-64-01 缺陷隔离腿 1）；E2E 增 omp-platform 2 例（51→53 例）；缺陷 D-64-01（坏签名异常登记被事务回滚）隔离待 Backend 修复；数字与核验见 `qa/reports/QA核验报告-第64轮-平台层骨架核验.md` |
+| `features/wp10-round65-residual.feature` | 第 65 轮残腿转化卷（盘点 A24/A27/A28 数据面；依据 = backend README §94 + 盘点 A24–A30）：A24 费用单号连续性（wp09 隔离链两出库费用单 TR 流水恰相邻、全表单号唯一、审计日志面可查）/ A27 通用费用核销全链（隔离客户出账→审核前 OMS 不可见→审核 RECONCILING→OMS 确认 RECONCILED→部分核销双端一致→超额 400→全额 WRITTEN_OFF、关联他人单据 404）/ A28 公告附件白名单九类（zip/rar/xlsx/docx/pdf/png/jpeg/jpg/mp4 真文件头逐个 READY+PASSED+探测类型、mp4/rar 伪装 400）；文件名 wp10- 前缀排 wp09 后避演示余额级联；页面腿在 qa/e2e wms-round65-residual spec（A26 停用库位排除/A29 首页错误区与切仓重拉） | ✅ 第 65 轮落地（2026-12-15，3 场景 + R64-05 去隔离转绿）；E2E 增 wms-round65-residual 2 例（53→55 例）；A25/A27 租户隔离/A28 中间态/A30 残余黑盒不可达登记；数字与核验见 `qa/reports/QA核验报告-第65轮-D64-01转绿与A24至A30残腿转化.md` |
 | `features/home-summary.feature` | 三端首页真实数据增量核验卷（WP-10 盘点 #1–#5 + TC-WP10-004/006/007；依据 = 契约 OMP v1.0.30 / OMS v1.0.27 / WMS v1.0.22 + backend README §81 + frontend README §65）：隔离客户真实链相对基线增量——建客户激活 OMP 客户总数/可用各 +1 且仓库员工计数不变 / 产品待审核 OMP 待审核 +1 而 OMS approvedProductCount 不变、审核后回基线且 OMS +1 / 入库预报审核 WMS 待收货 +1、OMS 在途 +6、三端在库不变 / 收货结束待收货回基线、待上架 +1 / 上架后待上架回基线、OMP/WMS 有可用库存 SKU 数各 +1、在库总数各 +6、OMS 在库 +6 在途回基线且合计公式成立 / 三端范围与口径名字面（ALL_TENANT 全租户、WAREHOUSE 当前仓库、两值分开命名）；页面呈现腿在 qa/e2e 三端 home-cards spec，C 类 #6–#8 未拍板不在本卷 | ✅ 第 58 轮落地（2026-12-13，1 场景）；E2E 页面腿三端 home-cards 扩数值断言（OMS 可用 SKU 缺席转数值、OMP 全租户+四卡+两值、WMS 五队列+两值+建设进度卡退役）；数字与核验见 `qa/reports/QA核验报告-第58轮-三端首页真实数据核验.md` |
 
+| `features/home-range.feature` | 首页区间单量/费用卡增量核验卷（WP-10 盘点 #6/#7 + TC-WP10-006 剩余腿；依据 = D0016/P0016 + 契约 OMP v1.0.31 / OMS v1.0.28 / WMS v1.0.23 + backend README §82 + frontend README §66）：隔离客户相对基线增量——默认近 7 日与三端范围/归日/口径名字面 / 今日入出库单各 1 三端默认与今日区间双值各 +1、过去区间不变 / 通用费用 USD/EUR 今日与 USD 过去逐币种已产生增量、已结算不变、WMS 不计通用费用 / USD 出账后已结算 +额已产生不变 / 逐仓时区与当地时间留痕 / 倒置区间·非法口径·超长区间 400 三腿；页面腿在 qa/e2e 三端 home-cards spec 扩区间卡断言，#8 人效按裁定本期不做不在本卷 | ✅ 第 59 轮落地（2026-12-14，1 场景）；E2E 三端 home-cards 扩区间卡腿（默认/自定义/口径切换/重置 + OMP 错误区注入）；数字与核验见 `qa/reports/QA核验报告-第59轮-首页区间单量费用卡核验.md` |
 | `features/warehouse-isolation.feature` | WMS 仓库隔离六面 + 转运建单门授权矩阵自建核验卷（近三包接续登记的转化候选，用例库无专属 TC；依据 = backend README §68 + frontend README §47/§48/§49）：两场景自建隔离仓（甲/乙，OMP REST 建仓/库区/库位）同租户同类数据互不可见六面——换标队列（恰 1 条互斥 + PENDING/PROCESSING 页签随仓）、入库列表（恰 1 条互斥）、出库处理队列（恰 1 条互斥）+ 库存汇总（两仓各总量 6/可用 4/锁定 2 独立勾稽）、异常件队列（恰 1 条互斥，统一队列 QueueItem 以 sourceId 钉）、转运台账（恰 1 条互斥）；跨仓详情读 NOT_FOUND 守卫两面（入库单/转运单以他仓维度读回 404 NOT_FOUND + 原文、本仓维度读成功对照）；转运建单门授权矩阵黑盒可达集——管理员 /me type=ADMIN 装配直通含转运节点、子账号祖先 OMS-3 / 子孙 OMS-3.1.5 / 菜单码直命中 oms.transshipment 三形态 /me 权限集与装配集逐一对照均含节点（门开）、无关授权 OMS-2.4 装配集不含节点且恰为 {oms.home, oms.inventory, oms.inventory.products}（门关）；§47 组件钉景 5「反钉」分歧态（权限集含子孙码而装配集缺节点）服务端同源推导、REST 不可造，黑盒不可达登记于 feature 头，由 frontend §47 组件钉覆盖（本卷以子孙授权一致性场景反向钉）。子账号设备信任 DbTool 夹具登记于 feature 头（同第 41 轮先例，不冒充 REST 覆盖） | ✅ 第 43 轮落地（2026-12-10，7 场景）；`./run-all.sh` 从零严格模式全套绿（API 21 例 + Cucumber 311 场景 / 3362 步）；合并树基线复核（后端 570 / 前端 938 / testid 1209 / 契约 OMP v1.0.22·141 / OMS v1.0.22·85 / WMS v1.0.20·103 / 迁移 18 支·109 表）见 `qa/reports/QA核验报告-第43轮-仓库隔离转化.md` 与第 43 轮落地注记 |
 | `features/outbound-multiline.feature` | OMS 出库多行建单转化核验卷（OMS 出库多行建单包 backend README §69 / frontend README §50 的 QA 转化，用例库无专属 TC；底本 = 本包后端 8 例 + 前端 2 例 + 真后端抽查 15 项）：多行全链——2 行建单（DEV-SKU-001×4 + DEV-SKU-HEAVY×1）→ OMS 详情恰 2 行保序 → 提交 SUBMITTED 后按行锁定量勾稽（两产品可用 −行量 / 锁定 +行量 / 总量不变）→ 人工波次 + 拣货完成 → 按行复核扫描 → 打包出库完成 → OMS SHIPPED 后按行扣减勾稽（总量 −行量、锁定回基线）→ 出库费用单恰 1 张、操作费行 qty=5（两行件数合计）金额 5.0000、单据总额 = Σ行金额（4 位定点勾稽，D0008）；重复行拦截——同单同 SKU 两行（中间夹异品行）建单 400 VALIDATION_FAILED + 原文「同一产品在同一出库单中只能出现一行，请合并数量后重试: DEV-SKU-001」+ OMS 订单数不变（整单不落）+ 两产品库存三量与基线深等（零变动）；行数上限——101 行建单 400 原文含「出库单明细行数不能超过 100 行」（101 行同品走请求层 BV @Size 先行拦截、服务层原文由后端端点例钉，feature 头登记）、恰 100 行（100 个真实产品逐一建品）建单成功且详情恰 100 行后取消草稿；截断聚合（两场景隔离自建仓 + 全 REST 入库链上架）——同品两行直造单（DbTool 夹具登记于 feature 头：直插 PENDING_SUBMIT 单 + 同品两行 requested=confirmed，不冒充 REST 覆盖，直插后全程 REST）：申请合计 20 > 可用 15 → 提交回 TRUNCATION_CONFIRMATION_REQUIRED 且截断明细按产品恰一笔（requestedQty 20 / availableQty 15）→ 截断待确认期库存零锁定 → 确认重提 SUBMITTED、确认量按行序 [10, 5]、锁定 15 全量；分配 0 腿：库存 10、两行 [10, 10] → 截断明细一笔（20/10）→ 确认重提 400 INSUFFICIENT_STOCK 原文含「无量可发的行」→ 库存零锁定、订单仍 PENDING_SUBMIT。余额中性化复用 @r32balance 钩子（场景 1） | ✅ 第 44 轮落地（2026-12-10，6 场景）；`./run-all.sh` 从零严格模式全套绿（API 21 例 + Cucumber 317 场景 / 3414 步）；合并树基线复核（后端 578 / 前端 940 / testid 1212 / 契约 OMP v1.0.22·141 / OMS v1.0.23·85 / WMS v1.0.20·103 / 迁移 18 支·109 表）见 `qa/reports/QA核验报告-第44轮-出库多行建单转化.md` 与第 44 轮落地注记 |
 | `features/integrity-guards.feature` | 完整性兜底转化核验卷（第十九支迁移 6 条约束落定 + 服务层配合 backend README §70 的 QA 转化，用例库无专属 TC；底本 = §70 + 第十九支迁移文件 + schema 文档）：方案编码查重三腿——同租户同码二建回 409 DUPLICATE_CODE 原文「方案编码在该租户内已存在: {code}」+ 列表恰 1 份（第二份换有效期、结论不依赖检查先后）/ 异租户同码可建（DbTool 直插他租户同码方案夹具、feature 头登记不冒充 REST 覆盖，建后清理）/ 已废弃方案编码仍占用（废弃回读 DISCARDED 后同码再建仍 409，编码不回收）；仓租档请求内重复——两档起始天数同为 1 回 400 原文「仓租表库龄档起始天数重复: 1 天（同表内各档起始天数须唯一）」+ 对照组 [1, 46] 保存成功回读两档；省州请求内重复——同省 CA 两行回 400 原文「附加费「{name}」省州费率省份重复: CA（同一附加费下同省州只允许一行费率）」+ 对照组 [CA, NY] 保存成功回读恰 2 行；盘点负数实盘——首行实盘 −1 提交回 400 VALIDATION_FAILED 原文含「缺合法实盘数」+ 详情面回读仍 IN_PROGRESS（整单回滚）→ 取消后 CANCELLED；全量替换二次写探针 R45-07——仓租表同形态 [1, 46] 再保存应成功（断言正确行为；第 45 轮实测被误拦并登记缺陷 D-45-01，第 46 轮修复后复核转绿、销项）。翻译层六路映射黑盒不可达登记（并发残窗、串行 REST 预检恒先行，由 §70 单测 DataIntegrityTranslationTest 9 例覆盖，同历轮先例）于 feature 头 | ✅ 第 45 轮落地（2026-12-10，7 场景）并于第 46 轮销项 D-45-01（2026-12-10）：修复合入后 `./run-all.sh` 从零严格模式全套绿（API 21 例 + Cucumber 324 场景 / 3465 步，`AUTOMATION ALL PASS`），TC-WP08-009 / TC-WP08-010 / R45-07 三场景断言未改自动转绿；同族补面独立抽核（模板同步同分区参数拷贝、省州费率二次保存 REST 形态）24 assertions 全过，脚本 `qa/automation/d45-01-family-spotcheck.mjs`；合并树基线复核（后端 595 / 前端 940 / testid 1212 / 契约 OMP v1.0.22·141 / OMS v1.0.23·85 / WMS v1.0.20·103 / 迁移 19 支·109 表·public 110）见 `qa/reports/QA核验报告-第46轮-D45-01销项复核.md` 与第 46 轮落地注记 |
@@ -2066,6 +2073,120 @@ v1.0.10）落地后，B5 登记的缺口①③④⑤⑥全部 REST 可达，本�
   `360 scenarios (360 passed)` / `4033 steps (4033 passed)`
   + E2E `36 passed (2.6m)` skipped 0，零回退；数字原文与
   失败定性见第 58 轮报告。
+
+### 第 59 轮落地注记（2026-12-14，首页区间单量/费用卡核验 WP-10 盘点 #6/#7）
+
+- **新卷** home-range 1 场景增量核验落地（见卷行）；E2E
+  三端 home-cards 页面腿扩区间卡断言——默认近 7 日、自定义
+  过去区间、逐币种费用、已产生/已结算切换、重置与 OMP
+  错误区注入，数值与三端 `/home/range` REST 真源逐值一致。
+  套件 36 例不变 skipped 0。
+- **覆盖口径**：TC-WP10-006 剩余腿转全转；#8 人效按 D0016
+  裁定本期不做，登记不冒充。
+- **套件口径修正（非产品缺陷、断言未放宽）**：已结算口径名
+  字面以服务端「已结算费用（已出账）」为准；隔离客户不限仓
+  使通用费用计入 OMS（收窄时按 backend §82 不计）；/tmp
+  满盘与 E2E_PGDATA chown 环境问题定性见第 59 轮报告。
+- **收尾门**：Playwright API `21 passed` + Cucumber
+  `361 scenarios (361 passed)` / `4045 steps (4045 passed)`
+  + E2E `36 passed (2.9m)` skipped 0，零回退；数字原文与
+  失败定性见第 59 轮报告。
+
+### 第 60 轮落地注记（2026-12-14，对接执行层补齐核验盘点 A1/A2/A3）
+
+- **新卷** integration-exec 4 场景落地（见卷行）；E2E
+  omp-integration 增预报池页签例 1 例（双筛选/详情抽屉/
+  放行回填 IB/终态拒绝禁用/运营拒绝/异常页双落点呈现），
+  套件 36 → 37 例 skipped 0。
+- **覆盖口径**：盘点 A1/A2/A3 QA 接续销项（QA56 未覆盖
+  登记限流/费用回传两项 + backend §86 预报腿）；分布式
+  限流、出站背压 50 条、改费再回传、预报费用回传登记
+  不冒充，见第 60 轮报告 §3。
+- **套件口径修正（非产品缺陷、断言未放宽）**：OMS 出库
+  列表行形 `{order, waveCode}` 定位；直通无回调步定义补齐。
+- **收尾门**：Playwright API `21 passed` + Cucumber
+  `365 scenarios (365 passed)` / `4117 steps (4117 passed)`
+  + E2E `37 passed (3.0m)` skipped 0，零回退；数字原文与
+  失败定性见第 60 轮报告。
+
+### 第 61 轮落地注记（2026-12-14，A7/A8 + A11/A12 核验盘点）
+
+- **新卷** backlog-a7a12 4 场景落地（见卷行）；E2E 增
+  omp-trial-box-weights 试算页逐箱例，套件 37 → 38 例
+  skipped 0。
+- **覆盖口径**：盘点 A7/A8/A11/A12 QA 接续销项；114.5
+  运费段为 mock 物流费、真链复断操作构成 94.5 与单位
+  判别，种子 HEAVY×2 试算 112 口径不变不混，见第 61 轮
+  报告 §1/§3。
+- **套件口径修正（非产品缺陷、断言未放宽）**：步文案斜杠/
+  数字表达式解析；weightUnit 枚举字面 LB。
+- **收尾门**：Playwright API `21 passed` + Cucumber
+  `369 scenarios (369 passed)` / `4164 steps (4164 passed)`
+  + E2E `38 passed (3.1m)` skipped 0，零回退；数字原文与
+  失败定性见第 61 轮报告。
+
+### 第 62 轮落地注记（2026-12-14，A5 + A14–A21 核验盘点）
+
+- **新卷** backlog-a5a21 2 场景落地（见卷行）；E2E 增
+  omp/oms-backlog-a14a21 6 例，套件 38 → 44 例
+  skipped 0。
+- **覆盖口径**：盘点 A5/A14/A15/A17/A18/A19/A20/A21
+  QA 接续销项（A16 不在本轮派包范围）；方案页签 mock
+  面、未知账号 404 黑盒不可达两项登记不冒充，见
+  第 62 轮报告 §2/§3。
+- **套件口径修正（非产品缺陷、断言未放宽）**：未知
+  账号 403 令牌核对先行；方案确认流改 mock 方案面。
+- **收尾门**：Playwright API `21 passed` + Cucumber
+  `371 scenarios (371 passed)` / `4170 steps (4170 passed)`
+  + E2E `44 passed (3.5m)` skipped 0，零回退；数字原文与
+  失败定性见第 62 轮报告。
+
+### 第 63 轮落地注记（2026-12-15，B1/B3/B4/B5 + A16 核验）
+
+- **新卷** round63-b1b5 5 场景落地（见卷行）；E2E 增
+  omp/oms/wms-round63-b1b5 7 例，套件 44 → 51 例
+  skipped 0。两栈后端强制 ClamAV provider，跑全量前
+  须确认本机 clamd 运行（scripts/clamav-local.sh）。
+- **覆盖口径**：D0017 B1/B3/B4/B5 + 盘点 A16 QA
+  接续销项；未覆盖登记见第 63 轮报告 §3。
+- **套件口径修正（非产品缺陷、断言未放宽）**：步超时、
+  目录必填参数、周转分母正品口径、菜单定位、OMS
+  可信设备与余额弹窗、锁藏文案原文，见报告 §2。
+- **收尾门**：Playwright API `21 passed` + Cucumber
+  `376 scenarios (376 passed)` / `4180 steps (4180 passed)`
+  + E2E `51 passed (5.2m)` skipped 0，零回退；数字原文与
+  失败定性见第 63 轮报告。
+
+### 第 64 轮落地注记（2026-12-15，平台层骨架核验）
+
+- **新卷** round64-platform 4 场景 + D-64-01 缺陷隔离腿
+  1 场景落地（见卷行）；E2E 增 omp-platform 2 例，套件
+  51 → 53 例。QA 两栈只注入测试用 Shopify webhook
+  secret（client-id/redirect 未配置），未配置明示与
+  webhook 好签名进池同栈实证；跑全量前确认 clamd 运行。
+- **覆盖口径**：D0017 B2 平台层骨架 QA 接续销项；真实
+  凭证成功路与其余六平台未覆盖登记见第 64 轮报告 §3。
+- **缺陷 D-64-01（S2）**：webhook 坏签名异常登记被
+  receiveWebhook 事务回滚吞掉（§92 声称登记），断言
+  保留正确行为、@d64-01 tag 隔离（cucumber.mjs 排除，
+  同 fixme 口径），Backend 修复后去排除转绿验收。
+- **收尾门**：Playwright API `21 passed` + Cucumber
+  `380 scenarios (380 passed)` / `4188 steps (4188 passed)`
+  + E2E 平台两例绿（既有 OMS 附件例弹窗超时复跑定性
+  见第 64 轮报告 §2），零回退、断言未放宽。
+
+- **新卷** wp10-round65-residual 3 场景 + R64-05 去
+  @d64-01 隔离转绿（cucumber.mjs 排除移除）；E2E 增
+  wms-round65-residual 2 例，套件 53 → 55 例。跑全量前
+  确认 clamd 运行（重启停摆已重起复跑）。
+- **覆盖口径**：盘点 A24/A26/A27 核销链/A28 白名单/
+  A29 销项；A25、A27 租户隔离、A28 页面中间态、A30
+  残余黑盒不可达登记见第 65 轮报告 §3，不冒充。
+- **收尾门**：Playwright API `21 passed (8.4s)` +
+  Cucumber `384 scenarios (384 passed)` /
+  `4229 steps (4229 passed)` + E2E `55 passed (6.0m)`
+  skipped 0、`E2E ALL PASS`、`AUTOMATION ALL PASS`，
+  零产品缺陷、断言未放宽；首跑套件口径定性见报告 §2。
 
 ## 待转化规划（按建议批次顺序）
 

@@ -222,7 +222,12 @@ export const OMP_MENUS: MenuNode[] = [
     title: '系统设置',
     children: [
       { code: 'omp.system.global', title: '全局设置', path: '/system/global' },
-      { code: 'omp.system.print-templates', title: '打印模板', path: '/system/print-templates' },
+      {
+        code: 'omp.system.print-templates',
+        title: '打印模板',
+        path: '/system/print-templates',
+        hidden: true,
+      }, // D0017 B1 锁藏：不展示、权限节点保留
       {
         // 公告模块已落地（P0010 入规格 §10.4、契约 OMP v1.0.22）：套餐锁定
         // 形态解除，节点按权限授予正常可见（公告前端接线包 2026-12-10，
@@ -395,7 +400,12 @@ export const WMS_MENUS: MenuNode[] = [
       { code: 'wms.outbound.split', title: '拆单', path: '/outbound/split' },
       { code: 'wms.outbound.interception', title: '截单处理', path: '/outbound/interception' },
       { code: 'wms.outbound.exceptions', title: '异常件处理', path: '/outbound/exceptions' },
-      { code: 'wms.outbound.label-swap', title: '换单工作台', path: '/outbound/label-swap' },
+      {
+        code: 'wms.outbound.label-swap',
+        title: '换单工作台',
+        path: '/outbound/label-swap',
+        hidden: true,
+      }, // D0017 B1 锁藏：不展示、权限节点保留
       { code: 'wms.outbound.relabel', title: '换标', path: '/outbound/relabel' },
     ],
   },

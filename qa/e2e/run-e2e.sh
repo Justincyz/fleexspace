@@ -120,6 +120,8 @@ start_backend() {
   DEV_DB_URL="jdbc:postgresql://localhost:$PG_PORT/$PG_DB?sslmode=disable&socketFactory=org.newsclub.net.unix.AFUNIXSocketFactory\$FactoryArg&socketFactoryArg=/tmp/.s.PGSQL.$PG_PORT" \
   FLYWAY_LOCATIONS="filesystem:$REPO_ROOT/database/migrations" \
   PORT="$BACKEND_PORT" \
+  FLEEX_ANNOUNCEMENT_ATTACHMENT_SCAN_PROVIDER=clamav \
+  FLEEX_SHOPIFY_CLIENT_SECRET=fleex-qa-shopify-webhook-secret \
     nohup "$JAVA_HOME/bin/java" -Djava.net.preferIPv4Stack=true -jar "$jar" \
       --spring.profiles.active="dev,devseed" \
       > "$BACKEND_LOG" 2>&1 &

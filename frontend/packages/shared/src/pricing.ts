@@ -1644,18 +1644,168 @@ export interface OperationFeeContext {
   channelCode: string
   /** 件数（计费变量 = 件数时按件计） */
   qty: number
-  /** 票总重（与费用项 weightUnit 不同单位时由调用方换算） */
+  /** 票总重（与费用项 weightUnit 不同单位时由调用方换算，同 maxSkuWeight 口径） */
   ticketWeight: number
-  /** 长宽高（cm；weightBasis = 取大时按除数 5000 换 kg / 166 换 lb 算体积重） */
+  /** 长宽高（cm；票总重取大口径时体积重 = 总体积 ÷ 费用项 dimDivisor，kg 后按单位换算） */
   length?: number
   width?: number
   height?: number
+  /**
+   * 逐箱重量事实（lb，盘点 A12）：ELIGIBLE_BOX_QTY 按 ≤ boxWeightLimitLb
+   * （含等于）数合格箱；未带 = 空箱集（与后端 FeeFacts.boxWeightsLb 缺省
+   * 同口径，合格箱数 0）。BOX_QTY 缺省由本集长度派生。
+   */
+  boxWeightsLb?: number[]
+  /** 箱数（BOX_QTY；缺省 = boxWeightsLb 长度，再缺省 0） */
+  boxQty?: number
+  /** SKU 种类数（SKU_KIND_COUNT；缺省 0） */
+  skuKindCount?: number
+  /** 换标件数（RELABEL_QTY；缺省 0） */
+  relabelQty?: number
+  /** 清点件数（COUNTED_QTY；缺省 0） */
+  countedQty?: number
+  /** 弃置件数（DISPOSED_QTY；缺省 0） */
+  disposedQty?: number
+  /** 处置量（DISPOSITION_QTY，键 = 处置状态 billingAction；缺省空） */
+  dispositionQuantities?: Record<string, number>
+  /** 最重单 SKU 重量（单SKU重量 / MAX_SKU_WEIGHT_KG·LB 条件，与费用项 weightUnit 同单位） */
+  maxSkuWeight?: number
+  /** 到仓方式（ARRIVAL_TYPE 条件） */
+  arrivalType?: string
+  /** 装柜方式（LOADING_TYPE 条件） */
+  loadingType?: string
+  /** 渠道类型（CHANNEL_TYPE 条件） */
+  channelType?: string
+  /** 是否有换标作业记录（HAS_RELABEL_WORK 条件；缺省 false） */
+  hasRelabelWork?: boolean
+  /** 方案调整（后端 PlanFeeItem.adjustedUnitPrice 同口径：按费用项 id 字面执行） */
+  adjustments?: PlanAdjustment[]
+}
+
+/** 后端 FeeCalculationService.DEFAULT_DIM_DIVISOR：dimDivisor 为 null 时引擎缺省除数 */
+const DEFAULT_DIM_DIVISOR = 5000
+
+/** 条件判定（后端 FeeCalculationService.conditionMatches 逐项镜像） */
+function feeConditionMatches(condition: FeeItemCondition, ctx: OperationFeeContext): boolean {
+  const stringMatches = (actual: string | undefined): boolean => {
+    if (actual === undefined) return false
+    switch (condition.operator) {
+      case 'EQ':
+        return actual === condition.value
+      case 'NE':
+        return actual !== condition.value
+      default:
+        return false
+    }
+  }
+  const numericMatches = (actual: number | undefined): boolean => {
+    if (actual === undefined) return false
+    const expected = Number(condition.value)
+    switch (condition.operator) {
+      case 'EQ':
+        return actual === expected
+      case 'NE':
+        return actual !== expected
+      case 'GT':
+        return actual > expected
+      case 'GTE':
+        return actual >= expected
+      case 'LT':
+        return actual < expected
+      case 'LTE':
+        return actual <= expected
+    }
+  }
+  switch (condition.field) {
+    case 'ARRIVAL_TYPE':
+      return stringMatches(ctx.arrivalType)
+    case 'LOADING_TYPE':
+      return stringMatches(ctx.loadingType)
+    case 'CHANNEL_CODE':
+      return stringMatches(ctx.channelCode)
+    case 'CHANNEL_TYPE':
+      return stringMatches(ctx.channelType)
+    case 'MAX_SKU_WEIGHT_KG':
+    case 'MAX_SKU_WEIGHT_LB':
+      // ctx.maxSkuWeight 与费用项 weightUnit 同单位（调用方换算，TrialView 分单位
+      // 调用先例）；条件字段单位与费用项单位不一致时由调用方保证同口径传入
+      return numericMatches(ctx.maxSkuWeight)
+    case 'HAS_RELABEL_WORK': {
+      const expected = condition.value === 'true'
+      const actual = ctx.hasRelabelWork ?? false
+      if (condition.operator === 'EQ') return actual === expected
+      if (condition.operator === 'NE') return actual !== expected
+      return false
+    }
+    case 'CONTAINER_NO':
+      return false // 无录入字段：永假（保存时已被死规则校验拦截，此处兜底，同后端）
+  }
+}
+
+/** 票总重（后端 ticketWeight 镜像）：取大口径体积重 = 总体积 cm³ ÷ dimDivisor（kg）后按单位换算 */
+function trialTicketWeight(item: FeeItem, ctx: OperationFeeContext): number {
+  if (item.weightBasis !== '实重与体积重取大') return ctx.ticketWeight
+  if (!ctx.length || !ctx.width || !ctx.height) return ctx.ticketWeight
+  const divisor = item.dimDivisor ?? DEFAULT_DIM_DIVISOR
+  const volumetricKg = volumetricWeightKg(ctx.length, ctx.width, ctx.height, divisor)
+  const volumetric = item.weightUnit === 'lb' ? volumetricKg / 0.45359237 : volumetricKg
+  return Math.max(ctx.ticketWeight, volumetric)
+}
+
+/** 计费量（后端 measure 镜像；null = 本规则行跳过） */
+function trialMeasure(item: FeeItem, ctx: OperationFeeContext): number | null {
+  switch (item.billingVariable) {
+    case '件数':
+      return ctx.qty
+    case 'BOX_QTY':
+      return ctx.boxQty ?? ctx.boxWeightsLb?.length ?? 0
+    case 'ELIGIBLE_BOX_QTY': {
+      if (item.boxWeightLimitLb == null) return null
+      const limit = item.boxWeightLimitLb
+      return (ctx.boxWeightsLb ?? []).filter((w) => w <= limit).length
+    }
+    case 'SKU_KIND_COUNT':
+      return ctx.skuKindCount ?? 0
+    case 'RELABEL_QTY':
+      return ctx.relabelQty ?? 0
+    case 'COUNTED_QTY':
+      return ctx.countedQty ?? 0
+    case 'DISPOSED_QTY':
+      return ctx.disposedQty ?? 0
+    case 'DISPOSITION_QTY':
+      return item.dispositionAction ? (ctx.dispositionQuantities?.[item.dispositionAction] ?? 0) : 0
+    case '票数':
+      return 1
+    case '票总重':
+      return trialTicketWeight(item, ctx)
+    case '单SKU重量':
+      return ctx.maxSkuWeight ?? null
+  }
+}
+
+const MEASURE_LABELS: Record<FeeItem['billingVariable'], string> = {
+  件数: '件数',
+  票数: '票数',
+  票总重: '票总重',
+  单SKU重量: '单SKU重量',
+  DISPOSITION_QTY: '处置量',
+  BOX_QTY: '箱数',
+  ELIGIBLE_BOX_QTY: '合格箱数',
+  SKU_KIND_COUNT: 'SKU种类数',
+  RELABEL_QTY: '换标件数',
+  COUNTED_QTY: '清点件数',
+  DISPOSED_QTY: '弃置件数',
 }
 
 /**
- * 操作费试算（规格 §7.2/§7.6）：按适用渠道过滤（未绑渠道不计，TC-WP07-014）；
- * 分档重量真正执行体积重取大（TC-WP07-009 ★ 复刻修正）；
- * 计费变量 = 件数 → 档价 × 件数；票总重/单SKU重量 → 档价按票计。
+ * 操作费试算（规格 §7.2/§7.6，盘点 A11+A12 对齐）：与后端 FeeCalculationService
+ * 逐项同口径——适用渠道过滤（未绑渠道不计，TC-WP07-014）、增值服务永不自动计、
+ * 逐规则行条件 AND 判定、多行命中叠加、计费量按变量取事实（逐箱重量含
+ * ELIGIBLE_BOX_QTY 合格箱数）、分档 (rangeFrom, rangeTo] 落档（无档命中不出线，
+ * 不回落末档）、方案调整字面执行、PER_UNIT 先扣 freeQty（扣后 ≤0 不出线）/
+ * FLAT_PER_TICKET 按票固定额不消费 freeQty、min/max clamp（金额 >0 时）。
+ * 票总重取大真正执行体积重（TC-WP07-009 ★），除数取费用项 dimDivisor
+ * （null 缺省 5000，kg 口径后换 lb，不走英制 166）。
  */
 export function trialOperationFees(
   items: FeeItem[],
@@ -1664,31 +1814,48 @@ export function trialOperationFees(
   const lines: TrialLine[] = []
   for (const item of items) {
     if (!item.enabled) continue
-    if (item.category !== ctx.category) continue // 增值服务在费用单手动调整时勾选，不进试算
+    if (item.category === '增值服务') continue // 增值服务只在费用单手动调整时勾选（后端同口径）
+    if (item.category !== ctx.category) continue
     if (!feeItemAppliesToChannel(item, ctx.channelCode)) continue
-    let tierWeight = ctx.ticketWeight
-    if (item.weightBasis === '实重与体积重取大' && ctx.length && ctx.width && ctx.height) {
-      const vol =
-        item.weightUnit === 'kg'
-          ? volumetricWeightKg(ctx.length, ctx.width, ctx.height)
-          : volumetricWeightLb(ctx.length / 2.54, ctx.width / 2.54, ctx.height / 2.54)
-      tierWeight = Math.max(ctx.ticketWeight, vol)
+    const adjustment = ctx.adjustments?.find((a) => a.feeItemId === item.id)
+    for (const rule of item.rules) {
+      if (!rule.conditions.every((c) => feeConditionMatches(c, ctx))) continue
+      const measure = trialMeasure(item, ctx)
+      if (measure === null) continue
+      const tier = rule.tiers.find(
+        (t) =>
+          (t.rangeFrom === null || measure > t.rangeFrom) &&
+          (t.rangeTo === null || measure <= t.rangeTo),
+      )
+      if (!tier) continue
+      const unitPrice = adjustment ? applyAdjustment(tier.unitPrice, adjustment) : tier.unitPrice
+      let amount: number
+      let note: string
+      if (item.pricingMode === 'FLAT_PER_TICKET') {
+        amount = unitPrice
+        note = `按${MEASURE_LABELS[item.billingVariable]} ${measure} 分档 ${formatMoney(unitPrice)}/票`
+      } else {
+        const billable = measure - item.freeQty
+        if (billable <= 0) continue // 减免量覆盖全部计费量 → 不计费（后端同口径）
+        amount = unitPrice * billable
+        note =
+          `${MEASURE_LABELS[item.billingVariable]} ${measure}` +
+          (item.freeQty > 0 ? ` − 免计 ${item.freeQty}` : '') +
+          ` × ${formatMoney(unitPrice)}`
+      }
+      if (amount > 0) {
+        if (item.minCharge !== null && amount < item.minCharge) {
+          note += ` → 最低收费 ${formatMoney(item.minCharge)}`
+          amount = item.minCharge
+        }
+        if (item.maxCharge !== null && amount > item.maxCharge) {
+          note += ` → 最高收费 ${formatMoney(item.maxCharge)}`
+          amount = item.maxCharge
+        }
+      }
+      if (amount === 0 && item.pricingMode === 'PER_UNIT') continue
+      lines.push({ label: item.name, amount: toAmount(amount), note })
     }
-    const tier =
-      item.billingVariable === '件数' || item.billingVariable === '票数'
-        ? item.tiers[item.tiers.length - 1]
-        : (item.tiers.find((t) => t.upTo === null || tierWeight <= t.upTo) ??
-          item.tiers[item.tiers.length - 1])
-    if (!tier) continue
-    const amount = item.billingVariable === '件数' ? tier.price * ctx.qty : tier.price
-    lines.push({
-      label: item.name,
-      amount: toAmount(amount),
-      note:
-        item.billingVariable === '件数'
-          ? `${formatMoney(tier.price)}/件 × ${ctx.qty} 件`
-          : `按${item.billingVariable}分档 ${formatMoney(tier.price)}/票`,
-    })
   }
   return { lines, total: sumAmounts(lines.map((l) => l.amount)) }
 }

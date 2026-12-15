@@ -99,6 +99,11 @@ export interface OutboundOrderRecord {
   /** 波次内标记异常（确认）后的挂起标记：锁定保留、移出波次（TC-WP05-005） */
   abnormalHold: boolean
   createdAtIso: string
+  /**
+   * 详情异常记录（盘点 A18）：OMS 详情 exceptions[] 映射入记录（含已出清全量）；
+   * 列表行未拉详情时缺省 undefined（与「详情已拉、无异常」空数组区分）。
+   */
+  exceptions?: OutboundExceptionRecord[]
 }
 
 export interface OutboundExceptionRecord {
@@ -1304,15 +1309,36 @@ export function trialForDraft(input: {
       })
     }
   }
-  const ops = trialOperationFees(MOCK_FEE_ITEMS, {
-    category: '出库操作费',
-    channelCode: input.channelCode,
-    qty: totalQty,
-    ticketWeight: totalWeightKg,
-    length: firstDims?.length,
-    width: firstDims?.width,
-    height: firstDims?.height,
-  })
+  // 操作费按费用项 weightUnit 分单位调用（盘点 A11：票总重/单SKU重量须与
+  // 费用项同单位，lb 项不再误吃 kg 数值；与 OMP TrialView 分单位先例同口径）
+  let maxSkuWeightKg = 0
+  const skuKinds = new Set<string>()
+  for (const line of input.lines) {
+    const p = MOCK_PRODUCTS.find((x) => x.sku === line.sku && x.customerCode === input.customerCode)
+    if (!p || line.qty <= 0) continue
+    skuKinds.add(line.sku)
+    maxSkuWeightKg = Math.max(maxSkuWeightKg, p.weightKg)
+  }
+  const opLines: DraftTrial['operationLines'] = []
+  const opTotals: string[] = []
+  for (const unit of ['kg', 'lb'] as const) {
+    const scoped = MOCK_FEE_ITEMS.filter((i) => i.weightUnit === unit)
+    if (!scoped.length) continue
+    const part = trialOperationFees(scoped, {
+      category: '出库操作费',
+      channelCode: input.channelCode,
+      qty: totalQty,
+      ticketWeight: unit === 'kg' ? totalWeightKg : totalWeightKg / LB_TO_KG,
+      maxSkuWeight: unit === 'kg' ? maxSkuWeightKg : maxSkuWeightKg / LB_TO_KG,
+      skuKindCount: skuKinds.size,
+      length: firstDims?.length,
+      width: firstDims?.width,
+      height: firstDims?.height,
+    })
+    opLines.push(...part.lines)
+    opTotals.push(part.total)
+  }
+  const ops = { lines: opLines, total: sumMoney(opTotals) }
   const freightTotal = trial ? trial.total : '0'
   return {
     trial,

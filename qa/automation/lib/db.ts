@@ -816,3 +816,33 @@ export async function insertInFlightInboundFixture(args: {
 export async function deleteInFlightInboundFixture(id: number): Promise<void> {
   await runSql(`DELETE FROM in_inbound_order WHERE id = ${id} RETURNING id`);
 }
+
+/**
+ * ---- 第 61 轮 A8 候选全量夹具 ----
+ * 候选端点全量下发须以 >200 名员工实证不截断；经 REST 建 205 名
+ * 启用员工会污染后续唯一可见收窄卷（逐人收窄存量员工），且建号
+ * 哈希成本与断言对象无关。故同 backend §87 单测口径直落夹具行
+ * （password_hash 占位、不可登录），断言 100% 走 REST 候选端点，
+ * 场景内即 DELETE 清理（After 兜底同前缀删除，幂等）。
+ * 首名 DISABLED、其余 ENABLED，供 status 收窄判别。
+ */
+export async function insertCandidateEmployeesFixture(args: {
+  tenantId: number;
+  accountPrefix: string;
+  count: number;
+}): Promise<void> {
+  await runSql(
+    `INSERT INTO platform_employee (tenant_id, created_at, updated_at, created_by, account, name, password_hash, status) ` +
+      `SELECT ${args.tenantId}, now(), now(), 'qa-automation-fixture', ` +
+      `'${args.accountPrefix}' || lpad(g::text, 3, '0'), 'R61候选员工' || g, 'x', ` +
+      `CASE WHEN g = 0 THEN 'DISABLED' ELSE 'ENABLED' END ` +
+      `FROM generate_series(0, ${args.count - 1}) AS g RETURNING id`,
+  );
+}
+
+/** 删除 insertCandidateEmployeesFixture 落下的夹具行（按账号前缀，幂等）。 */
+export async function deleteCandidateEmployeesFixture(accountPrefix: string): Promise<void> {
+  await runSql(
+    `DELETE FROM platform_employee WHERE account LIKE '${accountPrefix}%' RETURNING id`,
+  );
+}

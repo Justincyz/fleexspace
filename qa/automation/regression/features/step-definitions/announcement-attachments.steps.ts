@@ -347,10 +347,10 @@ When('以公告详情员工尝试移除该附件', async function (this: FleexWo
 
 // ------------------------------------------------------------ 断言
 
-Then('上传回读为 READY 且扫描如实未扫描、类型大小落值、无存储键', function (this: FleexWorld) {
+Then('上传回读为 READY 且扫描通过、类型大小落值、无存储键', function (this: FleexWorld) {
   const v = this.r55AttView;
   assert.equal(v?.status, 'READY', '上传后附件应 READY');
-  assert.equal(v?.scanStatus, 'NOT_SCANNED', '首发无扫描服务应如实 NOT_SCANNED、不伪造通过');
+  assert.equal(v?.scanStatus, 'PASSED', 'B4 自建 ClamAV（D0017）正常附件应 PASSED');
   assert.equal(v?.contentType, 'application/pdf', '服务端探测内容类型应落值');
   assert.equal(v?.sizeBytes, PDF.length, '实际字节大小应落值');
   assert.equal(v?.downloadable, true, 'READY 应可下载');

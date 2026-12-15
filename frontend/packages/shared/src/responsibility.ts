@@ -594,12 +594,32 @@ function bindingView(
   }
 }
 
+export interface BindingPageLocal {
+  items: CustomerResponsibleEmployeeDto[]
+  total: number
+  page: number
+  size: number
+}
+
+/**
+ * 绑定清单分页（与后端 pageBindings 同语义，盘点 A7）：page 默认 0、
+ * size 默认 50，非法分页参数同后端文案拒绝（不静默钳制）；total 为
+ * 同筛选口径总数，越界页空 items、total 不变。
+ */
 export function listBindingsLocal(
   state: ResponsibilityState,
-  filter: { employeeId?: number; unboundOnly?: boolean } = {},
-): ResponsibilityLocalResult<CustomerResponsibleEmployeeDto[]> {
+  filter: { employeeId?: number; unboundOnly?: boolean; page?: number; size?: number } = {},
+): ResponsibilityLocalResult<BindingPageLocal> {
   if (filter.employeeId !== undefined && filter.unboundOnly) {
     return localFail('VALIDATION_FAILED', 'employeeId 与 unboundOnly 不可同时筛选')
+  }
+  const page = filter.page ?? 0
+  const size = filter.size ?? 50
+  if (page < 0 || size < 1 || size > 200) {
+    return localFail(
+      'VALIDATION_FAILED',
+      `分页参数非法：page 须 ≥ 0、size 须在 1~200 之间（收到 page=${page}, size=${size}）`,
+    )
   }
   const rows = state.customers
     .filter((c) => !c.deleted)
@@ -610,7 +630,12 @@ export function listBindingsLocal(
       return filter.employeeId === undefined || binding?.employeeId === filter.employeeId
     })
     .map((c) => bindingView(state, c))
-  return localOk(rows)
+  return localOk({
+    items: rows.slice(page * size, page * size + size),
+    total: rows.length,
+    page,
+    size,
+  })
 }
 
 export function setCustomerBindingLocal(

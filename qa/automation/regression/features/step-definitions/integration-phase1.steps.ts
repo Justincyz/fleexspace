@@ -829,3 +829,619 @@ Then('推单回执为结构化拒绝且错误含仓库', function (this: FleexWo
     `errors 应含仓库：${JSON.stringify(this.r56Receipt.errors)}`,
   );
 });
+
+// ============================================================
+// 第 60 轮 · 对接执行层补齐（盘点 A1/A2/A3，integration-exec 卷）
+// 复用本文件连接/签名/替身造景；断言独立复写，依据契约
+// integration v1.2.0 / OMP v1.0.32 + backend §85/§86。
+// ============================================================
+
+When(
+  '登记并开通直通对接连接 {string}（无回调端点）',
+  async function (this: FleexWorld, alias: string) {
+    await createConnection(this, alias, { directRelease: true });
+    await approveConnection(this, alias);
+  },
+);
+
+When(
+  '登记并开通直通对接连接 {string}（回调替身端点）',
+  async function (this: FleexWorld, alias: string) {
+    await createConnection(this, alias, { directRelease: true, callbackUrl: STUB_URL });
+    await approveConnection(this, alias);
+  },
+);
+
+// ------------------------------------------------------------ A1 限流
+
+When(
+  '向连接 {string} 突发库存查询 {int} 次',
+  { timeout: 120_000 },
+  async function (this: FleexWorld, alias: string, total: number) {
+    // 新连接能力矩阵默认声明 600/分钟：并发突发打满令牌桶，
+    // 超限应回 429 RATE_LIMITED（补充速率 10/秒，突发窗口内
+    // 补回量远小于突发量，必有 429；不断言精确计数）。
+    const path = '/openapi/v1/inventory?warehouseCode=DEVWH01&skus=DEV-SKU-001';
+    let ok = 0;
+    let limited = 0;
+    let firstLimited: any;
+    const batch = 60;
+    for (let sent = 0; sent < total; sent += batch) {
+      const n = Math.min(batch, total - sent);
+      const results = await Promise.all(
+        Array.from({ length: n }, () => openApi(this, alias, 'GET', path)),
+      );
+      for (const r of results) {
+        if (r.status === 200) ok += 1;
+        else if (r.status === 429) {
+          limited += 1;
+          firstLimited ??= r.body;
+        } else {
+          assert.fail(`突发查询出现非 200/429 状态 ${r.status}：${JSON.stringify(r.body)}`);
+        }
+      }
+    }
+    this.r60Burst = { ok, limited, firstLimited };
+  },
+);
+
+Then('突发结果含 429 限流且上限与重试指引明示', function (this: FleexWorld) {
+  const burst = this.r60Burst!;
+  assert.ok(burst.ok > 0, '桶内请求应正常放行');
+  assert.ok(burst.limited > 0, `突发打满 600 桶后应出现 429，实际 ok=${burst.ok}`);
+  assert.equal(burst.firstLimited.code, 'RATE_LIMITED', JSON.stringify(burst.firstLimited));
+  assert.ok(
+    String(burst.firstLimited.message).includes('600'),
+    `限流文案应明示上限 600：${burst.firstLimited.message}`,
+  );
+  assert.ok(
+    String(burst.firstLimited.message).includes('秒后重试'),
+    `限流文案应明示重试等待：${burst.firstLimited.message}`,
+  );
+});
+
+Then('连接 {string} 库存查询仍正常', async function (this: FleexWorld, alias: string) {
+  const res = await openApi(
+    this,
+    alias,
+    'GET',
+    '/openapi/v1/inventory?warehouseCode=DEVWH01&skus=DEV-SKU-001',
+  );
+  assert.equal(res.status, 200, `他连接配额隔离应不受洪泛影响：${JSON.stringify(res.body)}`);
+});
+
+When('以错误签名向连接 {string} 查询库存', async function (this: FleexWorld, alias: string) {
+  this.r56Attempt = await openApi(
+    this,
+    alias,
+    'GET',
+    '/openapi/v1/inventory?warehouseCode=DEVWH01&skus=DEV-SKU-001',
+    undefined,
+    { signatureOverride: 'deadbeef' },
+  );
+});
+
+// ------------------------------------------------------------ A3 费用回传
+
+Then(
+  '连接 {string} 费用明细拉取 {string} 为空',
+  async function (this: FleexWorld, connAlias: string, orderAlias: string) {
+    const res = await openApi(this, connAlias, 'GET', `/openapi/v1/orders/${extNo(orderAlias)}/fees`);
+    assert.equal(res.status, 200, `费用拉取 HTTP ${res.status}：${JSON.stringify(res.body)}`);
+    assert.deepEqual(res.body.data, [], '未完成出库/未计费费用单不得回传伪造明细');
+  },
+);
+
+When('完成池单 {string} 出库全链', { timeout: 60_000 }, async function (this: FleexWorld, orderAlias: string) {
+  const entry = await poolEntry(this, orderAlias);
+  assert.ok(entry.outboundDocNo, '池单应已放行回填出库单号');
+  const list = await this.client.omsOutboundList(seed.OMS_ACCOUNT);
+  assert.equal(list.status, 200, `OMS 出库列表 HTTP ${list.status}`);
+  // OMS 出库列表行形 { order, waveCode }（契约 OMS v1.0.19+）。
+  const row = (list.body.data as any[]).find((r) => r.order?.docNo === entry.outboundDocNo);
+  assert.ok(row, `OMS 出库列表应含 ${entry.outboundDocNo}`);
+  const orderId = row.order.id as number;
+  // 状态自适应收尾（同 wp05 口径：建波→拣货→复核→打包→完成）。
+  let viewRes = await this.client.wmsOrderView(orderId);
+  assert.equal(viewRes.status, 200, `WMS 视图 HTTP ${viewRes.status}`);
+  let view = viewRes.body.data as any;
+  if (view.order.waveId === null || view.order.waveId === undefined) {
+    const wave = await this.client.manualWave([orderId]);
+    assert.equal(wave.status, 200, `建波次 HTTP ${wave.status}：${JSON.stringify(wave.body)}`);
+    const picked = await this.client.completePicking(wave.body.data.id);
+    assert.equal(picked.status, 200, `完成拣货 HTTP ${picked.status}：${JSON.stringify(picked.body)}`);
+  } else if (view.order.wmsStatus === 'PICKING') {
+    const picked = await this.client.completePicking(view.order.waveId);
+    assert.equal(picked.status, 200, `完成拣货 HTTP ${picked.status}`);
+  }
+  viewRes = await this.client.wmsOrderView(orderId);
+  view = viewRes.body.data as any;
+  const line = (view.lines as any[])[0];
+  for (let i = line.reviewedQty; i < line.confirmedQty; i++) {
+    const scan = await this.client.reviewScan(orderId, line.sku);
+    assert.equal(scan.status, 200, `复核扫码 HTTP ${scan.status}：${JSON.stringify(scan.body)}`);
+  }
+  viewRes = await this.client.wmsOrderView(orderId);
+  view = viewRes.body.data as any;
+  if (!(view.parcels as any[]).some((p) => p.status === 'PACKED')) {
+    const packed = await this.client.packOrder(orderId, [
+      { weightKg: 0.5, lengthCm: 10, widthCm: 8, heightCm: 5 },
+    ]);
+    assert.equal(packed.status, 200, `打包 HTTP ${packed.status}：${JSON.stringify(packed.body)}`);
+  }
+  const done = await this.client.completeOutbound(orderId);
+  assert.equal(done.status, 200, `完成出库 HTTP ${done.status}：${JSON.stringify(done.body)}`);
+});
+
+Then(
+  '连接 {string} 费用明细拉取 {string} 含已计费应收明细且成本行不对外',
+  async function (this: FleexWorld, connAlias: string, orderAlias: string) {
+    const res = await openApi(this, connAlias, 'GET', `/openapi/v1/orders/${extNo(orderAlias)}/fees`);
+    assert.equal(res.status, 200, `费用拉取 HTTP ${res.status}：${JSON.stringify(res.body)}`);
+    const fees = res.body.data as any[];
+    assert.ok(fees.length >= 1, `出库计费后应有费用明细：${JSON.stringify(fees)}`);
+    const entry = await poolEntry(this, orderAlias);
+    for (const fee of fees) {
+      assert.equal(fee.externalOrderNo, extNo(orderAlias));
+      assert.equal(fee.outboundDocNo, entry.outboundDocNo);
+      assert.ok(['BILLED', 'POSTED'].includes(fee.status), `费用单状态 ${fee.status}`);
+      assert.ok(fee.currency, '费用明细须带币种');
+      assert.ok(Array.isArray(fee.lines) && fee.lines.length >= 1, '应收明细行不得为空');
+      for (const l of fee.lines) {
+        assert.ok(!String(l.feeItemName).includes('成本'), `成本行不对外：${l.feeItemName}`);
+      }
+      const lineSum = (fee.lines as any[]).reduce((s, l) => s + Number(l.amount), 0);
+      const settle = fee.settlementAmount ?? fee.totalAmount;
+      assert.ok(
+        Math.abs(lineSum - Number(settle)) < 0.0001,
+        `应收行合计 ${lineSum} 应等于结算额 ${settle}`,
+      );
+    }
+    this.r60Fees = fees;
+  },
+);
+
+Then('回调替身收到费用明细事件且与拉取面同单同额', async function (this: FleexWorld) {
+  const hit = assertStubEvent('FEE_DETAIL_REPORTED', this.r56Conns['费'].callbackSecret);
+  const fee = this.r60Fees![0];
+  assert.ok(hit.body.includes(fee.feeDocNo), `回传载荷应含费用单号 ${fee.feeDocNo}：${hit.body}`);
+  assert.ok(hit.body.includes(extNo('费1')), '回传载荷应含外部单号');
+  const msgs = await messagesOf(this, '费');
+  this.r60FeeMsgCount = msgs.filter((m) => m.messageType === 'FEE_DETAIL_REPORTED').length;
+  assert.ok(this.r60FeeMsgCount >= 1, '回传消息列表应有费用明细事件');
+});
+
+Then('费用回传消息不重复入队', async function (this: FleexWorld) {
+  const msgs = await messagesOf(this, '费');
+  const now = msgs.filter((m) => m.messageType === 'FEE_DETAIL_REPORTED').length;
+  assert.equal(now, this.r60FeeMsgCount, '同内容重复 dispatch 不得重复入队费用回传');
+});
+
+// ------------------------------------------------------------ A2 预报池
+
+function forecastIdentity(alias: string): string {
+  return `FC-${RUN}-${alias}`;
+}
+
+function inboundForecastBody(alias: string, qty: number, extra: Record<string, unknown> = {}) {
+  return {
+    externalForecastNo: extNo(alias),
+    businessIdentityKey: forecastIdentity(alias),
+    externalWarehouseCode: 'DEVWH01',
+    trackingNo: `TRK-${RUN}-${alias}`,
+    arrivalType: 'CARTON',
+    lines: [{ externalSku: 'DEV-SKU-001', qty }],
+    ...extra,
+  };
+}
+
+function returnForecastBody(alias: string, qty: number, extra: Record<string, unknown> = {}) {
+  return {
+    externalForecastNo: extNo(alias),
+    businessIdentityKey: forecastIdentity(alias),
+    externalWarehouseCode: 'DEVWH01',
+    trackingNo: `RTRK-${RUN}-${alias}`,
+    returnType: 'BUYER',
+    lines: [{ externalSku: 'DEV-SKU-001', qty }],
+    ...extra,
+  };
+}
+
+async function pushForecast(
+  world: FleexWorld,
+  connAlias: string,
+  kind: 'inbound' | 'return',
+  alias: string,
+  bodyObj: unknown,
+) {
+  const path = kind === 'inbound' ? '/openapi/v1/inbound-forecasts' : '/openapi/v1/return-forecasts';
+  const res = await openApi(world, connAlias, 'POST', path, bodyObj);
+  assert.equal(res.status, 200, `预报推单 ${alias} HTTP ${res.status}：${JSON.stringify(res.body)}`);
+  world.r60ForecastReceipt = res.body.data;
+  if (res.body.data?.poolDocNo) {
+    world.r60Forecasts[alias] = { docNo: res.body.data.poolDocNo };
+  }
+  return res.body.data;
+}
+
+async function forecastEntry(world: FleexWorld, alias: string): Promise<any> {
+  const res = await omp(world, 'GET', '/api/omp/integration/forecast-pool');
+  mustOk(res, '预报池列表');
+  const entry = (res.body.data as any[]).find((e) => e.externalForecastNo === extNo(alias));
+  assert.ok(entry, `预报池应有外部预报 ${extNo(alias)}`);
+  world.r60Forecasts[alias] = { id: entry.id, docNo: entry.docNo };
+  return entry;
+}
+
+async function forecastAction(world: FleexWorld, alias: string, action: string, body?: unknown) {
+  const entry = await forecastEntry(world, alias);
+  const res = await omp(world, 'POST', `/api/omp/integration/forecast-pool/${entry.id}/${action}`, body);
+  world.r56Attempt = res;
+  return res;
+}
+
+When(
+  '向连接 {string} 推入库预报 {string} 数量 {int}',
+  async function (this: FleexWorld, connAlias: string, alias: string, qty: number) {
+    await pushForecast(this, connAlias, 'inbound', alias, inboundForecastBody(alias, qty));
+  },
+);
+
+When(
+  '向连接 {string} 以相同身份键推入库预报 {string}',
+  async function (this: FleexWorld, connAlias: string, alias: string) {
+    await pushForecast(
+      this,
+      connAlias,
+      'inbound',
+      alias,
+      inboundForecastBody(alias, 1, { businessIdentityKey: forecastIdentity('预1') }),
+    );
+  },
+);
+
+When(
+  '向连接 {string} 推缺业务身份键的入库预报 {string}',
+  async function (this: FleexWorld, connAlias: string, alias: string) {
+    const body: Record<string, unknown> = { ...inboundForecastBody(alias, 1) };
+    delete body.businessIdentityKey;
+    await pushForecast(this, connAlias, 'inbound', alias, body);
+  },
+);
+
+When(
+  '向连接 {string} 以未配对仓码推入库预报 {string}',
+  async function (this: FleexWorld, connAlias: string, alias: string) {
+    await pushForecast(
+      this,
+      connAlias,
+      'inbound',
+      alias,
+      inboundForecastBody(alias, 1, { externalWarehouseCode: `NOWH-${RUN}` }),
+    );
+  },
+);
+
+When(
+  '向连接 {string} 推退件预报 {string} 数量 {int}',
+  async function (this: FleexWorld, connAlias: string, alias: string, qty: number) {
+    await pushForecast(this, connAlias, 'return', alias, returnForecastBody(alias, qty));
+  },
+);
+
+When(
+  '向连接 {string} 推服务商退件预报 {string}',
+  async function (this: FleexWorld, connAlias: string, alias: string) {
+    await pushForecast(
+      this,
+      connAlias,
+      'return',
+      alias,
+      returnForecastBody(alias, 1, { returnType: 'PROVIDER' }),
+    );
+  },
+);
+
+When(
+  '向连接 {string} 推未知 SKU 退件预报 {string}',
+  async function (this: FleexWorld, connAlias: string, alias: string) {
+    seq += 1;
+    const sku = `R60-NEW-${RUN}-${seq}`;
+    await pushForecast(
+      this,
+      connAlias,
+      'return',
+      alias,
+      returnForecastBody(alias, 2, {
+        returnType: 'PLATFORM',
+        removalOrderNo: `RM-${RUN}`,
+        lines: [
+          {
+            externalSku: sku,
+            qty: 2,
+            declaredName: 'R60新品',
+            declaredLengthCm: 10,
+            declaredWidthCm: 10,
+            declaredHeightCm: 10,
+            declaredWeightKg: 0.5,
+          },
+        ],
+      }),
+    );
+  },
+);
+
+Then('预报回执为已接单进池待放行且未建核心单据', function (this: FleexWorld) {
+  assert.equal(this.r60ForecastReceipt.outcome, 'ACCEPTED', JSON.stringify(this.r60ForecastReceipt));
+  assert.equal(this.r60ForecastReceipt.forecastType, 'INBOUND');
+  assert.equal(this.r60ForecastReceipt.status, 'PENDING_RELEASE');
+  assert.ok(String(this.r60ForecastReceipt.poolDocNo).startsWith('FPOOL'));
+  assert.ok(!this.r60ForecastReceipt.documentDocNo, '接单进池不得冒充已建核心单据');
+});
+
+Then('预报回执为重复返回原预报池单', function (this: FleexWorld) {
+  assert.equal(this.r60ForecastReceipt.outcome, 'DUPLICATE', JSON.stringify(this.r60ForecastReceipt));
+  assert.equal(this.r60ForecastReceipt.duplicate, true);
+  assert.equal(this.r60ForecastReceipt.poolDocNo, this.r60Forecasts['预1'].docNo);
+});
+
+Then('预报回执为内容冲突不覆盖原预报', async function (this: FleexWorld) {
+  assert.equal(
+    this.r60ForecastReceipt.outcome,
+    'DUPLICATE_CONFLICT',
+    JSON.stringify(this.r60ForecastReceipt),
+  );
+  const entry = await forecastEntry(this, '预1');
+  const detail = await omp(this, 'GET', `/api/omp/integration/forecast-pool/${entry.id}`);
+  mustOk(detail, '预报池详情');
+  assert.equal((detail.body.data as any).lines[0].qty, 10, '冲突重推不得覆盖原预报数量');
+  assert.equal((detail.body.data as any).entry.arrivalType, 'CARTON');
+});
+
+Then('预报回执为跨连接身份键去重冲突且指向原预报池单', function (this: FleexWorld) {
+  assert.equal(
+    this.r60ForecastReceipt.outcome,
+    'DUPLICATE_CONFLICT',
+    JSON.stringify(this.r60ForecastReceipt),
+  );
+  assert.equal(this.r60ForecastReceipt.poolDocNo, this.r60Forecasts['预1'].docNo);
+});
+
+Then('预报回执为结构化拒绝且错误含业务身份键', function (this: FleexWorld) {
+  assert.equal(this.r60ForecastReceipt.outcome, 'REJECTED', JSON.stringify(this.r60ForecastReceipt));
+  assert.ok(
+    (this.r60ForecastReceipt.errors as string[]).some((e) => e.includes('businessIdentityKey')),
+    `errors 应含 businessIdentityKey：${JSON.stringify(this.r60ForecastReceipt.errors)}`,
+  );
+});
+
+Then('预报回执为进池拦截拒绝且异常绑预报池落点', async function (this: FleexWorld) {
+  assert.equal(this.r60ForecastReceipt.outcome, 'REJECTED', JSON.stringify(this.r60ForecastReceipt));
+  assert.ok(String(this.r60ForecastReceipt.poolDocNo).startsWith('FPOOL'), '拦截拒绝须进池留落点');
+  const entry = await forecastEntry(this, '预4');
+  assert.equal(entry.status, 'REJECTED');
+  const open = await exceptionsOf(this, 'OPEN');
+  const hit = open.find((e) => e.forecastPoolEntryId === entry.id);
+  assert.ok(hit, `异常队列应有预报池落点：${JSON.stringify(open)}`);
+  assert.ok(!hit.poolEntryId, '预报异常不得混绑订单池落点');
+  assert.ok(hit.ownerAccount, '异常落点须绑责任人');
+});
+
+Then(
+  'OMP 预报池双筛选只含本场景待放行入库预报 {string}',
+  async function (this: FleexWorld, alias: string) {
+    const hit = await omp(
+      this,
+      'GET',
+      '/api/omp/integration/forecast-pool?status=PENDING_RELEASE&forecastType=INBOUND',
+    );
+    mustOk(hit, '预报池双筛选');
+    const rows = hit.body.data as any[];
+    assert.ok(rows.some((e) => e.externalForecastNo === extNo(alias)), '双筛选应含待放行入库预报');
+    assert.ok(
+      rows.every((e) => e.status === 'PENDING_RELEASE' && e.forecastType === 'INBOUND'),
+      '双筛选结果不得混入他状态/他类型',
+    );
+    const miss = await omp(
+      this,
+      'GET',
+      '/api/omp/integration/forecast-pool?status=PENDING_RELEASE&forecastType=RETURN',
+    );
+    mustOk(miss, '预报池类型筛选');
+    assert.ok(
+      !(miss.body.data as any[]).some((e) => e.externalForecastNo === extNo(alias)),
+      '退件类型筛选不得含入库预报',
+    );
+  },
+);
+
+When('运营放行预报池单 {string}', async function (this: FleexWorld, alias: string) {
+  const res = await forecastAction(this, alias, 'release');
+  mustOk(res, `放行预报池单 ${alias}`);
+});
+
+When('尝试运营放行预报池单 {string}', async function (this: FleexWorld, alias: string) {
+  await forecastAction(this, alias, 'release');
+});
+
+Then('预报池单 {string} 已放行且入库单号已回填', async function (this: FleexWorld, alias: string) {
+  const entry = await forecastEntry(this, alias);
+  assert.equal(entry.status, 'RELEASED');
+  assert.ok(String(entry.documentDocNo).startsWith('IB'), `入库单号 ${entry.documentDocNo}`);
+});
+
+async function forecastStatus(
+  world: FleexWorld,
+  connAlias: string,
+  kind: 'inbound' | 'return',
+  alias: string,
+) {
+  const base = kind === 'inbound' ? 'inbound-forecasts' : 'return-forecasts';
+  const res = await openApi(world, connAlias, 'GET', `/openapi/v1/${base}/${extNo(alias)}`);
+  assert.equal(res.status, 200, `预报状态回查 HTTP ${res.status}：${JSON.stringify(res.body)}`);
+  return res.body.data;
+}
+
+Then(
+  '连接 {string} 入库预报状态回查 {string} 为已放行待入库',
+  async function (this: FleexWorld, connAlias: string, alias: string) {
+    const view = await forecastStatus(this, connAlias, 'inbound', alias);
+    assert.equal(view.poolStatus, 'RELEASED');
+    assert.equal(view.documentStatus, 'SUBMITTED', '放行入库单应推进至待入库');
+    assert.ok(String(view.documentDocNo).startsWith('IB'));
+  },
+);
+
+When(
+  '连接 {string} 取消入库预报 {string}',
+  async function (this: FleexWorld, connAlias: string, alias: string) {
+    const res = await openApi(
+      this,
+      connAlias,
+      'POST',
+      `/openapi/v1/inbound-forecasts/${extNo(alias)}/cancel`,
+    );
+    assert.equal(res.status, 200, `取消入库预报 HTTP ${res.status}：${JSON.stringify(res.body)}`);
+    this.r60ForecastReceipt = res.body.data;
+  },
+);
+
+When(
+  '连接 {string} 取消退件预报 {string}',
+  async function (this: FleexWorld, connAlias: string, alias: string) {
+    const res = await openApi(
+      this,
+      connAlias,
+      'POST',
+      `/openapi/v1/return-forecasts/${extNo(alias)}/cancel`,
+    );
+    assert.equal(res.status, 200, `取消退件预报 HTTP ${res.status}：${JSON.stringify(res.body)}`);
+    this.r60ForecastReceipt = res.body.data;
+  },
+);
+
+Then('预报回执为已取消', function (this: FleexWorld) {
+  assert.equal(this.r60ForecastReceipt.outcome, 'CANCELLED', JSON.stringify(this.r60ForecastReceipt));
+  assert.equal(this.r60ForecastReceipt.status, 'CANCELLED');
+});
+
+Then(
+  '连接 {string} 入库预报状态回查 {string} 为已取消且入库单连带取消',
+  async function (this: FleexWorld, connAlias: string, alias: string) {
+    const view = await forecastStatus(this, connAlias, 'inbound', alias);
+    assert.equal(view.poolStatus, 'CANCELLED');
+    assert.equal(view.documentStatus, 'CANCELLED', '已放行入库预报取消须连带取消入库单');
+  },
+);
+
+Then('预报回执为重复取消返回原状态', function (this: FleexWorld) {
+  assert.equal(this.r60ForecastReceipt.outcome, 'CANCELLED', JSON.stringify(this.r60ForecastReceipt));
+  assert.equal(this.r60ForecastReceipt.duplicate, true);
+});
+
+Then('回调替身收到预报接单放行取消事件且签名可验', function (this: FleexWorld) {
+  const secret = this.r56Conns['预'].callbackSecret;
+  assertStubEvent('FORECAST_ACCEPTED_TO_POOL', secret);
+  assertStubEvent('FORECAST_RELEASED', secret);
+  assertStubEvent('FORECAST_CANCELLED', secret);
+});
+
+Then('预报回执为直通自动放行已建退件单', function (this: FleexWorld) {
+  assert.equal(this.r60ForecastReceipt.outcome, 'ACCEPTED', JSON.stringify(this.r60ForecastReceipt));
+  assert.equal(this.r60ForecastReceipt.forecastType, 'RETURN');
+  assert.equal(this.r60ForecastReceipt.status, 'RELEASED');
+  assert.ok(String(this.r60ForecastReceipt.documentDocNo).startsWith('RI'));
+});
+
+Then(
+  '连接 {string} 退件预报状态回查 {string} 为已放行未到仓',
+  async function (this: FleexWorld, connAlias: string, alias: string) {
+    const view = await forecastStatus(this, connAlias, 'return', alias);
+    assert.equal(view.poolStatus, 'RELEASED');
+    assert.equal(view.documentStatus, 'FORECAST');
+    assert.equal(view.arrivalStatus, 'NOT_ARRIVED');
+  },
+);
+
+Then('预报回执为取消拒绝明示', function (this: FleexWorld) {
+  assert.equal(
+    this.r60ForecastReceipt.outcome,
+    'CANCEL_REJECTED',
+    JSON.stringify(this.r60ForecastReceipt),
+  );
+});
+
+Then('预报回执为结构化拒绝且错误含服务商退件', function (this: FleexWorld) {
+  assert.equal(this.r60ForecastReceipt.outcome, 'REJECTED', JSON.stringify(this.r60ForecastReceipt));
+  assert.ok(
+    (this.r60ForecastReceipt.errors as string[]).some((e) => e.includes('服务商退件')),
+    `errors 应含服务商退件：${JSON.stringify(this.r60ForecastReceipt.errors)}`,
+  );
+});
+
+Then('预报回执为挂起待 SKU 审核', function (this: FleexWorld) {
+  assert.equal(
+    this.r60ForecastReceipt.outcome,
+    'ACCEPTED_HELD',
+    JSON.stringify(this.r60ForecastReceipt),
+  );
+  assert.equal(this.r60ForecastReceipt.status, 'HELD_SKU_REVIEW');
+});
+
+Then('接口异常队列有该预报池单的 SKU 待审核落点', async function (this: FleexWorld) {
+  const entry = await forecastEntry(this, '挂1');
+  const open = await exceptionsOf(this, 'OPEN');
+  const hit = open.find((e) => e.forecastPoolEntryId === entry.id && e.type === 'SKU_PENDING_REVIEW');
+  assert.ok(hit, `异常队列应有预报池 SKU 待审核落点：${JSON.stringify(open)}`);
+  assert.ok(!hit.poolEntryId, '预报异常不得混绑订单池落点');
+  assert.ok(hit.ownerAccount, '异常落点须绑责任人');
+});
+
+When('尝试以空原因拒绝预报池单 {string}', async function (this: FleexWorld, alias: string) {
+  await forecastAction(this, alias, 'reject', { reason: '  ' });
+});
+
+When(
+  '运营拒绝预报池单 {string} 原因 {string}',
+  async function (this: FleexWorld, alias: string, reason: string) {
+    const res = await forecastAction(this, alias, 'reject', { reason });
+    mustOk(res, `拒绝预报池单 ${alias}`);
+  },
+);
+
+Then('预报池单 {string} 已拒绝且名下开放异常随单出清', async function (this: FleexWorld, alias: string) {
+  const entry = await forecastEntry(this, alias);
+  assert.equal(entry.status, 'REJECTED');
+  assert.ok(
+    String(entry.holdReason).startsWith('运营拒绝: '),
+    `holdReason 应带运营拒绝前缀：${entry.holdReason}`,
+  );
+  const open = await exceptionsOf(this, 'OPEN');
+  assert.ok(
+    !open.some((e) => e.forecastPoolEntryId === entry.id),
+    '拒绝后名下 OPEN 异常应随单出清',
+  );
+  const resolved = await exceptionsOf(this, 'RESOLVED');
+  assert.ok(
+    resolved.some(
+      (e) => e.forecastPoolEntryId === entry.id && String(e.resolution).includes('预报池运营拒绝出清'),
+    ),
+    '出清留痕应含预报池运营拒绝出清且绑预报池落点',
+  );
+});
+
+Then('回调替身收到预报拒绝与取消事件且含拒绝原因', function (this: FleexWorld) {
+  const hit = assertStubEvent('FORECAST_REJECTED', this.r56Conns['挂'].callbackSecret);
+  assert.ok(hit.body.includes('新品资料不全'), `拒绝回传载荷应含拒绝原因：${hit.body}`);
+  assertStubEvent('FORECAST_CANCELLED', this.r56Conns['挂'].callbackSecret);
+  assertStubEvent('FORECAST_HELD', this.r56Conns['挂'].callbackSecret);
+});
+
+Then('回传消息双落点分开不混义', async function (this: FleexWorld) {
+  const entry = await forecastEntry(this, '挂1');
+  const msgs = await messagesOf(this, '挂');
+  const rejected = msgs.find((m) => m.messageType === 'FORECAST_REJECTED');
+  assert.ok(rejected, `回传消息应有 FORECAST_REJECTED：${JSON.stringify(msgs)}`);
+  assert.equal(rejected.forecastPoolEntryId, entry.id, '预报消息须绑预报池落点');
+  assert.ok(!rejected.poolEntryId, '预报消息不得混绑订单池落点');
+});

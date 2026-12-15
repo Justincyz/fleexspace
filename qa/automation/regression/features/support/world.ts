@@ -213,6 +213,16 @@ export class FleexWorld extends World {
   r56NewProductId?: number;
   r56NewSku?: string;
 
+  // ---- 第 60 轮对接执行层补齐场景状态（integration-exec 卷） ----
+  /** 预报池单坐标（别名 → 预报池 id/docNo）与最近一次预报回执。 */
+  r60Forecasts: Record<string, { id?: number; docNo: string }> = {};
+  r60ForecastReceipt?: any;
+  /** 限流突发结果汇总（状态计数 + 首个 429 信封）。 */
+  r60Burst?: { ok: number; limited: number; firstLimited?: any };
+  /** 费用明细拉取结果与费用回传消息计数基线（重复冲刷不重复入队）。 */
+  r60Fees?: any[];
+  r60FeeMsgCount?: number;
+
   // ---- 第 43 轮仓库隔离 + 转运建单门场景状态（warehouse-isolation.steps.ts） ----
   /** 本场景自建两隔离仓坐标（甲/乙：仓库 id + 正品库位 id；场景自建、互不引用种子仓）。 */
   r43WhA?: { id: number; locationId: number };
@@ -634,6 +644,24 @@ export class FleexWorld extends World {
   r58ProductId?: number;
   r58InboundId?: number;
   r58TrustedAccountIds: number[] = [];
+
+  // ---- 第 59 轮首页区间单量/费用卡场景状态（home-range.steps.ts） ----
+  r59CustomerId?: number;
+  r59Admin?: string;
+  r59ProductId?: number;
+  r59TrustedAccountIds: number[] = [];
+  /** 三端区间读面基线：键 = 端:口径:区间别名（default/today/past）。 */
+  r59Base: Record<string, any> = {};
+  /** 本场景通用费用记录别名 → 回读视图（USD/EUR/PAST）。 */
+  r59Fees: Record<string, any> = {};
+  /** 最近一次区间读面尝试结果（400 原文断言面）。 */
+  r59Attempt?: ApiResult;
+
+  // ---- 第 65 轮残腿转化场景状态（round65-residual.steps.ts） ----
+  r65FeeDocBase?: any;
+  r65AnnToken?: string;
+  r65OmsAccount?: string;
+  r65CustomerId?: number;
 
   constructor(options: IWorldOptions) {
     super(options);

@@ -22,6 +22,12 @@ export interface MenuNode {
    * 仍是正式菜单项、计入菜单计数（QA 第 4 轮 S3-4 差额复核定论）。
    */
   locked?: boolean
+  /**
+   * 锁藏（D0017 B1）：菜单不展示、路由不落占位页，权限节点保留
+   * （权限树计数不变）；与套餐锁定（可见+标记）不同。待真实需求/
+   * 字段级证据出现再建页并解除。
+   */
+  hidden?: boolean
   children?: MenuNode[]
 }
 
@@ -46,6 +52,7 @@ export function collectMenuCodes(nodes: MenuNode[]): string[] {
 export function filterMenus(nodes: MenuNode[], granted: ReadonlySet<string>): MenuNode[] {
   const result: MenuNode[] = []
   for (const node of nodes) {
+    if (node.hidden || HIDDEN_MENU_CODES.has(node.code)) continue
     const children = node.children ? filterMenus(node.children, granted) : undefined
     const selfGranted = granted.has(node.code)
     if (node.children) {
@@ -81,4 +88,36 @@ export function pageEntryVisible(
 ): boolean {
   const entry = entries?.find((e) => e.code === code)
   return entry === undefined ? true : entry.visible
+}
+
+/**
+ * 锁藏菜单 code 全集（D0017 B1）：WMS-3.12 换单工作台、OMP-7.9 打印模板。
+ * real 模式菜单由后端下发（节点保留），前端按 code 剔除展示；
+ * mock 树同节点另标 hidden。权限授予/计数不受影响。
+ */
+export const HIDDEN_MENU_CODES: ReadonlySet<string> = new Set([
+  'omp.system.print-templates',
+  'wms.outbound.label-swap',
+])
+
+/** 锁藏菜单直达路径（路由落占位时明示未开放） */
+export const HIDDEN_MENU_PATHS: ReadonlySet<string> = new Set([
+  '/system/print-templates',
+  '/outbound/label-swap',
+])
+
+export function isHiddenMenuPath(path: string): boolean {
+  return HIDDEN_MENU_PATHS.has(path)
+}
+
+/** 剔除锁藏节点（递归；分组子项全剔除且自身非叶子时保留分组口径同 filterMenus） */
+export function stripHiddenMenus(nodes: MenuNode[]): MenuNode[] {
+  const result: MenuNode[] = []
+  for (const node of nodes) {
+    if (node.hidden || HIDDEN_MENU_CODES.has(node.code)) continue
+    result.push(
+      node.children ? { ...node, children: stripHiddenMenus(node.children) } : { ...node },
+    )
+  }
+  return result
 }

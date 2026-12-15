@@ -623,6 +623,50 @@ export async function pushSignedOrderFixture(
   return parsed.data;
 }
 
+/** 以连接凭证签名推一单预报（外部 ERP 角色；第 60 轮预报池页面腿造景）。 */
+export async function pushSignedForecastFixture(
+  appKey: string,
+  secret: string,
+  kind: 'inbound' | 'return',
+  externalForecastNo: string,
+  lines: Array<Record<string, unknown>>,
+): Promise<{ outcome: string; status: string; poolDocNo?: string; documentDocNo?: string }> {
+  const { createHmac } = await import('node:crypto');
+  const body = JSON.stringify({
+    externalForecastNo,
+    businessIdentityKey: `FC-${externalForecastNo}`,
+    externalWarehouseCode: SEED_WAREHOUSE_CODE,
+    trackingNo: `TRK-${externalForecastNo}`,
+    ...(kind === 'inbound' ? { arrivalType: 'CARTON' } : { returnType: 'BUYER' }),
+    lines,
+  });
+  const ts = String(Math.floor(Date.now() / 1000));
+  const signature = createHmac('sha256', secret).update(`${ts}.${body}`).digest('hex');
+  const resp = await fetch(
+    `${BACKEND_BASE}/openapi/v1/${kind === 'inbound' ? 'inbound-forecasts' : 'return-forecasts'}`,
+    {
+      method: 'POST',
+      headers: {
+        'X-App-Key': appKey,
+        'X-Timestamp': ts,
+        'X-Signature': signature,
+        'Content-Type': 'application/json',
+      },
+      body,
+    },
+  );
+  const parsed = (await resp.json().catch(() => ({}))) as ApiBody<{
+    outcome: string;
+    status: string;
+    poolDocNo?: string;
+    documentDocNo?: string;
+  }>;
+  if (resp.status !== 200 || parsed.code !== '0' || !parsed.data) {
+    throw new Error(`夹具推预报失败：HTTP ${resp.status} ${JSON.stringify(parsed)}`);
+  }
+  return parsed.data;
+}
+
 
 // ---- 第 58 轮三端首页真实数据页面腿真源（WP-10 盘点 #1–#5） ----
 
@@ -671,4 +715,314 @@ export interface WmsHomeSummary {
 export async function wmsHomeSummary(): Promise<WmsHomeSummary> {
   const token = await employeeToken();
   return api('GET', `/api/wms/home/summary?warehouseId=${SEED_WAREHOUSE_ID}`, { token });
+}
+
+// ---- 第 59 轮首页区间单量/费用卡页面腿真源（WP-10 盘点 #6/#7，D0016） ----
+
+export interface HomeRangeFeeRow {
+  currency: string;
+  amount: number;
+  documentCount: number;
+}
+
+export interface HomeRangeSummary {
+  scope: string;
+  warehouseId?: number;
+  customerId?: number;
+  from: string;
+  to: string;
+  dayAttribution: string;
+  serverTimezone: string;
+  inboundOrderCount: number;
+  outboundOrderCount: number;
+  feeCaliber: string;
+  feeCaliberLabel: string;
+  feesByCurrency: HomeRangeFeeRow[];
+}
+
+export interface HomeRangeQuery {
+  from?: string;
+  to?: string;
+  feeCaliber?: 'INCURRED' | 'SETTLED';
+}
+
+function rangeParams(q: HomeRangeQuery): URLSearchParams {
+  const p = new URLSearchParams();
+  if (q.from) p.set('from', q.from);
+  if (q.to) p.set('to', q.to);
+  if (q.feeCaliber) p.set('feeCaliber', q.feeCaliber);
+  return p;
+}
+
+/** OMP 首页区间汇总 REST 真源（全租户；默认近 7 日）。 */
+export async function ompHomeRange(q: HomeRangeQuery = {}): Promise<HomeRangeSummary> {
+  const token = await employeeToken();
+  return api('GET', `/api/omp/home/range?${rangeParams(q)}`, { token });
+}
+
+/** WMS 首页区间汇总 REST 真源（当前种子仓库）。 */
+export async function wmsHomeRange(q: HomeRangeQuery = {}): Promise<HomeRangeSummary> {
+  const token = await employeeToken();
+  const p = rangeParams(q);
+  p.set('warehouseId', String(SEED_WAREHOUSE_ID));
+  return api('GET', `/api/wms/home/range?${p}`, { token });
+}
+
+/** OMS 首页区间汇总 REST 真源（种子客户管理员账号定界）。 */
+export async function omsHomeRange(q: HomeRangeQuery = {}): Promise<HomeRangeSummary> {
+  const token = await omsAdminToken();
+  const p = rangeParams(q);
+  p.set('account', OMS_CUSTOMER.account);
+  return api('GET', `/api/oms/home/range?${p}`, { token });
+}
+
+// ------------------------------------------------------------ 第 62 轮 A14–A21 页面腿夹具
+// 口径：盘点 A14 确认框 testid / A15 方案缩短确认（TC-WP07-017）/
+// A17 分区行增删 / A18 OMS 详情异常表 / A19 箱·退货库存页 /
+// A20 新建当场选 / A21 OMS 通用费用明细（frontend §70/§71、
+// backend §89/§90）。本层只预置真实数据，断言全走页面；
+// 通用费用记账须财务权限身份（qaauto 无 OMP-10.1.7，同
+// Cucumber generic-fee 卷口径建角色/员工以本人令牌记账）。
+
+const r62Suffix = () =>
+  `${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`;
+
+export interface BoxStockFixture {
+  boxBarcode: string;
+  qtyPerBox: number;
+}
+
+/** 种子仓按箱入库上架 1 箱（箱条码唯一），供箱库存页查询呈现。 */
+export async function createBoxStockFixture(): Promise<BoxStockFixture> {
+  const token = await employeeToken();
+  const oms = await omsAdminToken();
+  const suffix = r62Suffix();
+  const boxBarcode = `R62-BOX-${suffix}`;
+  const qtyPerBox = 6;
+  const inbound = await api<{ id: number }>(
+    'POST',
+    `/api/oms/inbound-orders?account=${encodeURIComponent(OMS_CUSTOMER.account)}`,
+    {
+      token: oms,
+      body: {
+        customerId: SEED_CUSTOMER_ID,
+        warehouseId: SEED_WAREHOUSE_ID,
+        arrivalType: 'CARTON',
+        trackingNo: `R62-IN-${suffix}`,
+        lines: [{ productId: SEED_PRODUCT_ID, forecastQty: qtyPerBox }],
+      },
+    },
+  );
+  await api(
+    'POST',
+    `/api/oms/inbound-orders/${inbound.id}/submit?account=${encodeURIComponent(OMS_CUSTOMER.account)}`,
+    { token: oms },
+  );
+  await api('POST', `/api/omp/inbound-orders/${inbound.id}/approve`, { token });
+  await api('POST', '/api/wms/inbound-orders/receive-box', {
+    token,
+    body: {
+      orderId: inbound.id,
+      boxMarkNo: `R62-MARK-${suffix}`,
+      productId: SEED_PRODUCT_ID,
+      qty: qtyPerBox,
+      confirmOverReceipt: false,
+      boxBarcode,
+      asBox: true,
+    },
+  });
+  await api('POST', `/api/wms/inbound-orders/${inbound.id}/finish-receiving`, { token });
+  const zones = await api<Array<{ id: number; type: string; systemVirtual: boolean }>>(
+    'GET',
+    `/api/omp/warehouses/${SEED_WAREHOUSE_ID}/zones`,
+    { token },
+  );
+  const positive = zones.find((z) => z.type === 'POSITIVE' && !z.systemVirtual);
+  if (!positive) throw new Error('种子仓未找到正品库区');
+  const locations = await api<Array<{ id: number; systemVirtual: boolean; enabled: boolean }>>(
+    'GET',
+    `/api/omp/zones/${positive.id}/locations`,
+    { token },
+  );
+  const loc = locations.find((l) => !l.systemVirtual && l.enabled);
+  if (!loc) throw new Error('种子正品库区未找到可用库位');
+  const pos = await api<Array<{ id: number }>>(
+    'GET',
+    `/api/wms/inbound-orders/${inbound.id}/putaway-orders`,
+    { token },
+  );
+  const lines = await api<Array<{ id: number }>>(
+    'GET',
+    `/api/wms/putaway-orders/${pos[0].id}/lines`,
+    { token },
+  );
+  await api('POST', `/api/wms/putaway-orders/${pos[0].id}/complete-line`, {
+    token,
+    body: { lineId: lines[0].id, locationId: loc.id, qty: qtyPerBox },
+  });
+  return { boxBarcode, qtyPerBox };
+}
+
+/** 未分区邮编建单提交落异常（ZONE_WEIGH_VALIDATION），供 OMS 详情异常表。 */
+export async function createAbnormalOutboundFixture(): Promise<{ id: number; docNo: string }> {
+  const token = await omsAdminToken();
+  const order = await api<{ id: number; docNo: string }>(
+    'POST',
+    `/api/oms/outbound-orders?account=${encodeURIComponent(OMS_CUSTOMER.account)}`,
+    {
+      token,
+      body: {
+        customerId: SEED_CUSTOMER_ID,
+        warehouseId: SEED_WAREHOUSE_ID,
+        channelCode: 'USPS',
+        channelType: 'WAREHOUSE_LABEL',
+        recipientName: 'R62 Abnormal',
+        recipientCountry: 'US',
+        recipientState: 'IL',
+        recipientCity: 'Chicago',
+        recipientAddress: '1 Main St',
+        recipientZip: '60601',
+        currency: 'USD',
+        lines: [{ productId: SEED_PRODUCT_ID, qty: 1 }],
+      },
+    },
+  );
+  await api(
+    'POST',
+    `/api/oms/outbound-orders/${order.id}/submit?account=${encodeURIComponent(OMS_CUSTOMER.account)}`,
+    { token },
+  );
+  return order;
+}
+
+export interface GenericFeeFixture {
+  id: number;
+  docNo: string;
+  amount: number;
+  remark: string;
+  voidRecord: () => Promise<void>;
+}
+
+/** 财务身份为种子客户记一笔通用费用（未出账），供 OMS 明细页呈现；voidRecord 清理。 */
+export async function createGenericFeeFixture(): Promise<GenericFeeFixture> {
+  const admin = await employeeToken();
+  const suffix = r62Suffix();
+  const role = await api<{ id: number }>('POST', '/api/omp/roles', {
+    token: admin,
+    body: { name: `R62通用费用-${suffix}`, ompPermissions: ['OMP-10.1.7', 'OMP-10.1.1'], wmsPermissions: [] },
+  });
+  const account = `r62fin${suffix}`.slice(0, 32);
+  await api('POST', '/api/omp/employees', {
+    token: admin,
+    body: { account, name: `R62财务-${suffix}`, password: EMPLOYEE.password, roleId: role.id },
+  });
+  const login = await api<{ token: string }>('POST', '/api/omp/auth/login', {
+    body: { account, password: EMPLOYEE.password },
+  });
+  const remark = `R62通用费用明细-${suffix}`;
+  const amount = 19.75;
+  const record = await api<{ id: number; docNo: string }>('POST', '/api/omp/generic-fee-records', {
+    token: login.token,
+    body: { customerId: SEED_CUSTOMER_ID, amount, currency: 'USD', remark },
+  });
+  return {
+    id: record.id,
+    docNo: record.docNo,
+    amount,
+    remark,
+    voidRecord: async () => {
+      await api('POST', `/api/omp/generic-fee-records/${record.id}/void`, {
+        token: login.token,
+        body: { reason: 'R62 E2E 清理' },
+      });
+    },
+  };
+}
+
+/** 建唯一名平台角色，供新建员工当场选角色页面腿点选。 */
+export async function createRoleFixture(): Promise<{ id: number; name: string }> {
+  const token = await employeeToken();
+  const name = `R62角色-${r62Suffix()}`;
+  const role = await api<{ id: number; name: string }>('POST', '/api/omp/roles', {
+    token,
+    body: { name, ompPermissions: ['OMP-15'], wmsPermissions: [] },
+  });
+  return { id: role.id, name: role.name };
+}
+
+/** 按账号查员工详情角色 id（新建员工选角色落库对照）。 */
+export async function employeeRoleIdByAccount(account: string): Promise<number | null> {
+  const token = await employeeToken();
+  const page = await api<{ items: Array<{ id: number; account: string }> }>(
+    'GET',
+    `/api/omp/employees?keyword=${encodeURIComponent(account)}&page=0&size=10`,
+    { token },
+  );
+  const row = page.items.find((e) => e.account === account);
+  if (!row) throw new Error(`员工列表未找到账号 ${account}`);
+  const detail = await api<{ roleId?: number | null }>('GET', `/api/omp/employees/${row.id}`, {
+    token,
+  });
+  return detail.roleId ?? null;
+}
+
+/** 按客户名查绑定负责员工账号（新建客户当场选落库对照）。 */
+export async function responsibleAccountByCustomerName(
+  customerName: string,
+): Promise<string | null> {
+  const token = await employeeToken();
+  const page = await api<{ items: Array<{ id: number; name: string }> }>(
+    'GET',
+    '/api/omp/customers?page=0&size=200',
+    { token },
+  );
+  const row = page.items.find((c) => c.name === customerName);
+  if (!row) throw new Error(`客户列表未找到客户 ${customerName}`);
+  const binding = await api<{ employeeAccount?: string | null }>(
+    'GET',
+    `/api/omp/customers/${row.id}/responsible-employee`,
+    { token },
+  );
+  return binding.employeeAccount ?? null;
+}
+
+export interface IsolatedWarehouseLocationsFixture {
+  warehouseId: number;
+  warehouseCode: string;
+  enabledLocationCode: string;
+  disabledLocationCode: string;
+}
+
+/**
+ * 第 65 轮 A26 夹具：隔离仓 + 正品区 + 启用/停用两库位。
+ * 库位停用无 REST 面（契约仅删除），停用态经 DbTool 直写
+ * md_location.enabled=false（同设备信任夹具先例，黑盒不可达
+ * 造景，页面断言仍走真浏览器选择器）。
+ */
+export async function createIsolatedWarehouseLocationsFixture(): Promise<IsolatedWarehouseLocationsFixture> {
+  const token = await employeeToken();
+  const suffix = `${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`.toUpperCase();
+  const warehouseCode = `R65W${suffix}`.slice(0, 24);
+  const wh = await api<{ id: number; code: string }>('POST', '/api/omp/warehouses', {
+    token,
+    body: { code: warehouseCode, name: `R65 隔离仓 ${warehouseCode}`, currency: 'USD', timezone: 'America/Los_Angeles' },
+  });
+  const zone = await api<{ id: number }>('POST', `/api/omp/warehouses/${wh.id}/zones`, {
+    token,
+    body: { code: `${warehouseCode}-A01`, type: 'POSITIVE' },
+  });
+  const enabledLocationCode = `${warehouseCode}-ON01`;
+  const disabledLocationCode = `${warehouseCode}-OFF01`;
+  await api('POST', `/api/omp/zones/${zone.id}/locations`, {
+    token,
+    body: { code: enabledLocationCode, systemVirtual: false },
+  });
+  const disabled = await api<{ id: number }>('POST', `/api/omp/zones/${zone.id}/locations`, {
+    token,
+    body: { code: disabledLocationCode, systemVirtual: false },
+  });
+  await runSql(
+    `UPDATE md_location SET enabled=false WHERE id=${disabled.id} RETURNING id`,
+  );
+  return { warehouseId: wh.id, warehouseCode, enabledLocationCode, disabledLocationCode };
 }

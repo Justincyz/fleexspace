@@ -77,6 +77,17 @@ QA_SERVER_ENV=(
   "FLEEX_SCHEDULING_JOBS_CREDITEXPIRY_ENABLED=false"
   "FLEEX_SCHEDULING_JOBS_DAILYRENT_ENABLED=false"
   "FLEEX_SCHEDULING_JOBS_WARNINGSCAN_CRON=*/10 * * * * *"
+  # 第 63 轮 B4：公告附件病毒扫描自建 ClamAV（D0017），本机
+  # clamd 127.0.0.1:3310（scripts/clamav-local.sh start）；
+  # provider=clamav 时 require-scan 强制生效，附件不再以
+  # NOT_SCANNED 形态上线。
+  "FLEEX_ANNOUNCEMENT_ATTACHMENT_SCAN_PROVIDER=clamav"
+  # 第 64 轮平台层骨架（D0017 B2）：只注入测试用 Shopify
+  # webhook secret，client-id/redirect-uri 保持未配置——
+  # begin-authorization 仍明示 400 PLATFORM_NOT_CONFIGURED
+  # （backend §93），webhook 验签只依赖 secret，好签名可实证
+  # 进池幂等。此值仅 QA 夹具，非真实应用凭证。
+  "FLEEX_SHOPIFY_CLIENT_SECRET=fleex-qa-shopify-webhook-secret"
 )
 
 if [ "${SKIP_SERVER:-0}" != "1" ]; then

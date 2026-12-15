@@ -8,7 +8,7 @@ import { fillByTestId } from '../lib/ui';
  * 第 55 轮 · 公告附件 OMP 页面腿（D0014，frontend/README §60）。
  * 主体 = 具公告权限员工夹具（qaauto 无 OMP-7 节点，附件三操作
  * 服务端真校验）。链路：新建先存草稿（弹窗切编辑态）→ 文件选择
- * 上传 → 附件行呈现 READY/未扫描 → 移除 → 再上传 → 编辑器内
+ * 上传 → 附件行呈现 READY/扫描通过（B4 ClamAV） → 移除 → 再上传 → 编辑器内
  * 下载字节一致 → 关弹窗发布 → 详情抽屉追溯下载 → 废弃清理
  * （不污染 OMS 页面腿）。定位一律 data-testid，附件 id 从行
  * testid 后缀解析（不假设 id 数值）。
@@ -39,7 +39,7 @@ test.describe('第 55 轮 · OMP 公告附件上传/移除/追溯下载', () => 
     await expect(item).toHaveCount(1);
     await expect(item.first()).toContainText('截单表.pdf');
     await expect(item.first()).toContainText('可下载');
-    await expect(item.first()).toContainText('未扫描');
+    await expect(item.first()).toContainText('扫描通过');
 
     // 草稿移除：行消失。
     const firstTestId = await item.first().getAttribute('data-testid');

@@ -555,3 +555,79 @@ WITH_E2E=1 ./run-all.sh  # 全量 + 追加浏览器 E2E（qa/e2e B10 页面卷�
   **360 scenarios (360 passed) / 4033 steps (4033 passed)**
   + E2E **36 passed / skipped 0**，零回退；首跑 OMP 卡片文本
   解析口径定性见第 58 轮报告。
+- **首页区间单量/费用卡核验（第 59 轮）**：新卷 home-range
+  1 场景（隔离客户今日入出库单 + 通用费用逐币种/过去区间/
+  出账切换相对基线增量，三端范围与 400 三腿）；E2E 三端
+  home-cards 扩区间卡腿（默认近 7 日/自定义/口径切换/重置
+  + OMP 错误区注入）。TC-WP10-006 剩余腿转全转，#8 人效
+  按 D0016 本期不做。收尾门 Playwright API **21 passed** +
+  Cucumber **361 scenarios (361 passed) / 4045 steps
+  (4045 passed)** + E2E **36 passed / skipped 0**，零回退；
+  首跑口径名/造景收窄与 /tmp 满盘定性见第 59 轮报告。
+- **对接执行层补齐核验（第 60 轮）**：新卷 integration-exec
+  4 场景（A1 突发打满 600 桶 429/隔离/未鉴权不耗配额；
+  A3 费用未计费拉取为空、出库计费后双通道同读模型、重复
+  冲刷不重复入队；A2 入库预报全链与退件/挂起拒绝、回传
+  五事件、双筛选双落点）；E2E omp-integration 增预报池
+  页签例。盘点 A1/A2/A3 QA 接续销项。收尾门 Playwright
+  API **21 passed** + Cucumber
+  **365 scenarios (365 passed) / 4117 steps (4117 passed)**
+  + E2E **37 passed / skipped 0**，零回退；首跑套件口径
+  两处定性见第 60 轮报告。
+- **A7/A8 + A11/A12 核验（第 61 轮）**：新卷 backlog-a7a12
+  4 场景（绑定清单分页形状/筛选/非法 400；候选夹具 205 名
+  全量不截断/status·keyword 收窄/无 passwordHash；试算
+  五标量判别 + 逐箱合格箱 OMP/OMS 同值/省略空集/负值
+  双端 400；门槛单位判别操作构成 94.5）；E2E 增试算页
+  逐箱例。盘点 A7/A8/A11/A12 QA 接续销项。收尾门
+  Playwright API **21 passed** + Cucumber
+  **369 scenarios (369 passed) / 4164 steps (4164 passed)**
+  + E2E **38 passed / skipped 0**，零回退；首跑套件口径
+  两处定性见第 61 轮报告。
+- **A5 + A14–A21 核验（第 62 轮）**：新卷 backlog-a5a21
+  2 场景（跨仓库位四入口拦截与本仓虚拟不误伤；箱/退货
+  读面同源、角色候选 id+name、OMS 通用费用明细定界
+  隐藏）；E2E 增 omp/oms-backlog-a14a21 6 例（确认框
+  testid/缩短确认/分区行增删/详情异常表/箱退货页/
+  新建当场选/通用费用明细页）。盘点 A5/A14/A15/A17/
+  A18/A19/A20/A21 QA 接续销项。收尾门 Playwright API
+  **21 passed** + Cucumber
+  **371 scenarios (371 passed) / 4170 steps (4170 passed)**
+  + E2E **44 passed / skipped 0**，零回退；首跑套件口径
+  两处定性见第 62 轮报告。
+- **B1/B3/B4/B5 + A16 核验（第 63 轮）**：新卷
+  round63-b1b5 5 场景（ClamAV PASSED/QUARANTINED/
+  fail-closed、看板目录三端/勾选保存归属隔离/取值
+  公式逐值）；两栈后端强制 clamav provider（跑全量前
+  确认本机 clamd 运行），旧附件卷 NOT_SCANNED 断言
+  改 PASSED；E2E 增三端 round63-b1b5 7 例（锁藏/
+  单位标注/看板勾选/xlsx 两式原子失败）。D0017
+  B1/B3/B4/B5 + 盘点 A16 QA 接续销项。收尾门
+  Playwright API **21 passed** + Cucumber
+  **376 scenarios (376 passed) / 4180 steps (4180 passed)**
+  + E2E **51 passed / skipped 0**，零回退；首跑套件
+  口径定性见第 63 轮报告。
+- **平台层骨架核验（第 64 轮）**：新卷 round64-platform
+  4 场景 + D-64-01 缺陷隔离腿 1（登记授权状态机/未配置
+  凭证明示 400、webhook 验签进池幂等/硬排除/卸载解绑、
+  映射维护与同步设置守卫、手动三触发 FAILED/SKIPPED 与
+  同步记录六计数）；两栈只注入测试用 Shopify webhook
+  secret、应用凭证未配置；E2E 增 omp-platform 2 例
+  （七平台选项/未配置明示/设置钳制/映射/记录/解绑）。
+  D0017 B2 QA 接续销项；缺陷 D-64-01（坏签名异常登记
+  被事务回滚）@d64-01 隔离待 Backend 修复。收尾门
+  Playwright API **21 passed** + Cucumber
+  **380 scenarios (380 passed) / 4188 steps (4188 passed)**
+  + E2E 平台两例绿，零回退；数字原文与定性见第 64 轮报告。
+- **D-64-01 转绿 + A24–A30 残腿转化（第 65 轮）**：
+  R64-05 去 @d64-01 隔离（backend §94 修复验收）；新卷
+  wp10-round65-residual 3 场景（A24 费用单号 TR 流水
+  相邻/唯一/审计面、A27 通用费用核销全链双端同步、
+  A28 白名单九类文件头逐个 PASSED 与伪装拒绝）；E2E
+  增 wms-round65-residual 2 例（A26 停用库位排除、
+  A29 首页错误区与切仓重拉）。A25/A27 租户隔离/A28
+  中间态/A30 残余黑盒不可达登记。收尾门 Playwright
+  API **21 passed** + Cucumber
+  **384 scenarios (384 passed) / 4229 steps
+  (4229 passed)** + E2E **55 passed / skipped 0**，
+  零产品缺陷；首跑套件口径定性见第 65 轮报告。
