@@ -23,15 +23,8 @@ test.describe('第 55 轮 · OMS 公告附件下载入口', () => {
     try {
       await prepareOmsTrustedDevice(page);
       await loginAsOmsCustomer(page, OMS_CUSTOMER.account, OMS_CUSTOMER.password);
-      // 种子余额预警模态弹窗拦截页面点击（第 51 轮 G1 先例）：先确认关闭。
-      const warnConfirm = page.getByTestId('oms-home-balance-warning-confirm');
-      try {
-        await warnConfirm.waitFor({ state: 'visible', timeout: 10000 });
-        await warnConfirm.click();
-        await expect(page.getByTestId('oms-home-balance-warning-dialog')).toBeHidden();
-      } catch {
-        // 无预警弹窗时直行
-      }
+      // 双弹窗串行口径（frontend dialogGate）：公告登录弹窗优先，
+      // 余额预警弹窗等公告处置完才弹——先处置公告，再处置预警。
       // 新公告登录弹窗：本条为新发布、主账号未确认，弹窗必现——
       // 等其呈现后确认本条并关弹窗（即时 isVisible 判定会与渲染
       // 竞态，弹窗后到拦截下载点击，首跑实证）。
@@ -51,6 +44,15 @@ test.describe('第 55 轮 · OMS 公告附件下载入口', () => {
       await expect(popup).toBeHidden();
       // el-dialog 关闭动画的 overlay 残留会拦截后续点击（ack 已
       // 成功、下载请求未发出，trace 实证）——等 overlay 全退场。
+      // 公告处置完后种子余额预警弹窗随即弹出（串行闸放行）：确认关闭。
+      const warnConfirm = page.getByTestId('oms-home-balance-warning-confirm');
+      try {
+        await warnConfirm.waitFor({ state: 'visible', timeout: 10000 });
+        await warnConfirm.click();
+        await expect(page.getByTestId('oms-home-balance-warning-dialog')).toBeHidden();
+      } catch {
+        // 无预警弹窗时直行
+      }
       await expect(page.locator('.el-overlay:visible')).toHaveCount(0);
       const item = page.getByTestId(`oms-home-announcement-item-${fixture.announcementId}`);
       await expect(item).toBeVisible();
