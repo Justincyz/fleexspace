@@ -179,7 +179,6 @@ beforeEach(() => {
     mode: 'real',
     baseUrl: 'http://api.test',
     tenantId: '7',
-    context: { warehouseId: 21 },
   })
   seedSession()
 })

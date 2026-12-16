@@ -1,30 +1,31 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
+// A22 分包：业务页路由懒加载（登录/壳/首页静态），页面 chunk 按需下载
 import LoginView from './views/LoginView.vue'
 import ShellView from './views/ShellView.vue'
 import HomeView from './views/HomeView.vue'
-import ProfileView from './views/ProfileView.vue'
-import PlaceholderView from './views/PlaceholderView.vue'
-import MasterDataView from './views/MasterDataView.vue'
-import ArrivalScanView from './views/ArrivalScanView.vue'
-import ReceivingView from './views/ReceivingView.vue'
-import NewProductView from './views/NewProductView.vue'
-import PutawayView from './views/PutawayView.vue'
-import ReturnsView from './views/ReturnsView.vue'
-import RelabelView from './views/RelabelView.vue'
-import DefectiveDisposalView from './views/DefectiveDisposalView.vue'
-import TransshipmentView from './views/TransshipmentView.vue'
-import StockView from './views/StockView.vue'
-import SettingsView from './views/SettingsView.vue'
-import DestroyView from './views/DestroyView.vue'
-import OutboundPendingView from './views/OutboundPendingView.vue'
-import WavesView from './views/WavesView.vue'
-import PickingView from './views/PickingView.vue'
-import ReviewView from './views/ReviewView.vue'
-import WeighPackView from './views/WeighPackView.vue'
-import QuickOutboundView from './views/QuickOutboundView.vue'
-import InterceptionView from './views/InterceptionView.vue'
-import ExceptionsView from './views/ExceptionsView.vue'
-import TransferView from './views/TransferView.vue'
+const ProfileView = () => import('./views/ProfileView.vue')
+const PlaceholderView = () => import('./views/PlaceholderView.vue')
+const MasterDataView = () => import('./views/MasterDataView.vue')
+const ArrivalScanView = () => import('./views/ArrivalScanView.vue')
+const ReceivingView = () => import('./views/ReceivingView.vue')
+const NewProductView = () => import('./views/NewProductView.vue')
+const PutawayView = () => import('./views/PutawayView.vue')
+const ReturnsView = () => import('./views/ReturnsView.vue')
+const RelabelView = () => import('./views/RelabelView.vue')
+const DefectiveDisposalView = () => import('./views/DefectiveDisposalView.vue')
+const TransshipmentView = () => import('./views/TransshipmentView.vue')
+const StockView = () => import('./views/StockView.vue')
+const SettingsView = () => import('./views/SettingsView.vue')
+const DestroyView = () => import('./views/DestroyView.vue')
+const OutboundPendingView = () => import('./views/OutboundPendingView.vue')
+const WavesView = () => import('./views/WavesView.vue')
+const PickingView = () => import('./views/PickingView.vue')
+const ReviewView = () => import('./views/ReviewView.vue')
+const WeighPackView = () => import('./views/WeighPackView.vue')
+const QuickOutboundView = () => import('./views/QuickOutboundView.vue')
+const InterceptionView = () => import('./views/InterceptionView.vue')
+const ExceptionsView = () => import('./views/ExceptionsView.vue')
+const TransferView = () => import('./views/TransferView.vue')
 import { isRealApiMode, setSessionInvalidHandler } from '@fleex/shared'
 import { clearSession, isLoggedIn, refreshSessionFromServer, restoreSession } from './session'
 

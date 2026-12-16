@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
 import {
   ApiError,
   completeWmsRelabelWork,
@@ -16,7 +16,6 @@ import {
   pickRelabelWorkLocal,
   pickWmsRelabelWork,
   relabelWorkStatusLabel,
-  resolveApiConfig,
   startRelabelWorkLocal,
   startWmsRelabelWork,
   completeRelabelWorkLocal,
@@ -40,7 +39,7 @@ import {
  * 先例），切换即重载本仓队列、四状态页签计数随仓刷新（计数形态同
  * OutboundPendingView 的「标签（n）」）。当前仓数字 ID：real 以会话装配
  * 下发的 WarehouseOption.id 定仓，mock 以演示单集口径映射定仓，两者皆无
- * 时回落联调静态上下文（VITE_WAREHOUSE_ID，既有口径）。
+ * 时回 undefined 落会话上下文缺失错误区（A23）。
  */
 const realMode = isRealApiMode()
 
@@ -63,25 +62,19 @@ const pageError = ref('')
 
 /** 壳层当前仓（与顶栏仓库切换器同状态；标题/队列/计数均随此仓） */
 const warehouseCode = computed(() => session.currentWarehouseCode)
-const currentWarehouse = computed(() =>
-  session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode),
-)
-
 /** mock 演示仓库代码 → 数字 ID（演示单集口径：MUSEZIYING = 1、MUSEEU01 = 2；仅 mock 用） */
 const MOCK_WAREHOUSE_ID_BY_CODE: Record<string, number> = { MUSEZIYING: 1, MUSEEU01: 2 }
 
 /**
- * 当前仓数字 ID：装配下发 id（real 真源）→ mock 演示映射 → 联调静态上下文，
- * 皆无则 undefined（real 报错明示、mock 回落演示仓 1，与既有口径一致）。
+ * 当前仓数字 ID：real 取会话装配真源（A23 sessionContext，缺失
+ * undefined 报错明示）；mock 取演示映射（演示单集仓 ID 口径，
+ * 与装配 id 不同源、不可混用）。
  */
 const currentWarehouseId = computed<number | undefined>(() => {
-  const fromSession = currentWarehouse.value?.id
-  if (fromSession !== undefined) return fromSession
-  if (!realMode && warehouseCode.value) {
-    const mapped = MOCK_WAREHOUSE_ID_BY_CODE[warehouseCode.value]
-    if (mapped !== undefined) return mapped
+  if (!realMode) {
+    return warehouseCode.value ? MOCK_WAREHOUSE_ID_BY_CODE[warehouseCode.value] : undefined
   }
-  return resolveApiConfig().context.warehouseId
+  return sessionContext().warehouseId
 })
 
 const visibleRecords = computed(() =>
@@ -124,7 +117,7 @@ async function load() {
   const wid = currentWarehouseId.value
   if (wid === undefined) {
     pageError.value =
-      '联调上下文缺失：未配置 warehouseId（VITE_WAREHOUSE_ID），无法加载换标作业队列'
+      '会话上下文缺失：会话装配无当前仓 warehouseId（请重新登录），无法加载换标作业队列'
     return
   }
   try {

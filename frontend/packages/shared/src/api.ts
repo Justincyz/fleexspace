@@ -24,7 +24,8 @@
  *
  * 模式开关：VITE_API_MODE = mock（默认）| real；VITE_API_BASE 为后端基地址；
  * VITE_TENANT_ID 为租户定位（平台单运营方，D0009 定位；默认 1；real 模式仅登录请求用）；
- * VITE_CUSTOMER_ID / VITE_WAREHOUSE_ID 为联调期数值 ID 上下文（真实登录接入后由会话提供）。
+ * 数值 ID 上下文（customerId / warehouseId）取会话装配真源（A23，见 session-context.ts），
+ * 不再有构建期 VITE_CUSTOMER_ID / VITE_WAREHOUSE_ID 静态注入。
  * 单测默认 mock 模式：未显式 configureApi 的页面行为与 Mock 种子完全一致。
  */
 
@@ -168,35 +169,20 @@ import type {
 
 export type ApiMode = 'mock' | 'real'
 
-/** 联调期数值 ID 上下文（契约的 customerId / warehouseId 均为 int64，与页面用的业务代码不同源） */
-export interface ApiContext {
-  customerId?: number
-  warehouseId?: number
-}
-
 export interface ApiConfig {
   mode: ApiMode
   baseUrl: string
   tenantId: string
-  context: ApiContext
 }
 
 interface ViteEnvShape {
   VITE_API_MODE?: string
   VITE_API_BASE?: string
   VITE_TENANT_ID?: string
-  VITE_CUSTOMER_ID?: string
-  VITE_WAREHOUSE_ID?: string
 }
 
 function readViteEnv(): ViteEnvShape {
   return (import.meta as unknown as { env?: ViteEnvShape }).env ?? {}
-}
-
-function envNumber(raw: string | undefined): number | undefined {
-  if (raw === undefined || raw.trim() === '') return undefined
-  const parsed = Number(raw)
-  return Number.isFinite(parsed) ? parsed : undefined
 }
 
 let configOverride: Partial<ApiConfig> | null = null
@@ -216,17 +202,9 @@ export function resolveApiConfig(): ApiConfig {
     mode: env.VITE_API_MODE === 'real' ? 'real' : 'mock',
     baseUrl: env.VITE_API_BASE ?? '',
     tenantId: env.VITE_TENANT_ID ?? '1',
-    context: {
-      customerId: envNumber(env.VITE_CUSTOMER_ID),
-      warehouseId: envNumber(env.VITE_WAREHOUSE_ID),
-    },
   }
   if (!configOverride) return defaults
-  return {
-    ...defaults,
-    ...configOverride,
-    context: { ...defaults.context, ...(configOverride.context ?? {}) },
-  }
+  return { ...defaults, ...configOverride }
 }
 
 export function isRealApiMode(): boolean {

@@ -82,6 +82,9 @@ QA_SERVER_ENV=(
   # provider=clamav 时 require-scan 强制生效，附件不再以
   # NOT_SCANNED 形态上线。
   "FLEEX_ANNOUNCEMENT_ATTACHMENT_SCAN_PROVIDER=clamav"
+  # 第 71 轮库存自动回写（backend §108）：防抖窗口 QA 栈缩至
+  # 5 秒（生产默认 60），到期失败重试腿可黑盒实证不拖全量。
+  "FLEEX_PLATFORM_INVENTORY_PUSH_DEBOUNCE_SECONDS=5"
   # 第 64 轮平台层骨架（D0017 B2）：只注入测试用 Shopify
   # webhook secret，client-id/redirect-uri 保持未配置——
   # begin-authorization 仍明示 400 PLATFORM_NOT_CONFIGURED

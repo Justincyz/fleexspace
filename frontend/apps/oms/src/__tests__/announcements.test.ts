@@ -4,7 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { elementPlusOptions } from '../element-plus'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { configureApi, resetApiConfig } from '@fleex/shared'
+import { configureApi, MOCK_CUSTOMERS, resetApiConfig } from '@fleex/shared'
 import HomeView from '../views/HomeView.vue'
 import ShellView from '../views/ShellView.vue'
 import { mountPage, seedSession } from './helpers'
@@ -140,6 +140,44 @@ describe('OMS 登录弹窗 · mock 模式', () => {
     expect(maybeTestId('oms-announcement-popup-item-1')).toBeTruthy()
     expect(maybeTestId('oms-announcement-popup-item-2')).toBeTruthy()
   })
+
+  it('与首页余额预警弹窗串行：公告未处置完预警不弹，确认完才弹（E2E 偶发竞态）', async () => {
+    const seed = MOCK_CUSTOMERS.find((c) => c.code === '5PAE001')!
+    const original = seed.warningBalance
+    seed.warningBalance = '999999'
+    try {
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [{ path: '/', component: HomeView }],
+      })
+      mount(ShellView, {
+        global: { plugins: [[ElementPlus, elementPlusOptions], router] },
+        attachTo: document.body,
+      })
+      await router.push('/')
+      await router.isReady()
+      await settleLong()
+      // 公告弹窗在场时，预警弹窗不得同时打开抢 overlay
+      expect(byTestId('oms-announcement-popup')).toBeTruthy()
+      const warnOverlay = maybeTestId('oms-home-balance-warning-dialog')?.closest(
+        '.el-overlay',
+      ) as HTMLElement | null
+      // 未打开过的 el-dialog 懒渲染无 overlay，或 overlay display:none
+      expect(warnOverlay == null || warnOverlay.style.display === 'none').toBe(true)
+      byTestId('oms-announcement-popup-ack-2').click()
+      await settle()
+      byTestId('oms-announcement-popup-ack-1').click()
+      await settleLong()
+      // 公告处置完，预警弹窗随即呈现
+      const warnOverlayAfter = maybeTestId('oms-home-balance-warning-dialog')?.closest(
+        '.el-overlay',
+      ) as HTMLElement | null
+      expect(warnOverlayAfter).toBeTruthy()
+      expect(warnOverlayAfter?.style.display).not.toBe('none')
+    } finally {
+      seed.warningBalance = original
+    }
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -225,7 +263,7 @@ function stubFetch() {
 
 describe('OMS 公告展示面 · real 模式', () => {
   beforeEach(() => {
-    configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '1', context: {} })
+    configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '1' })
     seedSession({ account: 'musetest', customerCode: '5PAE001' })
   })
 

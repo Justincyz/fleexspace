@@ -54,31 +54,31 @@ const chain = computed(() =>
         <el-col :span="5">
           <el-card shadow="never"
             ><p>账户余额</p>
-            <strong>{{ formatMoney(cards.balance) }}</strong></el-card
+            <strong data-testid="oms-account-balance">{{ formatMoney(cards.balance) }}</strong></el-card
           >
         </el-col>
         <el-col :span="5">
           <el-card shadow="never"
             ><p>授信额度</p>
-            <strong>{{ formatMoney(cards.creditLimit) }}</strong></el-card
+            <strong data-testid="oms-account-credit-limit">{{ formatMoney(cards.creditLimit) }}</strong></el-card
           >
         </el-col>
         <el-col :span="5">
           <el-card shadow="never"
             ><p>可下单金额</p>
-            <strong>{{ formatMoney(cards.orderableAmount) }}</strong></el-card
+            <strong data-testid="oms-account-orderable">{{ formatMoney(cards.orderableAmount) }}</strong></el-card
           >
         </el-col>
         <el-col :span="4">
           <el-card shadow="never"
             ><p>预警余额</p>
-            <strong>{{ formatMoney(cards.warningBalance) }}</strong></el-card
+            <strong data-testid="oms-account-warning-balance">{{ formatMoney(cards.warningBalance) }}</strong></el-card
           >
         </el-col>
         <el-col :span="5">
           <el-card shadow="never"
             ><p>待核销账单额</p>
-            <strong>{{ formatMoney(cards.pendingWriteOffAmount) }}</strong></el-card
+            <strong data-testid="oms-account-pending-writeoff">{{ formatMoney(cards.pendingWriteOffAmount) }}</strong></el-card
           >
         </el-col>
       </el-row>
@@ -90,7 +90,7 @@ const chain = computed(() =>
         :title="`余额预警：可下单金额 ${formatMoney(cards.orderableAmount)} 已低于预警余额 ${formatMoney(cards.warningBalance)}，请及时充值`"
       />
     </template>
-    <el-empty v-else description="该币种暂无账户数据" />
+    <el-empty v-else description="该币种暂无账户数据" data-testid="oms-account-empty" />
 
     <h3 style="margin-top: 24px">业务流水</h3>
     <el-alert

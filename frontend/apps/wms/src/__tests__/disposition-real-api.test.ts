@@ -115,7 +115,7 @@ const DISPOSAL_ROW = {
 let wrappers: VueWrapper[] = []
 
 beforeEach(() => {
-  configureApi({ mode: 'real', baseUrl: 'http://api.test', context: { warehouseId: 21 } })
+  configureApi({ mode: 'real', baseUrl: 'http://api.test' })
 })
 
 afterEach(() => {

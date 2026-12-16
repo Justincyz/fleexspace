@@ -1,8 +1,11 @@
 import { createApp } from 'vue'
-import ElementPlus from 'element-plus'
-import 'element-plus/dist/index.css'
+import { installElementPlus } from '@fleex/ui-shell'
+import '@fleex/ui-shell/element-plus-styles'
 import App from './App.vue'
-import { elementPlusOptions } from './element-plus'
 import { router } from './router'
 
-createApp(App).use(ElementPlus, elementPlusOptions).use(router).mount('#app')
+// A22 按需引入：只注册三端模板在用组件 + 对应样式（见 ui-shell 清单），
+// 替代全量 ElementPlus 插件与全量 CSS；locale 经 App.vue ElConfigProvider 注入。
+const app = createApp(App)
+installElementPlus(app)
+app.use(router).mount('#app')

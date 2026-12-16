@@ -13,7 +13,6 @@ import {
   MOCK_TRANSSHIPMENT_ORDERS,
   receiveTransshipmentBoxesLocal,
   receiveWmsTransshipmentBoxes,
-  resolveApiConfig,
   shipTransshipmentLineLocal,
   shipWmsTransshipmentLine,
   transshipmentBoxProgress,
@@ -21,7 +20,7 @@ import {
   transshipmentViewToRecord,
   type TransshipmentOrderRecord,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
 
 /**
  * 转运作业（WMS；转运页面接线包 2026-12-08，契约 WMS v1.0.9，
@@ -98,21 +97,16 @@ const orders = computed(() =>
 
 /**
  * 当前仓数字 ID（仓库上下文统一包，§48 换标页同口径推广）：会话装配下发的
- * WarehouseOption.id 为真源，装配缺失时回落联调静态上下文（既有壳层口径），
- * 皆无则 undefined（real 落既有「联调上下文缺失」错误区、不回落本地表）；
+ * WarehouseOption.id 为真源，装配缺失时回落会话上下文（既有壳层口径），
+ * 皆无则 undefined（real 落既有「会话上下文缺失」错误区、不回落本地表）；
  * 壳层切仓即以新仓 ID 重载台账。mock 语义不变。
  */
-const currentWarehouse = computed(() =>
-  session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode),
-)
-const currentWarehouseId = computed<number | undefined>(
-  () => currentWarehouse.value?.id ?? resolveApiConfig().context.warehouseId,
-)
+const currentWarehouseId = computed<number | undefined>(() => sessionContext().warehouseId)
 
 function warehouseIdOrError(): number | null {
   const warehouseId = currentWarehouseId.value
   if (warehouseId === undefined) {
-    pageError.value = '联调上下文缺失：未配置 warehouseId（VITE_WAREHOUSE_ID），无法加载转运台账'
+    pageError.value = '会话上下文缺失：会话装配无当前仓 warehouseId（请重新登录），无法加载转运台账'
     return null
   }
   return warehouseId

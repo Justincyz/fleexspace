@@ -19,19 +19,21 @@ export function seedSession(partial: { account?: string } = {}): void {
       accountType: 'customer_admin',
       customerCode: '5PAE001',
       customerName: 'MUSETEST客户',
+      customerId: 11,
     },
     permissions: [],
     menus: [],
     pageEntries: [],
     warehouses: [
       {
+        id: 21,
         code: 'MUSEZIYING',
         name: 'MUSETEST自营仓',
         timeZone: 'America/Los_Angeles',
         currency: 'USD',
       },
     ],
-    customers: [{ code: '5PAE001', name: 'MUSETEST客户' }],
+    customers: [{ id: 11, code: '5PAE001', name: 'MUSETEST客户' }],
   } as LoginResult
   session.currentWarehouseCode = session.result.warehouses[0]?.code ?? ''
   if ('currentCustomerCode' in session) {

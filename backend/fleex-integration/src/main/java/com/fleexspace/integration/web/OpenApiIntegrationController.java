@@ -208,4 +208,28 @@ public class OpenApiIntegrationController {
                 ForecastPoolEntry.ForecastType.RETURN, externalForecastNo,
                 "integration:" + conn.getSourceSystemCode()));
     }
+    /** 入库预报费用明细拉取（§108 双通道之拉取面）：已计费/已出账应收明细。 */
+    @GetMapping("/inbound-forecasts/{externalForecastNo}/fees")
+    public ApiResponse<List<OrderPoolService.FeeDetailView>> inboundForecastFees(
+            @RequestHeader(value = "X-App-Key", required = false) String appKey,
+            @RequestHeader(value = "X-Timestamp", required = false) String timestamp,
+            @RequestHeader(value = "X-Signature", required = false) String signature,
+            @PathVariable String externalForecastNo) {
+        IntegrationConnection conn = auth(appKey, timestamp, signature, "");
+        return ApiResponse.ok(forecastPoolService.feeDetailsOf(conn,
+                ForecastPoolEntry.ForecastType.INBOUND, externalForecastNo));
+    }
+
+    /** 退件预报费用明细拉取（§108 双通道之拉取面）：已计费/已出账应收明细。 */
+    @GetMapping("/return-forecasts/{externalForecastNo}/fees")
+    public ApiResponse<List<OrderPoolService.FeeDetailView>> returnForecastFees(
+            @RequestHeader(value = "X-App-Key", required = false) String appKey,
+            @RequestHeader(value = "X-Timestamp", required = false) String timestamp,
+            @RequestHeader(value = "X-Signature", required = false) String signature,
+            @PathVariable String externalForecastNo) {
+        IntegrationConnection conn = auth(appKey, timestamp, signature, "");
+        return ApiResponse.ok(forecastPoolService.feeDetailsOf(conn,
+                ForecastPoolEntry.ForecastType.RETURN, externalForecastNo));
+    }
+
 }

@@ -1,9 +1,22 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMP 管理后台 API
-  version: 1.0.40
+  version: 1.0.42
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.42（2026-12-16，预报费用回调 + 库存自动回写）
+    无操作增减（217 不变）：POST /api/omp/integration/dispatch
+    同轮同步预报费用回传入队并冲刷到期 PLATFORM_INVENTORY_PUSH
+    库存自动回写，响应 sent 含本轮送达的平台发货确认与库存
+    回写数。实现与测试见 backend/README §108。需知会 QA
+    （预报费用/库存自动回写腿）；Frontend 无呈现变更。
+    变更记录：1.0.41（2026-12-15，D-69-01 修复）无操作增减
+    （217 不变）：POST /api/omp/integration/dispatch 手动冲刷
+    同轮冲刷到期 PLATFORM_SHIPMENT_CONFIRM 平台发货确认
+    （调度主开关默认 OFF 时运营手动重试入口），响应 sent 含
+    本轮送达的平台发货确认数。Backend 按 AGENTS.md §6 升版，
+    需知会 QA（R69-01 去 @d69-01 隔离转绿）；Frontend 无
+    呈现变更。实现与测试见 backend/README §107。
     变更记录：1.0.40（2026-12-15，多仓选仓第一阶段，合并时顺延，原 1.0.39，决策 D0018 /
     规格 §5.9，只做美国）新增 5 个操作，OMP 操作数 212 → 217：
     GET/PUT /api/omp/warehouse-routing/config 按客户选仓配置
@@ -2998,7 +3011,7 @@ paths:
   /api/omp/integration/dispatch:
     post:
       tags: [integration]
-      summary: 手动冲刷回传 + 出库状态同步（调度未开启时的运营触发面）
+      summary: 手动冲刷回传 + 出库状态同步 + 到期平台发货确认（调度未开启时的运营触发面，D-69-01；sent 含平台确认送达数）
       parameters: [$ref: '#/components/parameters/TenantId']
       responses:
         '200': {$ref: '#/components/responses/Ok'}

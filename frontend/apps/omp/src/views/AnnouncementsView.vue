@@ -899,13 +899,14 @@ function statusTagType(status: AnnouncementStatusCode): 'info' | 'success' | 'wa
                   <span class="attachment-main">
                     {{ pending.file.name }}（{{ formatAttachmentSize(pending.file.size) }}）
                   </span>
+                  <span class="attachment-status" :data-testid="`omp-announcements-attachment-status-${pending.key}`">{{ pending.status === 'failed' ? '上传失败' : '上传中' }}</span>
                   <el-progress
                     class="attachment-progress"
                     :percentage="pending.percent"
                     :status="pending.status === 'failed' ? 'exception' : undefined"
                     :data-testid="`omp-announcements-attachment-progress-${pending.key}`"
                   />
-                  <span v-if="pending.status === 'failed'" class="attachment-error">
+                  <span v-if="pending.status === 'failed'" class="attachment-error" :data-testid="`omp-announcements-attachment-error-${pending.key}`">
                     {{ pending.error }}
                   </span>
                   <el-button

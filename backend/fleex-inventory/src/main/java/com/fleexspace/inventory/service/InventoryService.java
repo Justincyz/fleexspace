@@ -54,6 +54,7 @@ public class InventoryService {
     private final WarehouseRepository warehouseRepository;
     private final ZoneRepository zoneRepository;
     private final LocationRepository locationRepository;
+    private final org.springframework.context.ApplicationEventPublisher eventPublisher;
 
     public InventoryService(InventoryRepository inventoryRepository,
                             InventoryTransactionRepository txRepository,
@@ -63,7 +64,8 @@ public class InventoryService {
                             StocktakeLineRepository stocktakeLineRepository,
                             WarehouseRepository warehouseRepository,
                             ZoneRepository zoneRepository,
-                            LocationRepository locationRepository) {
+                            LocationRepository locationRepository,
+                            org.springframework.context.ApplicationEventPublisher eventPublisher) {
         this.inventoryRepository = inventoryRepository;
         this.txRepository = txRepository;
         this.lockRepository = lockRepository;
@@ -73,6 +75,7 @@ public class InventoryService {
         this.warehouseRepository = warehouseRepository;
         this.zoneRepository = zoneRepository;
         this.locationRepository = locationRepository;
+        this.eventPublisher = eventPublisher;
     }
 
     public record PutawayCommand(Long customerId, Long warehouseId, Long productId, Long locationId,
@@ -637,6 +640,12 @@ public class InventoryService {
         tx.setWarehouseLocalTime(warehouseLocalTime(tenantId, row.getWarehouseId(), now));
         tx.setCreatedBy(operator);
         txRepository.save(tx);
+        // §108：正品数量变化发布变动事件，平台库存自动回写提交后防抖合并消费；
+        // 次品不影响可售量不发布。事件只带标识，内核不依赖对接模块。
+        if (row.getQuality() == Inventory.Quality.POSITIVE) {
+            eventPublisher.publishEvent(new InventoryChangedEvent(tenantId,
+                    row.getCustomerId(), row.getWarehouseId(), row.getProductId(), operator));
+        }
     }
 
     private LocalDateTime warehouseLocalTime(Long tenantId, Long warehouseId, Instant instant) {

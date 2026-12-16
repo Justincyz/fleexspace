@@ -227,7 +227,7 @@ function listCalls(calls: RecordedCall[]): RecordedCall[] {
 }
 
 beforeEach(() => {
-  configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '1', context: {} })
+  configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '1' })
   seedSession({
     profile: {
       account: 'omp-admin',

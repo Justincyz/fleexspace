@@ -52,7 +52,7 @@ describe('OMP 自定义看板（B5）', () => {
   })
 
   it('real 走 dashboard 三面端点', async () => {
-    configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '1', context: {} })
+    configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '1' })
     const fetchFn = vi.fn(async (input: string) => {
       const url = String(input)
       const ok = (data: unknown) =>

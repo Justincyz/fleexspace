@@ -41,7 +41,6 @@ import {
   rejectWmsExceptionParcelDestruction,
   requestExceptionParcelDestruction,
   requestWmsExceptionParcelDestruction,
-  resolveApiConfig,
   validateExceptionParcelInput,
   type ClaimRecord,
   type CustomerDto,
@@ -54,7 +53,7 @@ import {
   type LocationDirectoryEntryDto,
   type ProductDirectoryEntryDto,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
 
 /**
  * WMS 异常件处理（规格 §10.1 / §3.3 出库组；后端 WMS 异常件包 backend/README §25，
@@ -78,16 +77,11 @@ const router = useRouter()
 const realMode = isRealApiMode()
 /**
  * 当前仓数字 ID（仓库上下文统一包，§48 换标页同口径推广）：会话装配下发的
- * WarehouseOption.id 为真源，装配缺失时回落联调静态上下文（既有壳层口径），
- * 皆无则 undefined（real 落既有「联调上下文缺失」错误区、不回落本地表）；
+ * WarehouseOption.id 为真源，装配缺失时回落会话上下文（既有壳层口径），
+ * 皆无则 undefined（real 落既有「会话上下文缺失」错误区、不回落本地表）；
  * 壳层切仓即以新仓 ID 重载队列。mock 语义不变。
  */
-const currentWarehouse = computed(() =>
-  session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode),
-)
-const currentWarehouseId = computed<number | undefined>(
-  () => currentWarehouse.value?.id ?? resolveApiConfig().context.warehouseId,
-)
+const currentWarehouseId = computed<number | undefined>(() => sessionContext().warehouseId)
 const operator = session.result?.profile.displayName ?? '仓库操作员A'
 const warehouseTz =
   session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode)?.timeZone ?? 'UTC'
@@ -173,7 +167,8 @@ function showError(prefix: string, error: unknown) {
 async function loadQueue() {
   const warehouseId = currentWarehouseId.value
   if (warehouseId === undefined) {
-    pageError.value = '联调上下文缺失：未配置 warehouseId（VITE_WAREHOUSE_ID），无法加载异常件队列'
+    pageError.value =
+      '会话上下文缺失：会话装配无当前仓 warehouseId（请重新登录），无法加载异常件队列'
     return
   }
   const client = getApiClient()
@@ -331,7 +326,7 @@ async function submitRegister() {
   if (realMode) {
     const warehouseId = currentWarehouseId.value
     if (warehouseId === undefined) {
-      registerDialog.error = '联调上下文缺失：未配置 warehouseId（VITE_WAREHOUSE_ID）'
+      registerDialog.error = '会话上下文缺失：会话装配无当前仓 warehouseId（请重新登录）'
       return
     }
     try {

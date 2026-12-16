@@ -13,7 +13,6 @@ import {
   listWmsOutboundOrders,
   listWmsProcessingQueue,
   MOCK_OUTBOUND_ORDERS,
-  resolveApiConfig,
   statusLabel,
   WMS_STATUS_TO_API,
   wmsOutboundDetailToRow,
@@ -22,7 +21,7 @@ import {
   type OutboundOrderRecord,
   type WmsQueueRow,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
 
 /**
  * WMS 一件代发待处理列表（第 4 波 #28）+ 已出库列表（#33，initialTab=shipped）：
@@ -46,16 +45,11 @@ const realMode = isRealApiMode()
 const warehouseCode = computed(() => session.currentWarehouseCode)
 /**
  * 当前仓数字 ID（仓库上下文统一包，§48 换标页同口径推广）：会话装配下发的
- * WarehouseOption.id 为真源，装配缺失时回落联调静态上下文（既有壳层口径），
- * 皆无则 undefined（real 落既有「联调上下文缺失」口径、不回落本地表）；
+ * WarehouseOption.id 为真源，装配缺失时回落会话上下文（既有壳层口径），
+ * 皆无则 undefined（real 落既有「会话上下文缺失」口径、不回落本地表）；
  * 壳层切仓即以新仓 ID 重载队列与已出库列表。mock 语义不变。
  */
-const currentWarehouse = computed(() =>
-  session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode),
-)
-const currentWarehouseId = computed<number | undefined>(
-  () => currentWarehouse.value?.id ?? resolveApiConfig().context.warehouseId,
-)
+const currentWarehouseId = computed<number | undefined>(() => sessionContext().warehouseId)
 const orders = ref<OutboundOrderRecord[]>(
   realMode
     ? []
@@ -112,7 +106,7 @@ async function loadLists() {
   detailFailed.value = {}
   const warehouseId = currentWarehouseId.value
   if (warehouseId === undefined) {
-    ElMessage.error('联调上下文缺失：未配置 warehouseId（VITE_WAREHOUSE_ID），无法加载处理队列')
+    ElMessage.error('会话上下文缺失：会话装配无当前仓 warehouseId（请重新登录），无法加载处理队列')
     return
   }
   const client = getApiClient()

@@ -398,7 +398,7 @@ function seedAdmin(permissions: string[]) {
 }
 
 beforeEach(() => {
-  configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '1', context: {} })
+  configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '1' })
   seedAdmin(['OMP-4.1.2', 'OMP-4.2.2', 'OMP-1.1.22'])
 })
 

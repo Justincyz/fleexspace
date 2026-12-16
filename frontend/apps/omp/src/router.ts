@@ -1,37 +1,38 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
+// A22 分包：业务页路由懒加载（登录/壳/首页静态），页面 chunk 按需下载
 import LoginView from './views/LoginView.vue'
 import ShellView from './views/ShellView.vue'
 import HomeView from './views/HomeView.vue'
-import ProfileView from './views/ProfileView.vue'
-import PlaceholderView from './views/PlaceholderView.vue'
-import WarehouseView from './views/WarehouseView.vue'
-import CustomerView from './views/CustomerView.vue'
-import EmployeesView from './views/EmployeesView.vue'
-import RolesView from './views/RolesView.vue'
-import ProductReviewView from './views/ProductReviewView.vue'
-import LogisticsView from './views/LogisticsView.vue'
-import FreightSetupView from './views/FreightSetupView.vue'
-import PricingView from './views/PricingView.vue'
-import TrialView from './views/TrialView.vue'
-import FeeDocumentsView from './views/FeeDocumentsView.vue'
-import BillsView from './views/BillsView.vue'
-import CostReconcileView from './views/CostReconcileView.vue'
-import RechargeAuditView from './views/RechargeAuditView.vue'
-import WarningMessagesView from './views/WarningMessagesView.vue'
-import WarningRulesView from './views/WarningRulesView.vue'
-import WarningQueueView from './views/WarningQueueView.vue'
-import TasksView from './views/TasksView.vue'
-import GlobalOrdersView from './views/GlobalOrdersView.vue'
-import InventoryProductsView from './views/InventoryProductsView.vue'
-import InventoryGlobalView from './views/InventoryGlobalView.vue'
-import OpsView from './views/OpsView.vue'
-import AuditLogsView from './views/AuditLogsView.vue'
-import SourcePlatformsView from './views/SourcePlatformsView.vue'
-import ExchangeRatesView from './views/ExchangeRatesView.vue'
-import AnnouncementsView from './views/AnnouncementsView.vue'
-import InventoryAnalysisView from './views/InventoryAnalysisView.vue'
-import AgeAnalysisView from './views/AgeAnalysisView.vue'
-import IntegrationView from './views/IntegrationView.vue'
+const ProfileView = () => import('./views/ProfileView.vue')
+const PlaceholderView = () => import('./views/PlaceholderView.vue')
+const WarehouseView = () => import('./views/WarehouseView.vue')
+const CustomerView = () => import('./views/CustomerView.vue')
+const EmployeesView = () => import('./views/EmployeesView.vue')
+const RolesView = () => import('./views/RolesView.vue')
+const ProductReviewView = () => import('./views/ProductReviewView.vue')
+const LogisticsView = () => import('./views/LogisticsView.vue')
+const FreightSetupView = () => import('./views/FreightSetupView.vue')
+const PricingView = () => import('./views/PricingView.vue')
+const TrialView = () => import('./views/TrialView.vue')
+const FeeDocumentsView = () => import('./views/FeeDocumentsView.vue')
+const BillsView = () => import('./views/BillsView.vue')
+const CostReconcileView = () => import('./views/CostReconcileView.vue')
+const RechargeAuditView = () => import('./views/RechargeAuditView.vue')
+const WarningMessagesView = () => import('./views/WarningMessagesView.vue')
+const WarningRulesView = () => import('./views/WarningRulesView.vue')
+const WarningQueueView = () => import('./views/WarningQueueView.vue')
+const TasksView = () => import('./views/TasksView.vue')
+const GlobalOrdersView = () => import('./views/GlobalOrdersView.vue')
+const InventoryProductsView = () => import('./views/InventoryProductsView.vue')
+const InventoryGlobalView = () => import('./views/InventoryGlobalView.vue')
+const OpsView = () => import('./views/OpsView.vue')
+const AuditLogsView = () => import('./views/AuditLogsView.vue')
+const SourcePlatformsView = () => import('./views/SourcePlatformsView.vue')
+const ExchangeRatesView = () => import('./views/ExchangeRatesView.vue')
+const AnnouncementsView = () => import('./views/AnnouncementsView.vue')
+const InventoryAnalysisView = () => import('./views/InventoryAnalysisView.vue')
+const AgeAnalysisView = () => import('./views/AgeAnalysisView.vue')
+const IntegrationView = () => import('./views/IntegrationView.vue')
 import { isRealApiMode, setSessionInvalidHandler } from '@fleex/shared'
 import { clearSession, isLoggedIn, refreshSessionFromServer, restoreSession } from './session'
 

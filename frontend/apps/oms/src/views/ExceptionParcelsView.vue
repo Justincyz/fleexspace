@@ -17,13 +17,12 @@ import {
   MOCK_EXCEPTION_PARCELS,
   MOCK_OMS_DISPOSITION_STATES,
   omsExceptionDetailToRecord,
-  resolveApiConfig,
   type ExceptionParcelRecord,
   type ExceptionQueueRow,
   type OmsBusinessWarehouseDto,
   type OmsDispositionStateDto,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
 
 /**
  * 异常件（OMS 客户只读视图）：规格 §10.1「异常件（破损/缺货）」行——WMS
@@ -50,7 +49,7 @@ import { session } from '../session'
  * 不臆造名称；停用态照常入集解析（历史单据去向不断链）。
  */
 const realMode = isRealApiMode()
-const apiContext = resolveApiConfig().context
+const apiContext = computed(() => sessionContext())
 const account = computed(() => session.result?.profile.account ?? '')
 const customerCode = computed(() => session.result?.profile.customerCode ?? '')
 const warehouseTz =
@@ -152,7 +151,7 @@ let productDirectoryLoaded = false
 async function ensureProductDirectory() {
   if (productDirectoryLoaded) return
   productDirectoryLoaded = true
-  const { customerId } = apiContext
+  const { customerId } = apiContext.value
   if (customerId === undefined) return
   try {
     const products = await listOmsProducts(getApiClient(), customerId)

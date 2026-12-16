@@ -9,8 +9,7 @@ import { mountPage, seedSession } from './helpers'
 /**
  * WMS 换标服务页 real 模式组件测试（仓库切换面补齐包）：
  * 队列按壳层当前仓向服务端回读——当前仓数字 ID 以会话装配下发的
- * WarehouseOption.id 为真源（联调静态上下文故意设为第三值 999，
- * 断言其不被使用）；壳层切仓后以新仓 ID 重新回读，列表与四状态
+ * WarehouseOption.id 为真源（断言其不被使用）；壳层切仓后以新仓 ID 重新回读，列表与四状态
  * 页签计数随仓刷新、两仓作业互不可见。以 stub fetch 在客户端
  * 边界断言；真后端联合实跑见本包抽验记录（frontend/README §48）。
  */
@@ -95,7 +94,6 @@ beforeEach(() => {
     mode: 'real',
     baseUrl: 'http://api.test',
     tenantId: '7',
-    context: { warehouseId: 999 },
   })
   seedSession()
   // 会话装配两仓（real /me 下发形状：WarehouseOption 带数字 ID）
@@ -115,11 +113,11 @@ afterEach(() => {
 })
 
 describe('WMS 换标服务页 · real 模式仓库切换', () => {
-  it('首载按会话当前仓 ID 回读（非静态上下文）；切仓以新仓 ID 重载、计数随仓刷新', async () => {
+  it('首载按会话当前仓 ID 回读（A23 会话真源）；切仓以新仓 ID 重载、计数随仓刷新', async () => {
     const wrapper = await mountPage(RelabelView)
     await settle()
 
-    // 首载：warehouseId = 会话当前仓 WH-A 的装配 ID 11（静态上下文 999 不被使用）
+    // 首载：warehouseId = 会话当前仓 WH-A 的装配 ID 11
     const first = queueCalls()
     expect(first.length).toBeGreaterThan(0)
     expect(first[first.length - 1]?.searchParams.get('warehouseId')).toBe('11')

@@ -26,7 +26,6 @@ import {
   outboundOrderFromDto,
   outboundSelectableProducts,
   requestInterception,
-  resolveApiConfig,
   statusLabel,
   submitOutbound,
   submitOutboundOrder,
@@ -38,7 +37,7 @@ import {
   type OutboundOrderRecord,
   type SelectableProductDto,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
 import { useMenuGate } from '../menu-gate'
 
 /**
@@ -50,7 +49,7 @@ import { useMenuGate } from '../menu-gate'
  *
  * 联调轮（real 模式）：建单走 POST /api/oms/outbound-orders、提交走 POST /{id}/submit
  * （account 查询参数由会话账号提供；customerId/warehouseId 数值上下文来自 API 配置，
- * 联调期由 VITE_CUSTOMER_ID / VITE_WAREHOUSE_ID 注入，真实登录接入后由会话提供）。
+ * 数值 ID 取会话装配真源（A23，sessionContext））。
  * 提交被 D0007 门槛拦截时，后端错误码与明示文案（含试算金额与可下单/限额数字）经
  * ApiError 透传，在页内错误区（oms-outbound-submit-error）与消息条双通道明示，不笼统化。
  * 列表走 GET /api/oms/outbound-orders（OMS 契约 v1.0.2，联调缺口②销项）：客户范围由
@@ -75,7 +74,7 @@ import { useMenuGate } from '../menu-gate'
 const realMode = isRealApiMode()
 /** 页面呈现门（D-48-01 收口）：无「小包出库单」菜单节点整页收起（见 menu-gate.ts 口径） */
 const canAccess = useMenuGate('oms.warehouse-service.outbound')
-const apiContext = resolveApiConfig().context
+const apiContext = computed(() => sessionContext())
 const account = computed(() => session.result?.profile.account ?? '')
 const customerCode = computed(() => session.result?.profile.customerCode ?? '')
 const customer = computed(() => MOCK_CUSTOMERS.find((c) => c.code === customerCode.value))
@@ -391,12 +390,13 @@ function validateCreateLines(): string | null {
 }
 
 async function loadRealProducts() {
-  if (apiContext.customerId === undefined || apiContext.warehouseId === undefined) return
+  if (apiContext.value.customerId === undefined || apiContext.value.warehouseId === undefined)
+    return
   try {
     realProducts.value = await listSelectableProducts(
       getApiClient(),
-      apiContext.customerId,
-      apiContext.warehouseId,
+      apiContext.value.customerId,
+      apiContext.value.warehouseId,
     )
   } catch (error) {
     const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
@@ -448,15 +448,15 @@ async function submitCreateReal() {
   if (formLines.some((l) => !realProducts.value.some((r) => r.sku === l.sku))) {
     return ElMessage.error('所选产品不在服务端可选清单内，请刷新后重选')
   }
-  if (apiContext.customerId === undefined || apiContext.warehouseId === undefined) {
+  if (apiContext.value.customerId === undefined || apiContext.value.warehouseId === undefined) {
     return ElMessage.error(
-      '联调上下文缺失：未配置 customerId / warehouseId（VITE_CUSTOMER_ID / VITE_WAREHOUSE_ID），无法建单',
+      '会话上下文缺失：会话装配无 customerId / warehouseId（请重新登录），无法建单',
     )
   }
   try {
     const dto = await createOutboundOrder(getApiClient(), account.value, {
-      customerId: apiContext.customerId,
-      warehouseId: apiContext.warehouseId,
+      customerId: apiContext.value.customerId,
+      warehouseId: apiContext.value.warehouseId,
       channelCode: form.channelCode,
       channelType: form.channelType,
       recipientName: form.recipientName || undefined,

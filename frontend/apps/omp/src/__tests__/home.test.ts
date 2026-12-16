@@ -104,7 +104,7 @@ describe('OMP 首页看板（第 1 波 #4）', () => {
   })
 
   it('real 模式四卡+两值接 /api/omp/home/summary，口径名随响应', async () => {
-    configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '1', context: {} })
+    configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '1' })
     const fetchFn = vi.fn(async (input: string) => {
       const url = String(input)
       if (url.includes('/api/omp/home/summary')) {

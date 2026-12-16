@@ -12,12 +12,11 @@ import {
   MOCK_REPORT_CUSTOMERS,
   MOCK_REPORT_PRODUCTS,
   MOCK_REPORT_WAREHOUSES,
-  resolveApiConfig,
   type AgeAnalysisDto,
   type AgeRowDto,
   type OmsBusinessWarehouseDto,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
 
 /**
  * 库龄分析（OMS 客户面；统计分析两页接线包 2026-12-10，契约 OMS
@@ -37,7 +36,7 @@ import { session } from '../session'
  * 统计期末勾稽）。
  */
 const realMode = isRealApiMode()
-const apiContext = resolveApiConfig().context
+const apiContext = computed(() => sessionContext())
 const account = computed(() => session.result?.profile.account ?? '')
 const customerCode = computed(() => session.result?.profile.customerCode ?? '')
 
@@ -86,7 +85,7 @@ async function loadDirectories() {
   } catch {
     businessWarehouses.value = []
   }
-  const { customerId } = apiContext
+  const { customerId } = apiContext.value
   if (customerId === undefined) return
   try {
     const products = await listOmsProducts(getApiClient(), customerId)

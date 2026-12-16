@@ -23,12 +23,11 @@ import {
   orderReceivedQty,
   productSkuDirectory,
   receivingBlockers,
-  resolveApiConfig,
   submitReceiving,
   type DiscrepancyRecord,
   type InboundOrderRecord,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
 
 /**
  * 收货页（第 3 波 #19）：按入库单收货，实收/预报预填。
@@ -52,19 +51,14 @@ import { session } from '../session'
  *
  * 仓库上下文统一（WMS 各页 real 模式仓库上下文统一包）：当前仓数字 ID 以
  * 会话装配下发的 WarehouseOption.id 为真源（§48 换标页同口径推广），装配
- * 缺失时回落联调静态上下文（既有壳层口径），皆无则落既有「联调上下文
- * 缺失」错误区、不回落本地表；壳层切仓即以新仓 ID 重载列表。mock 语义不变。
+ * 缺失则落「会话上下文缺失」错误区、不回落本地表（A23）；壳层切仓即以
+ * 新仓 ID 重载列表。mock 语义不变。
  */
 const realMode = isRealApiMode()
 
 /** 壳层当前仓（与顶栏仓库切换器同状态） */
-const currentWarehouse = computed(() =>
-  session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode),
-)
-/** 当前仓数字 ID：装配下发 id → 联调静态上下文（既有口径），皆无则 undefined */
-const currentWarehouseId = computed<number | undefined>(
-  () => currentWarehouse.value?.id ?? resolveApiConfig().context.warehouseId,
-)
+/** 当前仓数字 ID：会话装配真源（A23 sessionContext），缺失 undefined */
+const currentWarehouseId = computed<number | undefined>(() => sessionContext().warehouseId)
 const orders = ref<InboundOrderRecord[]>(
   realMode ? [] : MOCK_INBOUND_ORDERS.map((o) => ({ ...o, lines: o.lines.map((l) => ({ ...l })) })),
 )
@@ -101,7 +95,8 @@ const loadError = ref('')
 async function loadOrders() {
   const warehouseId = currentWarehouseId.value
   if (warehouseId === undefined) {
-    loadError.value = '联调上下文缺失：未配置 warehouseId（VITE_WAREHOUSE_ID），无法加载入库单列表'
+    loadError.value =
+      '会话上下文缺失：会话装配无当前仓 warehouseId（请重新登录），无法加载入库单列表'
     return
   }
   const client = getApiClient()

@@ -141,7 +141,7 @@ function setInput(testId: string, value: string) {
 }
 
 beforeEach(() => {
-  configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '1', context: {} })
+  configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '1' })
   seedSession({ account: 'admin01' })
 })
 

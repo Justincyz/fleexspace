@@ -820,6 +820,10 @@ public class OrderPoolService {
                 .stream()
                 .filter(f -> f.getStatus() == FeeDocument.Status.BILLED
                         || f.getStatus() == FeeDocument.Status.POSTED)
+                // D-71-01：无应收行费用单不回传、不入拉取面（成本行不对外口径延伸，
+                // 不对外呈现 lines: [] 空明细及随单金额）
+                .filter(f -> f.getLines().stream().anyMatch(
+                        l -> l.getSide() == FeeDocumentLine.Side.RECEIVABLE))
                 .toList();
     }
 

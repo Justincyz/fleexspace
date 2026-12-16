@@ -102,7 +102,7 @@ describe('WMS 首页 · 本仓作业概览', () => {
   it('real 模式队列+两值接 /api/wms/home/summary?warehouseId=', async () => {
     seedSession()
     if (session.result?.warehouses[0]) session.result.warehouses[0].id = 7
-    configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '1', context: {} })
+    configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '1' })
     const fetchFn = vi.fn(async (input: string) => {
       const url = String(input)
       if (url.includes('/api/wms/home/summary')) {

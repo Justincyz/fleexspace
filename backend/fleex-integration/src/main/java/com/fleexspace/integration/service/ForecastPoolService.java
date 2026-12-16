@@ -3,7 +3,10 @@ package com.fleexspace.integration.service;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.inbound.domain.FeeDocument;
+import com.fleexspace.inbound.domain.FeeDocumentLine;
 import com.fleexspace.inbound.domain.InboundOrder;
+import com.fleexspace.inbound.repo.FeeDocumentRepository;
 import com.fleexspace.inbound.domain.ReturnOrder;
 import com.fleexspace.inbound.repo.InboundOrderRepository;
 import com.fleexspace.inbound.repo.ReturnOrderRepository;
@@ -103,6 +106,7 @@ public class ForecastPoolService {
     private final ReturnOrderRepository returnOrderRepository;
     private final OutboundDocNoGenerator docNoGenerator;
     private final AuditService auditService;
+    private final FeeDocumentRepository feeDocumentRepository;
     private final TransactionTemplate tx;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -120,6 +124,7 @@ public class ForecastPoolService {
                                ReturnOrderRepository returnOrderRepository,
                                OutboundDocNoGenerator docNoGenerator,
                                AuditService auditService,
+                               FeeDocumentRepository feeDocumentRepository,
                                PlatformTransactionManager transactionManager) {
         this.poolRepository = poolRepository;
         this.lineRepository = lineRepository;
@@ -135,6 +140,7 @@ public class ForecastPoolService {
         this.returnOrderRepository = returnOrderRepository;
         this.docNoGenerator = docNoGenerator;
         this.auditService = auditService;
+        this.feeDocumentRepository = feeDocumentRepository;
         this.tx = new TransactionTemplate(transactionManager);
     }
 
@@ -816,6 +822,100 @@ public class ForecastPoolService {
         return new ForecastStatusView(pool.getDocNo(), pool.getForecastType().name(),
                 pool.getExternalForecastNo(), pool.getStatus().name(), pool.getDocumentDocNo(),
                 documentStatus, arrivalStatus, pool.getTrackingNo(), pool.getHoldReason());
+    }
+
+
+    /**
+     * 预报费用回传同步（§108，承接 §86 登记「预报费用回传未做」）：已放行
+     * 预报名下核心单据（入库单/退件单）已计费/已出账费用单 → 向 ERP 来源
+     * 回传 FEE_DETAIL_REPORTED（应收行明细，成本行不对外，未计费不回传；
+     * 载荷确定性构造，outbox dedup 同内容只入队一次，金额/状态变化自动
+     * 再回传一版；口径同 §85 出库费用回传）。
+     *
+     * @return 本轮新入队的费用回传条数
+     */
+    public int syncForecastFeeDetails(Long tenantId, String operator) {
+        int enqueued = 0;
+        for (ForecastPoolEntry pool : poolRepository
+                .findByTenantIdAndStatusOrderByIdDesc(tenantId,
+                        ForecastPoolEntry.Status.RELEASED)) {
+            if (pool.getDocumentId() == null) {
+                continue;
+            }
+            for (FeeDocument fee : billedForecastFees(tenantId, pool)) {
+                var result = outboxService.enqueueForForecastReturningNew(tenantId, pool,
+                        IntegrationCanonical.IntegrationEventType.FEE_DETAIL_REPORTED,
+                        forecastFeePayloadJson(pool, fee), operator);
+                if (result.created()) {
+                    enqueued++;
+                }
+            }
+        }
+        return enqueued;
+    }
+
+    /** 预报费用明细拉取面（回传双通道之拉取面，与 webhook 同一读模型）。 */
+    @Transactional(readOnly = true)
+    public List<OrderPoolService.FeeDetailView> feeDetailsOf(IntegrationConnection conn,
+            ForecastPoolEntry.ForecastType type, String externalForecastNo) {
+        ForecastPoolEntry pool = poolRepository
+                .findByTenantIdAndConnectionIdAndForecastTypeAndExternalForecastNo(
+                        conn.getTenantId(), conn.getId(), type, externalForecastNo)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                        "预报不存在: " + externalForecastNo));
+        if (pool.getDocumentId() == null) {
+            return List.of();
+        }
+        return billedForecastFees(conn.getTenantId(), pool).stream()
+                .map(fee -> forecastFeeDetailView(pool, fee)).toList();
+    }
+
+    private List<FeeDocument> billedForecastFees(Long tenantId, ForecastPoolEntry pool) {
+        FeeDocument.SourceType sourceType = pool.getForecastType()
+                == ForecastPoolEntry.ForecastType.INBOUND
+                ? FeeDocument.SourceType.INBOUND : FeeDocument.SourceType.RETURN;
+        return feeDocumentRepository
+                .findByTenantIdAndSourceTypeAndSourceId(tenantId, sourceType,
+                        pool.getDocumentId())
+                .stream()
+                .filter(f -> f.getStatus() == FeeDocument.Status.BILLED
+                        || f.getStatus() == FeeDocument.Status.POSTED)
+                // D-71-01：无应收行费用单不回传、不入拉取面（成本行不对外口径延伸，
+                // 不对外呈现 lines: [] 空明细及随单金额）
+                .filter(f -> f.getLines().stream().anyMatch(
+                        l -> l.getSide() == FeeDocumentLine.Side.RECEIVABLE))
+                .toList();
+    }
+
+    private OrderPoolService.FeeDetailView forecastFeeDetailView(ForecastPoolEntry pool,
+                                                                 FeeDocument fee) {
+        List<OrderPoolService.FeeDetailLineView> lines = fee.getLines().stream()
+                .filter(l -> l.getSide() == FeeDocumentLine.Side.RECEIVABLE)
+                .map(l -> new OrderPoolService.FeeDetailLineView(l.getFeeItemName(),
+                        l.getQty(), l.getUnitPrice(), l.getAmount(), l.isAdjustment()))
+                .toList();
+        return new OrderPoolService.FeeDetailView(fee.getDocNo(),
+                pool.getExternalForecastNo(), pool.getDocNo(), pool.getDocumentDocNo(),
+                fee.getSourceType().name(), fee.getStatus().name(), fee.getCurrency(),
+                fee.getTotalAmount(), fee.getSettlementAmount(),
+                fee.getBusinessDate() == null ? null : fee.getBusinessDate().toString(),
+                lines);
+    }
+
+    private String forecastFeePayloadJson(ForecastPoolEntry pool, FeeDocument fee) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("eventType",
+                IntegrationCanonical.IntegrationEventType.FEE_DETAIL_REPORTED.name());
+        payload.put("forecastType", pool.getForecastType().name());
+        payload.put("externalForecastNo", pool.getExternalForecastNo());
+        payload.put("poolDocNo", pool.getDocNo());
+        payload.put("documentDocNo", pool.getDocumentDocNo());
+        payload.put("feeDetail", forecastFeeDetailView(pool, fee));
+        try {
+            return objectMapper.writeValueAsString(payload);
+        } catch (Exception e) {
+            throw new IllegalStateException("预报费用回传载荷序列化失败", e);
+        }
     }
 
     @Transactional(readOnly = true)

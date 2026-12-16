@@ -10,7 +10,6 @@ import {
   listOmsRelabelWorkRecordsLocal,
   MOCK_RELABEL_WORK_RECORDS,
   relabelWorkStatusLabel,
-  resolveApiConfig,
   type RelabelWorkRecordDto,
 } from '@fleex/shared'
 import { session } from '../session'
@@ -26,7 +25,7 @@ import { session } from '../session'
 const realMode = isRealApiMode()
 const account = computed(() => session.result?.profile.account ?? '')
 /** mock 定界客户 id（演示客户一 = 7，与 shared 换标页种子口径一致） */
-const mockCustomerId = computed(() => resolveApiConfig().context.customerId ?? 7)
+const mockCustomerId = computed(() => 7)
 
 const records = ref<RelabelWorkRecordDto[]>(
   realMode ? [] : MOCK_RELABEL_WORK_RECORDS.map((r) => ({ ...r })),

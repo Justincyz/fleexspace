@@ -121,7 +121,7 @@ function stubFetch(options: { ssoStage?: string; ssoDisabled?: boolean } = {}) {
 }
 
 beforeEach(() => {
-  configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '1', context: {} })
+  configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '1' })
   seedSession({
     profile: {
       account: 'omp-admin',

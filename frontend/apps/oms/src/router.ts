@@ -1,28 +1,29 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
+// A22 分包：业务页路由懒加载（登录/壳/首页静态），页面 chunk 按需下载
 import LoginView from './views/LoginView.vue'
 import ShellView from './views/ShellView.vue'
 import HomeView from './views/HomeView.vue'
-import ProfileView from './views/ProfileView.vue'
-import PlaceholderView from './views/PlaceholderView.vue'
-import ProductsView from './views/ProductsView.vue'
-import BoxTypesView from './views/BoxTypesView.vue'
-import StoresView from './views/StoresView.vue'
-import AccountsView from './views/AccountsView.vue'
-import ApiInfoView from './views/ApiInfoView.vue'
-import InboundView from './views/InboundView.vue'
-import ClaimsView from './views/ClaimsView.vue'
-import ExceptionParcelsView from './views/ExceptionParcelsView.vue'
-import OutboundView from './views/OutboundView.vue'
-import TransshipmentView from './views/TransshipmentView.vue'
-import OutboundExceptionsView from './views/OutboundExceptionsView.vue'
-import ProductStockView from './views/ProductStockView.vue'
-import AccountAssetsView from './views/AccountAssetsView.vue'
-import OmsBillsView from './views/OmsBillsView.vue'
-import OmsRechargeView from './views/OmsRechargeView.vue'
-import InventoryAnalysisView from './views/InventoryAnalysisView.vue'
-import AgeAnalysisView from './views/AgeAnalysisView.vue'
-import ReturnOutboundView from './views/ReturnOutboundView.vue'
-import RelabelView from './views/RelabelView.vue'
+const ProfileView = () => import('./views/ProfileView.vue')
+const PlaceholderView = () => import('./views/PlaceholderView.vue')
+const ProductsView = () => import('./views/ProductsView.vue')
+const BoxTypesView = () => import('./views/BoxTypesView.vue')
+const StoresView = () => import('./views/StoresView.vue')
+const AccountsView = () => import('./views/AccountsView.vue')
+const ApiInfoView = () => import('./views/ApiInfoView.vue')
+const InboundView = () => import('./views/InboundView.vue')
+const ClaimsView = () => import('./views/ClaimsView.vue')
+const ExceptionParcelsView = () => import('./views/ExceptionParcelsView.vue')
+const OutboundView = () => import('./views/OutboundView.vue')
+const TransshipmentView = () => import('./views/TransshipmentView.vue')
+const OutboundExceptionsView = () => import('./views/OutboundExceptionsView.vue')
+const ProductStockView = () => import('./views/ProductStockView.vue')
+const AccountAssetsView = () => import('./views/AccountAssetsView.vue')
+const OmsBillsView = () => import('./views/OmsBillsView.vue')
+const OmsRechargeView = () => import('./views/OmsRechargeView.vue')
+const InventoryAnalysisView = () => import('./views/InventoryAnalysisView.vue')
+const AgeAnalysisView = () => import('./views/AgeAnalysisView.vue')
+const ReturnOutboundView = () => import('./views/ReturnOutboundView.vue')
+const RelabelView = () => import('./views/RelabelView.vue')
 import { isRealApiMode, setSessionInvalidHandler } from '@fleex/shared'
 import { clearSession, isLoggedIn, refreshSessionFromServer, restoreSession } from './session'
 

@@ -15,10 +15,10 @@ import { mountPage, seedSession } from './helpers'
 
 /**
  * WMS 各页 real 模式仓库上下文统一包 · 组件钉（§48 换标页同口径推广）：
- * 逐页断言——首载以会话装配下发的当前仓 WarehouseOption.id 定仓（联调
- * 静态上下文故意设为第三值 999，断言其不被使用）；壳层切仓后以新仓 ID
- * 重载该页仓库维度请求。另以设置页钉装配缺失口径：装配无 id 时回落静态
- * 上下文（既有壳层口径），皆无则落既有「联调上下文缺失」错误区。
+ * 逐页断言——首载以会话装配下发的当前仓 WarehouseOption.id 定仓；
+ * 壳层切仓后以新仓 ID 重载该页仓库维度请求。另以设置页钉装配缺失
+ * 口径（A23）：装配无 id / 当前仓不在清单一律落「会话上下文缺失」
+ * 错误区、不发请求，无构建期静态上下文回落。
  * 以 stub fetch 在客户端边界断言；真后端联合实跑见本包抽验记录
  * （frontend/README 仓库上下文统一包一节）。
  */
@@ -76,6 +76,7 @@ function warehouseIdsFor(pathSuffix: string): string[] {
 }
 
 function expectStaticContextUnused() {
+  // A23：构建期静态上下文已退役，请求仓 ID 只可能来自会话装配（11/22）
   expect(calls.every((c) => !c.url.includes('warehouseId=999'))).toBe(true)
 }
 
@@ -92,7 +93,6 @@ beforeEach(() => {
     mode: 'real',
     baseUrl: 'http://api.test',
     tenantId: '7',
-    context: { warehouseId: 999 },
   })
   seedSession()
   // 会话装配两仓（real /me 下发形状：WarehouseOption 带数字 ID）
@@ -204,27 +204,24 @@ describe('WMS 各页 real 模式仓库上下文统一', () => {
     expectStaticContextUnused()
   })
 
-  it('设置页：装配无仓库 ID 时回落联调静态上下文定仓（既有壳层口径）', async () => {
-    // 装配仓库不带 id（mock 形状的装配落盘会话）：回落静态上下文 999
+  it('设置页：装配无仓库 ID 时落「会话上下文缺失」错误区、不发请求（A23 无静态回落）', async () => {
     if (session.result) {
       session.result.warehouses = [{ code: 'WH-A', name: '甲仓', timeZone: 'UTC', currency: 'USD' }]
     }
     session.currentWarehouseCode = 'WH-A'
-    wrapper = await mountPage(SettingsView)
-    await settle()
-    expect(warehouseIdsFor('/api/wms/inbound-settings')).toEqual(['999'])
-  })
-
-  it('设置页：装配与静态上下文皆无仓库 ID 时落既有「联调上下文缺失」错误区、不发请求', async () => {
-    if (session.result) {
-      session.result.warehouses = [{ code: 'WH-A', name: '甲仓', timeZone: 'UTC', currency: 'USD' }]
-    }
-    session.currentWarehouseCode = 'WH-A'
-    configureApi({ context: { warehouseId: undefined } })
     wrapper = await mountPage(SettingsView)
     await settle()
     expect(warehouseIdsFor('/api/wms/inbound-settings')).toEqual([])
     const error = document.body.querySelector('[data-testid="wms-settings-error"]')
-    expect(error?.textContent ?? '').toContain('联调上下文缺失')
+    expect(error?.textContent ?? '').toContain('会话上下文缺失')
+  })
+
+  it('设置页：当前仓不在装配清单时落「会话上下文缺失」错误区、不发请求', async () => {
+    session.currentWarehouseCode = 'WH-X'
+    wrapper = await mountPage(SettingsView)
+    await settle()
+    expect(warehouseIdsFor('/api/wms/inbound-settings')).toEqual([])
+    const error = document.body.querySelector('[data-testid="wms-settings-error"]')
+    expect(error?.textContent ?? '').toContain('会话上下文缺失')
   })
 })

@@ -11,8 +11,10 @@ export function seedSession(result: Partial<LoginResult> & Pick<LoginResult, 'pr
     token: 'test-token',
     permissions: [],
     menus: [],
-    warehouses: [],
-    customers: [],
+    warehouses: [
+      { id: 21, code: 'MUSEZIYING', name: 'MUSETEST自营仓', timeZone: 'UTC', currency: 'USD' },
+    ],
+    customers: [{ id: 11, code: '5PAE001', name: 'MUSETEST客户' }],
     ...result,
   } as LoginResult
   session.currentWarehouseCode = session.result.warehouses[0]?.code ?? ''

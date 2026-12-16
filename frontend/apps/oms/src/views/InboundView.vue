@@ -28,7 +28,6 @@ import {
   omsInboundDetailToOrder,
   omsInboundSelectableProducts,
   orderInTransitQty,
-  resolveApiConfig,
   statusLabel,
   submitOmsInboundOrder,
   type DiscrepancyRecord,
@@ -38,7 +37,7 @@ import {
   type OmsInboundOrderDetailDto,
   type SelectableProductDto,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
 import { useMenuGate } from '../menu-gate'
 
 /**
@@ -75,7 +74,7 @@ const realMode = isRealApiMode()
 /** 页面呈现门（D-48-01 收口）：无「入库预报」菜单节点整页收起（见 menu-gate.ts 口径） */
 const canAccess = useMenuGate('oms.warehouse-service.inbound')
 const router = useRouter()
-const apiContext = resolveApiConfig().context
+const apiContext = computed(() => sessionContext())
 const account = computed(() => session.result?.profile.account ?? '')
 const customerCode = computed(() => session.result?.profile.customerCode ?? '')
 
@@ -217,7 +216,7 @@ async function loadRealList() {
 async function ensureProductDirectory() {
   if (productDirectoryLoaded) return
   productDirectoryLoaded = true
-  const { customerId } = apiContext
+  const { customerId } = apiContext.value
   if (customerId === undefined) return
   try {
     const products = await listOmsProducts(getApiClient(), customerId)
@@ -512,10 +511,10 @@ async function openCreate() {
   createError.value = ''
   dialogVisible.value = true
   if (realMode) {
-    const { customerId, warehouseId } = apiContext
+    const { customerId, warehouseId } = apiContext.value
     if (customerId === undefined || warehouseId === undefined) {
       createError.value =
-        '联调上下文缺失：未配置 customerId / warehouseId（VITE_CUSTOMER_ID / VITE_WAREHOUSE_ID），无法加载可选产品'
+        '会话上下文缺失：会话装配无 customerId / warehouseId（请重新登录），无法加载可选产品'
       return
     }
     try {
@@ -531,10 +530,10 @@ async function submitCreate() {
   if (!form.trackingNo.trim()) return ElMessage.error('跟踪号必填')
   if (form.qty <= 0) return ElMessage.error('预报数量必须大于 0')
   if (realMode) {
-    const { customerId, warehouseId } = apiContext
+    const { customerId, warehouseId } = apiContext.value
     if (customerId === undefined || warehouseId === undefined) {
       createError.value =
-        '联调上下文缺失：未配置 customerId / warehouseId（VITE_CUSTOMER_ID / VITE_WAREHOUSE_ID），无法建单'
+        '会话上下文缺失：会话装配无 customerId / warehouseId（请重新登录），无法建单'
       return
     }
     if (form.productId === null) {

@@ -134,13 +134,13 @@ describe('API 配置与模式开关', () => {
       mode: 'real',
       baseUrl: 'http://api.test',
       tenantId: '7',
-      context: { customerId: 11 },
     })
     const config = resolveApiConfig()
     expect(config.mode).toBe('real')
     expect(config.baseUrl).toBe('http://api.test')
     expect(config.tenantId).toBe('7')
-    expect(config.context.customerId).toBe(11)
+    // A23：数值 ID 上下文已退役构建期注入，配置面不再有 context
+    expect('context' in config).toBe(false)
     expect(isRealApiMode()).toBe(true)
     resetApiConfig()
     expect(resolveApiConfig().mode).toBe('mock')

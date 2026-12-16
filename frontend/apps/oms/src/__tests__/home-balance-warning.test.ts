@@ -79,7 +79,7 @@ function ok<T>(data: T) {
 
 describe('OMS 首页仪表盘 · real 模式', () => {
   beforeEach(() => {
-    configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '1', context: {} })
+    configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '1' })
     seedSession({ account: 'musetest', customerCode: '5PAE001' })
     if (session.result) session.result.profile.customerId = 11
   })

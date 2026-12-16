@@ -19,7 +19,6 @@ import {
   MOCK_PRODUCTS,
   omsProductFromDto,
   productVolumetricWeightKg,
-  resolveApiConfig,
   setOmsProductRetired,
   updateOmsProduct,
   validateProduct,
@@ -27,7 +26,7 @@ import {
   type ProductRecord,
   type ProductStatus,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
 
 /**
  * 产品管理（主数据簇接线包 2026-12-09，契约 OMS v1.0.13 / OMP v1.0.13）：
@@ -43,7 +42,7 @@ const router = useRouter()
 const realMode = isRealApiMode()
 const customerCode = computed(() => session.result?.profile.customerCode ?? '')
 const account = computed(() => session.result?.profile.account ?? '')
-const apiContext = resolveApiConfig().context
+const apiContext = computed(() => sessionContext())
 const reviewExempt = computed(
   () => MOCK_CUSTOMERS.find((c) => c.code === customerCode.value)?.productReviewExempt ?? false,
 )
@@ -52,12 +51,12 @@ const products = ref<ProductRecord[]>(realMode ? [] : MOCK_PRODUCTS.map((p) => (
 const loadError = ref('')
 
 async function loadRealProducts() {
-  if (apiContext.customerId === undefined) {
-    loadError.value = '联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID），无法加载产品列表'
+  if (apiContext.value.customerId === undefined) {
+    loadError.value = '会话上下文缺失：会话装配无 customerId（请重新登录），无法加载产品列表'
     return
   }
   try {
-    const dtos = await listOmsProducts(getApiClient(), apiContext.customerId)
+    const dtos = await listOmsProducts(getApiClient(), apiContext.value.customerId)
     products.value = dtos.map((dto) => omsProductFromDto(dto, { customerCode: customerCode.value }))
     loadError.value = ''
   } catch (error) {
@@ -156,14 +155,14 @@ async function saveProduct() {
   const errors = validateProduct(form)
   if (errors.length) return ElMessage.error(errors[0])
   if (realMode) {
-    if (apiContext.customerId === undefined) {
-      return ElMessage.error('联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID），无法保存')
+    if (apiContext.value.customerId === undefined) {
+      return ElMessage.error('会话上下文缺失：会话装配无 customerId（请重新登录），无法保存')
     }
     try {
       if (editingId.value === null) {
         const dto = await createOmsProduct(
           getApiClient(),
-          apiContext.customerId,
+          apiContext.value.customerId,
           account.value,
           formPayload(),
         )
@@ -173,7 +172,7 @@ async function saveProduct() {
         const dto = await updateOmsProduct(
           getApiClient(),
           Number(editingId.value),
-          apiContext.customerId,
+          apiContext.value.customerId,
           account.value,
           formPayload(),
         )
@@ -233,11 +232,16 @@ async function removeProduct(row: ProductRecord) {
     return
   }
   if (realMode) {
-    if (apiContext.customerId === undefined) {
-      return ElMessage.error('联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID），无法删除')
+    if (apiContext.value.customerId === undefined) {
+      return ElMessage.error('会话上下文缺失：会话装配无 customerId（请重新登录），无法删除')
     }
     try {
-      await deleteOmsProduct(getApiClient(), Number(row.id), apiContext.customerId, account.value)
+      await deleteOmsProduct(
+        getApiClient(),
+        Number(row.id),
+        apiContext.value.customerId,
+        account.value,
+      )
     } catch (error) {
       return ElMessage.error(errorText(error))
     }
@@ -250,14 +254,14 @@ async function removeProduct(row: ProductRecord) {
 async function toggleRetired(row: ProductRecord) {
   const target = !row.retired
   if (realMode) {
-    if (apiContext.customerId === undefined) {
-      return ElMessage.error('联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID），无法操作')
+    if (apiContext.value.customerId === undefined) {
+      return ElMessage.error('会话上下文缺失：会话装配无 customerId（请重新登录），无法操作')
     }
     try {
       const dto = await setOmsProductRetired(
         getApiClient(),
         Number(row.id),
-        apiContext.customerId,
+        apiContext.value.customerId,
         account.value,
         target,
       )
@@ -297,13 +301,13 @@ async function saveCombo() {
   const components = comboForm.components.filter((c) => c.productId && c.qtyPerCombo > 0)
   if (!components.length) return ElMessage.error('组合产品必须至少包含一个子件')
   if (realMode) {
-    if (apiContext.customerId === undefined) {
-      return ElMessage.error('联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID），无法保存')
+    if (apiContext.value.customerId === undefined) {
+      return ElMessage.error('会话上下文缺失：会话装配无 customerId（请重新登录），无法保存')
     }
     try {
       const dto = await createOmsComboProduct(
         getApiClient(),
-        apiContext.customerId,
+        apiContext.value.customerId,
         account.value,
         {
           sku: comboForm.sku.trim(),
@@ -372,14 +376,14 @@ async function runExpand() {
   const target = expandTarget.value
   if (!target) return
   if (realMode) {
-    if (apiContext.customerId === undefined) {
-      return ElMessage.error('联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID），无法展开')
+    if (apiContext.value.customerId === undefined) {
+      return ElMessage.error('会话上下文缺失：会话装配无 customerId（请重新登录），无法展开')
     }
     try {
       const result = await expandOmsProduct(
         getApiClient(),
         Number(target.id),
-        apiContext.customerId,
+        apiContext.value.customerId,
         expandQty.value,
       )
       expandLines.value = Object.entries(result).map(([productId, qty]) => ({

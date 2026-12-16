@@ -33,7 +33,7 @@ export interface UserProfile {
    * 所属客户数值 ID（real 装配由 /me 的 customer.id 透传，D-50-01 首页
    * real 供数用；mock 演示装配不带——按 customerId 调真实端点的页面在
    * mock 模式走本地演示口径，real 模式以本字段为客户 ID 真源，
-   * 不再依赖联调期 VITE_CUSTOMER_ID 上下文）。
+   * 为 A23 会话上下文真源）。
    */
   customerId?: number
 }
@@ -52,6 +52,8 @@ export interface WarehouseOption {
 }
 
 export interface CustomerOption {
+  /** 服务端客户数字 ID（real 装配由 /me 下发的 MeCustomerDto.id 透传，A23 当前客户真源；mock 不带） */
+  id?: number
   code: string
   name: string
 }
@@ -734,7 +736,7 @@ export function buildLoginResultFromEmployeeMe(
       timeZone: w.timezone ?? '',
       currency: '',
     })),
-    customers: me.customers.map((c) => ({ code: c.code, name: c.name })),
+    customers: me.customers.map((c) => ({ id: c.id, code: c.code, name: c.name })),
   }
 }
 

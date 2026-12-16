@@ -34,6 +34,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.test.web.servlet.MockMvc;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -50,6 +54,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 异常落点、不阻断出库），ERP 单不走平台确认、维持 ORDER_SHIPPED 回调。
  */
 @TestPropertySource(properties = "fleex.platform.shopify.enabled=false")
+@AutoConfigureMockMvc
 class PlatformAutoConfirmTest extends AbstractIntegrationTest {
 
     private static final AtomicInteger SEQ = new AtomicInteger();
@@ -128,12 +133,17 @@ class PlatformAutoConfirmTest extends AbstractIntegrationTest {
     @Autowired OutboundOrderRepository outboundOrderRepository;
     @Autowired OrderPoolService orderPoolService;
     @Autowired PlatformAutoConfirmService autoConfirmService;
+    @Autowired MockMvc mockMvc;
 
     private record Fx(long tid, Customer customer, Warehouse warehouse, Product product,
                       String channel, PlatformConnection platformConn) {
     }
 
     private Fx scenario() {
+        return scenario(true);
+    }
+
+    private Fx scenario(boolean authorized) {
         int n = SEQ.incrementAndGet();
         long tid = tenantService.createTenant("T-AC-" + n, "自动确认租户" + n, "5PAE").getId();
         Warehouse w = new Warehouse();
@@ -195,8 +205,10 @@ class PlatformAutoConfirmTest extends AbstractIntegrationTest {
                 new PlatformConnectionService.CreateCommand(c.getId(), "shopify",
                         "ac" + n + ".myshopify.com", "Demo", null, List.of(w.getId()),
                         false, channel, null), OP);
-        conn = platformConnectionService.connectCustomToken(tid, conn.getId(),
-                "shpat_good", null, OP);
+        if (authorized) {
+            conn = platformConnectionService.connectCustomToken(tid, conn.getId(),
+                    "shpat_good", null, OP);
+        }
         return new Fx(tid, c, w, p, channel, conn);
     }
 
@@ -303,6 +315,44 @@ class PlatformAutoConfirmTest extends AbstractIntegrationTest {
                         .orElseThrow().getStatus());
     }
 
+    /** D-68-01：未授权连接真栈——确认必然失败，消息入重试队列 + 异常落点绑池单，不成孤儿。 */
+    @Test
+    void unauthorizedConnectionFailureLandsInRetryQueueAndException() {
+        failConfirm = false;
+        SHIP_CALLS.clear();
+        Fx fx = scenario(false);
+        OutboundOrder order = readyOrder(fx, IntegrationCanonical.SourceType.CHANNEL_STORE,
+                "PLAT-1003", "TRK1003");
+        OutboundOrder done = outboundService.completeOutbound(fx.tid(), order.getId(), OP);
+        assertEquals(OutboundOrder.OmsStatus.SHIPPED, done.getOmsStatus());
+        assertTrue(SHIP_CALLS.isEmpty());
+
+        var msgs = messages(fx, PlatformAutoConfirmService.MESSAGE_TYPE);
+        assertEquals(1, msgs.size(), "未授权失败须入重试队列，不得消息/异常双缺失");
+        assertEquals(IntegrationMessage.Status.PENDING, msgs.get(0).getStatus());
+        assertEquals(1, msgs.get(0).getAttempts());
+        assertTrue(msgs.get(0).getNextRetryAt() != null);
+        assertTrue(msgs.get(0).getLastError() != null
+                && msgs.get(0).getLastError().contains("未授权"),
+                "原始错误须完整落消息: " + msgs.get(0).getLastError());
+        var pool = poolRepository.findByTenantIdAndOutboundOrderId(fx.tid(), order.getId())
+                .orElseThrow();
+        assertEquals(pool.getId(), msgs.get(0).getPoolEntryId());
+        assertTrue(exceptionRepository.findByTenantIdOrderByIdDesc(fx.tid()).stream()
+                .anyMatch(e -> e.getReason() != null
+                        && e.getReason().contains("发货确认回传失败")
+                        && e.getReason().contains("未授权")
+                        && pool.getConnectionId().equals(e.getConnectionId())),
+                "异常落点须绑池单 connectionId 且含原始错误");
+
+        // 未到期连续 dispatch 不重复入队、不提前重试（R68-02 口径）
+        autoConfirmService.dispatchDueConfirmations(fx.tid(), OP);
+        autoConfirmService.dispatchDueConfirmations(fx.tid(), OP);
+        assertEquals(1, messages(fx, PlatformAutoConfirmService.MESSAGE_TYPE).size());
+        assertEquals(1, messages(fx, PlatformAutoConfirmService.MESSAGE_TYPE).get(0)
+                .getAttempts());
+    }
+
     @Test
     void erpOrderSkipsPlatformConfirmKeepsCallback() {
         failConfirm = false;
@@ -316,5 +366,34 @@ class PlatformAutoConfirmTest extends AbstractIntegrationTest {
         assertTrue(messages(fx, PlatformAutoConfirmService.MESSAGE_TYPE).isEmpty());
         orderPoolService.syncShipped(fx.tid(), OP);
         assertEquals(1, messages(fx, "ORDER_SHIPPED").size());
+    }
+
+    /** D-69-01：调度主开关默认 OFF 时，运营手动 dispatch 须同轮冲刷到期确认。 */
+    @Test
+    void manualDispatchFlushesDueConfirmation() throws Exception {
+        failConfirm = true;
+        SHIP_CALLS.clear();
+        Fx fx = scenario();
+        OutboundOrder order = readyOrder(fx, IntegrationCanonical.SourceType.CHANNEL_STORE,
+                "PLAT-1004", "TRK1004");
+        outboundService.completeOutbound(fx.tid(), order.getId(), OP);
+        var msgs = messages(fx, PlatformAutoConfirmService.MESSAGE_TYPE);
+        assertEquals(1, msgs.size());
+        assertEquals(1, msgs.get(0).getAttempts());
+        IntegrationMessage msg = msgs.get(0);
+        msg.setNextRetryAt(Instant.now().minusSeconds(1));
+        messageRepository.save(msg);
+
+        mockMvc.perform(post("/api/omp/integration/dispatch")
+                        .header("X-Tenant-Id", fx.tid()))
+                .andExpect(status().isOk());
+
+        IntegrationMessage after = messageRepository
+                .findByTenantIdAndId(fx.tid(), msg.getId()).orElseThrow();
+        assertEquals(2, after.getAttempts(), "手动 dispatch 须冲刷到期确认（D-69-01）");
+        assertEquals(IntegrationMessage.Status.PENDING, after.getStatus());
+        assertTrue(after.getNextRetryAt() != null
+                && after.getNextRetryAt().isAfter(Instant.now()));
+        failConfirm = false;
     }
 }

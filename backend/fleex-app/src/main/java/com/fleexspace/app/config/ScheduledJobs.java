@@ -7,7 +7,9 @@ import com.fleexspace.billing.service.WarningTimeoutScanService;
 import com.fleexspace.inbound.service.ClaimService;
 import com.fleexspace.integration.service.IntegrationOutboxService;
 import com.fleexspace.integration.service.OrderPoolService;
+import com.fleexspace.integration.service.ForecastPoolService;
 import com.fleexspace.integration.service.PlatformAutoConfirmService;
+import com.fleexspace.integration.service.PlatformInventoryAutoPushService;
 import com.fleexspace.integration.service.PlatformSyncService;
 import com.fleexspace.platform.domain.Tenant;
 import com.fleexspace.platform.repo.TenantRepository;
@@ -49,6 +51,8 @@ public class ScheduledJobs {
     private final IntegrationOutboxService integrationOutboxService;
     private final PlatformSyncService platformSyncService;
     private final PlatformAutoConfirmService platformAutoConfirmService;
+    private final ForecastPoolService forecastPoolService;
+    private final PlatformInventoryAutoPushService platformInventoryAutoPushService;
 
     @Value("${fleex.scheduling.jobs.claim-expiry.enabled:true}")
     private boolean claimExpiryEnabled;
@@ -75,7 +79,9 @@ public class ScheduledJobs {
                          OrderPoolService orderPoolService,
                          IntegrationOutboxService integrationOutboxService,
                          PlatformSyncService platformSyncService,
-                         PlatformAutoConfirmService platformAutoConfirmService) {
+                         PlatformAutoConfirmService platformAutoConfirmService,
+                         ForecastPoolService forecastPoolService,
+                         PlatformInventoryAutoPushService platformInventoryAutoPushService) {
         this.tenantRepository = tenantRepository;
         this.claimService = claimService;
         this.pricingPlanService = pricingPlanService;
@@ -87,6 +93,8 @@ public class ScheduledJobs {
         this.integrationOutboxService = integrationOutboxService;
         this.platformSyncService = platformSyncService;
         this.platformAutoConfirmService = platformAutoConfirmService;
+        this.forecastPoolService = forecastPoolService;
+        this.platformInventoryAutoPushService = platformInventoryAutoPushService;
     }
 
     /** 认领单到期（创建 +30 天，WP-04 接续点）：每日 03:10 逐租户过期处理。 */
@@ -157,7 +165,9 @@ public class ScheduledJobs {
         runPerTenant("integration-dispatch", tenantId ->
                 orderPoolService.syncShipped(tenantId, OPERATOR)
                         + orderPoolService.syncFeeDetails(tenantId, OPERATOR)
+                        + forecastPoolService.syncForecastFeeDetails(tenantId, OPERATOR)
                         + platformAutoConfirmService.dispatchDueConfirmations(tenantId, OPERATOR)
+                        + platformInventoryAutoPushService.dispatchDueInventoryPushes(tenantId, OPERATOR)
                         + integrationOutboxService.dispatchDue(tenantId, OPERATOR).sent());
     }
 

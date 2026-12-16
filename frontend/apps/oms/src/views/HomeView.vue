@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   ApiError,
@@ -38,7 +38,6 @@ import {
   omsDashboard,
   omsHomeRangeLocal,
   saveBlobAsDownload,
-  resolveApiConfig,
   type AnnouncementAttachment,
   type BalanceWarningRow,
   type BalanceWarningState,
@@ -48,7 +47,8 @@ import {
   type OmsStockSummary,
 } from '@fleex/shared'
 import DashboardBoard from '../components/DashboardBoard.vue'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
+import { announcementGate } from '../dialogGate'
 
 /**
  * OMS 首页仪表盘（第 4 波 #27；D-50-01 修复 real 供数）：
@@ -119,7 +119,7 @@ const warningDialogVisible = ref(false)
 async function loadDashboard() {
   if (!realMode) return
   const account = session.result?.profile.account ?? ''
-  const customerId = session.result?.profile.customerId ?? resolveApiConfig().context.customerId
+  const customerId = sessionContext().customerId
   if (!account || customerId === undefined) {
     dashboardError.value = '会话装配缺账号或所属客户 ID，无法加载首页资产数据'
     return
@@ -290,9 +290,22 @@ onMounted(async () => {
   void loadRange(true)
   void loadAnnouncements()
   await loadDashboard()
-  // 预警弹窗：进入首页时触发即弹（确认后关闭、红标保留，TC-WP07-023）
-  if (warning.value.triggered) warningDialogVisible.value = true
 })
+
+// 预警弹窗：进入首页时触发即弹（确认后关闭、红标保留，TC-WP07-023），
+// 但须等公告登录弹窗处置完（串行闸，防双弹窗 overlay 互抢竞态）；
+// 只弹一次，确认关闭后不因 watch 重触发再弹。
+let warningDialogShown = false
+watch(
+  [() => warning.value.triggered, announcementGate],
+  ([triggered, gate]) => {
+    if (triggered && gate === 'done' && !warningDialogShown) {
+      warningDialogShown = true
+      warningDialogVisible.value = true
+    }
+  },
+  { immediate: true },
+)
 </script>
 
 <template>

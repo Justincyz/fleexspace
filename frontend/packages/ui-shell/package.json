@@ -1,0 +1,38 @@
+{
+  "dependencies": {
+    "@fleex/shared": "*",
+    "element-plus": "^2.9.1",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@vue/test-utils": "^2.6.0",
+    "jsdom": "^26.1.0",
+    "typescript": "^5.7.2",
+    "vitest": "^3.2.7"
+  },
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    },
+    "./element-plus-styles": {
+      "import": "./dist/element-plus-styles.js",
+      "types": "./dist/element-plus-styles.d.ts"
+    },
+    "./vendor-chunks": {
+      "import": "./dist/vendor-chunks.js",
+      "types": "./dist/vendor-chunks.d.ts"
+    }
+  },
+  "main": "./dist/index.js",
+  "name": "@fleex/ui-shell",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "type": "module",
+  "types": "./dist/index.d.ts",
+  "version": "0.1.0"
+}

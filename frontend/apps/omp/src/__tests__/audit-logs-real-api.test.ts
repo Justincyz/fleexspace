@@ -76,7 +76,7 @@ function stubFetch(mode: 'ok' | 'bad-size' = 'ok') {
 }
 
 beforeEach(() => {
-  configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '1', context: {} })
+  configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '1' })
   seedSession({
     profile: {
       account: 'omp-admin',

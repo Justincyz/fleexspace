@@ -10,7 +10,6 @@ import {
   listOmsStores,
   MOCK_SOURCE_PLATFORMS,
   MOCK_STORES,
-  resolveApiConfig,
   STORE_AUTH_STATUS_LABELS,
   STORE_SYNC_STATUS_LABELS,
   storeFromDto,
@@ -22,7 +21,7 @@ import {
   type StoreSyncStatus,
   type StoreUpdateInput,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
 
 /**
  * 店铺管理（主数据簇接线包 2026-12-09，契约 OMS v1.0.13，TC-WP02-010）：
@@ -37,18 +36,18 @@ import { session } from '../session'
 const realMode = isRealApiMode()
 const customerCode = computed(() => session.result?.profile.customerCode ?? '')
 const account = computed(() => session.result?.profile.account ?? '')
-const apiContext = resolveApiConfig().context
+const apiContext = computed(() => sessionContext())
 
 const stores = ref<StoreRecord[]>(realMode ? [] : MOCK_STORES.map((s) => ({ ...s })))
 const loadError = ref('')
 
 async function loadRealStores() {
-  if (apiContext.customerId === undefined) {
-    loadError.value = '联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID），无法加载店铺列表'
+  if (apiContext.value.customerId === undefined) {
+    loadError.value = '会话上下文缺失：会话装配无 customerId（请重新登录），无法加载店铺列表'
     return
   }
   try {
-    const dtos = await listOmsStores(getApiClient(), apiContext.customerId)
+    const dtos = await listOmsStores(getApiClient(), apiContext.value.customerId)
     stores.value = dtos.map((dto) => storeFromDto(dto, { customerCode: customerCode.value }))
     loadError.value = ''
   } catch (error) {
@@ -105,12 +104,12 @@ async function saveCreate() {
     inventorySyncEnabled: createForm.inventorySyncEnabled,
   }
   if (realMode) {
-    if (apiContext.customerId === undefined) {
-      return ElMessage.error('联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID），无法保存')
+    if (apiContext.value.customerId === undefined) {
+      return ElMessage.error('会话上下文缺失：会话装配无 customerId（请重新登录），无法保存')
     }
     try {
       const dto = await createOmsStore(getApiClient(), account.value, {
-        customerId: apiContext.customerId,
+        customerId: apiContext.value.customerId,
         sourceCode: input.sourceCode,
         shopCode: input.shopCode,
         name: input.name,
@@ -180,14 +179,14 @@ async function saveEdit() {
     credentialRef: editForm.credentialRef.trim() || null,
   }
   if (realMode) {
-    if (apiContext.customerId === undefined) {
-      return ElMessage.error('联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID），无法保存')
+    if (apiContext.value.customerId === undefined) {
+      return ElMessage.error('会话上下文缺失：会话装配无 customerId（请重新登录），无法保存')
     }
     try {
       const dto = await updateOmsStore(
         getApiClient(),
         Number(editingId.value),
-        apiContext.customerId,
+        apiContext.value.customerId,
         account.value,
         {
           shopCode: patch.shopCode,

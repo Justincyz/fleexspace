@@ -7,10 +7,9 @@ import {
   getApiClient,
   isRealApiMode,
   listOmsApiKeys,
-  resolveApiConfig,
   type ApiKeyViewRecord,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
 
 /**
  * API 信息（主数据簇接线包 2026-12-09，契约 OMS v1.0.13，TC-WP02-002）：
@@ -21,18 +20,18 @@ import { session } from '../session'
  */
 const realMode = isRealApiMode()
 const customerCode = computed(() => session.result?.profile.customerCode ?? '')
-const apiContext = resolveApiConfig().context
+const apiContext = computed(() => sessionContext())
 
 const credentials = ref<ApiKeyViewRecord[]>(realMode ? [] : apiKeyViewsLocal(customerCode.value))
 const loadError = ref('')
 
 async function loadRealApiKeys() {
-  if (apiContext.customerId === undefined) {
-    loadError.value = '联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID），无法加载 API 信息'
+  if (apiContext.value.customerId === undefined) {
+    loadError.value = '会话上下文缺失：会话装配无 customerId（请重新登录），无法加载 API 信息'
     return
   }
   try {
-    const dtos = await listOmsApiKeys(getApiClient(), apiContext.customerId)
+    const dtos = await listOmsApiKeys(getApiClient(), apiContext.value.customerId)
     credentials.value = dtos.map((dto) => apiKeyFromDto(dto, { customerCode: customerCode.value }))
     loadError.value = ''
   } catch (error) {

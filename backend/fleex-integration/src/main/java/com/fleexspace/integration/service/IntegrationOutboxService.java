@@ -137,11 +137,20 @@ public class IntegrationOutboxService {
     public IntegrationMessage enqueueForForecast(Long tenantId, ForecastPoolEntry pool,
                                                  IntegrationCanonical.IntegrationEventType eventType,
                                                  String payloadJson, String operator) {
+        return enqueueForForecastReturningNew(tenantId, pool, eventType, payloadJson,
+                operator).message();
+    }
+
+    /** 预报池入队结果区分新入队/幂等命中（§108 预报费用回传计数用）。 */
+    @Transactional
+    public EnqueueResult enqueueForForecastReturningNew(Long tenantId, ForecastPoolEntry pool,
+                                                 IntegrationCanonical.IntegrationEventType eventType,
+                                                 String payloadJson, String operator) {
         String dedupKey = pool.getDocNo() + ":" + eventType.name() + ":"
                 + CredentialCipher.fingerprint(payloadJson).substring(0, 16);
         var existing = messageRepository.findByTenantIdAndDedupKey(tenantId, dedupKey);
         if (existing.isPresent()) {
-            return existing.get();
+            return new EnqueueResult(existing.get(), false);
         }
         IntegrationConnection conn = connectionRepository
                 .findByTenantIdAndId(tenantId, pool.getConnectionId()).orElse(null);
@@ -162,7 +171,7 @@ public class IntegrationOutboxService {
         msg.setOwnerAccount(conn == null ? operator : conn.getApprovedBy());
         msg.setCreatedBy(operator);
         msg.setUpdatedBy(operator);
-        return messageRepository.save(msg);
+        return new EnqueueResult(messageRepository.save(msg), true);
     }
 
     public record DispatchResult(int sent, int retried, int deadLettered, int waiting) {
@@ -182,8 +191,9 @@ public class IntegrationOutboxService {
         int sent = 0, retried = 0, dead = 0, waiting = 0;
         Map<Long, Integer> dispatchedPerConnection = new java.util.HashMap<>();
         for (IntegrationMessage msg : due) {
-            if (PlatformAutoConfirmService.MESSAGE_TYPE.equals(msg.getMessageType())) {
-                continue; // §105 平台发货确认走 PlatformAutoConfirmService 重试队列，非 webhook 回调
+            if (PlatformAutoConfirmService.MESSAGE_TYPE.equals(msg.getMessageType())
+                    || PlatformInventoryAutoPushService.MESSAGE_TYPE.equals(msg.getMessageType())) {
+                continue; // §105/§108 平台发货确认/库存回写走各自重试队列，非 webhook 回调
             }
             int used = dispatchedPerConnection.getOrDefault(msg.getConnectionId(), 0);
             if (used >= MAX_DISPATCH_PER_CONNECTION_PER_RUN) {

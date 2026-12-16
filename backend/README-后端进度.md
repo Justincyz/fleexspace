@@ -3298,3 +3298,38 @@ QA WP-02 收官补转卡点：`BoxTypeService.deleteBoxType` 经 `ObjectProvider
 - **测试**：新增 `PlatformAutoConfirmTest` 3 例（平台单完成自动回传 tracking + 消息 SENT + 不重复 ORDER_SHIPPED；适配器抛错出库仍 SHIPPED + 消息 PENDING attempts=1 + 异常落点 + 到期冲刷重试 SENT；ERP 单不触发平台确认 + ORDER_SHIPPED 回调照发）。后端全量回归（backend 根 `mvn -B -ntp -o -DforkCount=1 test`，跑前查无并行 surefire）`BUILD SUCCESS`、`Total time: 18:13 min`，分模块 inventory 33 / inbound 59 / outbound 60 / billing 135 / integration 7 / integration-adapters 43 / fleex-app 390 = **727 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 724 只增不减，+3 本包新例；surefire 报告逐模块求和复核一致）。
 - **未做与接续**：**QA 接**——平台卷自动确认腿（完成触发/失败重试/ERP 不重复）；platformFulfillmentRef 持久化与承运商代码映射随各平台真实联通另包；无契约变更、无迁移、无规格变更。
 - **落档证据**：本节 + `PlatformAutoConfirmService`/`OutboundCompletedEvent` 代码注释，互引 backend/README §92、规格 §11.1。无契约变更、无迁移。
+
+## 106. D-68-01 修复：自动确认失败落点孤儿（2026-12-15，分支 fix/backend-d68-01）——承接 §105、QA 第 68 轮 §2
+
+- **根因**：未授权连接真栈下 `PlatformConnectionService.accessToken()`（`@Transactional`）抛 BizException 参与自动确认新事务并标记 rollbackOnly；`confirmShipment` 捕获后写的重试消息/异常落点/同步运行记录随提交 `UnexpectedRollback` 全回滚；兜底 `raiseIndependent(tenantId, null, null, null, …)` 又撞 `int_exception.connection_id` 非空约束被吞——消息/异常双缺失成孤儿（违反异常必有落点）。替身测试用已授权假适配器未覆盖此路。
+- **修复**：① `accessToken()`/`refresh()` 改 `@Transactional(noRollbackFor = BizException.class)`——未授权/刷新失败不毒化调用方事务，AUTH_EXPIRED 标记随抛错持久化，调用方捕获后写的重试队列/异常落点正常提交；② 兜底登记绑池单 connectionId/poolEntryId/warehouseId，无池单（非平台来源）日志留痕不静默，登记本身失败亦日志完整记录；③ 原始错误完整落队列（异常类 + 消息 + cause 链 `describe()`），消息 lastError 与异常 reason 均含根因不截断。
+- **测试**：先红后绿——新增未授权连接真栈例 `unauthorizedConnectionFailureLandsInRetryQueueAndException`（修复前消息 0 条复现 D-68-01；修复后出库 SHIPPED 不阻断、消息 PENDING attempts=1/nextRetryAt 落值/lastError 含「未授权」/绑 poolEntryId、异常落点绑池单 connectionId 含原始错误、未到期连续 dispatch 不重复入队不提前重试——R68-01/02 口径）。后端全量回归（backend 根 `mvn -B -ntp -o -DforkCount=1 test`，跑前查无并行 surefire）`BUILD SUCCESS`、`Total time: 18:21 min`，分模块 inventory 33 / inbound 59 / outbound 60 / billing 135 / integration 7 / integration-adapters 43 / fleex-app 391 = **728 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 727 只增不减，+1 本包新例；surefire 报告逐模块求和复核一致）。
+- **未做与接续**：**QA 接**——R68-01/02 去 @d68-01 隔离转绿（同 D-64-01 先例）；真实平台回传成功路仍待首个客户 token。无契约变更、无迁移、无规格变更。
+- **落档证据**：本节 + `PlatformAutoConfirmService`/`PlatformConnectionService` 代码注释（D-68-01 注记），互引 backend/README §105、QA 第 68 轮报告 §2、规格 §11.1。
+
+## 107. D-69-01 修复：手动 dispatch 同轮冲刷到期平台发货确认（2026-12-15，分支 fix/backend-d69-01）——承接 §105/§106、QA 第 69 轮
+
+- **根因**：`IntegrationOutboxService.dispatchDue` 明示跳过 `PLATFORM_SHIPMENT_CONFIRM`（非 webhook 回调通道），到期确认仅调度 `integration-dispatch` 经 `dispatchDueConfirmations` 冲刷，而调度主开关默认 OFF——运营手动 `POST /api/omp/integration/dispatch` 不冲刷确认（QA69 R69-01 实测 attempts 1 → 1），默认部署下到期重试永不发生、无手动重试入口。
+- **修复**：手动 dispatch 同轮冲刷——`OmpIntegrationController.dispatch` 在出库/费用同步后调用 `PlatformAutoConfirmService.dispatchDueConfirmations`，再冲刷 outbox 回调；响应 `sent` 含本轮送达的平台发货确认数。调度路径不变（同轮双冲刷口径一致，dedup/退避/死信口径不变）。
+- **契约**：OMP v1.0.40 → **v1.0.41**（无操作增减 217 不变，YAML 解析机械核对）：dispatch 摘要与变更注登记同轮冲刷口径。需知会 QA（R69-01 去 @d69-01 隔离转绿）；Frontend 无呈现变更。
+- **测试**：先红后绿——新增 `PlatformAutoConfirmTest.manualDispatchFlushesDueConfirmation`（修复前手动 dispatch 后 attempts 仍 1 复现 D-69-01；修复后到期确认被冲刷 attempts 1 → 2、仍 PENDING 不伪造送达、落新 nextRetryAt——R69-01 口径）。后端全量回归（backend 根 `mvn -B -ntp -o -DforkCount=1 test`，跑前查无并行 surefire）`BUILD SUCCESS`、`Total time: 17:57 min`，分模块 inventory 33 / inbound 59 / outbound 60 / billing 135 / integration 7 / integration-adapters 43 / fleex-app 392 = **729 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 728 只增不减，+1 本包新例；surefire 报告逐模块求和复核一致）。
+- **未做与接续**：**QA 接**——R69-01 去 @d69-01 隔离转绿（同 D-64-01/D-68-01 先例）；真实平台回传成功路仍待首个客户 token。无迁移、无规格变更。
+- **落档证据**：本节 + 契约 OMP v1.0.41 变更注 + `OmpIntegrationController.dispatch` 代码注释（D-69-01 注记），互引 backend/README §105/§106、QA 第 69 轮报告、规格 §11.1。无迁移、无规格变更。
+
+## 108. 预报费用回调 + 库存变动自动回写（2026-12-16，分支 feat/backend-forecast-fee-callback）——承接 §85/§86/§92 登记，契约 integration v1.3.8 / OMP v1.0.42
+
+- **背景与落档**：§86 登记「预报费用回传未做，A3 费用回传现仅出库费用单」+ §92 库存回写仅手动/调度触发。本包补齐两腿。落档证据：本节 + 契约 integration v1.3.8 / OMP v1.0.42 变更注 + `PlatformInventoryAutoPushService`/`InventoryChangedEvent`/`ForecastPoolService.syncForecastFeeDetails` 代码注释，互引 backend/README §85/§86/§92/§105、规格 §11.1/§11.3。无迁移、无规格变更。
+- **预报费用回调**：`ForecastPoolService.syncForecastFeeDetails` 轮询同步（与出库费用同触发面：调度 integration-dispatch + OMP 手动 dispatch）——已放行预报名下核心单据（入库单 `INBOUND`/退件单 `RETURN`）已计费/已出账费用单向 ERP 来源回传 `FEE_DETAIL_REPORTED`（应收行明细、成本行不对外、未计费不回传；载荷确定性构造含 forecastType/externalForecastNo/poolDocNo/documentDocNo + feeDetail，outbox dedup 同内容只入队一次、金额/状态变化自动再回传一版，口径同 §85；消息落点绑预报池条目不混订单池）。拉取面新增 `GET /openapi/v1/inbound-forecasts/{externalForecastNo}/fees` 与 `GET /openapi/v1/return-forecasts/{externalForecastNo}/fees`（双通道同一读模型）。
+- **库存变动自动回写**：库存内核正品数量变化落流水时发布 `InventoryChangedEvent`（只带标识、次品不发布）；`PlatformInventoryAutoPushService` 提交后消费（手工 afterCommit + REQUIRES_NEW，同 §105），对已授权且启用店铺库存同步、产品/仓库均有 ACTIVE 映射的平台连接防抖合并入队（`int_message` 出站 `PLATFORM_INVENTORY_PUSH`，同连接窗口内多变动合并一条、到期顺延，防抖秒数 `fleex.platform.inventory-push.debounce-seconds` 默认 60）；到期执行读最新量整店回写（公式/映射同 `PlatformSyncService.pushInventory`，PARTIAL 明示失败项数）；失败指数退避（30s 起封顶 1h）、上限 8 次死信，每次失败落接口异常队列绑 backing 连接，不阻断库存作业。调度 integration-dispatch 与运营手动 dispatch 同轮冲刷（手动 sent 含库存回写数）；outbox webhook 冲刷跳过该类型。
+- **契约**：integration v1.3.7 → **v1.3.8**（+2 操作 13 → 15，15 paths，YAML 解析机械核对）；OMP v1.0.41 → **v1.0.42**（无操作增减 217 不变，dispatch 摘要登记）。需知会 QA（预报费用/库存自动回写腿）；Frontend 无呈现变更。
+- **测试**：TDD 先红（新服务/方法不存在编译失败）后绿。新增 `ForecastFeeInventoryAutoPushTest` 4 例（入库已计费+退件已出账回传/未计费不回传/成本行不对外/落点绑预报池/dedup 不重复；库存变动防抖入队+窗口内合并+到期回写最新量 15 SENT；回写失败不阻断上架+重试队列 attempts/lastError+异常落点含根因+恢复重试 SENT；同步开关未启用不入队）。定向 4 例全绿（首跑 PARTIAL 错误信息为空，产品补明示失败项数后转绿，断言未放宽）。后端全量回归（backend 根 `mvn -B -ntp -o -DforkCount=1 test`，跑前查无并行 surefire）`BUILD SUCCESS`、`Total time: 18:17 min`，分模块 inventory 33 / inbound 59 / outbound 60 / billing 135 / integration 7 / integration-adapters 43 / fleex-app 396 = **733 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 729 只增不减，+4 本包新例；surefire 报告逐模块求和复核一致）。
+- **未做与接续**：**QA 接**——预报费用回调腿（回传/拉取/dedup）+ 库存自动回写腿（防抖合并/失败重试/开关未启用）；真实平台回写成功路仍待首个客户 token（替身适配器，不冒充已联通）；整店回写为一期口径，逐 SKU 增量回写随真实联通限流实测另包。
+
+## 109. 缺陷 D-71-01 修复：无应收行费用单不对外（2026-12-16，分支 fix/backend-d71-01）——承接 QA 第 71 轮 §2、§85/§108
+
+- **缺陷**：`ForecastPoolService.billedForecastFees` 仅按 BILLED/POSTED 过滤，无应收行费用单（方案无入库费用项时上架生成的空应收单）被预报费用回传入队且拉取面返回 `lines: []` 空明细，随单 totalAmount/settlementAmount 一并外泄口径不明。
+- **修复**：预报费用读模型排除无应收行费用单——不回传、不入拉取面（「成本行不对外」口径延伸）；同型出库费用面 `OrderPoolService.billedOutboundFees`（§85）一并同口径修复，防同缺陷在订单池侧复现。两处过滤均在共享读模型层，回传与拉取双通道同源生效。无契约变更、无迁移、无规格变更。
+- **测试**：TDD 先红——新增 `ForecastFeeInventoryAutoPushTest.feeWithoutReceivableLinesNotReportedNorPulled`（仅成本行 BILLED + 空行 POSTED 两单，首跑回传 2 条红）后绿；定向该类 5 例全绿。后端全量回归（backend 根 `mvn -B -ntp -o -DforkCount=1 test`，跑前查无并行 surefire；首轮被运行时重启中断于 fleex-app 中途，整轮重跑）`BUILD SUCCESS`、`Total time: 24:39 min`，分模块 inventory 33 / inbound 59 / outbound 60 / billing 135 / integration 7 / integration-adapters 43 / fleex-app 397 = **734 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 733 只增不减，+1 本包新例；surefire 报告逐模块求和复核一致）。
+- **未做与接续**：**QA 接**——去 @d71-01 隔离转绿 R71-01（含 dedup 腿）。
+
+落档证据：本节 + `ForecastPoolService.billedForecastFees`/`OrderPoolService.billedOutboundFees` 代码注释（D-71-01），互引 qa/reports/QA核验报告-第71轮 §2、backend/README §85/§108。

@@ -4,9 +4,12 @@ import { elementPlusOptions } from '../element-plus'
 import { nextTick, type Component } from 'vue'
 import type { LoginResult } from '@fleex/shared'
 import { session } from '../session'
+import { releaseAnnouncementGate } from '../dialogGate'
 
 /** 构造一份最小可用的登录结果并写入会话（页面组件测试共用） */
 export function seedSession(partial: { account?: string; customerCode?: string } = {}): void {
+  // 单页挂载无壳层公告弹窗，串行闸默认放行；壳层挂载用例由 ShellView setup 重新占闸
+  releaseAnnouncementGate()
   const account = partial.account ?? 'tester'
   const customerCode = partial.customerCode ?? '5PAE001'
   session.result = {
@@ -20,19 +23,21 @@ export function seedSession(partial: { account?: string; customerCode?: string }
       accountType: 'customer_admin',
       customerCode,
       customerName: 'MUSETEST客户',
+      customerId: 11,
     },
     permissions: [],
     menus: [],
     pageEntries: [],
     warehouses: [
       {
+        id: 21,
         code: 'MUSEZIYING',
         name: 'MUSETEST自营仓',
         timeZone: 'America/Los_Angeles',
         currency: 'USD',
       },
     ],
-    customers: [{ code: '5PAE001', name: 'MUSETEST客户' }],
+    customers: [{ id: 11, code: '5PAE001', name: 'MUSETEST客户' }],
   } as LoginResult
   session.currentWarehouseCode = session.result.warehouses[0]?.code ?? ''
   if ('currentCustomerCode' in session) {

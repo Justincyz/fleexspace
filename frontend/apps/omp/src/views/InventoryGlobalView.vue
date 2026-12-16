@@ -11,12 +11,11 @@ import {
   listOmpReturnStock,
   MOCK_BOX_INVENTORY,
   MOCK_STOCK,
-  resolveApiConfig,
   wmsBoxInventoryRows,
   type BoxInventoryRecord,
   type ProductDirectoryEntryDto,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
 
 /**
  * 全局库存 · 箱库存（OMP-12.2）/ 退货库存（OMP-12.3）（盘点 A19，
@@ -113,9 +112,9 @@ async function onCustomerChange() {
 }
 
 async function runQuery() {
-  const warehouseId = resolveApiConfig().context.warehouseId
+  const warehouseId = sessionContext().warehouseId
   if (warehouseId === undefined) {
-    error.value = '联调上下文缺失：未配置 warehouseId（VITE_WAREHOUSE_ID），无法查询'
+    error.value = '会话上下文缺失：会话装配无当前仓 warehouseId（请重新登录），无法查询'
     return
   }
   if (query.customerId === undefined || query.productId === undefined) {

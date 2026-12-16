@@ -29,7 +29,7 @@ const calls: string[] = []
 
 beforeEach(() => {
   calls.length = 0
-  configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '7', context: {} })
+  configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '7' })
   seedSession({ account: 'cust-admin', customerCode: '5PAE001' })
 })
 

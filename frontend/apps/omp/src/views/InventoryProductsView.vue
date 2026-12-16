@@ -8,13 +8,12 @@ import {
   listOmpCustomers,
   listOmpProducts,
   MOCK_STOCK,
-  resolveApiConfig,
   stockSummaryFromDto,
   stockSummaryFromStockRecord,
   type ProductDirectoryEntryDto,
   type StockSummaryRecord,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
 
 /**
  * 全局库存 · 产品库存（菜单 omp.global-inventory.products → 目录 OMP-12.1
@@ -82,9 +81,10 @@ async function onCustomerChange() {
 }
 
 async function queryStock() {
-  const warehouseId = resolveApiConfig().context.warehouseId
+  const warehouseId = sessionContext().warehouseId
   if (warehouseId === undefined) {
-    stockError.value = '联调上下文缺失：未配置 warehouseId（VITE_WAREHOUSE_ID），无法查询库存汇总'
+    stockError.value =
+      '会话上下文缺失：会话装配无当前仓 warehouseId（请重新登录），无法查询库存汇总'
     return
   }
   if (stockQuery.customerId === undefined || stockQuery.productId === undefined) {

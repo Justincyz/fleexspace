@@ -163,7 +163,6 @@ describe('OMS 入库建单 loadingType · real 模式', () => {
       mode: 'real',
       baseUrl: 'http://api.test',
       tenantId: '7',
-      context: { customerId: 11, warehouseId: 21 },
     })
     seedSession({ account: 'musetest' })
     // 管理员会话菜单装配全量直通（D-48-01 页面门 real 读装配集，夹具须含本页节点）

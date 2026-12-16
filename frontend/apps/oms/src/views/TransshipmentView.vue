@@ -14,7 +14,6 @@ import {
   listSelectableProducts,
   MOCK_PRODUCTS,
   MOCK_TRANSSHIPMENT_ORDERS,
-  resolveApiConfig,
   transshipmentBoxProgress,
   transshipmentOrderFromDto,
   transshipmentViewToRecord,
@@ -22,7 +21,7 @@ import {
   type SelectableProductDto,
   type TransshipmentOrderRecord,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
 import { useMenuGate } from '../menu-gate'
 
 /**
@@ -40,7 +39,7 @@ import { useMenuGate } from '../menu-gate'
  * mock 模式由 shared 种子 + 与服务层逐条对齐的本地规则函数供数。
  */
 const realMode = isRealApiMode()
-const apiContext = resolveApiConfig().context
+const apiContext = computed(() => sessionContext())
 const account = computed(() => session.result?.profile.account ?? '')
 const customerCode = computed(() => session.result?.profile.customerCode ?? '')
 const warehouseTz =
@@ -208,7 +207,7 @@ const productOptions = computed<{ productId: number; sku: string }[]>(() =>
 /**
  * 建单仓库选择器（主数据簇接线包 2026-12-09）：real 模式选项源切至仓库业务
  * 端点 GET /api/oms/warehouses/business——只回启用仓，停用仓不进下拉（选择面
- * 明示不可选）；提交以所选仓的数值 ID 寻址（不再用联调上下文固定仓）。仓在
+ * 明示不可选）；提交以所选仓的数值 ID 寻址（不再用构建期固定仓）。仓在
  * 加载后被停用的竞态由后端 WAREHOUSE_DISABLED 守卫兜底，原文经弹窗错误区
  * 呈现。mock 模式选项 = 会话可用仓（种子仓均为启用态，同语义）。
  */
@@ -224,11 +223,10 @@ function selectedWarehouseId(): number | undefined {
 }
 
 async function loadRealProductsForSelectedWarehouse() {
-  const { customerId } = apiContext
+  const { customerId } = apiContext.value
   const warehouseId = selectedWarehouseId()
   if (customerId === undefined || warehouseId === undefined) {
-    createDialog.error =
-      '联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID）或未选业务仓，无法加载可选产品'
+    createDialog.error = '会话上下文缺失：会话装配无 customerId 或未选业务仓，无法加载可选产品'
     return
   }
   try {
@@ -298,11 +296,11 @@ async function submitCreate() {
     return
   }
   if (realMode) {
-    const { customerId } = apiContext
+    const { customerId } = apiContext.value
     const warehouseId = selectedWarehouseId()
     if (customerId === undefined || warehouseId === undefined) {
       createDialog.error =
-        '联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID）或所选仓库不在业务下拉内（可能已停用），无法建单'
+        '会话上下文缺失：会话装配无 customerId 或所选仓库不在业务下拉内（可能已停用），无法建单'
       return
     }
     try {
@@ -325,9 +323,9 @@ async function submitCreate() {
   const seq = mockOrders.value.length + 1
   const res = createTransshipmentLocal(
     {
-      customerId: apiContext.customerId ?? 0,
+      customerId: apiContext.value.customerId ?? 0,
       customerCode: customerCode.value,
-      warehouseId: apiContext.warehouseId ?? 0,
+      warehouseId: apiContext.value.warehouseId ?? 0,
       warehouseCode: createDialog.warehouseCode,
       destinationType: createDialog.destinationType || null,
       attachmentCount: createDialog.attachmentCount,

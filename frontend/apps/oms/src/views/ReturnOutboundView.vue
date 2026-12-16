@@ -20,12 +20,11 @@ import {
   pageOmsReturnOrdersLocal,
   requestOmsReturnOutbound,
   requestOmsReturnOutboundLocal,
-  resolveApiConfig,
   type OmsBusinessWarehouseDto,
   type OmsDispositionStateDto,
   type ReturnOrderPageRecord,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
 
 /**
  * 退货出库（OMS · FBA 退货）：客户对 **FBA 退件单**向仓库发起出库申请
@@ -53,7 +52,7 @@ import { session } from '../session'
  * 口径、申请定界先于 FBA 守卫原文、无状态守卫仅置标记）。
  */
 const realMode = isRealApiMode()
-const apiContext = resolveApiConfig().context
+const apiContext = computed(() => sessionContext())
 const account = computed(() => session.result?.profile.account ?? '')
 const customerCode = computed(() => session.result?.profile.customerCode ?? '')
 const warehouseTz =
@@ -140,7 +139,7 @@ let productDirectoryLoaded = false
 async function ensureProductDirectory() {
   if (productDirectoryLoaded) return
   productDirectoryLoaded = true
-  const { customerId } = apiContext
+  const { customerId } = apiContext.value
   if (customerId === undefined) return
   try {
     const products = await listOmsProducts(getApiClient(), customerId)

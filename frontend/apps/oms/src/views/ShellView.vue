@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
@@ -25,6 +25,7 @@ import {
   type OmsAnnouncementRecord,
 } from '@fleex/shared'
 import { clearSession, session, updateContext } from '../session'
+import { releaseAnnouncementGate, resetAnnouncementGate } from '../dialogGate'
 
 const router = useRouter()
 const route = useRoute()
@@ -52,6 +53,9 @@ function onMenuSelect(path: string) {
 // 拉取失败不静默：错误原文落在弹窗内呈现。
 // ---------------------------------------------------------------------------
 
+// 串行闸：壳层 setup 同步占闸（子组件首页先于壳层 onMounted 挂载，
+// 占闸必须在 setup 期完成），公告处置完才放行首页预警弹窗。
+resetAnnouncementGate()
 const announcementRealMode = isRealApiMode()
 const popupPending = ref<OmsAnnouncementRecord[]>([])
 const popupVisible = ref(false)
@@ -75,6 +79,7 @@ async function loadPopupPending() {
           : listOmsAnnouncementPopupPendingLocal(MOCK_ANNOUNCEMENTS, customerId, mockAckedIds.value)
     }
     if (popupPending.value.length) popupVisible.value = true
+    else releaseAnnouncementGate()
   } catch (error) {
     popupError.value =
       error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
@@ -148,6 +153,11 @@ async function downloadPopupAttachment(
       error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
   }
 }
+
+// 弹窗关闭（全部确认自动关 / 点「稍后」/ 错误弹窗关闭）即放行串行闸
+watch(popupVisible, (visible, wasVisible) => {
+  if (wasVisible && !visible) releaseAnnouncementGate()
+})
 
 onMounted(() => {
   void loadPopupPending()

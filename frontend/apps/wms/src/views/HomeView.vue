@@ -18,7 +18,6 @@ import {
   saveDashboardConfigLocal,
   saveWmsDashboardConfig,
   isRealApiMode,
-  resolveApiConfig,
   resolveDisplayTimeZone,
   wmsHomeRangeLocal,
   wmsHomeSummaryLocal,
@@ -27,7 +26,7 @@ import {
   type WmsHomeSummary,
 } from '@fleex/shared'
 import DashboardBoard from '../components/DashboardBoard.vue'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
 
 /**
  * WMS 首页 · 本仓作业概览（WP-10 盘点 #2/#3/#5，backend/README §81）：
@@ -35,7 +34,7 @@ import { session } from '../session'
  * 集合后端单点定义）+ 库存两值（可用 SKU = 有可用库存的 SKU 数、在库
  * 总数不含在途，口径名随响应呈现），范围 = 当前仓库。real 走
  * GET /api/wms/home/summary?warehouseId=（契约 WMS v1.0.22，warehouseId
- * 取装配下发 WarehouseOption.id，缺失回落联调静态上下文——既有壳层
+ * 取装配下发 WarehouseOption.id，缺失回落会话上下文——既有壳层
  * 口径），切仓重拉；供数失败错误原文落 wms-home-summary-error、数值
  * 呈现 '—' 不回落演示数据；mock 走本地引擎同语义同口径。原骨架/建设
  * 进度文案退役。
@@ -53,9 +52,7 @@ const nowInWarehouseTz = computed(() =>
     ? formatDateTimeInTimeZone(new Date().toISOString(), warehouseTz.value.timeZone)
     : '-',
 )
-const currentWarehouseId = computed<number | undefined>(
-  () => warehouse.value?.id ?? resolveApiConfig().context.warehouseId,
-)
+const currentWarehouseId = computed<number | undefined>(() => sessionContext().warehouseId)
 
 const realSummary = ref<WmsHomeSummary | null>(null)
 const summaryError = ref('')

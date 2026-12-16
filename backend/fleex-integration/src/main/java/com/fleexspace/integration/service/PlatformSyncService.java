@@ -260,7 +260,10 @@ public class PlatformSyncService {
             conn.setUpdatedBy(operator);
             connectionRepository.save(conn);
             return finishRun(run, run.getRejected() > 0 ? PlatformSyncRun.Status.PARTIAL
-                    : PlatformSyncRun.Status.SUCCEEDED, null, operator);
+                    : PlatformSyncRun.Status.SUCCEEDED,
+                    run.getRejected() > 0
+                            ? run.getRejected() + " 项库存回写失败，逐项根因见接口异常队列"
+                            : null, operator);
         } catch (RuntimeException e) {
             return finishRun(run, PlatformSyncRun.Status.FAILED, e.getMessage(), operator);
         }

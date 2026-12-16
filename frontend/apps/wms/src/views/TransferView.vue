@@ -20,14 +20,13 @@ import {
   locationCodeDirectory,
   locationStockFromDto,
   productSkuDirectory,
-  resolveApiConfig,
   transferInventoryLocal,
   transferOrderFromDto,
   type AdjustableInventoryRow,
   type LocationDirectoryEntryDto,
   type TransferOrderRecord,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
 
 /**
  * WMS 移库（菜单 wms.internal.transfer /internal/transfer；D-49-01 修复
@@ -40,12 +39,7 @@ import { session } from '../session'
  * 装配仓 ID 为真源、切仓重载）。mock 本地规则与后端守卫同序同文案。
  */
 const realMode = isRealApiMode()
-const currentWarehouse = computed(() =>
-  session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode),
-)
-const currentWarehouseId = computed<number | undefined>(
-  () => currentWarehouse.value?.id ?? resolveApiConfig().context.warehouseId,
-)
+const currentWarehouseId = computed<number | undefined>(() => sessionContext().warehouseId)
 
 const QUALITY_LABELS: Record<string, string> = { POSITIVE: '正品', DEFECTIVE: '次品' }
 const ZONE_TYPE_LABELS: Record<string, string> = { POSITIVE: '正品区', DEFECTIVE: '次品区' }
@@ -108,7 +102,7 @@ function sourceLabel(row: AdjustableInventoryRow): string {
 async function loadReal() {
   const warehouseId = currentWarehouseId.value
   if (warehouseId === undefined) {
-    pageError.value = '联调上下文缺失：未配置 warehouseId（VITE_WAREHOUSE_ID），无法加载移库数据'
+    pageError.value = '会话上下文缺失：会话装配无当前仓 warehouseId（请重新登录），无法加载移库数据'
     return
   }
   const client = getApiClient()

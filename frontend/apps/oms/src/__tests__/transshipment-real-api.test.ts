@@ -254,7 +254,6 @@ beforeEach(() => {
     mode: 'real',
     baseUrl: 'http://api.test',
     tenantId: '7',
-    context: { customerId: 11, warehouseId: 21 },
   })
   seedSession({ account: 'musetest' })
   // 管理员会话：后端菜单装配全量直通，菜单集含转运节点（建单门开）

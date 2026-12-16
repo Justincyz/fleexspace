@@ -49,7 +49,24 @@ public class PlatformAutoConfirmService {
     public static final String MESSAGE_TYPE = "PLATFORM_SHIPMENT_CONFIRM";
     static final int MAX_ATTEMPTS = 8;
 
+    private static final org.slf4j.Logger log =
+            org.slf4j.LoggerFactory.getLogger(PlatformAutoConfirmService.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /** 原始错误完整描述：异常类 + 消息 + cause 链（D-68-01，根因不截断）。 */
+    static String describe(Throwable e) {
+        StringBuilder sb = new StringBuilder();
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (sb.length() > 0) {
+                sb.append(" <- caused by ");
+            }
+            sb.append(t.getClass().getSimpleName()).append(": ").append(t.getMessage());
+            if (t.getCause() == t) {
+                break;
+            }
+        }
+        return sb.toString();
+    }
 
     private final OrderPoolEntryRepository poolRepository;
     private final OrderPoolLineRepository poolLineRepository;
@@ -107,15 +124,31 @@ public class PlatformAutoConfirmService {
             newTx.executeWithoutResult(s -> autoConfirm(event.tenantId(),
                     event.outboundOrderId(), event.operator()));
         } catch (RuntimeException e) {
-            // 落点兜底：连入队都失败时登记异常（独立事务），不静默
+            // 落点兜底（D-68-01）：连入队都失败时登记异常（独立事务），绑池单
+            // connectionId/poolEntryId/warehouseId（int_exception.connection_id
+            // 非空，传 null 登记必失败成孤儿）；原始错误完整落队列不截断根因。
+            String detail = describe(e);
             try {
-                supportService.raiseIndependent(event.tenantId(), null, null, null,
-                        IntegrationExceptionRecord.Type.CALLBACK_FAILED,
-                        "出库完成自动发货确认触发失败（outboundOrderId="
-                                + event.outboundOrderId() + "）: " + e.getMessage(),
-                        event.operator());
-            } catch (RuntimeException ignored) {
-                // 异常登记本身失败无更多落点可绑；出库已完成不可回滚
+                OrderPoolEntry pool = poolRepository.findByTenantIdAndOutboundOrderId(
+                        event.tenantId(), event.outboundOrderId()).orElse(null);
+                if (pool != null) {
+                    supportService.raiseIndependent(event.tenantId(), pool.getConnectionId(),
+                            pool.getId(), pool.getWarehouseId(),
+                            IntegrationExceptionRecord.Type.CALLBACK_FAILED,
+                            "出库完成自动发货确认触发失败（池单 " + pool.getDocNo()
+                                    + " outboundOrderId=" + event.outboundOrderId()
+                                    + "）: " + detail,
+                            event.operator());
+                } else {
+                    // 无池单（非平台来源）无连接可绑，异常表无法登记；日志留痕不静默
+                    log.error("出库完成自动发货确认触发失败且无池单可绑落点"
+                            + " tenantId={} outboundOrderId={} error={}",
+                            event.tenantId(), event.outboundOrderId(), detail);
+                }
+            } catch (RuntimeException raiseFailure) {
+                log.error("自动发货确认异常登记本身失败 tenantId={} outboundOrderId={}"
+                        + " triggerError={} raiseError={}", event.tenantId(),
+                        event.outboundOrderId(), detail, describe(raiseFailure));
             }
         }
     }
@@ -267,7 +300,7 @@ public class PlatformAutoConfirmService {
                     run.getErrorMessage() == null ? "平台发货确认失败" : run.getErrorMessage(),
                     operator);
         } catch (Exception e) {
-            return retryOrDead(tenantId, msg, "平台发货确认异常: " + e.getMessage(), operator);
+            return retryOrDead(tenantId, msg, "平台发货确认异常: " + describe(e), operator);
         }
     }
 

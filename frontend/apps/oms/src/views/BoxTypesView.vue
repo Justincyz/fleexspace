@@ -13,13 +13,12 @@ import {
   isRealApiMode,
   listOmsBoxTypes,
   MOCK_BOX_TYPES,
-  resolveApiConfig,
   updateBoxTypeLocal,
   updateOmsBoxType,
   type BoxTypeInput,
   type BoxTypeRecord,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
 
 /**
  * 箱型管理（主数据簇接线包 2026-12-09，契约 OMS v1.0.13，TC-WP02-008）：
@@ -32,18 +31,18 @@ import { session } from '../session'
 const realMode = isRealApiMode()
 const customerCode = computed(() => session.result?.profile.customerCode ?? '')
 const account = computed(() => session.result?.profile.account ?? '')
-const apiContext = resolveApiConfig().context
+const apiContext = computed(() => sessionContext())
 
 const boxTypes = ref<BoxTypeRecord[]>(realMode ? [] : MOCK_BOX_TYPES.map((b) => ({ ...b })))
 const loadError = ref('')
 
 async function loadRealBoxTypes() {
-  if (apiContext.customerId === undefined) {
-    loadError.value = '联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID），无法加载箱型列表'
+  if (apiContext.value.customerId === undefined) {
+    loadError.value = '会话上下文缺失：会话装配无 customerId（请重新登录），无法加载箱型列表'
     return
   }
   try {
-    const dtos = await listOmsBoxTypes(getApiClient(), apiContext.customerId)
+    const dtos = await listOmsBoxTypes(getApiClient(), apiContext.value.customerId)
     boxTypes.value = dtos.map((dto) => boxTypeFromDto(dto, { customerCode: customerCode.value }))
     loadError.value = ''
   } catch (error) {
@@ -98,14 +97,14 @@ async function saveBoxType() {
   if (!form.name.trim()) return ElMessage.error('箱型名称不能为空')
   const payload: BoxTypeInput = { ...form, barcode: form.barcode.trim(), name: form.name.trim() }
   if (realMode) {
-    if (apiContext.customerId === undefined) {
-      return ElMessage.error('联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID），无法保存')
+    if (apiContext.value.customerId === undefined) {
+      return ElMessage.error('会话上下文缺失：会话装配无 customerId（请重新登录），无法保存')
     }
     try {
       if (editingId.value === null) {
         const dto = await createOmsBoxType(
           getApiClient(),
-          apiContext.customerId,
+          apiContext.value.customerId,
           account.value,
           payload,
         )
@@ -115,7 +114,7 @@ async function saveBoxType() {
         const dto = await updateOmsBoxType(
           getApiClient(),
           Number(editingId.value),
-          apiContext.customerId,
+          apiContext.value.customerId,
           account.value,
           payload,
         )
@@ -164,11 +163,16 @@ async function removeBoxType(row: BoxTypeRecord) {
     return
   }
   if (realMode) {
-    if (apiContext.customerId === undefined) {
-      return ElMessage.error('联调上下文缺失：未配置 customerId（VITE_CUSTOMER_ID），无法删除')
+    if (apiContext.value.customerId === undefined) {
+      return ElMessage.error('会话上下文缺失：会话装配无 customerId（请重新登录），无法删除')
     }
     try {
-      await deleteOmsBoxType(getApiClient(), Number(row.id), apiContext.customerId, account.value)
+      await deleteOmsBoxType(
+        getApiClient(),
+        Number(row.id),
+        apiContext.value.customerId,
+        account.value,
+      )
     } catch (error) {
       return ElMessage.error(errorText(error))
     }

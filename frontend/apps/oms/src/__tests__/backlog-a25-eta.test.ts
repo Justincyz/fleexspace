@@ -40,7 +40,6 @@ describe('A25 OMS 预计到达 · real 列表同源回读', () => {
       mode: 'real',
       baseUrl: 'http://api.test',
       tenantId: '7',
-      context: { customerId: 11, warehouseId: 21 },
     })
     seedSession({ account: 'musetest' })
     session.result!.menus = [

@@ -62,7 +62,6 @@ function stubReal(handler: (url: string, init?: RequestInit) => Response | Promi
     mode: 'real',
     baseUrl: 'http://api.test',
     tenantId: '7',
-    context: { customerId: 11, warehouseId: 21 },
   })
 }
 

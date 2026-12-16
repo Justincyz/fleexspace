@@ -266,7 +266,10 @@ public class PlatformConnectionService {
      * 刷新失败置 AUTH_EXPIRED + 异常落点并抛错，不拿旧令牌硬闯。
      * custom app token 无 refresh 不过期，直接解密使用。
      */
-    @Transactional
+    // noRollbackFor（D-68-01）：未授权/刷新失败抛 BizException 时不得毒化调用方
+    // 事务（rollbackOnly 会连调用方已写的重试消息/异常落点一并回滚成孤儿）；
+    // AUTH_EXPIRED 标记本身也须随抛错持久化。
+    @Transactional(noRollbackFor = BizException.class)
     public String accessToken(PlatformConnection conn) {
         if (conn.getStatus() != PlatformConnection.Status.AUTHORIZED) {
             throw new BizException(ErrorCode.FORBIDDEN,
@@ -281,7 +284,7 @@ public class PlatformConnectionService {
         return refresh(conn, "platform-refresh").accessToken();
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = BizException.class)
     public PlatformCanonical.OAuthTokens refresh(PlatformConnection conn, String operator) {
         if (conn.getRefreshTokenCipher() == null) {
             markAuthExpired(conn, "无 refresh token，须重新授权", operator);

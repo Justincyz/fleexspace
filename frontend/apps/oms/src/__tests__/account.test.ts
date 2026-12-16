@@ -30,6 +30,11 @@ describe('OMS 我的账户（第 5 波）', { timeout: 30000 }, () => {
     expect(wrapper.text()).toContain('25.1000')
     expect(wrapper.text()).toContain('-8.9000')
     expect(wrapper.text()).toContain('流水链逐笔复算闭合（与 OMP 同源同序）')
+    // A25-018 页面终局对齐：五格卡 testid 逐格可断（QA 页面腿前置）
+    for (const tid of ['oms-account-balance','oms-account-credit-limit','oms-account-orderable','oms-account-warning-balance','oms-account-pending-writeoff']) {
+      expect(document.body.querySelector(`[data-testid="${tid}"]`)).not.toBeNull()
+    }
+    expect(document.body.querySelector('[data-testid="oms-account-balance"]')?.textContent).toContain('12.6000')
   })
 
   it('账单：仅 OMP 审核后可见（未对账不出现），核销状态同步呈现', async () => {

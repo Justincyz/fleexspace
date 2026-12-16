@@ -16,6 +16,8 @@ import com.fleexspace.integration.service.IntegrationOutboxService;
 import com.fleexspace.integration.service.IntegrationSupportService;
 import com.fleexspace.integration.service.ForecastPoolService;
 import com.fleexspace.integration.service.OrderPoolService;
+import com.fleexspace.integration.service.PlatformAutoConfirmService;
+import com.fleexspace.integration.service.PlatformInventoryAutoPushService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -50,6 +52,8 @@ public class OmpIntegrationController {
     private final OrderPoolService poolService;
     private final ForecastPoolService forecastPoolService;
     private final IntegrationOutboxService outboxService;
+    private final PlatformAutoConfirmService autoConfirmService;
+    private final PlatformInventoryAutoPushService inventoryAutoPushService;
     private final OmpActorResolver actorResolver;
 
     public OmpIntegrationController(IntegrationConnectionService connectionService,
@@ -57,12 +61,16 @@ public class OmpIntegrationController {
                                     OrderPoolService poolService,
                                     ForecastPoolService forecastPoolService,
                                     IntegrationOutboxService outboxService,
+                                    PlatformAutoConfirmService autoConfirmService,
+                                    PlatformInventoryAutoPushService inventoryAutoPushService,
                                     OmpActorResolver actorResolver) {
         this.connectionService = connectionService;
         this.supportService = supportService;
         this.poolService = poolService;
         this.forecastPoolService = forecastPoolService;
         this.outboxService = outboxService;
+        this.autoConfirmService = autoConfirmService;
+        this.inventoryAutoPushService = inventoryAutoPushService;
         this.actorResolver = actorResolver;
     }
 
@@ -478,7 +486,11 @@ public class OmpIntegrationController {
         return ApiResponse.ok(MessageView.of(outboxService.abandon(tenantId, id, actor.account())));
     }
 
-    /** 手动冲刷回传 + 出库状态同步（调度未开启时的运营触发面）。 */
+    /**
+     * 手动冲刷回传 + 出库状态同步 + 到期平台发货确认（调度未开启时的
+     * 运营触发面，D-69-01：确认重试不得只依赖默认 OFF 的调度主开关）。
+     * sent 含本轮送达的平台发货确认与库存自动回写数（§108 预报费用同步同轮入队）。
+     */
     @PostMapping("/dispatch")
     public ApiResponse<IntegrationOutboxService.DispatchResult> dispatch(
             @RequestHeader("X-Tenant-Id") Long tenantId,
@@ -486,6 +498,15 @@ public class OmpIntegrationController {
         OmpActorResolver.Actor actor = actor(tenantId, authorization);
         poolService.syncShipped(tenantId, actor.account());
         poolService.syncFeeDetails(tenantId, actor.account());
-        return ApiResponse.ok(outboxService.dispatchDue(tenantId, actor.account()));
+        forecastPoolService.syncForecastFeeDetails(tenantId, actor.account());
+        int confirmationsSent = autoConfirmService.dispatchDueConfirmations(
+                tenantId, actor.account())
+                + inventoryAutoPushService.dispatchDueInventoryPushes(
+                        tenantId, actor.account());
+        IntegrationOutboxService.DispatchResult result =
+                outboxService.dispatchDue(tenantId, actor.account());
+        return ApiResponse.ok(new IntegrationOutboxService.DispatchResult(
+                result.sent() + confirmationsSent, result.retried(),
+                result.deadLettered(), result.waiting()));
     }
 }

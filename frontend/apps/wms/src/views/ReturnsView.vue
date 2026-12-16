@@ -15,13 +15,12 @@ import {
   processWmsReturnDefective,
   requestDestructionGateLocal,
   requestWmsReturnDestruction,
-  resolveApiConfig,
   statusLabel,
   type DispositionStateDto,
   type LocationDirectoryEntryDto,
   type ReturnRecord,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
 
 /**
  * 退件处理（第 3 波 · 退件链呈现）：收货登记 → 清点（正品/次品分流落点）→ 上架。
@@ -123,17 +122,12 @@ const destroyResult = ref('')
 
 /**
  * 当前仓数字 ID（仓库上下文统一包，§48 换标页同口径推广）：会话装配下发的
- * WarehouseOption.id 为真源，装配缺失时回落联调静态上下文（既有壳层口径），
+ * WarehouseOption.id 为真源，装配缺失时回落会话上下文（既有壳层口径），
  * 皆无则 undefined（库位目录不加载、与既有静默口径一致）；壳层切仓即以新仓
  * ID 重载库位目录。mock 语义不变（本页 real 面为 ID 直达，仓库维度仅库位
  * 目录一处）。
  */
-const currentWarehouse = computed(() =>
-  session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode),
-)
-const currentWarehouseId = computed<number | undefined>(
-  () => currentWarehouse.value?.id ?? resolveApiConfig().context.warehouseId,
-)
+const currentWarehouseId = computed<number | undefined>(() => sessionContext().warehouseId)
 
 async function loadDispositionSupport() {
   const client = getApiClient()

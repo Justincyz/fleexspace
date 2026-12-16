@@ -12,12 +12,11 @@ import {
   MOCK_REPORT_PRODUCTS,
   MOCK_REPORT_WAREHOUSES,
   periodAnalysisLocal,
-  resolveApiConfig,
   type OmsBusinessWarehouseDto,
   type PeriodAnalysisDto,
   type PeriodRowDto,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
 
 /**
  * 库存分析·期间统计（OMS 客户面；统计分析两页接线包 2026-12-10，契约
@@ -41,7 +40,7 @@ import { session } from '../session'
  * 默认近 30 天。
  */
 const realMode = isRealApiMode()
-const apiContext = resolveApiConfig().context
+const apiContext = computed(() => sessionContext())
 const account = computed(() => session.result?.profile.account ?? '')
 const customerCode = computed(() => session.result?.profile.customerCode ?? '')
 
@@ -99,7 +98,7 @@ async function loadDirectories() {
   } catch {
     businessWarehouses.value = []
   }
-  const { customerId } = apiContext
+  const { customerId } = apiContext.value
   if (customerId === undefined) return
   try {
     const products = await listOmsProducts(getApiClient(), customerId)

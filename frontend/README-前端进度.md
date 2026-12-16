@@ -3479,3 +3479,31 @@ P0010 定案（2026-12-10 Justin 批准）的前端落面：OMP 发布面（契�
 - **mock 同语义**：`connectPlatformCustomTokenLocal` 对不支持平台明示拒绝、Walmart 凭证格式校验；旧例误用 TikTok 种子连接录 token 改 Shopify 种子连接，断言强度不变。
 - **测试**：新增 shared 登记档案例 1；前端全量 shared 611 + OMP 266 + OMS 146 + WMS 143 = **1166 全绿**（基线 1165 只增不减）。testid +2（静态：矩阵注记/token 提示），总数 1682 → **1684**（OMP 888）。
 - **落档证据**：本节 + shared 登记档案注释，互引 backend/README §92/§96/§98-§103、D0017 B2。无契约/规格变更。
+
+## 79. OMS 双弹窗串行闸：公告弹窗与余额预警弹窗竞态修复（2026-12-16，分支 fix/frontend-announcement-popup）
+
+背景：E2E `oms-announcement-attachments` 第 64/65/68/72 轮同型偶发超时。**根因**：壳层公告登录弹窗（ShellView onMounted 拉待确认集）与首页余额预警弹窗（HomeView onMounted 拉仪表盘后开）各自异步打开、无协调，打开顺序竞态使后开者 overlay 拦截先开者按钮，点击被拦截重试至超时；非超时参数问题，不加长超时掩盖。**落档证据**：本节 + `dialogGate.ts` 注释，互引 QA 第 64/65/68/72 轮报告偶发登记、P0010/规格 §10.4、TC-WP07-023；不改契约、不改规格、无迁移、testid 不变（1684）。
+
+- **串行闸（新 `apps/oms/src/dialogGate.ts`）**：公告登录弹窗优先。壳层 setup 同步占闸（子组件首页先于壳层 onMounted 挂载，占闸须在 setup 期）；无待确认即放行，弹窗关闭（全部确认自动关 / 点「稍后」/ 错误弹窗关闭）放行；登录/登出重置防跨账号残留。
+- **首页预警弹窗**：改 watch（触发 × 闸放行）打开、只弹一次，确认关闭不重弹；红标口径不变。
+- **E2E spec 顺序同步**（`qa/e2e/tests/oms-announcement-attachments.spec.ts`，请 QA 审核）：先处置公告、再处置随即弹出的预警，断言强度不变。
+- **测试**：先红后绿——OMS 新增串行例 1（壳层+首页同挂载：公告在场时预警 overlay 不打开，全部确认后预警随即呈现）；前端全量 shared 611 + OMP 266 + OMS 147 + WMS 143 = **1167 全绿**（基线 1166 只增不减，+1）；lint 0 error（3 warning 既有 v-html）/ typecheck 四包过 / 本包文件 prettier 过。
+- **未做与阻塞**：无阻塞。真栈 E2E 复跑归 QA（隔离栈），本包以组件级串行例钉死竞态。
+- **接续**：总控集成；**QA 接力**——E2E 公告附件例复跑确认偶发消除。
+
+## 80. A22/A23 前端架构债收口（2026-12-16，分支 feat/frontend-arch-debt）——盘点 A22/A23
+
+背景：盘点 A22「Element Plus 全量引入未分包/按需引入；三端 session/壳代码未抽 packages/ui-shell」（§2/§4.3 登记）与 A23「real 页面构建期静态联调上下文：多处依赖 VITE_CUSTOMER_ID/VITE_WAREHOUSE_ID，待迁移到会话 customer/warehouse ID」（QA53 §5）。**落档证据**：本节 + shared `session-context.ts`/`api.ts` 注释 + ui-shell 各文件注释，互引盘点 A22/A23、§48 仓库上下文统一、backend §22.1/§58 会话装配；不改契约、不改规格、无迁移、testid 不变（1684）。
+
+- **A23 会话上下文真源**：shared 新增 `resolveSessionContext(result, currentWarehouseCode, currentCustomerCode)`——OMS customerId 取 /me profile.customerId，OMP 当前客户取 /me customers 清单对应 id（`CustomerOption.id` 新增透传，员工装配此前丢弃该字段），当前仓取 /me warehouses 清单对应 id；装配缺失回 undefined 落「会话上下文缺失」错误区，不回落构建期常量。26 页迁移（OMP 库存 2 / OMS 13 / WMS 11）：`resolveApiConfig().context` 全退役，api.ts 删除 `ApiContext`/`ApiConfig.context`/`VITE_CUSTOMER_ID`/`VITE_WAREHOUSE_ID`；页面错误文案「联调上下文缺失：未配置…（VITE_…）」统一改「会话上下文缺失：会话装配无…（请重新登录）」。测试注入点同步迁移：三端 helpers 种会话数值 ID（customer 11/warehouse 21，与原 context 注入同值），`configureApi({context})` 全量退役；WMS 仓库上下文例原「装配无 id 回落静态 999」按 A23 改钉「落会话上下文缺失、不发请求」+ 新增「当前仓不在清单」例（断言强度不降）。QA E2E 构建注入 VITE_CUSTOMER_ID/VITE_WAREHOUSE_ID 自此无消费方（qa/e2e/run-e2e.sh 注入可由 QA 随手清理，不影响行为）。
+- **A22 共享壳 `packages/ui-shell`（@fleex/ui-shell）**：三端 session.ts（各 ~120 行复制）抽 `createSessionStore` 工厂（保存/恢复/清除/服务端重装配保留选择/登录判定/sessionContext，端别差异只剩存储键、装配源、OMS 公告闸钩子），三端 session.ts 收为 ~30 行注入包装、导出面不变；confirm.ts（A14 入口）与 element-plus locale 抽入共享壳，三端原文件收为 re-export。根脚本 build/test/typecheck 链入 ui-shell（shared → ui-shell → 三端）。
+- **A22 按需引入 + 分包**：Element Plus 全量插件 + 全量 CSS 退役——ui-shell `installElementPlus` 显式注册三端模板在用 45 组件（源码 `<el-*>` 机械盘点 44 + ElConfigProvider），`element-plus-styles` 按组件导入样式（含 message/message-box 命令式服务），locale 经 App.vue ElConfigProvider 注入；注册完备性由 ui-shell 单测机械扫描三端模板标签集 ⊆ 注册集钉死（漏注册构建不报错、运行才空组件）。Vite 分包：`vendorChunks` 拆 vendor-element-plus/vendor-vue，业务页路由懒加载（登录/壳/首页静态，OMP 30/OMS 21/WMS 23 页动态 chunk）。实测构建：入口 JS OMP 1,768→265 kB、OMS 1,472→221 kB、WMS 1,473→209 kB（另 vendor-element-plus 951 kB + vendor-vue 112 kB 长缓存 chunk，页面 chunk 按需）；CSS 全量 373–381 kB → vendor 254 kB + 入口 3–4 kB。Element Plus vendor 本体仍 951 kB 系在用组件集本身（table/date-picker/select 等重组件全在用），按需引入的收益主要在 CSS 与未用组件不再进包，不夸大。
+- **测试**：先红后绿——shared 新增 `session-context.test.ts` 4 例（OMS/OMP 取值、缺失 undefined、员工装配透传客户 ID）、ui-shell 新增 6 例（会话工厂保存/恢复/清除/重装配保留与回落/失败明示、注册完备性、vendorChunks）。前端全量 shared 615 + ui-shell 6 + OMP 266 + OMS 147 + WMS 143 = **1177 例全绿**（基线 1167，只增不减，+10）；lint 0 error（3 warning 既有 v-html）/ typecheck 五包过 / 本包文件 prettier 过（format:check 余 3 文件为既有问题未动：IntegrationView/platform 两文件）/ build 四包过（分包产物如上）。
+- **未做与阻塞**：无阻塞。ShellView 三端壳层模板本身未抽组件（端别菜单/顶栏差异大，session/confirm/locale 已抽，壳模板抽取收益低、登记保留）；真栈 E2E 复跑归 QA（路由懒加载 + 会话上下文真源的页面腿，E2E 构建注入清理同上）。
+- **接续**：总控集成；**QA 接力**——E2E 复跑确认懒加载/会话上下文无回归 + 清理 run-e2e.sh 的 VITE_CUSTOMER_ID/VITE_WAREHOUSE_ID 注入。
+
+## 81. A25-018 资产页对齐 + A28 上传中间态（2026-12-16，分支 feat/frontend-a25-a28）——盘点 A25 第二半/A28
+
+**落档证据**：本节 + §13 testid 清单同步（1684 → 1692：OMS 资产五格卡+空态 6 静态、OMP 公告附件状态/错误 2 动态模式），互引盘点 A25/A28、QA53 §3.4、QA65 §3；不改契约/规格、无迁移。
+- **A25-018**：OMS AccountAssetsView 五格卡（余额/授信/可下单/预警余额/待核销）补逐格 testid + 空态 testid，TC-WP10-018 页面终局对齐前置齐备（服务端对齐腿 QA52 已转，页面腿待 QA 转化）。
+- **A28**：公告附件 pending 行补状态文案 testid（上传中/上传失败）+ 错误原文 testid，与既有进度条/重试/放弃 testid 组成完整中间态断言面（QA65「无可注入页面中间态面」登记收口，页面腿待 QA 转化；白名单九类 QA65 已销项）。

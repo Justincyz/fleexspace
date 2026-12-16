@@ -242,13 +242,14 @@ function seedOmpSession() {
     },
     warehouses: [
       {
+        id: 21,
         code: 'MUSEZIYING',
         name: 'MUSETEST自营仓',
         timeZone: 'America/Los_Angeles',
         currency: 'USD',
       },
     ],
-    customers: [{ code: '5PAE001', name: 'MUSETEST客户' }],
+    customers: [{ id: 11, code: '5PAE001', name: 'MUSETEST客户' }],
   })
 }
 
@@ -258,7 +259,6 @@ beforeEach(() => {
     mode: 'real',
     baseUrl: 'http://api.test',
     tenantId: '7',
-    context: { warehouseId: 21 },
   })
   seedOmpSession()
   stubFetch()

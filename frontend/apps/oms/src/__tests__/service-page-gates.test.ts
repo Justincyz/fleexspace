@@ -117,7 +117,6 @@ describe('OMS 服务页呈现门 · real 模式读装配菜单集（D-48-01）',
       mode: 'real',
       baseUrl: 'http://api.test',
       tenantId: '7',
-      context: { customerId: 11, warehouseId: 21 },
     })
     seedSession({ account: 'subgate02' })
     session.result!.profile.accountType = 'customer_sub'
