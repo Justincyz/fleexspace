@@ -1411,3 +1411,73 @@ export function dispatchIntegrationLocal(): IntegrationDispatchResult {
   }
   return { sent, retried: 0, deadLettered: 0, waiting }
 }
+
+/**
+ * 批量操作（backend §111，契约 OMP v1.0.44）：订单池批量放行 /
+ * 接口异常批量出清 / 消息批量重放。逐单独立执行、逐单结果明示，
+ * 部分失败不回滚已成功单、不中断后续单；ids 非空、上限 200、
+ * 逐个正数校验、重复 id 去重保序（total 为去重后数）。批量拒绝
+ * 待 B12 拍板，本面不含。mock 与后端 runBatch 同语义。
+ */
+export interface IntegrationBatchItemResult {
+  id: number
+  success: boolean
+  status: string | null
+  errorCode: string | null
+  message: string | null
+}
+
+export interface IntegrationBatchResult {
+  total: number
+  succeeded: number
+  failed: number
+  items: IntegrationBatchItemResult[]
+}
+
+function validateBatchIds(ids: number[]): number[] {
+  if (!ids?.length) throw new Error('ids 不能为空')
+  if (ids.length > 200) throw new Error('单批最多 200 条')
+  for (const id of ids) {
+    if (!Number.isInteger(id) || id <= 0) throw new Error('id 必须为正数')
+  }
+  return [...new Set(ids)]
+}
+
+function runBatchLocal(ids: number[], action: (id: number) => string): IntegrationBatchResult {
+  const items: IntegrationBatchItemResult[] = []
+  let succeeded = 0
+  for (const id of validateBatchIds(ids)) {
+    try {
+      items.push({ id, success: true, status: action(id), errorCode: null, message: null })
+      succeeded++
+    } catch (error) {
+      items.push({
+        id,
+        success: false,
+        status: null,
+        errorCode: 'BATCH_ITEM_FAILED',
+        message: error instanceof Error ? error.message : String(error),
+      })
+    }
+  }
+  return { total: items.length, succeeded, failed: items.length - succeeded, items }
+}
+
+export function batchReleaseOrderPoolLocal(ids: number[]): IntegrationBatchResult {
+  return runBatchLocal(ids, (id) => releaseOrderPoolLocal(id).status)
+}
+
+export function batchResolveIntegrationExceptionsLocal(
+  ids: number[],
+  resolution: string | null,
+  operator: string,
+): IntegrationBatchResult {
+  if (resolution != null && resolution.length > 512) {
+    throw new Error('出清说明不能超过 512 字')
+  }
+  return runBatchLocal(ids, (id) => resolveIntegrationExceptionLocal(id, resolution, operator).status)
+}
+
+export function batchReplayIntegrationMessagesLocal(ids: number[]): IntegrationBatchResult {
+  return runBatchLocal(ids, (id) => replayIntegrationMessageLocal(id).status)
+}

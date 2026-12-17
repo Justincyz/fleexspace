@@ -111,3 +111,19 @@ describe('OMP 平台连接管理面 · mock 模式', () => {
     ])
   })
 })
+
+describe('OMP 平台连接健康呈现 · mock 模式（backend §110）', () => {
+  it('健康列/到期/处置指引呈现，手动巡检回计数摘要', async () => {
+    await mountPage(IntegrationView)
+    await clickTab('平台连接')
+    // 种子 Shopify token 到期 2026-12-16T02:00Z，巡检口径下临期或已过期均带处置指引
+    expect(byTestId('omp-platform-health-1').textContent).toMatch(/令牌临期|健康/)
+    expect(byTestId('omp-platform-health-expiry-1').textContent).toContain('access')
+    expect(byTestId('omp-platform-health-action-1').textContent).toBeTruthy()
+    expect(byTestId('omp-platform-health-2').textContent).toContain('待授权')
+    expect(byTestId('omp-platform-health-action-2').textContent).toContain('发起授权或录入 token')
+    byTestId('omp-platform-health-patrol').click()
+    await settle()
+    expect(byTestId('omp-platform-health-patrol-result').textContent).toContain('巡检 2 个连接')
+  })
+})

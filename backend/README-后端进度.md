@@ -3333,3 +3333,31 @@ QA WP-02 收官补转卡点：`BoxTypeService.deleteBoxType` 经 `ObjectProvider
 - **未做与接续**：**QA 接**——去 @d71-01 隔离转绿 R71-01（含 dedup 腿）。
 
 落档证据：本节 + `ForecastPoolService.billedForecastFees`/`OrderPoolService.billedOutboundFees` 代码注释（D-71-01），互引 qa/reports/QA核验报告-第71轮 §2、backend/README §85/§108。
+
+## 110. 平台连接健康巡检与令牌过期预警（2026-12-16，分支 feat/backend-platform-health）——承接 §92–§103，契约 OMP v1.0.43
+
+- **健康状态面**：`PlatformHealthService` 按连接派生健康态（HEALTHY / HEALTHY_NO_EXPIRY / TOKEN_EXPIRING_SOON / TOKEN_EXPIRED / REFRESH_EXPIRING_SOON / REFRESH_EXPIRED / 待授权/授权中/授权异常/暂停/已解绑），只以本地令牌到期事实判定、不臆造平台探活（未接真实账号）；custom token 无 refresh 不过期口径（§96）恒 HEALTHY_NO_EXPIRY 不误报。临期窗口可配：access 默认 1 天、refresh 默认 7 天（`fleex.platform.health.*-warn-ahead-days`）。`GET /api/omp/integration/platform-connections/health` 下发逐连接健康态/到期时刻/剩余秒数/处置指引，令牌永不回显（权限挂点 OMP-11.7）。
+- **巡检与落点**：`patrol` 对临期/过期连接落接口异常队列（绑 backing 连接 + 责任人、reason 带 `[platform-health:<态>:<连接id>]` 标记，同连接同类 OPEN 异常去重不刷屏）；refresh 已过期或 access 过期无 refresh 的连接置 AUTH_EXPIRED 停新同步（已生成单据不受影响）。预警条件类型不新造（总控裁定），触达走异常队列既有面。触发面：手动 `POST .../health/patrol` + 调度 `platform-health`（默认每日 08:30，子开关/cron 可配，主开关仍默认关）。
+- **契约**：OMP v1.0.42 → **v1.0.43**（+2 操作 217 → 219，183 paths，YAML 解析机械核对）。需知会 Frontend（健康呈现）与 QA（健康巡检腿）。无迁移、无规格变更。
+- **测试**：新增 `PlatformHealthTest` 1 例（健康/refresh 临期/refresh 过期/custom token 四连接：巡检计数、异常落点 2 条、过期置 AUTH_EXPIRED、二次巡检去重、健康面呈现与令牌不回显、手动巡检端点）。后端全量回归（backend 根 `mvn -B -ntp -o -DforkCount=1 test`，跑前查无并行 surefire）`BUILD SUCCESS`、`Total time: 18:20 min`，inventory 33 / inbound 59 / outbound 60 / billing 135 / integration 7 / integration-adapters 43 / fleex-app 398 = **735 全绿，Failures 0 / Errors 0 / Skipped 0**（基线 734 只增不减，+1 本包新例，surefire 求和复核一致）。
+- **未做与接续**：**Frontend 接**——平台连接健康呈现（health 面）；**QA 接**——健康巡检腿（临期/过期/去重/custom 不误报）。真实平台探活待首个客户 token 联通后另包，不冒充已联通。
+- **落档证据**：本节 + 契约 OMP v1.0.43 变更注 + `PlatformHealthService` 类注释，互引 backend/README §92/§96/§98–§103、规格 §11.1。
+
+## 111. 订单池批量放行与接口异常批量处置（2026-12-17，分支 feat/backend-batch-ops）——契约 OMP v1.0.44
+
+- **批量端点**（权限挂点 OMP-11.7）：`POST /api/omp/integration/order-pool/batch-release` 批量放行（逐单复检/建单/提交，校验不绕过）、`POST /api/omp/integration/exceptions/batch-resolve` 异常批量确认出清（resolution ≤512 字）、`POST /api/omp/integration/messages/batch-replay` 消息批量重试重放。**批量拒绝（B12）待拍板，本包不做。**
+- **逐单独立口径**：每单走各自单条服务事务边界，单条失败只记该条结果、不回滚已成功单、不中断后续单；响应 `total/succeeded/failed + items[]`（id/success/status/errorCode/message 逐单明示，失败带错误码与原文不静默）。ids 非空、上限 200、逐个正数校验，重复 id 去重保序（total 为去重后数）。
+- **契约**：OMP v1.0.43 → **v1.0.44**（+3 操作 219 → 222，186 paths，YAML 解析机械核对）。需知会 Frontend（批量操作面）与 QA（批量腿）。无迁移、无规格变更。
+- **测试**：TDD 先红后绿，新增 `BatchOpsEndpointsTest` 3 例（批量放行部分失败不回滚+去重+NOT_FOUND 明示、批量出清/重放部分失败逐条错误码、空/超 200 校验拒绝）。后端全量回归（backend 根 `mvn -B -ntp -o -DforkCount=1 test`，跑前查无并行 surefire）`BUILD SUCCESS`、`Total time: 18:15 min`，fleex-app 401，合计 **738 全绿，Failures 0 / Errors 0 / Skipped 0**（基线 735 只增不减，+3 本包新例）。
+- **未做与接续**：**Frontend 接**——订单池/异常队列批量勾选与逐单结果呈现；**QA 接**——批量腿（部分失败/去重/上限）。批量拒绝待 B12 拍板。
+- **落档证据**：本节 + 契约 OMP v1.0.44 变更注 + `OmpIntegrationController` 批量节注释，互引 backend/README §85/§92、盘点 B12。
+
+## 112. 操作审计日志查询面（2026-12-17，分支 feat/backend-audit-log）——契约 OMP v1.0.45
+
+- **查询面**：`GET /api/omp/audit-logs` 在既有对象/动作/操作者/时间窗/分页筛选上新增 `category`（BATCH/CONFIGURATION/CONNECTION/OPERATION）、`actorType`、`keyword`（动作/对象/操作者/detail 包含匹配）；响应改只读 `AuditLogView` 并增 `category`，租户隔离与 id 降序不变，非法分类/时间窗/分页明示 400。
+- **三类覆盖**：批量放行/异常批量出清/消息批量重放补批量汇总审计（动作、对象类型、total/succeeded/failed 与 ID，不记 resolution 自由文本）；配置变更补选仓配置、zone 单行/整表导入、看板勾选（只记可见字段 key，不记参数）；连接管理补对接连接设置（回调地址只记是否配置）、平台同步设置与 SKU/位置映射，既有连接创建/审核/轮换/状态/custom token/解绑审计同入 CONNECTION 分类。
+- **敏感字段不落审计**：`AuditService.record` 写入前脱敏、查询回读再脱敏，覆盖 JSON、key=value、key: value、URL 参数与 Bearer/Basic 形态的 password/token/secret/api key/authorization 等字段，统一替换 `[REDACTED]`；detail 截断 1024。
+- **契约/迁移**：OMP v1.0.44 → **v1.0.45**（无操作增减 222 不变、186 paths，YAML 解析机械核对）；迁移第三十二支草案 `V20261217110000__add_audit_log_category.sql`（category 列 + 存量回填 + CHECK + 三条查询索引），待 Infra 审核落定。需知会 Frontend（审计分类/关键词查询面）与 QA（审计分类/脱敏/三类覆盖腿）。
+- **测试**：TDD 先红后绿，新增 `AuditLogQueryEndpointsTest` 1 例（批量汇总、选仓配置、连接设置、category/actorType/keyword 查询、callback token 与五类敏感原文不落审计）。后端全量回归（backend 根 `mvn -B -ntp -o -DforkCount=1 test`，跑前查无并行 surefire）`BUILD SUCCESS`、`Total time: 18:57 min`，inventory 33 / inbound 59 / outbound 60 / billing 135 / integration 7 / integration-adapters 43 / fleex-app 402 = **739 全绿，Failures 0 / Errors 0 / Skipped 0**（基线 738 只增不减，+1 本包新例，surefire 求和复核一致）。
+- **未做与接续**：**Infra 接**——第三十二支迁移审核落定；**Frontend 接**——审计日志分类/关键词查询面；**QA 接**——审计分类/脱敏/三类覆盖腿。存量 detail 不由迁移改写，回读脱敏兜底。
+- **落档证据**：本节 + 契约 OMP v1.0.45 变更注 + 迁移草案头注 + `database/migrations/README.md` 第三十二支条目 + `database/schema/platform-masterdata-baseline-tables.md` 审计行 + `AuditService` 类注释，互引 backend/README §111、TC-WP01-015。

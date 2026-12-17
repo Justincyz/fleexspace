@@ -13,6 +13,7 @@ import com.fleexspace.outbound.domain.OutboundOrder;
 import com.fleexspace.outbound.domain.WarehouseRoutingConfig;
 import com.fleexspace.outbound.repo.CarrierZoneRuleRepository;
 import com.fleexspace.outbound.repo.WarehouseRoutingConfigRepository;
+import com.fleexspace.platform.service.AuditService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -69,17 +70,20 @@ public class WarehouseRoutingService {
     private final WarehouseRepository warehouseRepository;
     private final CustomerRepository customerRepository;
     private final InventoryRepository inventoryRepository;
+    private final AuditService auditService;
 
     public WarehouseRoutingService(WarehouseRoutingConfigRepository configRepository,
                                    CarrierZoneRuleRepository zoneRepository,
                                    WarehouseRepository warehouseRepository,
                                    CustomerRepository customerRepository,
-                                   InventoryRepository inventoryRepository) {
+                                   InventoryRepository inventoryRepository,
+                                   AuditService auditService) {
         this.configRepository = configRepository;
         this.zoneRepository = zoneRepository;
         this.warehouseRepository = warehouseRepository;
         this.customerRepository = customerRepository;
         this.inventoryRepository = inventoryRepository;
+        this.auditService = auditService;
     }
 
     // ---------------------------------------------------------------- 配置面
@@ -122,6 +126,11 @@ public class WarehouseRoutingService {
                 : String.join(",", priorities.stream().map(String::valueOf).toList()));
         config.setUpdatedBy(operator);
         configRepository.save(config);
+        auditService.record(tenantId, "EMPLOYEE", operator,
+                "WAREHOUSE_ROUTING_CONFIG_UPDATED", "WarehouseRoutingConfig",
+                String.valueOf(customerId), "enabled=" + config.isEnabled()
+                        + ",carrier=" + config.getCarrierCode()
+                        + ",priorityWarehouseIds=" + priorities);
         return new ConfigView(customerId, config.isEnabled(), config.getCarrierCode(), priorities);
     }
 
@@ -154,7 +163,12 @@ public class WarehouseRoutingService {
                 });
         rule.setZone(row.zone());
         rule.setUpdatedBy(operator);
-        return zoneRepository.save(rule);
+        CarrierZoneRule saved = zoneRepository.save(rule);
+        auditService.record(tenantId, "EMPLOYEE", operator,
+                "CARRIER_ZONE_RULE_UPDATED", "CarrierZoneRule", String.valueOf(saved.getId()),
+                "warehouseId=" + cmd.warehouseId() + ",carrier=" + carrier
+                        + ",zip=" + row.zipFrom() + "-" + row.zipTo() + ",zone=" + row.zone());
+        return saved;
     }
 
     /**
@@ -185,6 +199,9 @@ public class WarehouseRoutingService {
             rule.setUpdatedBy(operator);
             zoneRepository.save(rule);
         }
+        auditService.record(tenantId, "EMPLOYEE", operator,
+                "CARRIER_ZONE_RULES_IMPORTED", "CarrierZoneRule", String.valueOf(warehouseId),
+                "carrier=" + carrier + ",rows=" + validated.size());
         return validated.size();
     }
 

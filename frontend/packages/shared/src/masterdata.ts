@@ -955,16 +955,66 @@ export function dashboardSummary(): DashboardSummary {
 }
 
 // ---------------------------------------------------------------------------
-// 审计日志（规格 §12；账号簇接线包 2026-12-08 mock 侧口径）
-// 与后端 AuditLog 实体同形（actorType：EMPLOYEE / OMS_ACCOUNT / SYSTEM）；
-// mock 模式按与服务端 pageLogs 相同的筛选语义本地过滤（等值匹配 + 时间窗 +
-// id 降序分页），种子覆盖三类操作者与角色/账号/费用单三类对象。
+// 审计日志（规格 §12；账号簇接线包 2026-12-08 mock 侧口径；审计查询面
+// backend §112 / 契约 OMP v1.0.45 增分类、操作者类型与关键词筛选）
+// 与后端 AuditLogView 同形（actorType：EMPLOYEE / OMS_ACCOUNT / SYSTEM；
+// category：BATCH / CONFIGURATION / CONNECTION / OPERATION）；mock 模式按
+// 与服务端 AuditService.pageLogs 相同的筛选语义本地过滤（分类/操作者类型/
+// 对象/动作/操作者等值、关键词对动作/对象/操作者/detail 不分大小写包含、
+// 时间窗闭区间、id 降序分页），种子覆盖四分类与三类操作者。敏感字段在
+// 后端写入与回读双重脱敏，mock 种子同以 [REDACTED] 呈现、不造敏感原文。
 // ---------------------------------------------------------------------------
+
+export type AuditLogCategory = 'BATCH' | 'CONFIGURATION' | 'CONNECTION' | 'OPERATION'
+
+export const AUDIT_LOG_CATEGORY_OPTIONS: { value: AuditLogCategory; label: string }[] = [
+  { value: 'BATCH', label: '批量操作' },
+  { value: 'CONFIGURATION', label: '配置变更' },
+  { value: 'CONNECTION', label: '连接管理' },
+  { value: 'OPERATION', label: '一般操作' },
+]
+
+export function auditLogCategoryLabel(category?: string | null): string {
+  return AUDIT_LOG_CATEGORY_OPTIONS.find((option) => option.value === category)?.label ?? '一般操作'
+}
+
+/** 与后端 AuditService.classify 同序同口径：批量优先，其次连接，再次配置，其余一般操作。 */
+export function classifyAuditLogLocal(
+  action?: string | null,
+  targetType?: string | null,
+): AuditLogCategory {
+  const a = (action ?? '').toUpperCase()
+  const t = (targetType ?? '').toUpperCase()
+  if (a.startsWith('BATCH_') || a.includes('_BATCH_') || t.includes('BATCH')) {
+    return 'BATCH'
+  }
+  if (a.includes('CONNECTION') || a.startsWith('PLATFORM_') || t.includes('CONNECTION')) {
+    return 'CONNECTION'
+  }
+  if (
+    a.includes('CONFIG') ||
+    a.includes('SETTING') ||
+    a.includes('ROUTING') ||
+    a.includes('ZONE') ||
+    a.includes('EXCHANGE_RATE') ||
+    a.includes('BRAND') ||
+    a.includes('DASHBOARD') ||
+    a.includes('WARNING_RULE') ||
+    a.includes('SYNC_SETTINGS') ||
+    t.includes('CONFIG') ||
+    t.includes('SETTING') ||
+    t.includes('ROUTING')
+  ) {
+    return 'CONFIGURATION'
+  }
+  return 'OPERATION'
+}
 
 export interface AuditLogRecord {
   id: number
   actorType: string
   actorAccount: string | null
+  category: AuditLogCategory
   action: string
   targetType: string | null
   targetId: string | null
@@ -974,9 +1024,43 @@ export interface AuditLogRecord {
 
 export const MOCK_AUDIT_LOGS: AuditLogRecord[] = [
   {
+    id: 107,
+    actorType: 'EMPLOYEE',
+    actorAccount: 'museomp',
+    category: 'BATCH',
+    action: 'INTEGRATION_ORDER_POOL_BATCH_RELEASED',
+    targetType: 'INTEGRATION_ORDER_POOL',
+    targetId: '11,12,13',
+    detail: 'total=3 succeeded=2 failed=1',
+    createdAtIso: '2026-12-17T02:00:00Z',
+  },
+  {
+    id: 106,
+    actorType: 'EMPLOYEE',
+    actorAccount: 'museomp',
+    category: 'CONNECTION',
+    action: 'PLATFORM_CONNECTION_CUSTOM_TOKEN_CONNECTED',
+    targetType: 'PLATFORM_CONNECTION',
+    targetId: '42',
+    detail: 'custom token 已录入，token=[REDACTED]',
+    createdAtIso: '2026-12-17T01:30:00Z',
+  },
+  {
+    id: 105,
+    actorType: 'EMPLOYEE',
+    actorAccount: 'museomp',
+    category: 'CONFIGURATION',
+    action: 'WAREHOUSE_ROUTING_CONFIG_UPDATED',
+    targetType: 'ROUTING_CONFIG',
+    targetId: '11',
+    detail: '选仓配置更新，zone 比较承运商 UPS',
+    createdAtIso: '2026-12-17T01:00:00Z',
+  },
+  {
     id: 104,
     actorType: 'OMS_ACCOUNT',
     actorAccount: 'musetest',
+    category: 'OPERATION',
     action: 'OMS_ROLE_CREATED',
     targetType: 'OMS_ROLE',
     targetId: '5',
@@ -987,6 +1071,7 @@ export const MOCK_AUDIT_LOGS: AuditLogRecord[] = [
     id: 103,
     actorType: 'EMPLOYEE',
     actorAccount: 'museomp',
+    category: 'OPERATION',
     action: 'OMS_ACCOUNT_DISABLED',
     targetType: 'OMS_ACCOUNT',
     targetId: 'musetestsub02',
@@ -997,6 +1082,7 @@ export const MOCK_AUDIT_LOGS: AuditLogRecord[] = [
     id: 102,
     actorType: 'EMPLOYEE',
     actorAccount: 'museomp',
+    category: 'OPERATION',
     action: 'FEE_DOCUMENT_ADJUSTED',
     targetType: 'FEE_DOCUMENT',
     targetId: 'FD2612070001',
@@ -1007,6 +1093,7 @@ export const MOCK_AUDIT_LOGS: AuditLogRecord[] = [
     id: 101,
     actorType: 'SYSTEM',
     actorAccount: null,
+    category: 'OPERATION',
     action: 'CLAIM_EXPIRED',
     targetType: 'CLAIM_ORDER',
     targetId: 'IC2612010RS',
@@ -1016,6 +1103,9 @@ export const MOCK_AUDIT_LOGS: AuditLogRecord[] = [
 ]
 
 export interface AuditLogLocalFilter {
+  category?: string
+  actorType?: string
+  keyword?: string
   targetType?: string
   targetId?: string
   action?: string
@@ -1024,18 +1114,34 @@ export interface AuditLogLocalFilter {
   toIso?: string
 }
 
-/** 与服务端 pageLogs 同语义：非空筛选等值匹配、时间窗闭区间、id 降序后分页 */
+/**
+ * 与服务端 pageLogs 同语义：分类先 trim + 大写后等值（非法分类在 mock
+ * 自然无命中，real 由后端 400 明示），操作者类型/对象/动作/操作者等值，
+ * 关键词 trim 后对动作/对象类型/对象 ID/操作者/detail 不分大小写包含，
+ * 空白不过滤；时间窗闭区间、id 降序后分页。不改入参顺序。
+ */
 export function filterAuditLogsLocal(
   rows: AuditLogRecord[],
   filter: AuditLogLocalFilter,
   page: number,
   size: number,
 ): { items: AuditLogRecord[]; total: number } {
+  const category = filter.category?.trim().toUpperCase()
+  const keyword = filter.keyword?.trim().toLowerCase()
   const matched = rows
+    .filter((row) => !category || row.category === category)
+    .filter((row) => !filter.actorType || row.actorType === filter.actorType)
     .filter((row) => !filter.targetType || row.targetType === filter.targetType)
     .filter((row) => !filter.targetId || row.targetId === filter.targetId)
     .filter((row) => !filter.action || row.action === filter.action)
     .filter((row) => !filter.actorAccount || row.actorAccount === filter.actorAccount)
+    .filter(
+      (row) =>
+        !keyword ||
+        [row.action, row.targetType, row.targetId, row.actorAccount, row.detail].some((value) =>
+          (value ?? '').toLowerCase().includes(keyword),
+        ),
+    )
     .filter((row) => !filter.fromIso || row.createdAtIso >= filter.fromIso)
     .filter((row) => !filter.toIso || row.createdAtIso <= filter.toIso)
     .sort((a, b) => b.id - a.id)
@@ -1110,6 +1216,7 @@ export const MOCK_EXCHANGE_RATE_LOGS: AuditLogRecord[] = [
     id: 204,
     actorType: 'EMPLOYEE',
     actorAccount: 'omp-operator',
+    category: 'CONFIGURATION',
     action: 'EXCHANGE_RATE_UPDATED',
     targetType: 'ExchangeRate',
     targetId: '1',
@@ -1120,6 +1227,7 @@ export const MOCK_EXCHANGE_RATE_LOGS: AuditLogRecord[] = [
     id: 203,
     actorType: 'EMPLOYEE',
     actorAccount: 'omp-operator',
+    category: 'CONFIGURATION',
     action: 'EXCHANGE_RATE_UPDATED',
     targetType: 'ExchangeRate',
     targetId: '4',
@@ -1130,6 +1238,7 @@ export const MOCK_EXCHANGE_RATE_LOGS: AuditLogRecord[] = [
     id: 202,
     actorType: 'EMPLOYEE',
     actorAccount: 'omp-operator',
+    category: 'CONFIGURATION',
     action: 'EXCHANGE_RATE_UPDATED',
     targetType: 'ExchangeRate',
     targetId: '3',
@@ -1140,6 +1249,7 @@ export const MOCK_EXCHANGE_RATE_LOGS: AuditLogRecord[] = [
     id: 201,
     actorType: 'EMPLOYEE',
     actorAccount: 'omp-operator',
+    category: 'CONFIGURATION',
     action: 'EXCHANGE_RATE_DELETED',
     targetType: 'ExchangeRate',
     targetId: '9',
@@ -1215,6 +1325,7 @@ export function upsertExchangeRateLocal(
     id: ctx.nextLogId,
     actorType: 'EMPLOYEE',
     actorAccount: 'omp-operator',
+    category: 'CONFIGURATION',
     action: 'EXCHANGE_RATE_UPDATED',
     targetType: 'ExchangeRate',
     targetId: String(saved.id),
@@ -1249,6 +1360,7 @@ export function deleteExchangeRateLocal(
     id: ctx.nextLogId,
     actorType: 'EMPLOYEE',
     actorAccount: 'omp-operator',
+    category: 'CONFIGURATION',
     action: 'EXCHANGE_RATE_DELETED',
     targetType: 'ExchangeRate',
     targetId: String(existing.id),

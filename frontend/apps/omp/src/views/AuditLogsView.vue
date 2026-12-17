@@ -3,22 +3,28 @@ import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   ApiError,
+  AUDIT_LOG_CATEGORY_OPTIONS,
+  auditLogCategoryLabel,
+  classifyAuditLogLocal,
   filterAuditLogsLocal,
   formatDateTimeInTimeZone,
   getApiClient,
   isRealApiMode,
   listOmpAuditLogs,
   MOCK_AUDIT_LOGS,
+  type AuditLogCategory,
   type AuditLogRecord,
 } from '@fleex/shared'
 import { session } from '../session'
 
 /**
  * 审计日志查询（账号簇前端接线包 2026-12-08，契约 OMP v1.0.12 新增面
- * GET /api/omp/audit-logs；TC-WP01-015 / TC-WP09-008 同一缺口）：
- * 按对象类型/对象 ID/动作/操作者/时间窗筛选，id 降序服务端分页
- * （page 0 起、size 1~200，非法由后端 400 明示、本页原文呈现不钳制）。
- * 审计日志只增不改，本页无任何写入口。
+ * GET /api/omp/audit-logs；TC-WP01-015 / TC-WP09-008 同一缺口；审计查询面
+ * backend §112 / 契约 OMP v1.0.45 增分类/操作者类型/关键词筛选）：
+ * 按分类/操作者类型/关键词/对象类型/对象 ID/动作/操作者/时间窗筛选，
+ * id 降序服务端分页（page 0 起、size 1~200，非法由后端 400 明示、本页
+ * 原文呈现不钳制）。分类列中文标签 + 枚举码同列，detail 以后端脱敏后
+ * 原文呈现。审计日志只增不改，本页无任何写入口。
  * 菜单挂载口径沿 OpsView 先例：OMP 菜单骨架为实测权威枚举，不新增菜单
  * 节点；本页经任务中心（omp.tools.tasks → 目录 OMP-11.1）页内入口进入，
  * 路由 /tools/audit-logs 显式注册，menu-catalog 增页内入口条目
@@ -31,6 +37,9 @@ const warehouseTz =
 const fmtTime = (iso: string) => (iso ? formatDateTimeInTimeZone(iso, warehouseTz) : '—')
 
 const filters = reactive({
+  category: '' as AuditLogCategory | '',
+  actorType: '',
+  keyword: '',
   targetType: '',
   targetId: '',
   action: '',
@@ -38,6 +47,12 @@ const filters = reactive({
   from: '',
   to: '',
 })
+
+const actorTypeOptions = [
+  { value: 'EMPLOYEE', label: '员工（EMPLOYEE）' },
+  { value: 'OMS_ACCOUNT', label: '客户账号（OMS_ACCOUNT）' },
+  { value: 'SYSTEM', label: '系统（SYSTEM）' },
+]
 const rows = ref<AuditLogRecord[]>([])
 const currentPage = ref(1)
 const pageSize = ref(20)
@@ -56,6 +71,9 @@ async function load() {
   try {
     if (realMode) {
       const page = await listOmpAuditLogs(getApiClient(), {
+        category: filters.category || undefined,
+        actorType: filters.actorType || undefined,
+        keyword: filters.keyword.trim() || undefined,
         targetType: filters.targetType.trim() || undefined,
         targetId: filters.targetId.trim() || undefined,
         action: filters.action.trim() || undefined,
@@ -69,6 +87,7 @@ async function load() {
         id: dto.id,
         actorType: dto.actorType,
         actorAccount: dto.actorAccount,
+        category: dto.category ?? classifyAuditLogLocal(dto.action, dto.targetType),
         action: dto.action,
         targetType: dto.targetType,
         targetId: dto.targetId,
@@ -80,6 +99,9 @@ async function load() {
       const result = filterAuditLogsLocal(
         MOCK_AUDIT_LOGS,
         {
+          category: filters.category || undefined,
+          actorType: filters.actorType || undefined,
+          keyword: filters.keyword.trim() || undefined,
           targetType: filters.targetType.trim() || undefined,
           targetId: filters.targetId.trim() || undefined,
           action: filters.action.trim() || undefined,
@@ -107,6 +129,9 @@ function applyFilters() {
 
 function resetFilters() {
   Object.assign(filters, {
+    category: '',
+    actorType: '',
+    keyword: '',
     targetType: '',
     targetId: '',
     action: '',
@@ -126,6 +151,41 @@ onMounted(() => {
   <div>
     <h2 class="page-title">审计日志</h2>
     <div class="toolbar">
+      <el-select
+        v-model="filters.category"
+        placeholder="审计分类"
+        clearable
+        class="filter-input"
+        data-testid="omp-audit-logs-category-select"
+      >
+        <el-option
+          v-for="option in AUDIT_LOG_CATEGORY_OPTIONS"
+          :key="option.value"
+          :label="`${option.label}（${option.value}）`"
+          :value="option.value"
+        />
+      </el-select>
+      <el-select
+        v-model="filters.actorType"
+        placeholder="操作者类型"
+        clearable
+        class="filter-input-lg"
+        data-testid="omp-audit-logs-actor-type-select"
+      >
+        <el-option
+          v-for="option in actorTypeOptions"
+          :key="option.value"
+          :label="option.label"
+          :value="option.value"
+        />
+      </el-select>
+      <el-input
+        v-model="filters.keyword"
+        placeholder="关键词（动作/对象/操作者/详情）"
+        clearable
+        class="filter-input-xl"
+        data-testid="omp-audit-logs-keyword-input"
+      />
       <el-input
         v-model="filters.targetType"
         placeholder="对象类型（如 OMS_ROLE）"
@@ -193,6 +253,12 @@ onMounted(() => {
       <el-table-column label="时刻" width="170">
         <template #default="{ row }">{{ fmtTime(row.createdAtIso) }}</template>
       </el-table-column>
+      <el-table-column label="分类" width="150">
+        <template #default="{ row }">
+          <el-tag type="info">{{ auditLogCategoryLabel(row.category) }}</el-tag>
+          <span class="actor-type">{{ row.category }}</span>
+        </template>
+      </el-table-column>
       <el-table-column label="操作者" min-width="170">
         <template #default="{ row }">
           {{ row.actorAccount ?? '（系统）' }}
@@ -218,7 +284,10 @@ onMounted(() => {
       @current-change="load"
       @size-change="applyFilters"
     />
-    <p class="note">审计日志只增不改：登录与关键操作留痕（规格 §12），本面仅供查询、无写入口。</p>
+    <p class="note">
+      审计日志只增不改：登录与关键操作留痕（规格
+      §12），本面仅供查询、无写入口；详情中的密码、令牌与密钥已脱敏。
+    </p>
   </div>
 </template>
 
@@ -238,6 +307,9 @@ onMounted(() => {
 }
 .filter-input-lg {
   width: 220px;
+}
+.filter-input-xl {
+  width: 280px;
 }
 .load-error {
   margin-bottom: 12px;

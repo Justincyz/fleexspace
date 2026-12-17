@@ -4,7 +4,13 @@ import { ElMessage } from 'element-plus'
 import { confirmBox } from '../confirm'
 import {
   abandonIntegrationMessageLocal,
+  batchReleaseOrderPoolLocal,
+  batchReplayIntegrationMessagesLocal,
+  batchResolveIntegrationExceptionsLocal,
   abandonOmpIntegrationMessage,
+  batchReleaseOmpOrderPool,
+  batchReplayOmpIntegrationMessages,
+  batchResolveOmpIntegrationExceptions,
   activateOmpIntegrationConnection,
   ApiError,
   approveIntegrationConnectionLocal,
@@ -95,6 +101,7 @@ import {
   type OrderPoolEntry,
   type OrderPoolLine,
   type OrderPoolStatus,
+  type IntegrationBatchResult,
   beginOmpPlatformAuthorization,
   connectOmpPlatformCustomToken,
   connectPlatformCustomTokenLocal,
@@ -108,6 +115,14 @@ import {
   disconnectOmpPlatformConnection,
   disconnectPlatformConnectionLocal,
   listOmpPlatformConnections,
+  listOmpPlatformHealth,
+  patrolOmpPlatformHealth,
+  listPlatformHealthLocal,
+  patrolPlatformHealthLocal,
+  platformConnectionHealthFromDto,
+  platformExpiryCountdownLabel,
+  PLATFORM_HEALTH_LABELS,
+  PLATFORM_HEALTH_TAG_TYPES,
   listOmpPlatformLocationMappings,
   listOmpPlatformSkuMappings,
   listOmpPlatformSyncRuns,
@@ -140,7 +155,9 @@ import {
   upsertPlatformSkuMappingLocal,
   type PlatformAuthorizationStart,
   type PlatformConnection,
+  type PlatformConnectionHealth,
   type PlatformConnectionStatus,
+  type PlatformPatrolResult,
   type PlatformInventoryMode,
   type PlatformLocationMapping,
   type PlatformSkuMapping,
@@ -783,6 +800,79 @@ async function dispatchMessages() {
 }
 
 // ---------------------------------------------------------------------------
+// 批量操作（backend §111，契约 OMP v1.0.44）：订单池批量放行 / 异常
+// 批量出清 / 消息批量重放。勾选上限 200（后端同口径，超限整批拒绝
+// 原文呈现）；逐单结果弹窗明示，部分失败不回滚成功单。
+// ---------------------------------------------------------------------------
+
+const poolSelection = ref<OrderPoolEntry[]>([])
+const exceptionSelection = ref<IntegrationExceptionRecord[]>([])
+const messageSelection = ref<IntegrationMessage[]>([])
+const batchResultVisible = ref(false)
+const batchResultTitle = ref('')
+const batchResult = ref<IntegrationBatchResult | null>(null)
+const batchResolveDialogVisible = ref(false)
+const batchResolveForm = reactive({ resolution: '' })
+const batchResolveError = ref('')
+
+function showBatchResult(title: string, result: IntegrationBatchResult) {
+  batchResultTitle.value = title
+  batchResult.value = result
+  batchResultVisible.value = true
+}
+
+async function batchReleasePool() {
+  pageError.value = ''
+  try {
+    const ids = poolSelection.value.map((e) => e.id)
+    const result = realMode
+      ? await batchReleaseOmpOrderPool(getApiClient(), ids)
+      : batchReleaseOrderPoolLocal(ids)
+    showBatchResult('批量放行结果', result)
+    poolSelection.value = []
+    await loadPool()
+  } catch (error) {
+    pageError.value = errorText(error)
+  }
+}
+
+function openBatchResolve() {
+  batchResolveForm.resolution = ''
+  batchResolveError.value = ''
+  batchResolveDialogVisible.value = true
+}
+
+async function submitBatchResolve() {
+  batchResolveError.value = ''
+  try {
+    const ids = exceptionSelection.value.map((e) => e.id)
+    const resolution = batchResolveForm.resolution.trim() || null
+    const result = realMode
+      ? await batchResolveOmpIntegrationExceptions(getApiClient(), ids, resolution)
+      : batchResolveIntegrationExceptionsLocal(ids, resolution, operator.value)
+    batchResolveDialogVisible.value = false
+    showBatchResult('批量出清结果', result)
+    exceptionSelection.value = []
+    await loadExceptions()
+  } catch (error) {
+    batchResolveError.value = errorText(error)
+  }
+}
+
+async function batchReplayMessages() {
+  pageError.value = ''
+  try {
+    const ids = messageSelection.value.map((m) => m.id)
+    const result = realMode
+      ? await batchReplayOmpIntegrationMessages(getApiClient(), ids)
+      : batchReplayIntegrationMessagesLocal(ids)
+    showBatchResult('批量重放结果', result)
+    messageSelection.value = []
+    await loadMessages()
+  } catch (error) {
+    pageError.value = errorText(error)
+  }
+}
 
 // ---------------------------------------------------------------------------
 // 平台连接（D0017 B2，契约 OMP v1.0.37 平台 14 操作）：登记/授权发起/
@@ -804,12 +894,39 @@ async function loadPlatformConnections() {
   platformConnections.value = realMode
     ? (await listOmpPlatformConnections(getApiClient())).map(platformConnectionFromDto)
     : listPlatformConnectionsLocal()
+  await loadPlatformHealth()
+}
+
+// 平台连接健康（backend §110）：健康态/到期/处置指引逐连接呈现，手动巡检入口
+const platformHealth = ref<PlatformConnectionHealth[]>(realMode ? [] : listPlatformHealthLocal())
+const platformHealthById = computed(
+  () => new Map(platformHealth.value.map((h) => [h.connectionId, h])),
+)
+const platformPatrolResult = ref<PlatformPatrolResult | null>(null)
+
+async function loadPlatformHealth() {
+  platformHealth.value = realMode
+    ? (await listOmpPlatformHealth(getApiClient())).map(platformConnectionHealthFromDto)
+    : listPlatformHealthLocal()
+}
+
+async function patrolPlatformHealth() {
+  pageError.value = ''
+  try {
+    platformPatrolResult.value = realMode
+      ? await patrolOmpPlatformHealth(getApiClient())
+      : patrolPlatformHealthLocal()
+    await loadPlatformConnections()
+  } catch (error) {
+    pageError.value = errorText(error)
+  }
 }
 
 function upsertPlatformRow(conn: PlatformConnection) {
   const index = platformConnections.value.findIndex((c) => c.id === conn.id)
   if (index >= 0) platformConnections.value.splice(index, 1, { ...conn })
   else platformConnections.value = [{ ...conn }, ...platformConnections.value]
+  void loadPlatformHealth()
 }
 
 // 登记平台连接
@@ -1388,6 +1505,19 @@ onMounted(loadAll)
           <el-button data-testid="omp-platform-refresh" @click="loadPlatformConnections">
             刷新
           </el-button>
+          <el-button data-testid="omp-platform-health-patrol" @click="patrolPlatformHealth">
+            健康巡检
+          </el-button>
+          <span
+            v-if="platformPatrolResult"
+            class="form-note"
+            data-testid="omp-platform-health-patrol-result"
+          >
+            巡检 {{ platformPatrolResult.scanned }} 个连接：临期
+            {{ platformPatrolResult.expiringSoon }}、过期 {{ platformPatrolResult.expired }}、新增异常
+            {{ platformPatrolResult.exceptionsRaised }}、置授权过期
+            {{ platformPatrolResult.markedAuthExpired }}
+          </span>
         </div>
         <el-table :data="visiblePlatformConnections" data-testid="omp-platform-table">
           <el-table-column label="平台" min-width="110">
@@ -1421,6 +1551,47 @@ onMounted(loadAll)
           </el-table-column>
           <el-table-column label="授权到期" min-width="160">
             <template #default="{ row }">{{ fmtTime(row.tokenExpiresAtIso) }}</template>
+          </el-table-column>
+          <el-table-column label="健康" min-width="130">
+            <template #default="{ row }">
+              <el-tag
+                v-if="platformHealthById.get(row.id)"
+                :type="PLATFORM_HEALTH_TAG_TYPES[platformHealthById.get(row.id)!.health]"
+                :data-testid="`omp-platform-health-${row.id}`"
+              >
+                {{
+                  integrationLabel(PLATFORM_HEALTH_LABELS, platformHealthById.get(row.id)!.health)
+                }}
+              </el-tag>
+              <span v-else>—</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="令牌到期" min-width="220">
+            <template #default="{ row }">
+              <div :data-testid="`omp-platform-health-expiry-${row.id}`">
+                <div>
+                  access {{ fmtTime(row.tokenExpiresAtIso) }}（{{
+                    platformExpiryCountdownLabel(
+                      platformHealthById.get(row.id)?.secondsToTokenExpiry ?? null,
+                    )
+                  }}）
+                </div>
+                <div class="form-note">
+                  refresh {{ fmtTime(row.refreshExpiresAtIso) }}（{{
+                    platformExpiryCountdownLabel(
+                      platformHealthById.get(row.id)?.secondsToRefreshExpiry ?? null,
+                    )
+                  }}）
+                </div>
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="处置指引" min-width="220">
+            <template #default="{ row }">
+              <span :data-testid="`omp-platform-health-action-${row.id}`">
+                {{ platformHealthById.get(row.id)?.action ?? '—' }}
+              </span>
+            </template>
           </el-table-column>
           <el-table-column label="拉单水位" min-width="160">
             <template #default="{ row }">{{ fmtTime(row.orderWatermarkIso) }}</template>
@@ -1529,8 +1700,22 @@ onMounted(loadAll)
             />
           </el-select>
           <el-button data-testid="omp-integration-pool-refresh" @click="loadPool">刷新</el-button>
+          <el-button
+            type="primary"
+            :disabled="!poolSelection.length"
+            data-testid="omp-integration-pool-batch-release"
+            @click="batchReleasePool"
+          >
+            批量放行
+          </el-button>
+          <span data-testid="omp-integration-pool-batch-count">已勾选 {{ poolSelection.length }} 单（上限 200）</span>
         </div>
-        <el-table :data="poolRows" data-testid="omp-integration-pool-table">
+        <el-table
+          :data="poolRows"
+          data-testid="omp-integration-pool-table"
+          @selection-change="poolSelection = $event"
+        >
+          <el-table-column type="selection" width="48" />
           <el-table-column prop="docNo" label="池单号" min-width="150" />
           <el-table-column prop="externalOrderNo" label="外部单号" min-width="150" />
           <el-table-column prop="businessIdentityKey" label="业务身份键" min-width="180" />
@@ -1722,8 +1907,22 @@ onMounted(loadAll)
           <el-button data-testid="omp-integration-exception-refresh" @click="loadExceptions">
             刷新
           </el-button>
+          <el-button
+            type="primary"
+            :disabled="!exceptionSelection.length"
+            data-testid="omp-integration-exception-batch-resolve"
+            @click="openBatchResolve"
+          >
+            批量出清
+          </el-button>
+          <span data-testid="omp-integration-exception-batch-count">已勾选 {{ exceptionSelection.length }} 条（上限 200）</span>
         </div>
-        <el-table :data="exceptionRows" data-testid="omp-integration-exception-table">
+        <el-table
+          :data="exceptionRows"
+          data-testid="omp-integration-exception-table"
+          @selection-change="exceptionSelection = $event"
+        >
+          <el-table-column type="selection" width="48" />
           <el-table-column label="类型" width="120">
             <template #default="{ row }">
               {{ integrationLabel(INTEGRATION_EXCEPTION_TYPE_LABELS, row.type) }}
@@ -1790,8 +1989,22 @@ onMounted(loadAll)
           <span v-if="dispatchResult" data-testid="omp-integration-message-dispatch-result">
             {{ dispatchResult }}
           </span>
+          <el-button
+            type="primary"
+            :disabled="!messageSelection.length"
+            data-testid="omp-integration-message-batch-replay"
+            @click="batchReplayMessages"
+          >
+            批量重放
+          </el-button>
+          <span data-testid="omp-integration-message-batch-count">已勾选 {{ messageSelection.length }} 条（上限 200）</span>
         </div>
-        <el-table :data="messageRows" data-testid="omp-integration-message-table">
+        <el-table
+          :data="messageRows"
+          data-testid="omp-integration-message-table"
+          @selection-change="messageSelection = $event"
+        >
+          <el-table-column type="selection" width="48" />
           <el-table-column label="方向" width="100">
             <template #default="{ row }">
               {{ integrationLabel(INTEGRATION_MESSAGE_DIRECTION_LABELS, row.direction) }}
@@ -2403,6 +2616,80 @@ onMounted(loadAll)
           @click="submitResolve"
         >
           确认出清
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 异常批量出清 -->
+    <el-dialog
+      v-model="batchResolveDialogVisible"
+      title="接口异常批量出清"
+      width="520px"
+      data-testid="omp-integration-exception-batch-dialog"
+    >
+      <el-alert
+        v-if="batchResolveError"
+        :title="batchResolveError"
+        type="error"
+        show-icon
+        :closable="false"
+        data-testid="omp-integration-exception-batch-error"
+      />
+      <p class="resolve-reason">已勾选 {{ exceptionSelection.length }} 条，逐条独立出清，部分失败不回滚已出清。</p>
+      <el-input
+        v-model="batchResolveForm.resolution"
+        type="textarea"
+        placeholder="出清说明（留痕，≤512 字）"
+        data-testid="omp-integration-exception-batch-input"
+      />
+      <template #footer>
+        <el-button
+          data-testid="omp-integration-exception-batch-cancel"
+          @click="batchResolveDialogVisible = false"
+        >
+          取消
+        </el-button>
+        <el-button
+          type="primary"
+          data-testid="omp-integration-exception-batch-confirm"
+          @click="submitBatchResolve"
+        >
+          确认批量出清
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 批量逐单结果 -->
+    <el-dialog
+      v-model="batchResultVisible"
+      :title="batchResultTitle"
+      width="640px"
+      data-testid="omp-integration-batch-result-dialog"
+    >
+      <div v-if="batchResult" data-testid="omp-integration-batch-result">
+        <p data-testid="omp-integration-batch-result-summary">
+          共 {{ batchResult.total }} 条：成功 {{ batchResult.succeeded }}，失败
+          {{ batchResult.failed }}（部分失败不回滚已成功单）
+        </p>
+        <el-table :data="batchResult.items" data-testid="omp-integration-batch-result-table">
+          <el-table-column prop="id" label="ID" width="90" />
+          <el-table-column label="结果" width="90">
+            <template #default="{ row }">{{ row.success ? '成功' : '失败' }}</template>
+          </el-table-column>
+          <el-table-column label="状态/错误" min-width="320">
+            <template #default="{ row }">
+              {{ row.success ? row.status : `[${row.errorCode}] ${row.message}` }}
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
+      <template #footer>
+        <el-button
+          type="primary"
+          data-testid="omp-integration-batch-result-close"
+          @click="batchResultVisible = false"
+        >
+          关闭
         </el-button>
       </template>
     </el-dialog>

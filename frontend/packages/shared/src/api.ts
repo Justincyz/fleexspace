@@ -31,6 +31,7 @@
 
 import type {
   ApiKeyViewRecord,
+  AuditLogCategory,
   BoxTypeRecord,
   CustomerCreditLimitRecord,
   CustomerRecord,
@@ -100,7 +101,10 @@ import type {
   PlatformConnection,
   PlatformAuthMethod,
   PlatformConnectionStatus,
+  PlatformConnectionHealth,
   PlatformCustomTokenInput,
+  PlatformHealth,
+  PlatformPatrolResult,
   PlatformInventoryMode,
   PlatformLocationMapping,
   PlatformLocationMappingInput,
@@ -5190,21 +5194,28 @@ export function resolveOmpResponsibilityVacuumTodo(
 }
 
 // ---------------------------------------------------------------------------
-// OMP 审计日志只读查询（契约 OMP v1.0.12 新增面；TC-WP01-015 / TC-WP09-008）
+// OMP 审计日志只读查询（契约 OMP v1.0.12 新增面；TC-WP01-015 / TC-WP09-008；
+// v1.0.45 / backend §112 增 category / actorType / keyword 筛选，响应改
+// AuditLogView 并带 category，detail 恒脱敏）
 // ---------------------------------------------------------------------------
 
-/** 与后端 AuditLog 实体逐字对齐（只增不改，本面无写入口） */
+/** 与后端 AuditLogView 逐字对齐（只增不改，本面无写入口；detail 恒脱敏） */
 export interface AuditLogDto {
   id: number
   tenantId?: number
   /** EMPLOYEE / OMS_ACCOUNT / SYSTEM */
   actorType: string
   actorAccount: string | null
+  /** BATCH / CONFIGURATION / CONNECTION / OPERATION */
+  category: AuditLogCategory
   action: string
   targetType: string | null
   targetId: string | null
   detail: string | null
   createdAt?: string
+  updatedAt?: string
+  createdBy?: string | null
+  updatedBy?: string | null
 }
 
 export interface AuditLogPageDto {
@@ -5215,6 +5226,12 @@ export interface AuditLogPageDto {
 }
 
 export interface AuditLogFilter {
+  /** BATCH / CONFIGURATION / CONNECTION / OPERATION，非法由后端 400 明示 */
+  category?: AuditLogCategory
+  /** EMPLOYEE / OMS_ACCOUNT / SYSTEM（等值筛选） */
+  actorType?: string
+  /** 动作/对象/操作者/detail 包含匹配（不分大小写，空白不下发） */
+  keyword?: string
   targetType?: string
   targetId?: string
   action?: string
@@ -5232,6 +5249,9 @@ export function listOmpAuditLogs(
   filter: AuditLogFilter = {},
 ): Promise<AuditLogPageDto> {
   return client.get<AuditLogPageDto>('/api/omp/audit-logs', {
+    category: filter.category,
+    actorType: filter.actorType,
+    keyword: filter.keyword,
     targetType: filter.targetType,
     targetId: filter.targetId,
     action: filter.action,
@@ -7501,6 +7521,51 @@ export function replayOmpIntegrationMessage(
   return client.post<IntegrationMessageDto>(`/api/omp/integration/messages/${id}/replay`, {})
 }
 
+export interface IntegrationBatchResultDto {
+  total: number
+  succeeded: number
+  failed: number
+  items: Array<{
+    id: number
+    success: boolean
+    status: string | null
+    errorCode: string | null
+    message: string | null
+  }>
+}
+
+/** 订单池批量放行（契约 OMP v1.0.44，backend §111）：逐单独立、逐单结果明示 */
+export function batchReleaseOmpOrderPool(
+  client: ApiClient,
+  ids: number[],
+): Promise<IntegrationBatchResultDto> {
+  return client.post<IntegrationBatchResultDto>('/api/omp/integration/order-pool/batch-release', {
+    ids,
+  })
+}
+
+/** 接口异常批量确认出清（resolution ≤512 字） */
+export function batchResolveOmpIntegrationExceptions(
+  client: ApiClient,
+  ids: number[],
+  resolution?: string | null,
+): Promise<IntegrationBatchResultDto> {
+  return client.post<IntegrationBatchResultDto>('/api/omp/integration/exceptions/batch-resolve', {
+    ids,
+    resolution: resolution ?? null,
+  })
+}
+
+/** 接口消息批量重试重放 */
+export function batchReplayOmpIntegrationMessages(
+  client: ApiClient,
+  ids: number[],
+): Promise<IntegrationBatchResultDto> {
+  return client.post<IntegrationBatchResultDto>('/api/omp/integration/messages/batch-replay', {
+    ids,
+  })
+}
+
 export function abandonOmpIntegrationMessage(
   client: ApiClient,
   id: number,
@@ -7762,6 +7827,50 @@ export function listOmpPlatformSyncRuns(
   id: number,
 ): Promise<PlatformSyncRunDto[]> {
   return client.get<PlatformSyncRunDto[]>(`${PLATFORM_BASE}/${id}/sync-runs`)
+}
+
+export interface PlatformConnectionHealthDto {
+  connectionId: number
+  customerId: number
+  platformCode: string
+  shopCode: string
+  status: PlatformConnectionStatus
+  authMethod: PlatformAuthMethod
+  health: PlatformHealth
+  tokenExpiresAt: string | null
+  refreshExpiresAt: string | null
+  secondsToTokenExpiry: number | null
+  secondsToRefreshExpiry: number | null
+  action: string
+}
+
+export function platformConnectionHealthFromDto(
+  dto: PlatformConnectionHealthDto,
+): PlatformConnectionHealth {
+  return {
+    connectionId: dto.connectionId,
+    customerId: dto.customerId,
+    platformCode: dto.platformCode,
+    shopCode: dto.shopCode,
+    status: dto.status,
+    authMethod: dto.authMethod,
+    health: dto.health,
+    tokenExpiresAtIso: dto.tokenExpiresAt,
+    refreshExpiresAtIso: dto.refreshExpiresAt,
+    secondsToTokenExpiry: dto.secondsToTokenExpiry,
+    secondsToRefreshExpiry: dto.secondsToRefreshExpiry,
+    action: dto.action,
+  }
+}
+
+/** 平台连接健康状态面（backend §110）：逐连接健康态/到期/处置指引，令牌不回显 */
+export function listOmpPlatformHealth(client: ApiClient): Promise<PlatformConnectionHealthDto[]> {
+  return client.get<PlatformConnectionHealthDto[]>(`${PLATFORM_BASE}/health`)
+}
+
+/** 手动健康巡检（backend §110）：临期/过期落异常队列去重，过期置 AUTH_EXPIRED */
+export function patrolOmpPlatformHealth(client: ApiClient): Promise<PlatformPatrolResult> {
+  return client.post<PlatformPatrolResult>(`${PLATFORM_BASE}/health/patrol`, {})
 }
 
 /** custom app token 录入（backend §96）：校验通过即授权，token/secret 永不回显 */

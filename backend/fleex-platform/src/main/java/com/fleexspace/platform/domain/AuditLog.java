@@ -23,6 +23,10 @@ public class AuditLog extends BaseEntity {
     @Column(nullable = false, length = 64)
     private String action;
 
+    /** BATCH / CONFIGURATION / CONNECTION / OPERATION（查询分类，写入时派生）。 */
+    @Column(nullable = false, length = 24)
+    private String category = "OPERATION";
+
     @Column(name = "target_type", length = 64)
     private String targetType;
 
@@ -38,6 +42,8 @@ public class AuditLog extends BaseEntity {
     public void setActorAccount(String actorAccount) { this.actorAccount = actorAccount; }
     public String getAction() { return action; }
     public void setAction(String action) { this.action = action; }
+    public String getCategory() { return category; }
+    public void setCategory(String category) { this.category = category; }
     public String getTargetType() { return targetType; }
     public void setTargetType(String targetType) { this.targetType = targetType; }
     public String getTargetId() { return targetId; }

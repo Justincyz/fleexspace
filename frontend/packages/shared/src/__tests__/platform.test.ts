@@ -279,3 +279,118 @@ describe('平台登记档案（backend §98-§103）', () => {
     expect(platformRegistrationProfile('walmart').tokenLabel).toContain('clientId:clientSecret')
   })
 })
+
+import {
+  connectPlatformCustomTokenLocal,
+  listPlatformHealthLocal,
+  patrolPlatformHealthLocal,
+  platformExpiryCountdownLabel,
+  PLATFORM_HEALTH_LABELS,
+} from '../platform'
+import {
+  listOmpPlatformHealth,
+  patrolOmpPlatformHealth,
+  platformConnectionHealthFromDto,
+  type PlatformConnectionHealthDto,
+} from '../api'
+
+/**
+ * 平台连接健康呈现（backend §110，契约 OMP v1.0.43）：健康态派生
+ * 同后端 classify 语义（custom token 恒不误报、临期窗口 access 1 天/
+ * refresh 7 天）、巡检计数/异常去重/过期置 AUTH_EXPIRED、real 两端点
+ * URL 逐字与 DTO 映射（令牌不回显）。
+ */
+describe('平台连接健康（backend §110）', () => {
+  beforeEach(() => resetPlatformMockState())
+
+  it('种子健康派生：Shopify 令牌临期、TikTok 待授权；custom token 不误报', () => {
+    const now = new Date('2026-12-15T12:00:00.000Z')
+    const health = listPlatformHealthLocal(now)
+    expect(health.map((h) => [h.connectionId, h.health])).toEqual([
+      [1, 'TOKEN_EXPIRING_SOON'],
+      [2, 'PENDING_AUTHORIZATION'],
+    ])
+    expect(health[0].secondsToTokenExpiry).toBe(14 * 3600)
+    expect(health[0].action).toContain('自动刷新')
+    expect(health[1].action).toBe('发起授权或录入 token')
+    expect(PLATFORM_HEALTH_LABELS.TOKEN_EXPIRING_SOON).toBe('令牌临期')
+    // custom token 接入后无到期事实，恒 HEALTHY_NO_EXPIRY 不误报
+    connectPlatformCustomTokenLocal(1, { accessToken: 'shpat_demo' })
+    const after = listPlatformHealthLocal(new Date('2027-06-01T00:00:00.000Z'))
+    expect(after.find((h) => h.connectionId === 1)?.health).toBe('HEALTHY_NO_EXPIRY')
+    expect(after.find((h) => h.connectionId === 1)?.action).toBe('无')
+  })
+
+  it('巡检计数/异常去重/过期置 AUTH_EXPIRED，二次巡检不刷屏', () => {
+    // 种子 Shopify refresh 到期 2027-03-15；巡检时刻取其后 → REFRESH_EXPIRED
+    const now = new Date('2027-03-16T00:00:00.000Z')
+    const first = patrolPlatformHealthLocal(now)
+    expect(first).toEqual({
+      scanned: 2,
+      expiringSoon: 0,
+      expired: 1,
+      exceptionsRaised: 1,
+      markedAuthExpired: 1,
+    })
+    expect(listPlatformConnectionsLocal().find((c) => c.id === 1)?.status).toBe('AUTH_EXPIRED')
+    const second = patrolPlatformHealthLocal(now)
+    expect(second.exceptionsRaised).toBe(0)
+    expect(second.expired).toBe(0)
+    expect(listPlatformHealthLocal(now).find((h) => h.connectionId === 1)?.health).toBe(
+      'AUTH_EXPIRED',
+    )
+  })
+
+  it('到期倒计时文案：已过期/天/小时/分钟', () => {
+    expect(platformExpiryCountdownLabel(null)).toBe('—')
+    expect(platformExpiryCountdownLabel(-60)).toBe('已过期')
+    expect(platformExpiryCountdownLabel(2 * 86400 + 3 * 3600)).toBe('剩 2 天 3 小时')
+    expect(platformExpiryCountdownLabel(5 * 3600 + 30 * 60)).toBe('剩 5 小时 30 分')
+    expect(platformExpiryCountdownLabel(45 * 60)).toBe('剩 45 分')
+  })
+
+  it('real 健康两端点 URL 逐字，DTO 映射无令牌字段', async () => {
+    const dto: PlatformConnectionHealthDto = {
+      connectionId: 7,
+      customerId: 1,
+      platformCode: 'shopify',
+      shopCode: 'demo.myshopify.com',
+      status: 'AUTHORIZED',
+      authMethod: 'OAUTH',
+      health: 'REFRESH_EXPIRING_SOON',
+      tokenExpiresAt: '2026-12-17T02:00:00Z',
+      refreshExpiresAt: '2026-12-20T02:00:00Z',
+      secondsToTokenExpiry: 86400,
+      secondsToRefreshExpiry: 345600,
+      action: 'refresh 令牌临期，尽快重新授权以免同步中断',
+    }
+    const calls: unknown[][] = []
+    const client = {
+      get: async (...args: unknown[]) => {
+        calls.push(['get', ...args])
+        return [dto]
+      },
+      post: async (...args: unknown[]) => {
+        calls.push(['post', ...args])
+        return {
+          scanned: 2,
+          expiringSoon: 1,
+          expired: 0,
+          exceptionsRaised: 1,
+          markedAuthExpired: 0,
+        }
+      },
+    } as unknown as ApiClient
+    const list = await listOmpPlatformHealth(client)
+    const patrol = await patrolOmpPlatformHealth(client)
+    expect(calls).toEqual([
+      ['get', '/api/omp/integration/platform-connections/health'],
+      ['post', '/api/omp/integration/platform-connections/health/patrol', {}],
+    ])
+    expect(patrol.scanned).toBe(2)
+    const health = platformConnectionHealthFromDto(list[0])
+    expect(health.health).toBe('REFRESH_EXPIRING_SOON')
+    expect(health.tokenExpiresAtIso).toBe(dto.tokenExpiresAt)
+    expect(health).not.toHaveProperty('accessToken')
+  })
+})

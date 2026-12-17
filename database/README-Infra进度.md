@@ -1121,3 +1121,32 @@ Backend 在分支 `feat/backend-p0005-billing-weights` @ 63697ae 交付 P0005 �
 ### 遗留（转总控）
 
 - 任一其他环境如曾以草案形态应用过第三十一支，落定后校验和变化（头注），须 reset 后重跑全链；本机共享 dev 经实查未应用，无此处置。
+
+## 2026-12-16 · 生产部署就绪清单（Infra Owner，分支 feat/infra-deploy-readiness）
+
+- 汇总生产部署待定项成清单：`开发文档/生产部署就绪清单-20261216.md`——九项（调度主开关 C12、ddl-auto C13、部署环境、Jenkins、凭证密钥注入 C14、固定出口 IP C15、附件卷备份监控、ClamAV 生产部署、租户容量阈值 C16），逐项现状出处（盘点 C12–C16、application.yml、第二十二/二十三支登记、D0014/D0017 B4）+ 推荐默认 + 需 Justin 拍板标记，并给首客上线前必须齐/可随首个对象补的就绪判定建议。
+- 本包只写文档，未改代码/配置/迁移；拍板后逐项另派实现/部署包（prod profile、Jenkins job、备份巡检等）。
+
+## 2026-12-17 · 迁移第三十二支落定（审计 category）（Infra Owner，分支 feat/infra-migration32）
+
+- **背景**：操作审计日志查询面（backend/README §112，承接 TC-WP01-015）提出第三十二支草案 `V20261217110000__add_audit_log_category.sql`——`platform_audit_log` 增 `category` 查询分类列（BATCH/CONFIGURATION/CONNECTION/OPERATION，存量按动作口径回填）+ 分类/操作者/动作三条查询索引；detail 脱敏在应用层写入与回读双重执行，本支不改写存量 detail。无新表。
+- **审核结论**：category varchar(24) 非空默认 'OPERATION' 与 `AuditLog.category`（nullable=false, length=24, 默认 OPERATION）逐项一致；回填 CASE 与 `AuditService.classify` 同序同口径（批量优先、其次连接管理、再次配置变更、其余一般操作，含 PLATFORM_ 前缀归 CONNECTION 先于 SYNC_SETTINGS 配置判定的顺序）；三条索引（tenant+category+id desc / tenant+actor_type+actor_account+id desc / tenant+action+id desc）与查询面筛选/排序口径对齐，既有 (tenant_id,target_type,target_id) 索引保留不冲突。**落定修正：无**（DDL 与草案一字未动，仅头注转落定；既有 31 支原文未动）。
+- **空库全链（隔离库 fleex_m32，共享实例 15457 隔离库/应用 18132，ddl-auto=validate，devseed）**：日志原文 `Migrating schema "public" to version "20261217110000 - add audit log category"`、`Successfully applied 32 migrations to schema "public", now at version v20261217110000`；健康 UP、种子装载完成，`dev-smoke.sh`（BASE=18132）尾行 `SMOKE ALL PASS`。JDBC 回读 flyway=32、public 表=131（130 实体/集合表 + flyway_schema_history，本支无新表表数不变）。
+- **真服务审计腿**：`GET /api/omp/audit-logs?category=OPERATION` 回读种子审计行 category=OPERATION、detail 原样；种子审计 20 行分类回读全 OPERATION。
+- **pg_catalog 实建核对**：category 列 varchar(24)/非空/默认 'OPERATION'；`ck_platform_audit_log_category` 四值 CHECK；三条新索引定义与落定文件逐项相符。
+- **约束探针（直插实测，3 路全符）**：放行 2——category=BATCH 直插、省略 category 回默认 OPERATION。按名拦截 1——category=BOGUS 被 `ck_platform_audit_log_category` 拦截（SQLState 23514）。事务回滚零残留（tenant 999 行数=0）。
+- **存量升级路径（库 fleex_m32_stock）**：先以 `--spring.flyway.target=20261215190000` 应用 31 支（`Successfully applied 31 migrations … v20261215190000`，ddl-auto=none），植入旧口径审计行 9 行（BATCH_RELEASE / ORDER_POOL_BATCH_RELEASE / PLATFORM_CUSTOM_TOKEN_CONNECTED / INTEGRATION_CONNECTION_APPROVED / WAREHOUSE_ROUTING_CONFIG_UPDATED / EXCHANGE_RATE_UPDATED / DASHBOARD_CONFIG_SAVED / CUSTOMER_CREATED / LOGIN），再全链 validate 启动：`Successfully applied 1 migration … now at version v20261217110000`，`Started FleexApplication` validate 冷启通过、健康 UP——回填 BATCH×2/CONNECTION×2/CONFIGURATION×3/OPERATION×2 逐项正确（flyway=32）。
+- **后端全量回归**：后端根 `mvn -B -ntp -o -DforkCount=1 test`（跑前查无并行 surefire；首跑中途运行时重启清 /tmp 致中断，已整轮重跑）→ `BUILD SUCCESS`、`Total time: 18:19 min`，分模块 inventory 33 / inbound 59 / outbound 60 / billing 135 / integration 7 / integration-adapters 43 / fleex-app 402 = **739 全绿**（基线 739 只增不减，Failures 0 / Errors 0 / Skipped 0；模块汇总求和复核一致）。
+- 复验后已停隔离应用；共享 dev 实查 flyway=31（max 20261215190000），第三十二支未曾以草案形态应用共享环境，**无校验和冲突、无需 reset**；其他环境若曾以草案应用，须 reset 后重跑全链。
+
+### 落定处置（本批同批完成）
+
+- 迁移文件头改为落定版并注明审核结论与复验摘要（落定修正：无）。
+- `database/migrations/README.md` 第三十二支条目改为已落定：「32 支覆盖全部 130 实体/集合表（本支无新表，表数不变）」。
+- `database/schema/platform-masterdata-baseline-tables.md` 审计行去草案注转正；`database/schema/README.md` 状态行同步第三十二支落定。
+- `backend/fleex-app/src/main/resources/application-dev.yml` 头注迁移口径同步为「32 支，130 表」（仅头注文字）。
+
+### 遗留（转总控）
+
+- 任一其他环境如曾以草案形态应用过第三十二支，落定后校验和变化（头注），须 reset 后重跑全链；本机共享 dev 经实查未应用，无此处置。
+- Frontend 接：审计日志分类/关键词查询面；QA 接：审计分类/脱敏/三类覆盖腿（backend §112 接续）。

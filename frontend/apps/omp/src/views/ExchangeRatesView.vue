@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus'
 import { confirmBox } from '../confirm'
 import {
   ApiError,
+  classifyAuditLogLocal,
   deleteExchangeRateLocal,
   deleteOmpExchangeRate,
   filterAuditLogsLocal,
@@ -17,6 +18,7 @@ import {
   saveOmpExchangeRate,
   searchExchangeRatesLocal,
   upsertExchangeRateLocal,
+  type AuditLogCategory,
   type AuditLogRecord,
   type ExchangeRateDto,
   type ExchangeRateRecord,
@@ -235,6 +237,7 @@ function dtoToLogRecord(dto: {
   id: number
   actorType: string
   actorAccount: string | null
+  category?: AuditLogCategory
   action: string
   targetType: string | null
   targetId: string | null
@@ -245,6 +248,7 @@ function dtoToLogRecord(dto: {
     id: dto.id,
     actorType: dto.actorType,
     actorAccount: dto.actorAccount,
+    category: dto.category ?? classifyAuditLogLocal(dto.action, dto.targetType),
     action: dto.action,
     targetType: dto.targetType,
     targetId: dto.targetId,

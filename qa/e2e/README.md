@@ -4,7 +4,7 @@
 > 的 API（Playwright request）+ Cucumber 回归套件**完全独立、互不影响**：
 > `run-all.sh` 默认不含本套件，`WITH_E2E=1` 时追加调用（第 49 轮接入，见文末）。
 
-## 当前状态（2026-12-15，第 66 轮选仓/token 页面腿，57 例）
+## 当前状态（2026-12-17，第 77 轮批量操作页面腿，61 例）
 
 - **浏览器已解锁**：Playwright Chromium 经 Justin 2026-12-12 批准下载
   （`~/.cache/ms-playwright/chromium_headless_shell-1255`），三端冒烟

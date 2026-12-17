@@ -227,6 +227,7 @@ interface PlatformMockState {
   skuMappings: PlatformSkuMapping[]
   locationMappings: PlatformLocationMapping[]
   syncRuns: PlatformSyncRun[]
+  healthExceptionMarkers: string[]
   nextId: number
 }
 
@@ -334,6 +335,7 @@ function seedState(): PlatformMockState {
         finishedAtIso: T0,
       },
     ],
+    healthExceptionMarkers: [],
     nextId: 100,
   }
 }
@@ -656,4 +658,197 @@ export function listPlatformSyncRunsLocal(connectionId: number): PlatformSyncRun
   return mockState.syncRuns
     .filter((r) => r.platformConnectionId === connectionId)
     .map((r) => ({ ...r }))
+}
+
+// ---------------------------------------------------------------------------
+// 平台连接健康（backend §110，契约 OMP v1.0.43）：健康态只以本地令牌
+// 到期事实派生（不臆造平台探活）；custom token 无 refresh 不过期恒
+// HEALTHY_NO_EXPIRY 不误报；临期窗口 access 1 天 / refresh 7 天同后端
+// 默认。巡检临期/过期落异常（mock 以标记集去重同后端 marker 口径）、
+// 过期置 AUTH_EXPIRED 停新同步。
+// ---------------------------------------------------------------------------
+
+export type PlatformHealth =
+  | 'HEALTHY'
+  | 'HEALTHY_NO_EXPIRY'
+  | 'TOKEN_EXPIRING_SOON'
+  | 'TOKEN_EXPIRED'
+  | 'REFRESH_EXPIRING_SOON'
+  | 'REFRESH_EXPIRED'
+  | 'PENDING_AUTHORIZATION'
+  | 'AUTHORIZING'
+  | 'AUTH_EXPIRED'
+  | 'SUSPENDED'
+  | 'DISABLED'
+
+export const PLATFORM_HEALTH_LABELS: Record<PlatformHealth, string> = {
+  HEALTHY: '健康',
+  HEALTHY_NO_EXPIRY: '健康（无到期）',
+  TOKEN_EXPIRING_SOON: '令牌临期',
+  TOKEN_EXPIRED: '令牌已过期',
+  REFRESH_EXPIRING_SOON: 'refresh 临期',
+  REFRESH_EXPIRED: 'refresh 已过期',
+  PENDING_AUTHORIZATION: '待授权',
+  AUTHORIZING: '授权中',
+  AUTH_EXPIRED: '授权过期',
+  SUSPENDED: '已暂停',
+  DISABLED: '已解绑',
+}
+
+export const PLATFORM_HEALTH_TAG_TYPES: Record<
+  PlatformHealth,
+  'success' | 'warning' | 'danger' | 'info'
+> = {
+  HEALTHY: 'success',
+  HEALTHY_NO_EXPIRY: 'success',
+  TOKEN_EXPIRING_SOON: 'warning',
+  TOKEN_EXPIRED: 'danger',
+  REFRESH_EXPIRING_SOON: 'warning',
+  REFRESH_EXPIRED: 'danger',
+  PENDING_AUTHORIZATION: 'info',
+  AUTHORIZING: 'info',
+  AUTH_EXPIRED: 'danger',
+  SUSPENDED: 'warning',
+  DISABLED: 'info',
+}
+
+export interface PlatformConnectionHealth {
+  connectionId: number
+  customerId: number
+  platformCode: string
+  shopCode: string
+  status: PlatformConnectionStatus
+  authMethod: PlatformAuthMethod
+  health: PlatformHealth
+  tokenExpiresAtIso: string | null
+  refreshExpiresAtIso: string | null
+  secondsToTokenExpiry: number | null
+  secondsToRefreshExpiry: number | null
+  action: string
+}
+
+export interface PlatformPatrolResult {
+  scanned: number
+  expiringSoon: number
+  expired: number
+  exceptionsRaised: number
+  markedAuthExpired: number
+}
+
+const TOKEN_WARN_AHEAD_MS = 1 * 86400000
+const REFRESH_WARN_AHEAD_MS = 7 * 86400000
+
+function platformHealthAction(health: PlatformHealth): string {
+  switch (health) {
+    case 'HEALTHY':
+    case 'HEALTHY_NO_EXPIRY':
+      return '无'
+    case 'TOKEN_EXPIRING_SOON':
+      return '令牌临期，同步时将自动刷新；留意刷新失败异常'
+    case 'REFRESH_EXPIRING_SOON':
+      return 'refresh 令牌临期，尽快重新授权以免同步中断'
+    case 'TOKEN_EXPIRED':
+    case 'REFRESH_EXPIRED':
+    case 'AUTH_EXPIRED':
+      return '重新授权（或重新录入 token）后恢复同步'
+    case 'PENDING_AUTHORIZATION':
+      return '发起授权或录入 token'
+    case 'AUTHORIZING':
+      return '等待授权回调，超时请重新发起'
+    case 'SUSPENDED':
+      return '运营恢复同步'
+    case 'DISABLED':
+      return '已解绑，如需恢复重新登记'
+  }
+}
+
+function classifyPlatformHealth(conn: PlatformConnection, nowMs: number): PlatformHealth {
+  if (conn.status !== 'AUTHORIZED') return conn.status
+  if (
+    conn.authMethod === 'CUSTOM_TOKEN' ||
+    (conn.tokenExpiresAtIso == null && conn.refreshExpiresAtIso == null)
+  ) {
+    return 'HEALTHY_NO_EXPIRY'
+  }
+  const tokenAt = conn.tokenExpiresAtIso ? Date.parse(conn.tokenExpiresAtIso) : null
+  const refreshAt = conn.refreshExpiresAtIso ? Date.parse(conn.refreshExpiresAtIso) : null
+  if (refreshAt != null && refreshAt <= nowMs) return 'REFRESH_EXPIRED'
+  // mock 无 refresh 令牌存在性字段：refreshExpiresAtIso 有值即视为持有 refresh（同后端 cipher 非空口径）
+  if (tokenAt != null && tokenAt <= nowMs && refreshAt == null) return 'TOKEN_EXPIRED'
+  if (refreshAt != null && refreshAt < nowMs + REFRESH_WARN_AHEAD_MS) {
+    return 'REFRESH_EXPIRING_SOON'
+  }
+  if (tokenAt != null && tokenAt < nowMs + TOKEN_WARN_AHEAD_MS) return 'TOKEN_EXPIRING_SOON'
+  return 'HEALTHY'
+}
+
+function secondsToExpiry(iso: string | null, nowMs: number): number | null {
+  return iso == null ? null : Math.floor((Date.parse(iso) - nowMs) / 1000)
+}
+
+export function listPlatformHealthLocal(now: Date = new Date()): PlatformConnectionHealth[] {
+  const nowMs = now.getTime()
+  return mockState.connections.map((conn) => {
+    const health = classifyPlatformHealth(conn, nowMs)
+    return {
+      connectionId: conn.id,
+      customerId: conn.customerId,
+      platformCode: conn.platformCode,
+      shopCode: conn.shopCode,
+      status: conn.status,
+      authMethod: conn.authMethod,
+      health,
+      tokenExpiresAtIso: conn.tokenExpiresAtIso,
+      refreshExpiresAtIso: conn.refreshExpiresAtIso,
+      secondsToTokenExpiry: secondsToExpiry(conn.tokenExpiresAtIso, nowMs),
+      secondsToRefreshExpiry: secondsToExpiry(conn.refreshExpiresAtIso, nowMs),
+      action: platformHealthAction(health),
+    }
+  })
+}
+
+/** 手动巡检（mock）：临期/过期落异常标记去重，过期置 AUTH_EXPIRED；计数同后端 PatrolResult */
+export function patrolPlatformHealthLocal(now: Date = new Date()): PlatformPatrolResult {
+  const nowMs = now.getTime()
+  const result: PlatformPatrolResult = {
+    scanned: 0,
+    expiringSoon: 0,
+    expired: 0,
+    exceptionsRaised: 0,
+    markedAuthExpired: 0,
+  }
+  for (const conn of mockState.connections) {
+    result.scanned++
+    const health = classifyPlatformHealth(conn, nowMs)
+    if (health === 'TOKEN_EXPIRING_SOON' || health === 'REFRESH_EXPIRING_SOON') {
+      result.expiringSoon++
+      if (raiseHealthOnce(conn, health)) result.exceptionsRaised++
+    } else if (health === 'TOKEN_EXPIRED' || health === 'REFRESH_EXPIRED') {
+      result.expired++
+      if (raiseHealthOnce(conn, health)) result.exceptionsRaised++
+      conn.status = 'AUTH_EXPIRED'
+      conn.updatedAtIso = nowIso()
+      result.markedAuthExpired++
+    }
+  }
+  return result
+}
+
+function raiseHealthOnce(conn: PlatformConnection, health: PlatformHealth): boolean {
+  const marker = `[platform-health:${health}:${conn.id}]`
+  if (mockState.healthExceptionMarkers.includes(marker)) return false
+  mockState.healthExceptionMarkers.push(marker)
+  return true
+}
+
+/** 到期倒计时文案（剩余秒数派生；null 无到期事实呈现 —） */
+export function platformExpiryCountdownLabel(seconds: number | null): string {
+  if (seconds == null) return '—'
+  if (seconds <= 0) return '已过期'
+  const days = Math.floor(seconds / 86400)
+  const hours = Math.floor((seconds % 86400) / 3600)
+  const minutes = Math.floor((seconds % 3600) / 60)
+  if (days > 0) return `剩 ${days} 天 ${hours} 小时`
+  if (hours > 0) return `剩 ${hours} 小时 ${minutes} 分`
+  return `剩 ${Math.max(minutes, 1)} 分`
 }

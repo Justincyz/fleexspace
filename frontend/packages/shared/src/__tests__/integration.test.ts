@@ -23,6 +23,9 @@ import {
   updateIntegrationConnectionLocal,
   upsertIntegrationPairingLocal,
   listIntegrationPairingsLocal,
+  batchReleaseOrderPoolLocal,
+  batchResolveIntegrationExceptionsLocal,
+  batchReplayIntegrationMessagesLocal,
 } from '../integration'
 import {
   forecastPoolEntryFromDto,
@@ -32,6 +35,9 @@ import {
   releaseOmpForecastPool,
   type ApiClient,
   type ForecastPoolEntryDto,
+  batchReleaseOmpOrderPool,
+  batchResolveOmpIntegrationExceptions,
+  batchReplayOmpIntegrationMessages,
 } from '../api'
 
 /**
@@ -287,5 +293,51 @@ describe('对接管理 mock 引擎', () => {
     expect(result.sent).toBe(1)
     expect(result.waiting).toBe(1)
     expect(abandonIntegrationMessageLocal(3).status).toBe('ABANDONED')
+  })
+
+  it('批量放行：逐单独立、部分失败不回滚、去重保序、逐单结果明示（backend §111）', () => {
+    const r = batchReleaseOrderPoolLocal([1, 2, 1, 999])
+    expect(r.total).toBe(3)
+    expect(r.succeeded).toBe(1)
+    expect(r.failed).toBe(2)
+    expect(r.items[0]).toEqual({ id: 1, success: true, status: 'RELEASED', errorCode: null, message: null })
+    expect(r.items[1].success).toBe(false)
+    expect(r.items[1].message).toContain('SKU 待审核挂起')
+    expect(r.items[2].success).toBe(false)
+    expect(r.items[2].message).toContain('不存在')
+    expect(listOrderPoolLocal().find((e) => e.id === 1)?.status).toBe('RELEASED')
+  })
+
+  it('批量出清/重放：部分失败逐条明示，空/超200/非正数整批拒绝', () => {
+    const open = listIntegrationExceptionsLocal('OPEN')
+    const r = batchResolveIntegrationExceptionsLocal([open[0].id, 999], '批量出清说明', 'admin')
+    expect(r.succeeded).toBe(1)
+    expect(r.failed).toBe(1)
+    expect(r.items[0].status).toBe('RESOLVED')
+    const m = batchReplayIntegrationMessagesLocal([4, 2])
+    expect(m.succeeded).toBe(1)
+    expect(m.items[1].message).toContain('SENT')
+    expect(() => batchReleaseOrderPoolLocal([])).toThrow('ids 不能为空')
+    expect(() => batchReleaseOrderPoolLocal(Array.from({ length: 201 }, (_, i) => i + 1))).toThrow('单批最多 200 条')
+    expect(() => batchReplayIntegrationMessagesLocal([0])).toThrow('id 必须为正数')
+    expect(() => batchResolveIntegrationExceptionsLocal([1], 'x'.repeat(513), 'admin')).toThrow('不能超过 512 字')
+  })
+
+  it('real 批量三端点逐字（契约 OMP v1.0.44）', async () => {
+    const calls: unknown[] = []
+    const client = {
+      get: async () => { throw new Error('no get') },
+      post: async (path: string, body: unknown) => { calls.push([path, body]); return { total: 1, succeeded: 1, failed: 0, items: [] } },
+      put: async () => { throw new Error('no put') },
+      delete: async () => { throw new Error('no delete') },
+    } as unknown as ApiClient
+    await batchReleaseOmpOrderPool(client, [1, 2])
+    await batchResolveOmpIntegrationExceptions(client, [3], '说明')
+    await batchReplayOmpIntegrationMessages(client, [4])
+    expect(calls).toEqual([
+      ['/api/omp/integration/order-pool/batch-release', { ids: [1, 2] }],
+      ['/api/omp/integration/exceptions/batch-resolve', { ids: [3], resolution: '说明' }],
+      ['/api/omp/integration/messages/batch-replay', { ids: [4] }],
+    ])
   })
 })

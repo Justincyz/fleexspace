@@ -9,6 +9,7 @@ import com.fleexspace.billing.repo.DashboardConfigRepository;
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
 import com.fleexspace.inventory.service.InTransitQtyPort;
+import com.fleexspace.platform.service.AuditService;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import jakarta.persistence.Query;
@@ -87,11 +88,14 @@ public class DashboardService {
 
     private final DashboardConfigRepository configRepository;
     private final ObjectProvider<InTransitQtyPort> inTransitQtyPort;
+    private final AuditService auditService;
 
     public DashboardService(DashboardConfigRepository configRepository,
-                            ObjectProvider<InTransitQtyPort> inTransitQtyPort) {
+                            ObjectProvider<InTransitQtyPort> inTransitQtyPort,
+                            AuditService auditService) {
         this.configRepository = configRepository;
         this.inTransitQtyPort = inTransitQtyPort;
+        this.auditService = auditService;
     }
 
     public FieldCatalogView fields(End end) {
@@ -147,6 +151,10 @@ public class DashboardService {
                 });
         saved.setItemsJson(writeItems(normalized));
         configRepository.save(saved);
+        auditService.record(tenantId, end == End.OMS ? "OMS_ACCOUNT" : "EMPLOYEE", ownerKey,
+                "DASHBOARD_CONFIG_UPDATED", "DashboardConfig", end.name() + ":" + ownerKey,
+                "visibleKeys=" + normalized.stream().filter(ConfigItem::visible)
+                        .map(ConfigItem::key).toList());
         return new DashboardConfigView(end.name(), ownerKey, true, normalized);
     }
 

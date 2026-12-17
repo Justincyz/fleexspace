@@ -10,6 +10,7 @@ import com.fleexspace.integration.service.OrderPoolService;
 import com.fleexspace.integration.service.ForecastPoolService;
 import com.fleexspace.integration.service.PlatformAutoConfirmService;
 import com.fleexspace.integration.service.PlatformInventoryAutoPushService;
+import com.fleexspace.integration.service.PlatformHealthService;
 import com.fleexspace.integration.service.PlatformSyncService;
 import com.fleexspace.platform.domain.Tenant;
 import com.fleexspace.platform.repo.TenantRepository;
@@ -53,6 +54,7 @@ public class ScheduledJobs {
     private final PlatformAutoConfirmService platformAutoConfirmService;
     private final ForecastPoolService forecastPoolService;
     private final PlatformInventoryAutoPushService platformInventoryAutoPushService;
+    private final PlatformHealthService platformHealthService;
 
     @Value("${fleex.scheduling.jobs.claim-expiry.enabled:true}")
     private boolean claimExpiryEnabled;
@@ -68,6 +70,8 @@ public class ScheduledJobs {
     private boolean integrationDispatchEnabled;
     @Value("${fleex.scheduling.jobs.platform-sync.enabled:true}")
     private boolean platformSyncEnabled;
+    @Value("${fleex.scheduling.jobs.platform-health.enabled:true}")
+    private boolean platformHealthEnabled;
 
     public ScheduledJobs(TenantRepository tenantRepository,
                          ClaimService claimService,
@@ -81,7 +85,8 @@ public class ScheduledJobs {
                          PlatformSyncService platformSyncService,
                          PlatformAutoConfirmService platformAutoConfirmService,
                          ForecastPoolService forecastPoolService,
-                         PlatformInventoryAutoPushService platformInventoryAutoPushService) {
+                         PlatformInventoryAutoPushService platformInventoryAutoPushService,
+                         PlatformHealthService platformHealthService) {
         this.tenantRepository = tenantRepository;
         this.claimService = claimService;
         this.pricingPlanService = pricingPlanService;
@@ -95,6 +100,7 @@ public class ScheduledJobs {
         this.platformAutoConfirmService = platformAutoConfirmService;
         this.forecastPoolService = forecastPoolService;
         this.platformInventoryAutoPushService = platformInventoryAutoPushService;
+        this.platformHealthService = platformHealthService;
     }
 
     /** 认领单到期（创建 +30 天，WP-04 接续点）：每日 03:10 逐租户过期处理。 */
@@ -181,6 +187,16 @@ public class ScheduledJobs {
             return;
         }
         runPerTenant("platform-sync", tenantId -> platformSyncService.syncTenant(tenantId, OPERATOR));
+    }
+
+    /** 平台连接健康巡检：默认每日 08:30 逐租户巡检令牌临期/过期落异常队列。 */
+    @Scheduled(cron = "${fleex.scheduling.jobs.platform-health.cron:0 30 8 * * *}")
+    public void patrolPlatformHealth() {
+        if (!platformHealthEnabled) {
+            return;
+        }
+        runPerTenant("platform-health", tenantId ->
+                platformHealthService.patrol(tenantId, OPERATOR).exceptionsRaised());
     }
 
     /** 逐租户执行并汇总：单租户异常隔离，不影响其余租户与下轮调度。 */

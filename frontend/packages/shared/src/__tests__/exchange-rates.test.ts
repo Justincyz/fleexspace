@@ -136,6 +136,7 @@ describe('OMP 汇率管理 · mock 本地规则（与 SystemSettingService 同�
       id: 205,
       actorType: 'EMPLOYEE',
       actorAccount: 'omp-operator',
+      category: 'CONFIGURATION',
       action: 'EXCHANGE_RATE_UPDATED',
       targetType: 'ExchangeRate',
       targetId: '5',

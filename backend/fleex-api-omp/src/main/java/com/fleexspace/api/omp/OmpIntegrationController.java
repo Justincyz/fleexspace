@@ -18,8 +18,12 @@ import com.fleexspace.integration.service.ForecastPoolService;
 import com.fleexspace.integration.service.OrderPoolService;
 import com.fleexspace.integration.service.PlatformAutoConfirmService;
 import com.fleexspace.integration.service.PlatformInventoryAutoPushService;
+import com.fleexspace.platform.service.AuditService;
 import jakarta.validation.Valid;
+import com.fleexspace.common.error.BizException;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -33,7 +37,10 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.function.Function;
 
 /**
  * OMP：工具模块 · 接口推送记录（OMP-11.7）下的对接管理面（对接一期，
@@ -55,6 +62,7 @@ public class OmpIntegrationController {
     private final PlatformAutoConfirmService autoConfirmService;
     private final PlatformInventoryAutoPushService inventoryAutoPushService;
     private final OmpActorResolver actorResolver;
+    private final AuditService auditService;
 
     public OmpIntegrationController(IntegrationConnectionService connectionService,
                                     IntegrationSupportService supportService,
@@ -63,7 +71,8 @@ public class OmpIntegrationController {
                                     IntegrationOutboxService outboxService,
                                     PlatformAutoConfirmService autoConfirmService,
                                     PlatformInventoryAutoPushService inventoryAutoPushService,
-                                    OmpActorResolver actorResolver) {
+                                    OmpActorResolver actorResolver,
+                                    AuditService auditService) {
         this.connectionService = connectionService;
         this.supportService = supportService;
         this.poolService = poolService;
@@ -72,6 +81,7 @@ public class OmpIntegrationController {
         this.autoConfirmService = autoConfirmService;
         this.inventoryAutoPushService = inventoryAutoPushService;
         this.actorResolver = actorResolver;
+        this.auditService = auditService;
     }
 
     private OmpActorResolver.Actor actor(Long tenantId, String authorization) {
@@ -484,6 +494,99 @@ public class OmpIntegrationController {
             @PathVariable Long id) {
         OmpActorResolver.Actor actor = actor(tenantId, authorization);
         return ApiResponse.ok(MessageView.of(outboxService.abandon(tenantId, id, actor.account())));
+    }
+
+
+    // ------------------------------------------------------------ 批量操作（契约 v1.0.44）
+
+    /** 批量请求：ids 非空、上限 200、逐个正数；重复 id 去重保序。批量拒绝（B12）待拍板不含。 */
+    public record BatchIdsRequest(
+            @NotEmpty(message = "ids 不能为空")
+            @Size(max = 200, message = "单批最多 200 条")
+            List<@NotNull(message = "id 不能为空") @Positive(message = "id 必须为正数") Long> ids) {
+    }
+
+    public record BatchResolveRequest(
+            @NotEmpty(message = "ids 不能为空")
+            @Size(max = 200, message = "单批最多 200 条")
+            List<@NotNull(message = "id 不能为空") @Positive(message = "id 必须为正数") Long> ids,
+            @Size(max = 512, message = "出清说明不能超过 512 字") String resolution) {
+    }
+
+    /** 逐单结果：成功带落定状态，失败带错误码与原文，不静默。 */
+    public record BatchItemResult(Long id, boolean success, String status,
+                                  String errorCode, String message) {
+    }
+
+    public record BatchResult(int total, int succeeded, int failed,
+                              List<BatchItemResult> items) {
+    }
+
+    /**
+     * 逐单独立执行：每单走各自单条服务的事务边界，单条失败只记该条结果、
+     * 不回滚已成功单、不中断后续单（部分失败明示）。
+     */
+    private BatchResult runBatch(List<Long> ids, Function<Long, String> action) {
+        List<BatchItemResult> items = new ArrayList<>();
+        int succeeded = 0;
+        for (Long id : new LinkedHashSet<>(ids)) {
+            try {
+                String status = action.apply(id);
+                items.add(new BatchItemResult(id, true, status, null, null));
+                succeeded++;
+            } catch (BizException e) {
+                items.add(new BatchItemResult(id, false, null,
+                        e.errorCode().name(), e.getMessage()));
+            }
+        }
+        return new BatchResult(items.size(), succeeded, items.size() - succeeded, items);
+    }
+
+    /** 批量汇总审计：只记动作、对象类型与成败计数/ID，不记 resolution 等自由文本。 */
+    private BatchResult auditBatch(Long tenantId, String operator, String action,
+                                   String targetType, BatchResult result) {
+        auditService.record(tenantId, "EMPLOYEE", operator, action, targetType, null,
+                "total=" + result.total() + ",succeeded=" + result.succeeded()
+                        + ",failed=" + result.failed() + ",ids="
+                        + result.items().stream().map(i -> String.valueOf(i.id())).toList());
+        return result;
+    }
+
+    /** 订单池批量放行：逐单复检/建单/提交，校验不绕过。 */
+    @PostMapping("/order-pool/batch-release")
+    public ApiResponse<BatchResult> batchReleasePool(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @Valid @RequestBody BatchIdsRequest req) {
+        OmpActorResolver.Actor actor = actor(tenantId, authorization);
+        return ApiResponse.ok(auditBatch(tenantId, actor.account(),
+                "BATCH_ORDER_POOL_RELEASE", "OrderPoolEntry", runBatch(req.ids(),
+                        id -> poolService.release(tenantId, id, actor.account()).getStatus().name())));
+    }
+
+    /** 接口异常批量确认出清：已出清/不存在逐条明示失败。 */
+    @PostMapping("/exceptions/batch-resolve")
+    public ApiResponse<BatchResult> batchResolveExceptions(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @Valid @RequestBody BatchResolveRequest req) {
+        OmpActorResolver.Actor actor = actor(tenantId, authorization);
+        return ApiResponse.ok(auditBatch(tenantId, actor.account(),
+                "BATCH_EXCEPTION_RESOLVE", "IntegrationException", runBatch(req.ids(),
+                        id -> supportService.resolve(tenantId, id, req.resolution(),
+                                actor.account()).getStatus().name())));
+    }
+
+    /** 接口消息批量重试重放：已发送/入站消息逐条明示失败。 */
+    @PostMapping("/messages/batch-replay")
+    public ApiResponse<BatchResult> batchReplayMessages(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @Valid @RequestBody BatchIdsRequest req) {
+        OmpActorResolver.Actor actor = actor(tenantId, authorization);
+        return ApiResponse.ok(auditBatch(tenantId, actor.account(),
+                "BATCH_MESSAGE_REPLAY", "IntegrationMessage", runBatch(req.ids(),
+                        id -> outboxService.replay(tenantId, id, actor.account()).getStatus().name())));
     }
 
     /**

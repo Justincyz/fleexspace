@@ -348,7 +348,17 @@ public class PlatformConnectionService {
         if (thresholdAction != null) conn.setThresholdAction(thresholdAction);
         if (defaultChannelCode != null) conn.setDefaultChannelCode(blankToNull(defaultChannelCode));
         conn.setUpdatedBy(operator);
-        return connectionRepository.save(conn);
+        conn = connectionRepository.save(conn);
+        auditService.record(tenantId, "EMPLOYEE", operator,
+                "PLATFORM_CONNECTION_SYNC_SETTINGS_UPDATED", "PlatformConnection",
+                String.valueOf(conn.getId()), "inventorySyncEnabled=" + conn.isInventorySyncEnabled()
+                        + ",inventoryMode=" + conn.getInventoryMode()
+                        + ",syncRatioPercent=" + conn.getSyncRatioPercent()
+                        + ",fixedQty=" + conn.getFixedQty()
+                        + ",thresholdQty=" + conn.getThresholdQty()
+                        + ",thresholdAction=" + conn.getThresholdAction()
+                        + ",defaultChannelCode=" + conn.getDefaultChannelCode());
+        return conn;
     }
 
     // ------------------------------------------------------------ 映射维护
@@ -387,6 +397,11 @@ public class PlatformConnectionService {
         mapping.setCreatedBy(mapping.getCreatedBy() == null ? operator : mapping.getCreatedBy());
         mapping.setUpdatedBy(operator);
         mapping = skuMappingRepository.save(mapping);
+        auditService.record(tenantId, "EMPLOYEE", operator,
+                "PLATFORM_SKU_MAPPING_UPDATED", "PlatformConnection",
+                String.valueOf(connectionId), "platformSku=" + mapping.getPlatformSku()
+                        + ",productId=" + mapping.getProductId()
+                        + ",status=" + mapping.getStatus());
         if (product != null) {
             // 订单池 SKU 解析同源：配对中心同步 upsert
             supportService.upsertPairing(tenantId, conn.getIntegrationConnectionId(),
@@ -420,6 +435,10 @@ public class PlatformConnectionService {
         mapping.setCreatedBy(mapping.getCreatedBy() == null ? operator : mapping.getCreatedBy());
         mapping.setUpdatedBy(operator);
         mapping = locationMappingRepository.save(mapping);
+        auditService.record(tenantId, "EMPLOYEE", operator,
+                "PLATFORM_LOCATION_MAPPING_UPDATED", "PlatformConnection",
+                String.valueOf(connectionId), "platformLocationId="
+                        + mapping.getPlatformLocationId() + ",warehouseId=" + warehouseId);
         supportService.upsertPairing(tenantId, conn.getIntegrationConnectionId(),
                 IntegrationPairing.PairingType.WAREHOUSE, platformLocationId.trim(),
                 warehouseId, warehouse.getCode(), operator);

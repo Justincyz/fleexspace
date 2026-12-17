@@ -47,7 +47,7 @@
 | platform_employee_wms_warehouses | 集合 | Employee | 数据范围：WMS 可见仓（规格 §8.2） |
 | platform_employee_visible_customers | 集合 | Employee | 数据范围：可见客户（规格 §8.2） |
 | platform_announcement | 实体 | Announcement | 公告（P0010 / 规格 §10.4）；content_html 为 text；status 枚举 DRAFT/PUBLISHED/DISCARDED；第十八支（已落定）补 push_system（固定 OMS，CHECK 唯一档）/ audience（ALL/SPECIFIC，CHECK）/ permanent / attachments（附件元数据 JSON），扩展两表见 platform-extension-tables.md 公告节 |
-| platform_audit_log | 实体 | AuditLog | 审计留痕；detail varchar(1024) |
+| platform_audit_log | 实体 | AuditLog | 审计留痕；detail varchar(1024) 写入/回读双重脱敏；第三十二支（已落定 2026-12-17）增 category varchar(24) 非空默认 OPERATION（BATCH/CONFIGURATION/CONNECTION/OPERATION 四值 CHECK，存量按动作口径回填）与分类/操作者/动作三条查询索引 |
 | platform_brand_setting | 实体 | BrandSetting | 品牌设置；tenant_id 唯一（租户级一行） |
 | platform_exchange_rate | 实体 | ExchangeRate | 自维护汇率；(tenant_id, from_currency, to_currency) 唯一；rate numeric(19,8) |
 | platform_warning_event | 实体 | WarningEvent | 预警事件（OMP 预警列表/处理数据源）；warning_type 为 String（例外 #5） |

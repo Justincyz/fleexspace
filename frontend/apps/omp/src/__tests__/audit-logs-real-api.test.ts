@@ -9,7 +9,9 @@ import { mountPage, seedSession } from './helpers'
  * 账号簇接线包 · OMP 审计日志页 real 模式（契约 OMP v1.0.12 新增面
  * GET /api/omp/audit-logs；TC-WP01-015 / TC-WP09-008）：筛选参数形状、
  * 时间窗本地时刻 → ISO 转换、服务端分页 total 接入、后端 400 原文透出。
- * 以契约形状 stub fetch 在客户端边界断言；真后端联合实跑由 QA 下一轮做。
+ * 审计查询面（backend §112，契约 OMP v1.0.45）另覆盖 category /
+ * actorType / keyword 下发与分类呈现。以契约形状 stub fetch 在客户端
+ * 边界断言；真后端联合实跑由 QA 下一轮做。
  */
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -44,10 +46,28 @@ async function setInputValue(testId: string, value: string) {
   await settle()
 }
 
+async function chooseSelectOption(testId: string, label: string) {
+  const host = byTestId(testId)
+  const input = host.querySelector('input') as HTMLElement | null
+  ;(input ?? host).click()
+  await settle()
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  await settle()
+  const controls = input?.getAttribute('aria-controls')
+  const scope = controls ? (document.getElementById(controls) ?? document.body) : document.body
+  const item = [...scope.querySelectorAll<HTMLElement>('.el-select-dropdown__item')].find(
+    (el) => el.textContent?.trim() === label,
+  )
+  if (!item) throw new Error(`未找到下拉选项：${label}`)
+  item.click()
+  await settle()
+}
+
 const LOG_ROW = {
   id: 501,
   actorType: 'EMPLOYEE',
   actorAccount: 'omp-admin',
+  category: 'OPERATION',
   action: 'EMPLOYEE_DATA_SCOPE_UPDATED',
   targetType: 'EMPLOYEE',
   targetId: '9',
@@ -115,6 +135,22 @@ describe('OMP 审计日志 real 模式', () => {
     expect(last).toContain('actorAccount=omp-admin')
     expect(last).toContain('page=0')
     expect(last).toContain('size=20')
+  })
+
+  it('分类/操作者类型/关键词按契约下发，分类列呈现中文标签', async () => {
+    const calls = stubFetch()
+    const wrapper = await mountPage(AuditLogsView)
+    await settle()
+    expect(wrapper.text()).toContain('一般操作')
+    await chooseSelectOption('omp-audit-logs-category-select', '一般操作（OPERATION）')
+    await chooseSelectOption('omp-audit-logs-actor-type-select', '员工（EMPLOYEE）')
+    await setInputValue('omp-audit-logs-keyword-input', '员工数据')
+    byTestId('omp-audit-logs-query').click()
+    await settle()
+    const last = calls[calls.length - 1] ?? ''
+    expect(last).toContain('category=OPERATION')
+    expect(last).toContain('actorType=EMPLOYEE')
+    expect(last).toContain(`keyword=${encodeURIComponent('员工数据')}`)
   })
 
   it('后端 400（size 非法）原文落页内错误区，不静默钳制', async () => {

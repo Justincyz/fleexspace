@@ -1,9 +1,32 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMP 管理后台 API
-  version: 1.0.42
+  version: 1.0.45
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.45（2026-12-17，操作审计日志查询面）无操作增减
+    （222 不变）：GET /api/omp/audit-logs 新增 category
+    （BATCH/CONFIGURATION/CONNECTION/OPERATION）、actorType、keyword
+    可选筛选，响应 items 增 category 且 detail 恒脱敏；批量操作、
+    配置变更与连接管理关键动作补审计留痕，密码/令牌/密钥不落审计。
+    迁移第三十二支草案待 Infra 落定。实现与测试见 backend/README
+    §112。需知会 Frontend（审计日志分类/关键词查询面）与 QA
+    （审计分类/脱敏/三类覆盖腿）。
+    变更记录：1.0.44（2026-12-17，订单池批量放行与接口异常批量处置）
+    新增 3 个操作（219 → 222）：POST /api/omp/integration/order-pool/
+    batch-release 批量放行、POST /api/omp/integration/exceptions/
+    batch-resolve 批量确认出清、POST /api/omp/integration/messages/
+    batch-replay 批量重试重放。三者均逐单独立执行、逐单结果明示
+    （total/succeeded/failed + items[].success/status/errorCode/message），
+    部分失败不回滚已成功单；ids 非空、上限 200、重复 id 去重保序。
+    批量拒绝（B12）待拍板，本版不含。实现与测试见 backend/README
+    §111。需知会 Frontend（批量操作面）与 QA（批量腿）。
+    变更记录：1.0.43（2026-12-16，平台连接健康巡检）新增 2 个操作
+    （217 → 219）：GET /api/omp/integration/platform-connections/health
+    连接健康状态面（令牌临期/过期派生、令牌不回显）、POST 同路径
+    /health/patrol 手动巡检（临期/过期落异常队列去重、过期置
+    AUTH_EXPIRED）。实现与测试见 backend/README §110。需知会
+    Frontend（健康呈现）与 QA（健康巡检腿）。
     变更记录：1.0.42（2026-12-16，预报费用回调 + 库存自动回写）
     无操作增减（217 不变）：POST /api/omp/integration/dispatch
     同轮同步预报费用回传入队并冲刷到期 PLATFORM_INVENTORY_PUSH
@@ -1131,20 +1154,23 @@ paths:
   /api/omp/audit-logs:
     get:
       tags: [platform]
-      summary: 审计日志只读查询（TC-WP01-015 / TC-WP09-008：按对象/动作/操作者/时间窗筛选，id 降序分页；v1.0.12 新增）
+      summary: 审计日志只读查询（按分类/对象/动作/操作者/关键词/时间窗筛选，id 降序分页，detail 恒脱敏；v1.0.45 扩展）
       parameters:
         - $ref: '#/components/parameters/TenantId'
         - {name: targetType, in: query, required: false, schema: {type: string}}
         - {name: targetId, in: query, required: false, schema: {type: string}}
         - {name: action, in: query, required: false, schema: {type: string}}
         - {name: actorAccount, in: query, required: false, schema: {type: string}}
+        - {name: category, in: query, required: false, schema: {type: string, enum: [BATCH, CONFIGURATION, CONNECTION, OPERATION]}}
+        - {name: actorType, in: query, required: false, schema: {type: string}}
+        - {name: keyword, in: query, required: false, schema: {type: string, description: 动作/对象/操作者/detail 包含匹配}}
         - {name: from, in: query, required: false, schema: {type: string, format: date-time}}
         - {name: to, in: query, required: false, schema: {type: string, format: date-time}}
         - {name: page, in: query, required: false, schema: {type: integer, default: 0}}
         - {name: size, in: query, required: false, schema: {type: integer, default: 50, description: 1~200，非法回 400 明示}}
       responses:
         '200':
-          description: '{items: AuditLog[], total, page, size}'
+          description: '{items: AuditLogView[], total, page, size}；AuditLogView 含 category，detail 恒脱敏'
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ApiResponse'}
@@ -3008,6 +3034,61 @@ paths:
         '403': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
         '409': {$ref: '#/components/responses/Error'}
+  /api/omp/integration/order-pool/batch-release:
+    post:
+      tags: [integration]
+      summary: 订单池批量放行（逐单独立执行、逐单结果明示，部分失败不回滚成功单；ids 上限200、去重保序）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids: {type: array, minItems: 1, maxItems: 200, items: {type: integer, format: int64, minimum: 1}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+  /api/omp/integration/exceptions/batch-resolve:
+    post:
+      tags: [integration]
+      summary: 接口异常批量确认出清（逐条独立执行、逐条结果明示，部分失败不回滚已出清；ids 上限200、去重保序）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids: {type: array, minItems: 1, maxItems: 200, items: {type: integer, format: int64, minimum: 1}}
+                resolution: {type: string, nullable: true, maxLength: 512}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+  /api/omp/integration/messages/batch-replay:
+    post:
+      tags: [integration]
+      summary: 接口消息批量重试重放（逐条独立执行、逐条结果明示，部分失败不回滚已重放；ids 上限200、去重保序）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids]
+              properties:
+                ids: {type: array, minItems: 1, maxItems: 200, items: {type: integer, format: int64, minimum: 1}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
   /api/omp/integration/dispatch:
     post:
       tags: [integration]
@@ -3098,6 +3179,20 @@ paths:
         '404': {description: 不存在}
     get:
       summary: 平台连接列表
+      responses:
+        '200': {description: 成功}
+        '400': {description: 参数/状态错误}
+        '404': {description: 不存在}
+  /api/omp/integration/platform-connections/health:
+    get:
+      summary: 平台连接健康状态面（令牌临期/过期派生，令牌不回显）
+      responses:
+        '200': {description: 成功}
+        '400': {description: 参数/状态错误}
+        '404': {description: 不存在}
+  /api/omp/integration/platform-connections/health/patrol:
+    post:
+      summary: 手动健康巡检（临期/过期落异常队列去重，过期置 AUTH_EXPIRED）
       responses:
         '200': {description: 成功}
         '400': {description: 参数/状态错误}

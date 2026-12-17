@@ -8,6 +8,7 @@ import com.fleexspace.integration.domain.PlatformLocationMapping;
 import com.fleexspace.integration.domain.PlatformSkuMapping;
 import com.fleexspace.integration.domain.PlatformSyncRun;
 import com.fleexspace.integration.service.PlatformConnectionService;
+import com.fleexspace.integration.service.PlatformHealthService;
 import com.fleexspace.integration.service.PlatformSyncService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -35,13 +36,16 @@ public class OmpPlatformController {
 
     private final PlatformConnectionService connectionService;
     private final PlatformSyncService syncService;
+    private final PlatformHealthService healthService;
     private final OmpActorResolver actorResolver;
 
     public OmpPlatformController(PlatformConnectionService connectionService,
                                  PlatformSyncService syncService,
+                                 PlatformHealthService healthService,
                                  OmpActorResolver actorResolver) {
         this.connectionService = connectionService;
         this.syncService = syncService;
+        this.healthService = healthService;
         this.actorResolver = actorResolver;
     }
 
@@ -260,6 +264,24 @@ public class OmpPlatformController {
                         req.platformFulfillmentRef(), req.carrierName(), req.trackingNo(),
                         req.notifyCustomer(), List.of()),
                 actor.account()));
+    }
+
+    /** 连接健康状态面（令牌临期/过期派生，令牌永不回显）。 */
+    @GetMapping("/health")
+    public ApiResponse<List<PlatformHealthService.ConnectionHealth>> health(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestHeader(value = "Authorization", required = false) String authorization) {
+        actor(tenantId, authorization);
+        return ApiResponse.ok(healthService.health(tenantId));
+    }
+
+    /** 手动健康巡检：临期/过期落异常队列（去重），过期置 AUTH_EXPIRED。 */
+    @PostMapping("/health/patrol")
+    public ApiResponse<PlatformHealthService.PatrolResult> patrol(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestHeader(value = "Authorization", required = false) String authorization) {
+        var actor = actor(tenantId, authorization);
+        return ApiResponse.ok(healthService.patrol(tenantId, actor.account()));
     }
 
     @GetMapping("/{id}/sync-runs")

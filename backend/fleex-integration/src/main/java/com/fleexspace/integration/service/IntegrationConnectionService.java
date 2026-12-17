@@ -270,7 +270,13 @@ public class IntegrationConnectionService {
             replaceScope(tenantId, connectionId, warehouseIds, operator);
         }
         conn.setUpdatedBy(operator);
-        return connectionRepository.save(conn);
+        conn = connectionRepository.save(conn);
+        auditService.record(tenantId, "EMPLOYEE", operator,
+                "INTEGRATION_CONNECTION_SETTINGS_UPDATED", "IntegrationConnection",
+                String.valueOf(conn.getId()), "directRelease=" + conn.isDirectRelease()
+                        + ",callbackUrlConfigured=" + (conn.getCallbackUrl() != null)
+                        + ",warehouseIds=" + warehouseScope(tenantId, connectionId));
+        return conn;
     }
 
     /**

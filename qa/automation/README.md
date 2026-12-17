@@ -675,3 +675,5 @@ WITH_E2E=1 ./run-all.sh  # 全量 + 追加浏览器 E2E（qa/e2e B10 页面卷�
 - 第 73 轮（2026-12-16）：弹窗串行闸（frontend §79）E2E 复跑，Cucumber 401 / E2E 57 全绿零隔离，OMS 公告附件例首跑即绿，偶发消除。见第 73 轮报告。
 - 第 71 轮（2026-12-16）：预报费用回调 + 库存自动回写新卷 wp10-round71-forecast-fee 4 场景；缺陷 D-71-01（无应收行费用单对外空明细）R71-01 隔离，Cucumber 400 passed / 1 隔离，E2E 57 全绿。见第 71 轮报告。
 - 第 75 轮（2026-12-16）：018 页面腿 + A28 中间态 E2E 转化（oms/omp-round75 两 spec，E2E 57→59），Cucumber 401 / E2E 59 全绿；首跑 clamd 扫描偶发 fail-closed 5 红，重启 clamd 整轮重跑转绿。见第 75 轮报告。
+- 第 76 轮（2026-12-16）：平台连接健康巡检新卷 wp10-round76-platform-health 4 场景（健康派生/巡检落点去重/custom 不误报/待授权不误报）+ E2E omp-round76 健康呈现与手动巡检 1 例，Cucumber 405 / E2E 60 全绿零缺陷零隔离。见第 76 轮报告。
+- 第 77 轮（2026-12-17）：批量操作新卷 wp10-round77-batch-ops 3 场景（批量放行/出清重放部分失败去重、整批校验上限）+ E2E omp-round77 勾选逐单呈现 1 例，Cucumber 408 / E2E 61 全绿零缺陷零隔离。见第 77 轮报告。
