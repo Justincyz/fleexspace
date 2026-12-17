@@ -1,7 +1,7 @@
 # Jenkins 与 GitHub Actions 分工提案（已批准）
 
 > 状态：**已批准（用户 2026-12-08 全部批准）**。用户 2026-12-06 定调自动化方向为「Cucumber + Jenkins 之类组合」，
-> 本提案分工定案生效；Jenkins job 本体搭建另行排期，搭建前不改 ci.yml。
+> 本提案分工定案生效；搭建前不改 ci.yml。2026-12-17 B17 定案（D0019）后 job 配置已备：[`jenkins/Jenkinsfile.nightly`](jenkins/Jenkinsfile.nightly) + [`jenkins/README-夜间回归job配置.md`](jenkins/README-夜间回归job配置.md)（夜间 `WITH_E2E=1` 全量含 E2E、白天默认关不变）；Jenkins 本体落位待 Justin 定（生产部署就绪清单第 4 项），落位前不冒充已自动跑。
 
 ## 分工
 

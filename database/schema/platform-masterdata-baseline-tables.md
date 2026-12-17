@@ -72,7 +72,7 @@
 | md_customer_api_key | 实体 | CustomerApiKey | API 密钥对；(tenant_id, app_key) 唯一 |
 | md_customer_balances | 集合 | Customer | 多币种余额 Map；例外 #4 |
 | md_customer_usable_warehouses | 集合 | Customer | 客户可用仓库集合 |
-| md_product | 实体 | Product | 产品；(tenant_id, customer_id, sku) 唯一（D0006 客户内唯一口径）；kind 枚举 NORMAL/COMBO；status 枚举 PENDING_REVIEW/ APPROVED/REJECTED |
+| md_product | 实体 | Product | 产品；(tenant_id, customer_id, sku) 唯一（D0006 客户内唯一口径）；kind 枚举 NORMAL/COMBO；status 枚举 PENDING_REVIEW/ APPROVED/REJECTED（REJECTED 时 review_reason 必填非空白，第三十三支 `ck_md_product_rejected_reason` 落库兜底） |
 | md_product_component | 实体 | ProductComponent | 组合品构成；(tenant_id, combo_product_id, component_product_id) 唯一 |
 | md_box_type | 实体 | BoxType | 包材/箱型；(tenant_id, customer_id, barcode) 唯一 |
 | md_sequence_counter | 实体 | SequenceCounter | 编号序列计数器；例外 #2；(tenant_id, seq_name) 唯一 |

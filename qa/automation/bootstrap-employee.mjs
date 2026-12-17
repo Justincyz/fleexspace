@@ -17,7 +17,9 @@
  *   5) 凭据写 /tmp/fleex-qa-employee.env（lib/employee-env.ts 消费）。
  *
  * 角色权限为一级节点代码（OMP-1 客户管理 / OMP-2 产品审核 / OMP-3 仓库
- * 管理 / OMP-4 权限&账号；WMS-1 入库 / WMS-3 出库 / WMS-2 基础数据）：
+ * 管理 / OMP-4 权限&账号 / OMP-15 数据看板；WMS-1 入库 / WMS-3 出库 /
+ * WMS-2 基础数据 / WMS-13 数据看板；首页节点为 D0019 B16② 首页
+ * 数据面权限门后既有首页腿所需，第 79 轮补齐）：
  * PermissionCatalog.expandSelection 按代码级联展开子孙，传节点名只会
  * 作为自由字符串原样落库、不产生任何代码权限（2026-12-11 QA 第 47 轮
  * 实证：P0011 责任面以 OMP-4.1.2/4.1.7/4.2.2 判定，名义权限全被 403，
@@ -37,8 +39,8 @@ const EMP = {
   password: 'QaAuto!2345',
   name: 'QA 自动化员工',
   roleName: 'QA自动化全权限角色',
-  ompPermissions: ['OMP-1', 'OMP-2', 'OMP-3', 'OMP-4'],
-  wmsPermissions: ['WMS-1', 'WMS-3', 'WMS-2'],
+  ompPermissions: ['OMP-1', 'OMP-2', 'OMP-3', 'OMP-4', 'OMP-15'],
+  wmsPermissions: ['WMS-1', 'WMS-3', 'WMS-2', 'WMS-13'],
 };
 
 function readTenantId() {

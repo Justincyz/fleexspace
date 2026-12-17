@@ -1,0 +1,107 @@
+// ============================================================
+// Jenkinsfile.nightly — 飞思博物流管理体系夜间全量回归（B17）
+//
+// 口径来源：
+//   - 决策 D0019 B17（Justin 2026-12-17 批准 B12–B18 全按推荐默认）：
+//     夜间全量回归含 E2E 挂 Jenkins 自动跑，白天 run-all 默认关
+//     E2E 现状不变。
+//   - qa/config/Jenkins分工提案.md（2026-12-08 已批准）：Jenkins 只补
+//     夜间全量一层，提交级 CI 仍走 GitHub Actions；job 只调仓库
+//     脚本一条命令，不在 Jenkinsfile 里重写测试逻辑（逻辑以
+//     qa/automation/run-all.sh 为唯一口径）。
+//   - 规格 §12 夜间全量回归条（补丁 P0019 并入）。
+//
+// 落位：Jenkins 本体装在哪台机器待 Justin 定（生产部署就绪清单
+// 第 4 项）；本文件为可直接挂载的 job 配置，落位定后按同目录
+// README-夜间回归job配置.md 建 job（Pipeline script from SCM，
+// Script Path 指向本文件），无需改本文件内容。
+// 凭据：源码凭据走 Jenkins 凭据库，不落仓库；本 job 不需要
+// 任何业务/平台真实凭证（全量跑在本地隔离栈 + 种子数据上）。
+// ============================================================
+
+pipeline {
+    agent {
+        // 节点标签落位时按实际机器改；要求见同目录 README 前置清单：
+        // Linux、Node >= 20、JDK 21、Maven、Playwright 浏览器、
+        // clamd 127.0.0.1:3310 在跑（run-all 强制 clamav provider，
+        // clamd 不在跑时公告附件腿按 fail-closed 红灯，属环境问题）。
+        label 'fleexspace-nightly'
+    }
+
+    options {
+        // 夜间全量与手动里程碑回归共用同一 job：禁止并发，
+        // 两栈（dev 栈 + E2E 独立栈）端口固定，并发必撞。
+        disableConcurrentBuilds()
+        timestamps()
+        // 全量含 E2E 实测十分钟级；上限给足但防挂死占节点到天亮。
+        timeout(time: 90, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '30', artifactNumToKeepStr: '30'))
+    }
+
+    triggers {
+        // 每日 02:00 Asia/Shanghai（H 分钟散列防整点拥堵）；
+        // 手动触发即里程碑回归（分工提案口径，同 job）。
+        cron('TZ=Asia/Shanghai\nH 2 * * *')
+    }
+
+    environment {
+        // B17 核心：夜间开 E2E。白天手动 run-all 不带此变量，
+        // 默认关 E2E 现状不变（D0019 B17）。
+        WITH_E2E = '1'
+        JAVA_HOME = "${env.JAVA_HOME ?: '/usr/lib/jvm/java-21-openjdk'}"
+    }
+
+    stages {
+        stage('检出') {
+            steps {
+                checkout scm
+                sh 'git log --oneline -1'
+            }
+        }
+
+        stage('环境前置核查') {
+            steps {
+                // 只核查不安装：缺什么明示红在这一段，次日晨报
+                // 按环境问题归因，不与产品缺陷混淆。
+                sh '''
+                    set -e
+                    java -version
+                    node --version
+                    mvn --version | head -1 || ~/workspace/tools/apache-maven-3.9.9/bin/mvn --version | head -1
+                    # clamd 探活（run-all 强制 FLEEX_ANNOUNCEMENT_ATTACHMENT_SCAN_PROVIDER=clamav）
+                    (exec 3<>/dev/tcp/127.0.0.1/3310 && printf 'PING\\n' >&3 && head -c 4 <&3 | grep -q PONG) \
+                      || { echo 'clamd 127.0.0.1:3310 未响应 PING：先起 clamd（scripts/clamav-local.sh start 或系统 clamav-daemon）'; exit 1; }
+                    echo 'clamd PING ok'
+                '''
+            }
+        }
+
+        stage('夜间全量回归（含 E2E）') {
+            steps {
+                // 唯一命令口径：起 dev 后端+种子 → 严格模式重启 →
+                // Playwright API → Cucumber → 停 dev 栈 → E2E 独立栈。
+                // 任一腿红脚本非零退出，本 stage 红、报告照常归档。
+                sh 'WITH_E2E=1 ./qa/automation/run-all.sh'
+            }
+        }
+    }
+
+    post {
+        always {
+            // 三份 HTML 报告归档 30 天（分工提案口径）；
+            // allowEmptyArchive：前置段就红时无报告，不二次报错掩盖根因。
+            archiveArtifacts artifacts: 'qa/automation/playwright-report/**,qa/automation/regression/reports/**,qa/e2e/playwright-report/**',
+                             allowEmptyArchive: true, fingerprint: false
+        }
+        failure {
+            // 失败口径（分工提案）：夜间红 = 缺陷信号，不自动回滚、
+            // 不自动开单；QA 次日核验轮次归因（环境/种子/真实缺陷），
+            // 真实缺陷按 S 级进 QA 报告。通知通道落位时接
+            // （开发日报通道），此处只留明示日志行供晨报抓取。
+            echo 'NIGHTLY REGRESSION FAILED：报告见本 build artifacts，待 QA 次日归因（环境/种子/真实缺陷）'
+        }
+        success {
+            echo 'NIGHTLY REGRESSION ALL PASS（含 E2E）'
+        }
+    }
+}

@@ -188,7 +188,7 @@ export const OMP_MENUS: MenuNode[] = [
     children: [
       { code: 'omp.pricing.freight', title: '物流费', path: '/pricing/freight' },
       { code: 'omp.pricing.fees', title: '操作费', path: '/pricing/fees' },
-      { code: 'omp.pricing.rent', title: '仓租费', path: '/pricing/rent' },
+      { code: 'omp.pricing.rent', title: '仓租费', path: '/pricing/rent', hidden: true }, // D0019 B14 锁藏：不展示、权限节点保留
       { code: 'omp.pricing.plans', title: '总报价方案', path: '/pricing/plans' },
     ],
   },
@@ -704,7 +704,7 @@ export async function mockLogin(
  * - warehouses / customers 用 /me 下发清单（{id, code, name, timezone}）：
  *   WarehouseOption.timeZone 消费下发 timezone 原值（D-53-02 装配消费包，
  *   退役空串置空；旧载荷缺字段防御性置空串，呈现层 §58 兜底明示）；
- *   currency 仍不在装配口径内，置空串不臆造；permissions 原样保存目录码集。
+ *   currency 消费下发原值（D0019 B16①，旧载荷缺字段防御置空串）；permissions 原样保存目录码集。
  * 装配只是呈现层：授权边界仍在服务端各业务端点（规格 §8.2）。
  */
 export function buildLoginResultFromEmployeeMe(
@@ -734,7 +734,7 @@ export function buildLoginResultFromEmployeeMe(
       code: w.code,
       name: w.name,
       timeZone: w.timezone ?? '',
-      currency: '',
+      currency: w.currency ?? '',
     })),
     customers: me.customers.map((c) => ({ id: c.id, code: c.code, name: c.name })),
   }
@@ -771,7 +771,7 @@ export function buildLoginResultFromOmsMe(
       code: w.code,
       name: w.name,
       timeZone: w.timezone ?? '',
-      currency: '',
+      currency: w.currency ?? '',
     })),
     customers: [],
   }

@@ -1,9 +1,15 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMS 客户端 API
-  version: 1.0.32
+  version: 1.0.33
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.33（2026-12-17，B16 后端小项，D0019 B16①）无操作
+    增减（93 不变）：GET /api/oms/auth/me 的 warehouses 逐仓新增
+    currency（仓库结算币种原值，与 timezone 同批下发，三端同源）。
+    OMS 权限树无首页节点，首页数据面不新造节点、维持账号定界
+    （D0019 B16②）。实现与测试见 backend/README §113。需知会
+    Frontend（/me 币种消费已备）与 QA（币种下发腿）。
     变更记录：1.0.32（2026-12-15，A25 前置：入库预计到达服务端
     字段，盘点 B11）无操作增减（93 个不变）：POST /api/oms/
     inbound-orders 的 InboundCreate 新增可空字段 expectedArrivalDate

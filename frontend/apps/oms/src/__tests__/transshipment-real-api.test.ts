@@ -437,7 +437,7 @@ describe('OMS 转运单页 · real 模式（契约 v1.0.8）', () => {
     seedSub('sub01', [], [HOME_NODE])
     const denied = await createExists()
     expect(denied.exists).toBe(false)
-    expect(denied.text).toContain('建单入口已收起')
+    expect(denied.text).toContain('本页不可见') // D0019 B16③ 整页收起
 
     // 景 2 · 授予目录子孙 OMS-3.1.5：后端叶子同链覆盖命中，转运节点下发在集内 → 门开
     seedSub('sub02', ['OMS-3.1.5'], [HOME_NODE, TRANSSHIPMENT_NODE])

@@ -31,10 +31,10 @@
 | customer_id / warehouse_id | bigint 非空 | 发起客户与出库仓（无外键） |
 | stage | varchar(16) 非空 | 发起截单时订单所处阶段快照，决定 WMS 处置路径：`PRE_WAVE` 已提交待处理、未入波次（货未动，确认即直接取消）/ `IN_WAVE` 已入波次未拣货完成 / `PICKED` 已拣货待复核 / `PACKED` 已打包待出库（后三者须移出波次并回库上架） |
 | status | varchar(16) 非空 | `REQUESTED` 待 WMS 处置 → `COMPLETED` 已确认收口 / `REJECTED` 已拒绝（订单继续出库） |
-| completion_mode | varchar(20) | 完成方式，`COMPLETED` 时必填（条件必填由应用层在确认事务内维护，DB 只落值域 CHECK，见迁移评审发现 1）：`DIRECT_CANCEL` 直接取消（货未动）/ `RETURN_TO_STOCK` 回库上架（货已动） |
+| completion_mode | varchar(20) | 完成方式，`COMPLETED` 时必填（应用层确认事务内维护 + 第三十三支 V20261217130000 状态条件 CHECK `ck_out_interception_completed_mode` 落库兜底；`RETURN_TO_STOCK` 时 `return_to_stock_doc_no` 非空白同支 `ck_out_interception_return_doc_no`）：`DIRECT_CANCEL` 直接取消（货未动）/ `RETURN_TO_STOCK` 回库上架（货已动） |
 | return_to_stock_doc_no | varchar(32) | 回库上架单号，`RETURN_TO_STOCK` 完成时回填，入口跳转凭据——领星坏死点之一是跳错单号，复刻须精确关联 |
 | reason | varchar(512) | 客户发起原因（可空） |
-| reject_reason | varchar(512) | WMS 拒绝原因，`REJECTED` 时必填、OMS 可见（条件必填同 completion_mode 口径） |
+| reject_reason | varchar(512) | WMS 拒绝原因，`REJECTED` 时必填非空白、OMS 可见（第三十三支 `ck_out_interception_rejected_reason` 落库兜底） |
 
 索引：`idx_out_interception_request_queue`（tenant_id + warehouse_id + status + created_at，WMS 截单处理队列 FIFO 取单）、`idx_out_interception_request_order`（按出库单反查）。
 

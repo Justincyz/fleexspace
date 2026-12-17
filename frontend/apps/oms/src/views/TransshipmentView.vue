@@ -350,7 +350,13 @@ async function submitCreate() {
 </script>
 
 <template>
-  <div>
+  <div v-if="!canCreate">
+    <h2 class="page-title">转运</h2>
+    <el-alert
+type="warning" show-icon :closable="false" data-testid="oms-transshipment-forbidden"
+      title="当前账号角色无「转运单」权限：本页不可见（菜单未装配，直链同样收口，D0019 B16③）。" />
+  </div>
+  <div v-else>
     <h2 class="page-title">转运</h2>
     <p class="note">
       转运单由本页建单、仓库逐箱收货后按行出库关单；未收齐禁止出库关单（拦截留痕在详情可见）。转运全程不生成费用单，计费基数经详情「计费留痕」呈现。
@@ -373,13 +379,10 @@ async function submitCreate() {
           />
         </el-select>
       </el-form-item>
-      <el-form-item v-if="canCreate">
+      <el-form-item>
         <el-button type="primary" data-testid="oms-transshipment-create" @click="openCreate"
           >新建转运单</el-button
         >
-      </el-form-item>
-      <el-form-item v-else>
-        <span class="note">当前账号角色无「转运单」建单权限（D0004），建单入口已收起</span>
       </el-form-item>
     </el-form>
     <el-alert

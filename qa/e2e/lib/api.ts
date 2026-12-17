@@ -509,6 +509,51 @@ export async function discardAnnouncementFixture(announcementId: number): Promis
   await api('POST', `/api/omp/announcements/${announcementId}/discard`, { token: admin.token });
 }
 
+/** 预置一条已发布（全员、常驻）指定正文公告（第 79 轮消毒渲染页面腿）。 */
+export async function publishAnnouncementContentFixture(
+  title: string,
+  contentHtml: string,
+): Promise<{ announcementId: number; title: string }> {
+  const admin = await announcementAdminFixture();
+  const ann = await api<{ id: number }>('POST', '/api/omp/announcements', {
+    token: admin.token,
+    body: { title, contentHtml, audience: 'ALL', permanent: true },
+  });
+  await api('POST', `/api/omp/announcements/${ann.id}/publish`, { token: admin.token });
+  return { announcementId: ann.id, title };
+}
+
+export interface EmployeeFixture {
+  account: string;
+  password: string;
+  token: string;
+}
+
+/** 经 REST 建指定权限员工夹具（第 79 轮仓租费锁藏页面腿：持报价设置节点）。 */
+export async function employeeFixture(
+  label: string,
+  ompPermissions: string[],
+  wmsPermissions: string[] = [],
+): Promise<EmployeeFixture> {
+  const token = await employeeToken();
+  const suffix = `${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`;
+  const role = await api<{ id: number }>('POST', '/api/omp/roles', {
+    token,
+    body: { name: `E2E-${label}角色-${suffix}`, ompPermissions, wmsPermissions },
+  });
+  const account = `e2e${label}${suffix}`.slice(0, 32);
+  const password = 'E2eFix!2345';
+  await api('POST', '/api/omp/employees', {
+    token,
+    body: { account, name: `E2E ${label} 员工`, password, roleId: role.id },
+  });
+  const data = await api<{ token?: string }>('POST', '/api/omp/auth/login', {
+    body: { account, password },
+  });
+  if (!data.token) throw new Error(`员工夹具 ${label} 登录未回令牌`);
+  return { account, password, token: data.token };
+}
+
 // ---- 第 56 轮外部对接一期页面腿夹具（D0015，frontend/README §62/§63） ----
 
 export interface IntegrationAdminFixture {

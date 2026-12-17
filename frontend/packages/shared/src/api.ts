@@ -792,6 +792,8 @@ export interface MeWarehouseDto {
   name: string
   /** 仓库实体时区原值（D-53-02 后端腿：三端 /me 逐仓下发，契约 OMS/OMP v1.0.25、WMS v1.0.21） */
   timezone: string
+  /** 仓库结算币种（D0019 B16① 随 /me 下发；旧载荷可缺，缺时装配置空串） */
+  currency?: string
 }
 
 export interface MeCustomerDto {

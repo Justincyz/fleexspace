@@ -1,9 +1,17 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · WMS 仓库作业端 API
-  version: 1.0.25
+  version: 1.0.26
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.26（2026-12-17，B16 后端小项，D0019 B16①②）无操作
+    增减（109 不变）：GET /api/wms/auth/me 的 warehouses 逐仓新增
+    currency（仓库结算币种原值，与 timezone 同批下发）；首页数据面
+    （GET /api/wms/home/summary、/home/range、/dashboard/values）挂
+    既有首页节点 WMS-13（数据看板查看 WMS-13.1.1，祖先勾选覆盖，
+    按 WMS 权限集判定），无节点员工直链回 403 FORBIDDEN。实现与
+    测试见 backend/README §113。需知会 Frontend（/me 币种消费已备、
+    首页无权限呈现）与 QA（币种下发/首页权限门腿）。
     变更记录：1.0.25（2026-12-15，A25 前置：入库预计到达服务端
     字段，盘点 B11）无操作增减（109 个不变）：入库单单头（列表/
     详情）新增 expectedArrivalDate（预计到达日期 yyyy-MM-dd，可空；
@@ -1809,6 +1817,7 @@ paths:
         - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
   /api/wms/home/range:
     get:
       tags: [dashboard]
@@ -1822,6 +1831,7 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
   /api/wms/dashboard/fields:
     get:
       tags: [dashboard]
@@ -1875,6 +1885,7 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
 components:
   securitySchemes:
     BearerAuth:

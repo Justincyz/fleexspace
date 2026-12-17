@@ -23,6 +23,7 @@ import {
   stripHiddenMenus,
   type MenuNode,
   type OmsAnnouncementRecord,
+  sanitizeAnnouncementHtml,
 } from '@fleex/shared'
 import { clearSession, session, updateContext } from '../session'
 import { releaseAnnouncementGate, resetAnnouncementGate } from '../dialogGate'
@@ -301,7 +302,8 @@ function onCommand(command: string) {
         <el-tag v-if="item.permanent" size="small" type="success">常驻公告区</el-tag>
       </div>
       <!-- 公告正文为运营录入的富文本 HTML，按原文呈现（OmsAnnouncementView 展示字段） -->
-      <div class="popup-item-content" v-html="item.contentHtml" />
+      <!-- eslint-disable-next-line vue/no-v-html -- D0019 B13：正文经白名单消毒后渲染 -->
+      <div class="popup-item-content" v-html="sanitizeAnnouncementHtml(item.contentHtml)" />
       <ul v-if="item.attachments.length" class="popup-item-attachments">
         <li v-for="att in item.attachments" :key="att.id" class="popup-attachment-item">
           <span>附件：{{ att.fileName }}（{{ formatAttachmentSize(att.sizeBytes) }}）</span>

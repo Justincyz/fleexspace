@@ -29,8 +29,12 @@ public class CredentialCipher {
 
     private static final Logger log = LoggerFactory.getLogger(CredentialCipher.class);
     private static final SecureRandom RANDOM = new SecureRandom();
-    /** 开发占位密钥（仅未配置时）：生产必须经环境变量注入，见类注释。 */
-    private static final String DEV_PLACEHOLDER_KEY_B64 =
+    /**
+     * 开发占位密钥（仅未配置时）：生产必须经环境变量注入，见类注释。
+     * 公开常量供 prod 启动校验（ProdProfileStartupValidator）比对拒绝，
+     * 占位值本身非秘密（源码公开），真实密钥永不入代码。
+     */
+    public static final String DEV_PLACEHOLDER_KEY_B64 =
             "ZmxlZXhEZXZQbGFjZWhvbGRlcktleURvTm90VXNlMDA=";
 
     private final SecretKeySpec key;

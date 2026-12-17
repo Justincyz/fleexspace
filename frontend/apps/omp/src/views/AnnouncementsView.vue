@@ -41,8 +41,13 @@ import {
   type AnnouncementAudienceCode,
   type AnnouncementRecord,
   type AnnouncementStatusCode,
+  sanitizeAnnouncementHtml,
 } from '@fleex/shared'
 import { session } from '../session'
+import { useMenuGate } from '../menu-gate'
+
+/** 高危按钮门（D0019 B16④）：发布/废弃无公告设置节点不呈现 */
+const canHighRisk = useMenuGate('omp.system.announcements')
 
 /**
  * 公告设置（系统设置 · P0010 / 规格 §10.4，契约 OMP v1.0.26；后端 §67/§76）：
@@ -659,7 +664,7 @@ function statusTagType(status: AnnouncementStatusCode): 'info' | 'success' | 'wa
             编辑
           </el-button>
           <el-button
-            v-if="row.status === 'DRAFT'"
+            v-if="canHighRisk && row.status === 'DRAFT'"
             size="small"
             type="primary"
             plain
@@ -669,7 +674,7 @@ function statusTagType(status: AnnouncementStatusCode): 'info' | 'success' | 'wa
             发布
           </el-button>
           <el-button
-            v-if="row.status !== 'DISCARDED'"
+            v-if="canHighRisk && row.status !== 'DISCARDED'"
             size="small"
             type="danger"
             plain
@@ -724,7 +729,8 @@ function statusTagType(status: AnnouncementStatusCode): 'info' | 'success' | 'wa
         </el-descriptions>
         <h4 class="detail-subhead">正文</h4>
         <!-- 公告正文为运营录入的富文本 HTML，按原文呈现（与 OMS 展示面同形） -->
-        <div class="announcement-content" v-html="detailRow.contentHtml" />
+        <!-- eslint-disable-next-line vue/no-v-html -- D0019 B13：正文经白名单消毒后渲染 -->
+        <div class="announcement-content" v-html="sanitizeAnnouncementHtml(detailRow.contentHtml)" />
         <h4 class="detail-subhead">附件</h4>
         <div data-testid="omp-announcements-detail-attachments">
           <p v-if="!detailRow.attachments.length" class="note">无附件。</p>

@@ -1,0 +1,86 @@
+# ============================================================
+# prod profile（预备，2026-12-17 Infra Owner，分支 feat/infra-prod-profile）
+#   依据：开发文档/生产部署就绪清单-20261216.md 推荐默认（第 1/2/5/8 项）。
+#   状态：仅备配置与启动校验，尚未部署；以下拍板项仍待 Justin 定案，
+#         本文件不构成部署执行：
+#     - 部署环境选型/地域/规格预算/域名（清单第 3 项）
+#     - 调度主开关开启时点（清单第 1 项）：本 profile 只把开关 env 化，
+#       默认仍关，开启前须逐子任务核对 cron 时区
+#     - 凭证密钥生成与保管人（清单第 5 项）：密钥经部署平台密钥管理
+#       注入，不入 git/镜像/配置文件明文
+#     - 附件卷备份保留期与异地落点（清单第 7 项）、租户容量阈值
+#       数值（清单第 9 项）、Jenkins 落位（清单第 4 项）、固定出口
+#       IP（清单第 6 项，随首个白名单厂商）
+#   激活：--spring.profiles.active=prod（不得与 dev/devseed 同开，
+#         启动校验 ProdProfileStartupValidator 拒绝同开与违规配置）
+#   必填环境变量（无默认值，缺失即启动失败，不回落开发口径）：
+#     DB_URL / DB_USERNAME / DB_PASSWORD
+#     FLEEX_INTEGRATION_CREDENTIAL_KEY（base64 32 字节真实密钥）
+#     FLEEX_ANNOUNCEMENT_ATTACHMENT_ROOT（附件持久卷绝对路径，
+#       纳入与数据库相协调的备份，不得用代码目录/容器临时层）
+#   可选环境变量：PORT（默认 8080）、FLYWAY_LOCATIONS（迁移文件落位，
+#     默认相对路径仅作兜底，部署形态定案后按实际路径注入）、
+#     FLEEX_SCHEDULING_ENABLED（默认 false，见上拍板项）、
+#     FLEEX_CLAMAV_HOST / FLEEX_CLAMAV_PORT（默认本机 127.0.0.1:3310，
+#     clamd 同机/内网部署 + freshclam 更新归部署包）
+# ============================================================
+spring:
+  datasource:
+    # 无默认值：生产连接信息必须经环境注入，开发默认（fleex_dev/fleex）
+    # 不得带入生产；启动校验另拒开发默认口令与开发库名。
+    url: ${DB_URL}
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+  flyway:
+    # 清单第 2 项推荐默认：生产 Flyway 开、validate-on-migrate 开；
+    # 迁移为唯一结构变更通道（AGENTS.md §8）。
+    enabled: true
+    locations: ${FLYWAY_LOCATIONS:filesystem:../database/migrations}
+    baseline-on-migrate: false
+    validate-on-migrate: true
+  jpa:
+    hibernate:
+      # 清单第 2 项：生产 validate，update 绝不带入生产。
+      ddl-auto: validate
+server:
+  port: ${PORT:8080}
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never
+fleex:
+  security:
+    # legacy 过渡开关生产硬关（不 env 化防误开；启动校验另拒开态，
+    # 含命令行/环境变量覆盖开态的情形）。
+    legacy-header-mode: false
+  scheduling:
+    # 清单第 1 项：开关 env 化，默认关；开启时点待 Justin 拍板，
+    # 开启前逐子任务核对 cron 时区（仓租日结/认领到期为业务必需，
+    # platform-sync 待首个平台真实联通再开）。子任务开关沿用
+    # application.yml 口径，本文件不擅自改动。
+    enabled: ${FLEEX_SCHEDULING_ENABLED:false}
+  announcement:
+    attachment:
+      storage-root: ${FLEEX_ANNOUNCEMENT_ATTACHMENT_ROOT}
+      # 清单第 8 项 / D0017 B4：生产强制 ClamAV 扫描，require-scan
+      # 明示开（provider=clamav 时服务层亦强制生效）；扫描器不可用
+      # fail-closed 拒收，附件不以 NOT_SCANNED 上线。provider 硬写
+      # clamav 不 env 化，启动校验另拒 noop/其他 provider。
+      require-scan: true
+      scan:
+        provider: clamav
+        clamav:
+          host: ${FLEEX_CLAMAV_HOST:127.0.0.1}
+          port: ${FLEEX_CLAMAV_PORT:3310}
+  integration:
+    # 清单第 5 项：真实密钥经环境注入、无默认值；未配置/占位密钥
+    # 由启动校验拒绝启动（开发占位回落只允许非 prod 环境）。
+    credential-key: ${FLEEX_INTEGRATION_CREDENTIAL_KEY}
+logging:
+  level:
+    com.fleexspace: INFO
+    org.flywaydb: INFO

@@ -27,7 +27,7 @@
 | doc_no | varchar(32) 非空 | 出库单号，租户内唯一 |
 | customer_id / warehouse_id | bigint 非空 | 客户与出库仓（无外键） |
 | channel_code | varchar(64) 非空 | 物流渠道编码，分区/称重校验按 out_channel_coverage 判定 |
-| channel_type | varchar(24) 非空 | 取面单方式：`WAREHOUSE_LABEL` 仓库面单 / `UPLOAD_LABEL` 自上传面单 / `NO_SERVICE` 无需物流服务（异常单改渠道校验用；UPLOAD_LABEL 时 label_file_ref 必填，应用层校验） |
+| channel_type | varchar(24) 非空 | 取面单方式：`WAREHOUSE_LABEL` 仓库面单 / `UPLOAD_LABEL` 自上传面单 / `NO_SERVICE` 无需物流服务（异常单改渠道校验用；UPLOAD_LABEL 时 label_file_ref 必填非空白，应用层校验 + 第三十三支 `ck_out_outbound_upload_label_file` 落库兜底） |
 | recipient_name / country / state / city / address | varchar(128/64/64/64/256) | 收件人信息 |
 | recipient_zip | varchar(32) | 收件邮编，分区校验命中键 |
 | currency | varchar(8) 非空 | 单据币种（可下单金额按币种口径判定） |

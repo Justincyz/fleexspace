@@ -44,9 +44,10 @@ public class SessionAssemblyService {
     /**
      * 仓库装配视图：timezone 为仓库实体时区原值（D-53-02 后端腿）——
      * 前端 real 装配以此呈现仓库当地时间，此前不下发致前端置空时区、
-     * WMS 首页格式化抛错整卡消失。currency 仍不在装配口径内（登记待定夺）。
+     * WMS 首页格式化抛错整卡消失。currency 为仓库结算币种原值
+     * （D0019 B16①：与时区同批下发，三端呈现同源、不各自查）。
      */
-    public record WarehouseView(Long id, String code, String name, String timezone) {
+    public record WarehouseView(Long id, String code, String name, String timezone, String currency) {
     }
 
     public record CustomerView(Long id, String code, String name) {
@@ -263,7 +264,8 @@ public class SessionAssemblyService {
         }
         return warehouses.stream()
                 .sorted(Comparator.comparing(Warehouse::getId))
-                .map(w -> new WarehouseView(w.getId(), w.getCode(), w.getName(), w.getTimezone()))
+                .map(w -> new WarehouseView(w.getId(), w.getCode(), w.getName(), w.getTimezone(),
+                        w.getCurrency()))
                 .toList();
     }
 

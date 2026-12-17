@@ -15,6 +15,7 @@ import {
   type OutboundOrderRecord,
 } from '@fleex/shared'
 import { session } from '../session'
+import { useMenuGate } from '../menu-gate'
 
 /**
  * OMS 异常订单列表（第 4 波 #26 基础版）：
@@ -92,10 +93,18 @@ function doCancel(row: OutboundExceptionRecord) {
   replaceOrder(res.order)
   ElMessage.success('异常订单已取消（异常出清，订单置已取消）')
 }
+/** 页面呈现门（D0019 B16③）：无「小包出库单」菜单节点整页收起，直链同样收口 */
+const canAccess = useMenuGate('oms.warehouse-service.outbound')
 </script>
 
 <template>
-  <div>
+  <div v-if="!canAccess">
+    <h2 class="page-title">异常订单</h2>
+    <el-alert
+type="warning" show-icon :closable="false" data-testid="oms-outbound-exceptions-forbidden"
+      title="当前账号角色无「小包出库单」权限：本页不可见（菜单未装配，直链同样收口）。" />
+  </div>
+  <div v-else>
     <h2 class="page-title">异常订单</h2>
     <p class="note">
       校验失败的出库单落在此（F1：落异常、不锁定，修正后可重提）；分区称重校验 =

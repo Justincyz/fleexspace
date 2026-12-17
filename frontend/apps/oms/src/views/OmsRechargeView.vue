@@ -9,6 +9,7 @@ import {
   type RechargeRecord,
 } from '@fleex/shared'
 import { session } from '../session'
+import { useMenuGate } from '../menu-gate'
 
 /** OMS 充值：线下登记提交（币种必选、金额为正）→ 待 OMP 审核；驳回原因可见、不入账 */
 const customerCode = computed(() => session.result?.profile.customerCode ?? '')
@@ -30,10 +31,18 @@ function runSubmit() {
     ElMessage.error(e instanceof Error ? e.message : String(e))
   }
 }
+/** 页面呈现门（D0019 B16③）：无「充值」菜单节点整页收起，直链同样收口 */
+const canAccess = useMenuGate('oms.account.recharge')
 </script>
 
 <template>
-  <div>
+  <div v-if="!canAccess">
+    <h2 class="page-title">充值</h2>
+    <el-alert
+type="warning" show-icon :closable="false" data-testid="oms-recharge-forbidden"
+      title="当前账号角色无「充值」权限：本页不可见（菜单未装配，直链同样收口）。" />
+  </div>
+  <div v-else>
     <h2>充值</h2>
     <el-form inline>
       <el-form-item label="币种（必选）">

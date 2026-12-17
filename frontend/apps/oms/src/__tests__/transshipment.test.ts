@@ -96,7 +96,8 @@ describe('OMS 转运单页 · mock 模式', () => {
     session.result!.permissions = []
     const denied = await mountPage(TransshipmentView)
     expect(denied.find('[data-testid="oms-transshipment-create"]').exists()).toBe(false)
-    expect(denied.text()).toContain('建单入口已收起')
+    expect(denied.find('[data-testid="oms-transshipment-forbidden"]').exists()).toBe(true) // D0019 B16③ 整页收起
+    expect(denied.find('[data-testid="oms-transshipment-table"]').exists()).toBe(false)
     denied.unmount()
 
     seedSession({ account: 'submock02' })

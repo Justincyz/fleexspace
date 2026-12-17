@@ -1140,3 +1140,67 @@ export const MOCK_ANNOUNCEMENTS: AnnouncementRecord[] = [
     updatedAtIso: '2026-12-01T02:00:00.000Z',
   },
 ]
+
+/**
+ * 公告正文消毒渲染（D0019 B13 / 规格 §10.4 第 8 条）：富文本白名单过滤后
+ * 才允许 v-html 注入。白名单外标签剥壳留文本，script/style/iframe 等危险
+ * 标签连内容一并删除；属性全剥，仅 a[href] 保留 http/https/mailto 并强制
+ * rel="noopener noreferrer"。纯字符串实现（shared 跑 node 环境、无 DOM），
+ * 不引第三方消毒库。
+ */
+const SANITIZE_ALLOWED_TAGS = new Set([
+  'p', 'br', 'strong', 'b', 'em', 'i', 'u', 's', 'ul', 'ol', 'li',
+  'blockquote', 'h3', 'h4', 'span', 'div', 'a',
+])
+const SANITIZE_DROP_WITH_CONTENT = new Set([
+  'script', 'style', 'iframe', 'object', 'embed', 'form', 'svg', 'math',
+  'template', 'noscript', 'title', 'textarea',
+])
+
+export function sanitizeAnnouncementHtml(html: string): string {
+  if (!html) return ''
+  let out = ''
+  let dropDepth = 0
+  const tagRe = /<!--[\s\S]*?-->|<\/?([a-zA-Z][a-zA-Z0-9]*)((?:[^>"']|"[^"]*"|'[^']*')*)\/?>|</g
+  let last = 0
+  let m: RegExpExecArray | null
+  while ((m = tagRe.exec(html)) !== null) {
+    if (dropDepth === 0) out += html.slice(last, m.index)
+    last = tagRe.lastIndex
+    if (m[1] === undefined) {
+      // 注释或孤立 '<'：注释丢弃，孤立 '<' 转义
+      if (m[0] === '<' && dropDepth === 0) out += '&lt;'
+      continue
+    }
+    const tag = m[1].toLowerCase()
+    const isClose = m[0].startsWith('</')
+    if (SANITIZE_DROP_WITH_CONTENT.has(tag)) {
+      if (isClose) dropDepth = Math.max(0, dropDepth - 1)
+      else if (!m[0].endsWith('/>')) dropDepth += 1
+      continue
+    }
+    if (dropDepth > 0 || !SANITIZE_ALLOWED_TAGS.has(tag)) continue
+    if (isClose) {
+      if (tag !== 'br') out += `</${tag}>`
+      continue
+    }
+    if (tag === 'br') {
+      out += '<br>'
+      continue
+    }
+    if (tag === 'a') {
+      const hrefMatch = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(m[2] ?? '')
+      const href = (hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3] ?? '').trim()
+      if (/^(https?:|mailto:)/i.test(href)) {
+        const safe = href.replace(/"/g, '&quot;')
+        out += `<a href="${safe}" target="_blank" rel="noopener noreferrer">`
+      } else {
+        out += '<a>'
+      }
+      continue
+    }
+    out += `<${tag}>`
+  }
+  if (dropDepth === 0) out += html.slice(last)
+  return out
+}

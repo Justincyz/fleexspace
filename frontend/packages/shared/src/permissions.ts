@@ -97,12 +97,14 @@ export function pageEntryVisible(
  */
 export const HIDDEN_MENU_CODES: ReadonlySet<string> = new Set([
   'omp.system.print-templates',
+  'omp.pricing.rent', // D0019 B14 仓租费占位锁藏
   'wms.outbound.label-swap',
 ])
 
 /** 锁藏菜单直达路径（路由落占位时明示未开放） */
 export const HIDDEN_MENU_PATHS: ReadonlySet<string> = new Set([
   '/system/print-templates',
+  '/pricing/rent', // D0019 B14
   '/outbound/label-swap',
 ])
 

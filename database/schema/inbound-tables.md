@@ -270,7 +270,7 @@
 
 ## in_exception_parcel — 现场异常件登记（第十三支 V20261207223000；处置列第十六支 V20261209090000 数据化）
 
-规格 §10.1：仓库现场发现的包裹级异常件（破损/缺货），落点 = 异常区库位、队列 = WMS 异常件队列 + OMS 可见、出清路径 = 确认异常处置 / 转认领 / 移除异常恢复。唯一约束 `uq_in_exception_parcel_doc_no`（tenant_id + doc_no）。关闭去向二选一：`disposition_code`（确认处置关闭）与 `converted_claim_doc_no`（转认领关闭）必居其一——属状态条件语义，由**应用层**在关闭事务内维护，DB 不落条件 CHECK（全仓既定约定，口径同 WP-05/WP-06）。
+规格 §10.1：仓库现场发现的包裹级异常件（破损/缺货），落点 = 异常区库位、队列 = WMS 异常件队列 + OMS 可见、出清路径 = 确认异常处置 / 转认领 / 移除异常恢复。唯一约束 `uq_in_exception_parcel_doc_no`（tenant_id + doc_no）。关闭去向二选一：`disposition_code`（确认处置关闭）与 `converted_claim_doc_no`（转认领关闭）必居其一——应用层关闭事务内维护，第三十三支 V20261217130000 状态条件 CHECK `ck_in_exception_parcel_closed_destination` 落库兜底（D0019 B16⑧）。
 
 | 字段 | 类型 | 口径 |
 |---|---|---|

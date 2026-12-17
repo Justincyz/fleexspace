@@ -1150,3 +1150,44 @@ Backend 在分支 `feat/backend-p0005-billing-weights` @ 63697ae 交付 P0005 �
 
 - 任一其他环境如曾以草案形态应用过第三十二支，落定后校验和变化（头注），须 reset 后重跑全链；本机共享 dev 经实查未应用，无此处置。
 - Frontend 接：审计日志分类/关键词查询面；QA 接：审计分类/脱敏/三类覆盖腿（backend §112 接续）。
+
+## 2026-12-17 · 迁移第三十三支落定（条件必填 CHECK）+ B17 Jenkins 夜间回归配置（Infra Owner，分支 feat/infra-migration33-jenkins）
+
+- **背景**：B16 后端小项（backend/README §113，决策 D0019 B16⑧）提出第三十三支草案 `V20261217130000__add_conditional_required_checks.sql`——无新表、无列变更，只加状态条件 CHECK 7 条：截单 COMPLETED⇒completion_mode 非空、REJECTED⇒reject_reason 非空白、RETURN_TO_STOCK⇒return_to_stock_doc_no 非空白；异常件 CLOSED⇒disposition_code/converted_claim_doc_no 必居其一非空白；费用项 DISPOSITION_QTY⇒disposition_action 非空白；产品 REJECTED⇒review_reason 非空白；出库 UPLOAD_LABEL⇒label_file_ref 非空白。范围只收应用层已无条件维护且无回落语义的条件必填；物流费「阈值与模式配套」因回落语义相悖不收（freight-tables 备案维持）。不回填、不修正存量。
+- **审核结论**：7 条 CHECK 与应用层维护口径逐项对齐——截单确认/拒绝事务内同批写状态与完成方式/回库单号/拒绝原因（InterceptionService，拒绝原因空白先行拦截）；异常件关闭必有去向（ExceptionParcelService，无去向关闭无入口）；费用项保存校验 DISPOSITION_QTY 必须指定 dispositionAction（FeeItemService）；产品驳回原因必填（TC-WP02-004）；出库建单/改渠道 UPLOAD_LABEL 校验 label_file_ref（TC-WP05-011）。空白判定统一 `btrim(...) <> ''`，与应用层 isBlank 口径一致（纯空白不算已填）。**落定修正：无**（DDL 与草案一字未动，仅头注转落定；既有 32 支原文未动）。
+- **空库全链（隔离库 fleex_m33，PG 15533/应用 18133，ddl-auto=validate，devseed）**：日志原文 `Migrating schema "public" to version "20261217130000 - add conditional required checks"`、`Successfully applied 33 migrations to schema "public", now at version v20261217130000`；健康 UP、种子装载完成，`dev-smoke.sh`（BASE=18133）尾行 `SMOKE ALL PASS`。JDBC 回读 flyway=33、public 表=131（130 实体/集合表 + flyway_schema_history，本支无新表表数不变）。
+- **pg_catalog 实建核对**：7 条约束（`ck_out_interception_completed_mode`/`ck_out_interception_rejected_reason`/`ck_out_interception_return_doc_no`/`ck_in_exception_parcel_closed_destination`/`ck_bl_fee_item_disposition_action`/`ck_md_product_rejected_reason`/`ck_out_outbound_upload_label_file`）定义与落定文件逐项相符。
+- **约束探针（直插实测，20 路全符）**：放行 13——截单 COMPLETED+DIRECT_CANCEL / COMPLETED+RETURN_TO_STOCK+回库单号 / REJECTED+原因 / REQUESTED 全空；异常件 CLOSED+disposition_code / CLOSED+仅 converted_claim_doc_no / PENDING 全空；费用项 DISPOSITION_QTY+动作 / QTY 空动作；产品 REJECTED+原因 / APPROVED 空原因；出库 UPLOAD_LABEL+文件引用 / WAREHOUSE_LABEL 空引用。按名拦截 7——COMPLETED 空 completion_mode、REJECTED 纯空白原因、RETURN_TO_STOCK 纯空白回库单号、CLOSED 无去向、DISPOSITION_QTY 纯空白动作、产品 REJECTED 纯空白原因、UPLOAD_LABEL 纯空白文件引用，均被对应约束拦截（SQLState 23514）。事务回滚零残留（tenant 999999 五表行数=0）。
+- **存量升级路径（库 fleex_m33_stock）**：先以 `--spring.flyway.target=20261217110000` 应用 32 支（`Successfully applied 32 migrations … v20261217110000`，ddl-auto=none），植入五表合规存量行 5 行（截单回库完成/异常件转认领关闭/DISPOSITION_QTY 费用项/产品驳回带原因/UPLOAD_LABEL 带文件引用），再全链 validate 启动：`Successfully applied 1 migration … now at version v20261217130000`，`Started FleexApplication` validate 冷启通过、健康 UP——第 33 支恰应用 1 支，合规存量零改动。
+- **违反存量明示失败（库 fleex_m33_bad）**：32 支 + 违反行 1 行（截单 COMPLETED 无 completion_mode）全链启动，日志原文 `Migration of schema "public" to version "20261217130000 - add conditional required checks" failed! Changes successfully rolled back.`，根因原文 `ERROR: check constraint "ck_out_interception_completed_mode" of relation "out_interception_request" is violated by some row`——存量违反加约束即明示失败并整体回滚，不静默改数据，与草案存量口径一致；真实环境若有违反行，须先按业务口径处置该行再重跑迁移。
+- **B17 Jenkins 夜间回归配置（D0019 B17，落位待 Justin 定）**：job 配置已备 `qa/config/jenkins/Jenkinsfile.nightly`（Pipeline：每日 02:00 Asia/Shanghai 定时 + 手动里程碑触发、禁并发、90 分钟超时、环境前置核查含 clamd PING 探活、唯一命令 `WITH_E2E=1 ./qa/automation/run-all.sh`、三份 HTML 报告归档保留 30 天、失败明示行供晨报归因）+ `qa/config/jenkins/README-夜间回归job配置.md`（job 定义/节点前置清单/落位待拍板三项/首跑验证口径）；`qa/config/Jenkins分工提案.md` 与 `qa/config/README.md` 状态行同步。白天 run-all 默认关 E2E 不变。**未挂载、未实跑**：Jenkins 本体落位（生产部署就绪清单第 4 项）待 Justin 拍板，落位后手动首跑全量含 E2E 全绿 + 停 clamd 前置段明示红两项证据齐才算 B17 落地，不冒充已自动跑。
+- **后端全量回归**：后端根 `mvn -B -ntp -o -DforkCount=1 test`（跑前查无并行 surefire）→ `BUILD SUCCESS`、`Total time: 18:41 min`，分模块 inventory 33 / inbound 59 / outbound 60 / billing 135 / integration 7 / integration-adapters 43 / fleex-app 405 = **742 全绿**（基线 742 只增不减，Failures 0 / Errors 0 / Skipped 0；surefire 求和复核一致）。
+- 复验后已停隔离应用与隔离 PG（15533，fleex_m33/fleex_m33_stock/fleex_m33_bad 三库数据目录 /tmp/fleex-m33-pgdata）。共享 dev 实例（15457）核查时未运行，未能实查其 flyway 版本；本机共享 dev 数据目录在存量库准备时被误以默认路径重新 initdb（原目录若有旧种子数据已重置，种子可经 dev-db reset + dev-up --seed 重装，无业务数据），下一轮 QA 全量前按既有口径 reset 重装即可。
+
+### 落定处置（本批同批完成）
+
+- 迁移文件头改为落定版并注明审核结论与复验摘要（落定修正：无）。
+- `database/migrations/README.md` 第三十三支条目改为已落定：「33 支覆盖全部 130 实体/集合表（本支无新表，表数不变）」。
+- `database/schema/` 五表注记同步转正（interception/inbound/billing/outbound/platform-masterdata-baseline 对应行 + `database/schema/README.md` 状态行）。
+- `backend/fleex-app/src/main/resources/application-dev.yml` 头注迁移口径同步为「33 支，130 表」（仅头注文字）。
+- B17 配置三件：`qa/config/jenkins/Jenkinsfile.nightly`、`qa/config/jenkins/README-夜间回归job配置.md`，分工提案与 qa/config README 状态行同步。
+
+### 遗留（转总控）
+
+- 任一环境如曾以草案形态应用过第三十三支，落定后校验和变化（头注），须 reset 后重跑全链；真实环境存量若有违反行，迁移明示失败，须先处置违反行再重跑（口径见上）。
+- Justin 拍板：Jenkins 落位/通知通道/节点常开（生产部署就绪清单第 4 项）；拍板后 Infra 建 job 首跑验证。
+- QA 接：B16 币种下发/首页权限门腿（backend §113 接续）；夜间回归挂载后首跑结果进 QA 归因口径。
+
+## 2026-12-17 · prod profile 预备（Infra Owner，分支 feat/infra-prod-profile）
+
+- **背景**：生产部署就绪清单（`开发文档/生产部署就绪清单-20261216.md`）第 2 项推荐默认「新建 application-prod.yml：validate + Flyway 开 + legacy 关，update 不带入生产；实现包由 Infra 出 prod profile + 启动校验（占位密钥/legacy 开启时拒绝启动）」。本包按推荐默认预备配置与启动校验，**不改业务逻辑、不构成部署执行**；部署拍板项仍待 Justin（见遗留）。
+- **application-prod.yml**（`backend/fleex-app/src/main/resources/`，头注逐项标注待拍板）：ddl-auto=validate、Flyway 开（validate-on-migrate 开、baseline-on-migrate 关、locations env 可注入）；legacy-header-mode 硬关不 env 化；调度主开关 env 化 `${FLEEX_SCHEDULING_ENABLED:false}` 默认关（开启时点待拍板，子任务开关沿用 application.yml 不擅自改）；公告附件 scan.provider 硬写 clamav + require-scan 明示开（清单第 8 项 / D0017 B4，clamd host/port env 默认本机 3310）；数据源/凭证密钥/附件根三项必填 env 无默认值（DB_URL/DB_USERNAME/DB_PASSWORD、FLEEX_INTEGRATION_CREDENTIAL_KEY、FLEEX_ANNOUNCEMENT_ATTACHMENT_ROOT，缺失即启动失败，不回落开发口径）；健康检查 details 不外露维持。
+- **启动校验** `ProdProfileStartupValidator`（fleex-app config，`@Profile("prod")` 专属装配，非 prod 环境零影响）：违规聚合明示后拒绝启动——prod 与 dev/devseed 同开、legacy 开态（含覆盖开态）、ddl-auto 非 validate、Flyway 关、凭证密钥空白/开发占位/非 base64 32 字节、数据源开发默认口令/开发库名 fleex_dev/账号口令空白、扫描 provider 非 clamav、require-scan 关、附件根非绝对路径。违规信息只写配置项名与口径，永不回显密钥/口令原文。调度开关不强制开启（拍板项），仅日志记录当前状态。`CredentialCipher.DEV_PLACEHOLDER_KEY_B64` 转公开常量供校验比对（占位值源码公开非秘密，加密逻辑未动）。
+- **测试**：新增 `ProdProfileStartupValidatorTest` 6 例（合规通过、占位/空白/畸形密钥拒绝、legacy/devseed/ddl+flyway 聚合拒绝、扫描/附件根/数据源拒绝且不回显口令、prod yml 口径钉住、校验器仅 prod 装配）。定向跑 `Tests run: 6, Failures: 0, Errors: 0, Skipped: 0`；后端全量回归（backend 根 `mvn -B -ntp -o -DforkCount=1 test`，首跑中途运行时重启中断已整轮重跑）`BUILD SUCCESS`、`Total time: 24:20 min`，分模块 inventory 33 / inbound 59 / outbound 60 / billing 135 / integration 7 / integration-adapters 43 / fleex-app 411 = **748 全绿**（基线 742 只增不减，+6 本包新例，Failures 0 / Errors 0 / Skipped 0）。未做 prod 真服务冷启实证（无生产库/真密钥/clamd 生产落位，属部署拍板后事项，不冒充）。
+- 无迁移、无契约、无规格变更；application.yml/application-dev.yml 未动，开发口径不变。
+
+### 遗留（转总控）
+
+- Justin 拍板（生产部署就绪清单）：部署环境选型/地域/预算/域名（第 3 项）、调度主开关开启时点（第 1 项，开启前逐子任务核对 cron 时区）、凭证密钥生成与保管人（第 5 项）、附件卷备份保留期/异地落点（第 7 项）、租户容量阈值数值（第 9 项）、Jenkins 落位（第 4 项）、固定出口 IP 随首个白名单厂商（第 6 项）。
+- 拍板后部署包：生产机装 PG16/Redis/ClamAV（freshclam）、注入真密钥与 env、附件持久卷 + 备份巡检、prod 冷启全链实证（空库迁移 + validate + 健康 + 冒烟）、调度子任务逐个核对后开启。
+- QA 接：prod 启动校验黑盒腿（违规配置拒绝启动）可在部署环境就绪后补转；本包单测已钉口径。

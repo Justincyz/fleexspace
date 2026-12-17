@@ -1,9 +1,18 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMP 管理后台 API
-  version: 1.0.45
+  version: 1.0.46
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.46（2026-12-17，B16 后端小项，D0019 B16①②⑧）无操作
+    增减（222 不变）：GET /api/omp/auth/me 的 warehouses 逐仓新增
+    currency（仓库结算币种原值，与 timezone 同批下发）；首页数据面
+    （GET /api/omp/home/summary、/home/range、/dashboard/values）挂
+    既有首页节点 OMP-15（数据看板查看 OMP-15.1.1，祖先勾选覆盖），
+    无节点员工直链回 403 FORBIDDEN。条件必填 DB CHECK 兜底迁移
+    第三十三支草案待 Infra 落定。实现与测试见 backend/README §113。
+    需知会 Frontend（/me 币种消费已备、首页无权限呈现）与 QA
+    （币种下发/首页权限门腿）。
     变更记录：1.0.45（2026-12-17，操作审计日志查询面）无操作增减
     （222 不变）：GET /api/omp/audit-logs 新增 category
     （BATCH/CONFIGURATION/CONNECTION/OPERATION）、actorType、keyword
@@ -3104,6 +3113,7 @@ paths:
       parameters: [$ref: '#/components/parameters/TenantId']
       responses:
         '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
   /api/omp/home/range:
     get:
       tags: [dashboard]
@@ -3116,6 +3126,7 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
   /api/omp/dashboard/fields:
     get:
       tags: [dashboard]
@@ -3165,6 +3176,7 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
   /api/omp/integration/platform-connections:
     post:
       summary: 登记平台连接（建 backing 订单池连接，待授权）
