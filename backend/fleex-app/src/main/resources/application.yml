@@ -72,6 +72,10 @@ fleex:
     attachment:
       storage-root: ${FLEEX_ANNOUNCEMENT_ATTACHMENT_ROOT:./data/announcement-attachments}
       require-scan: ${FLEEX_ANNOUNCEMENT_ATTACHMENT_REQUIRE_SCAN:false}
+      # 租户容量阈值（D0014）：默认 2GiB、80% 告警水位，数值待 Justin 定，
+      # env 可调；超限阻新上传，巡检落审计告警（调度 attachment-capacity）
+      tenant-capacity-bytes: ${FLEEX_ANNOUNCEMENT_ATTACHMENT_TENANT_CAPACITY_BYTES:2147483648}
+      capacity-warn-ratio: ${FLEEX_ANNOUNCEMENT_ATTACHMENT_CAPACITY_WARN_RATIO:0.8}
       scan:
         provider: ${FLEEX_ANNOUNCEMENT_ATTACHMENT_SCAN_PROVIDER:noop}
         clamav:

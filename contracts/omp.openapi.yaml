@@ -1,9 +1,26 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMP 管理后台 API
-  version: 1.0.46
+  version: 1.0.48
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.48（2026-12-18，剩余登记项清扫，backend/README §115）
+    新增 1 个操作（224 → 225）：POST /api/omp/freight/trial-inbound
+    入库试算（只算 INBOUND_OPERATION 操作费、freightTotal 恒 0、逐箱
+    boxWeightsLb 同出库试算口径）。订单池列表/详情 entry 增
+    platformFulfillmentRef（平台履约引用摄入持久化，ERP 单为 null）；
+    连接列表 capabilityJson 存量旧声明同事务刷新为现行能力矩阵。
+    迁移第三十四支草案待 Infra 落定。需知会 Frontend（入库试算面/
+    池单引用呈现）与 QA（清扫三腿）。
+    变更记录：1.0.47（2026-12-18，附件卷租户容量水位与巡检，D0014）
+    新增 2 个操作（222 → 224）：GET /api/omp/announcements/
+    attachment-capacity 容量水位面（usedBytes/limitBytes/warnBytes/
+    usageRatio/level/uploadBlocked，权限公告详情 OMP-7.2.1）、POST
+    同路径 /patrol 手动巡检（达 80% 水位落审计告警 24h 去重，权限
+    公告编辑/新建）。阈值默认 2GiB、告警水位 80%，env 可调（数值待
+    Justin 定）；超限阻新上传（上传端点超限回 400 明示）。实现与
+    测试见 backend/README §114。需知会 Frontend（容量水位呈现）与
+    QA（容量水位/巡检/超限腿）。
     变更记录：1.0.46（2026-12-17，B16 后端小项，D0019 B16①②⑧）无操作
     增减（222 不变）：GET /api/omp/auth/me 的 warehouses 逐仓新增
     currency（仓库结算币种原值，与 timezone 同批下发）；首页数据面
@@ -2123,6 +2140,23 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ApiResponse'}
         '400': {$ref: '#/components/responses/Error'}
+  /api/omp/freight/trial-inbound:
+    post:
+      tags: [freight]
+      summary: 入库试算（只算入库操作费，与上架实扣同源；freightTotal 恒 0）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/InboundTrialRequest'}
+      responses:
+        '200':
+          description: TrialResult{freightTotal, operationFeeTotal, total, lines[], warnings, trace}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
   /api/omp/fee-documents/{id}:
     get:
       tags: [billing]
@@ -2573,6 +2607,22 @@ paths:
               schema: {type: string, format: binary}
         '403': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
+  /api/omp/announcements/attachment-capacity:
+    get:
+      tags: [platform]
+      summary: 附件卷租户容量水位（已用 READY+QUARANTINED 合计/阈值默认 2GiB/80% 告警水位/等级 NORMAL|WARN|EXCEEDED；权限公告详情 OMP-7.2.1；v1.0.47 新增）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
+  /api/omp/announcements/attachment-capacity/patrol:
+    post:
+      tags: [platform]
+      summary: 附件卷容量巡检（手动触发与调度 attachment-capacity 同口径；达 80% 落审计告警 24h 去重；权限公告编辑 OMP-7.2.3 或新建 7.2.6；v1.0.47 新增）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
   /api/omp/warning-rules:
     get:
       tags: [system]
@@ -3926,6 +3976,19 @@ components:
         qty: {type: integer, default: 0}
         insuredAmount: {type: number, nullable: true}
         boxWeightsLb: {type: array, items: {type: number, minimum: 0}, nullable: true, description: 逐箱重量事实（lb，盘点 A12）；ELIGIBLE_BOX_QTY 按 ≤ boxWeightLimitLb（含等于）数合格箱、BOX_QTY 取箱数；省略/null = 空箱集}
+    InboundTrialRequest:
+      type: object
+      required: [customerId, warehouseId, businessDate, actualWeightKg]
+      properties:
+        customerId: {type: integer, format: int64}
+        warehouseId: {type: integer, format: int64}
+        businessDate: {type: string, format: date}
+        actualWeightKg: {type: number}
+        lengthCm: {type: number, nullable: true}
+        widthCm: {type: number, nullable: true}
+        heightCm: {type: number, nullable: true}
+        qty: {type: integer, default: 0}
+        boxWeightsLb: {type: array, items: {type: number, minimum: 0}, nullable: true, description: 逐箱重量事实（lb）；省略/null = 空箱集}
     WarningEvent:
       type: object
       description: 预警事件记录（触发即落记录；字段与后端 WarningEvent 实体一致，前端预警页按此呈现）

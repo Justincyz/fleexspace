@@ -447,6 +447,39 @@ public class FreightController {
         return ApiResponse.ok(trialService.trialOutbound(tenantId, facts, freightFacts));
     }
 
+    /** 入库试算请求（§88 登记清扫）：入库操作费事实，无渠道/尾程面；
+     * boxWeightsLb 逐箱事实同出库试算口径（省略=空箱集）。 */
+    public record InboundTrialRequest(@NotNull(message = "客户不能为空") Long customerId,
+                                      @NotNull(message = "仓库不能为空") Long warehouseId,
+                                      @NotNull(message = "业务日期不能为空") LocalDate businessDate,
+                                      @NotNull(message = "实际重量不能为空") BigDecimal actualWeightKg,
+                                      BigDecimal lengthCm, BigDecimal widthCm, BigDecimal heightCm,
+                                      int qty,
+                                      List<@NotNull(message = "逐箱重量不能为空")
+                                              @PositiveOrZero(message = "逐箱重量不能为负") BigDecimal> boxWeightsLb) {
+    }
+
+    @PostMapping("/trial-inbound")
+    public ApiResponse<BillingTrialService.TrialResult> trialInbound(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @Valid @RequestBody InboundTrialRequest req) {
+        BigDecimal volumeCm3 = req.lengthCm() == null || req.widthCm() == null
+                || req.heightCm() == null
+                ? BigDecimal.ZERO
+                : req.lengthCm().multiply(req.widthCm()).multiply(req.heightCm());
+        FeeFacts facts = FeeFacts.builder()
+                .customerId(req.customerId())
+                .warehouseId(req.warehouseId())
+                .businessDate(req.businessDate())
+                .qty(req.qty())
+                .boxQty(req.boxWeightsLb() == null ? 0 : req.boxWeightsLb().size())
+                .boxWeightsLb(req.boxWeightsLb())
+                .actualWeightKg(req.actualWeightKg())
+                .totalVolumeCm3(volumeCm3)
+                .build();
+        return ApiResponse.ok(trialService.trialInbound(tenantId, facts));
+    }
+
     private List<ZoneSchemeService.RowInput> toRowInputs(List<ZoneRowRequest> rows) {
         if (rows == null) {
             return List.of();

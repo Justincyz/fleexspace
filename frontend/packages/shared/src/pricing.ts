@@ -1860,6 +1860,19 @@ export function trialOperationFees(
   return { lines, total: sumAmounts(lines.map((l) => l.amount)) }
 }
 
+/**
+ * 入库试算（backend §115，契约 OMP v1.0.48）：只算入库操作费
+ * （INBOUND_OPERATION，与上架实扣同分类口径，含逐箱 ELIGIBLE_BOX_QTY）；
+ * 入库无尾程物流费，freightTotal 恒 0 由呈现面明示。无渠道事实，
+ * 仅 ALL_CHANNELS 费用项命中（同后端入库 FeeFacts 无 channelCode 口径）。
+ */
+export function trialInboundFees(
+  items: FeeItem[],
+  ctx: Omit<OperationFeeContext, 'category' | 'channelCode'>,
+): { lines: TrialLine[]; total: string } {
+  return trialOperationFees(items, { ...ctx, category: '入库操作费', channelCode: '' })
+}
+
 // ---------------------------------------------------------------------------
 // 演示种子（领星实测 MUSETEST 对象）
 // ---------------------------------------------------------------------------

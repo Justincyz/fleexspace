@@ -62,7 +62,21 @@ public class OrderPoolService {
                                    String recipientState, String recipientCity,
                                    String recipientAddress, String recipientZip,
                                    BigDecimal declaredAmount, String declaredCurrency,
-                                   List<PushLine> lines) {
+                                   List<PushLine> lines, String platformFulfillmentRef) {
+        /** ERP 推单无平台履约引用（§115 清扫前形态兼容）。 */
+        public PushOrderCommand(String externalOrderNo, String businessIdentityKey,
+                                String platformOrderNo, String storeCode,
+                                String externalWarehouseCode, String externalChannelCode,
+                                String recipientName, String recipientCountry,
+                                String recipientState, String recipientCity,
+                                String recipientAddress, String recipientZip,
+                                BigDecimal declaredAmount, String declaredCurrency,
+                                List<PushLine> lines) {
+            this(externalOrderNo, businessIdentityKey, platformOrderNo, storeCode,
+                    externalWarehouseCode, externalChannelCode, recipientName,
+                    recipientCountry, recipientState, recipientCity, recipientAddress,
+                    recipientZip, declaredAmount, declaredCurrency, lines, null);
+        }
     }
 
     /** 结构化回执：逐单成败明示，不整批回滚（§2.2 部分失败）。 */
@@ -263,6 +277,7 @@ public class OrderPoolService {
         pool.setBusinessIdentityKey(cmd.businessIdentityKey().trim());
         pool.setPlatformOrderNo(blankToNull(cmd.platformOrderNo()));
         pool.setStoreCode(blankToNull(cmd.storeCode()));
+        pool.setPlatformFulfillmentRef(blankToNull(cmd.platformFulfillmentRef()));
         pool.setSettlementMode(conn.getSettlementMode());
         // 平台渠道单标记 CHANNEL_STORE（D0017 B2），ERP 推单维持 ERP_CONNECTION
         pool.setSourceType(conn.getAuthType() == IntegrationCanonical.AuthType.OAUTH

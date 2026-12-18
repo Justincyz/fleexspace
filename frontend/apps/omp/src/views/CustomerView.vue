@@ -41,6 +41,10 @@ import {
   type ResponsibilityActor,
 } from '@fleex/shared'
 import { session } from '../session'
+import { useMenuGate } from '../menu-gate'
+
+/** 高危按钮门扩围（B16④）：删除客户无客户列表节点不呈现 */
+const canHighRisk = useMenuGate('omp.customer.list')
 
 /**
  * 客户管理（联调轮）：real 模式列表走服务端分页 GET /api/omp/customers?page=&size=
@@ -1036,6 +1040,7 @@ async function saveCustomer() {
             >重置密码</el-button
           >
           <el-button
+            v-if="canHighRisk"
             link
             type="danger"
             :data-testid="`omp-customer-row-delete-${row.code}`"

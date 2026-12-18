@@ -359,7 +359,8 @@ public class PlatformSyncService {
                 warehouseCode, conn.getDefaultChannelCode(),
                 record.recipientName(), record.recipientCountry(), record.recipientState(),
                 record.recipientCity(), record.recipientAddress(), record.recipientZip(),
-                record.declaredAmount(), record.declaredCurrency(), lines);
+                record.declaredAmount(), record.declaredCurrency(), lines,
+                record.platformFulfillmentRef());
         String payload = rawBody != null ? rawBody
                 : "platformOrderId=" + record.platformOrderId()
                         + " rawStatus=" + record.rawStatus();

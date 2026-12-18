@@ -222,4 +222,14 @@ describe('OMP 对接管理页 · mock 模式', () => {
     await settle()
     expect(byTestId('omp-integration-message-dispatch-result').textContent).toContain('送达 1')
   })
+  it('池单详情呈现 platformFulfillmentRef（backend §115）：平台单有引用、ERP 单 —', async () => {
+    await mountPage(IntegrationView)
+    await clickTab('订单池')
+    byTestId('omp-integration-pool-detail-6').click()
+    await settle()
+    expect(byTestId('omp-integration-pool-fulfillment-ref').textContent).toContain(
+      'gid://shopify/FulfillmentOrder/1006',
+    )
+  })
+
 })

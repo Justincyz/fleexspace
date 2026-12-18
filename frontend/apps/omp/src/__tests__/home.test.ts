@@ -209,6 +209,20 @@ describe('OMP 首页看板（第 1 波 #4）', () => {
     expect(byTestId('omp-home-range-card')?.textContent).toContain('已结算费用（已出账）')
   })
 
+  it('首页数据面 403 明示无权限，不以供数错误呈现（B16② 收口）', async () => {
+    configureApi({ mode: 'real', baseUrl: 'http://api.test', tenantId: '1' })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        jsonResponse({ code: 'FORBIDDEN', message: '无首页看板权限', data: null }, 403),
+      ),
+    )
+    await mountPage(HomeView)
+    await settle()
+    expect(byTestId('omp-home-forbidden')?.textContent).toContain('无首页看板权限')
+    expect(byTestId('omp-home-summary-error')).toBeNull()
+  })
+
   it('待办清单含待审核与待激活事项，并标注停用不冻结在途口径', async () => {
     const wrapper = await mountPage(HomeView)
     const text = wrapper.text()

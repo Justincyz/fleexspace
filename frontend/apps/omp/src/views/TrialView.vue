@@ -14,6 +14,7 @@ import {
   MOCK_ZONE_SCHEMES,
   TRIAL_RENT_NOTE,
   trialFreight,
+  trialInboundFees,
   trialOperationFees,
   type TrialLine,
   type TrialResult,
@@ -49,6 +50,42 @@ watch(
     }
   },
 )
+
+const inboundLines = ref<TrialLine[] | null>(null)
+const inboundTotal = ref('0.000000')
+
+// 入库试算（backend §115）：只算入库操作费，运费恒 0；与出库试算共用方案/件数/逐箱事实
+function runInboundTrial() {
+  const p = plan.value
+  if (!p) return ElMessage.error('请选择方案')
+  const boxWeightsLb = form.boxWeightsLb
+    .split(/[,，\s]+/)
+    .filter((t) => t.trim() !== '')
+    .map((t) => Number(t))
+  if (boxWeightsLb.some((w) => !Number.isFinite(w) || w < 0)) {
+    return ElMessage.error('逐箱重量须为非负数字（lb），以逗号分隔')
+  }
+  const items = MOCK_FEE_ITEMS.filter((i) => p.feeItemIds.includes(i.id))
+  const lines: TrialLine[] = []
+  let totalMicro = 0n
+  for (const unit of ['kg', 'lb'] as const) {
+    const scoped = items.filter((i) => i.weightUnit === unit)
+    if (!scoped.length) continue
+    const part = trialInboundFees(scoped, {
+      qty: form.qty,
+      ticketWeight: unit === 'kg' ? form.actualWeight : kgToLb(form.actualWeight),
+      boxWeightsLb,
+      adjustments: p.adjustments,
+      length: form.length,
+      width: form.width,
+      height: form.height,
+    })
+    lines.push(...part.lines)
+    totalMicro += BigInt(Math.round(Number(part.total) * 1e6))
+  }
+  inboundLines.value = lines
+  inboundTotal.value = (Number(totalMicro) / 1e6).toFixed(6)
+}
 
 const result = ref<TrialResult | null>(null)
 const opLines = ref<TrialLine[]>([])
@@ -194,8 +231,27 @@ function runTrial() {
       </el-form-item>
       <el-form-item>
         <el-button type="primary" data-testid="omp-trial-submit" @click="runTrial">试算</el-button>
+        <el-button data-testid="omp-trial-inbound-submit" @click="runInboundTrial">
+          入库试算
+        </el-button>
       </el-form-item>
     </el-form>
+
+    <div v-if="inboundLines" class="result" data-testid="omp-trial-inbound-result">
+      <h3 class="section-title">入库试算构成（只算入库操作费）</h3>
+      <el-table :data="inboundLines" border data-testid="omp-trial-inbound-table">
+        <el-table-column prop="label" label="费用行" min-width="240" />
+        <el-table-column label="金额" width="140">
+          <template #default="{ row }">{{ formatMoney(row.amount) }}</template>
+        </el-table-column>
+        <el-table-column prop="note" label="口径" min-width="240" />
+      </el-table>
+      <p class="total">
+        运费 {{ formatMoney('0') }}（入库无尾程物流费）+ 入库操作费合计
+        {{ formatMoney(inboundTotal) }} =
+        <strong>入库试算总计 {{ formatMoney(inboundTotal) }}</strong>
+      </p>
+    </div>
 
     <div v-if="result" class="result">
       <el-alert v-if="result.warning" type="warning" :closable="false" :title="result.warning" />

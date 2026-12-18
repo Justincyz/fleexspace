@@ -8,6 +8,7 @@ import {
   stripHiddenMenus,
   type MenuNode,
 } from '@fleex/shared'
+import { splitShellMenus } from '@fleex/ui-shell'
 import { clearSession, session, updateContext } from '../session'
 
 const router = useRouter()
@@ -19,10 +20,8 @@ const menus = computed<MenuNode[]>(() => stripHiddenMenus(session.result?.menus 
  * 不静默——当前呈现的是上次服务端已装配的菜单，绝不回落本地全量菜单 */
 const menuError = computed(() => session.menuError)
 /** 左侧菜单与顶栏入口分流：设置等 placement='topbar' 的节点渲染到顶栏（实测口径） */
-const sidebarMenus = computed<MenuNode[]>(() => menus.value.filter((n) => n.placement !== 'topbar'))
-const topbarEntries = computed<MenuNode[]>(() =>
-  menus.value.filter((n) => n.placement === 'topbar'),
-)
+const sidebarMenus = computed<MenuNode[]>(() => splitShellMenus(menus.value).sidebar)
+const topbarEntries = computed<MenuNode[]>(() => splitShellMenus(menus.value).topbar)
 const warehouses = computed(() => session.result?.warehouses ?? [])
 const profile = computed(() => session.result?.profile)
 const activePath = computed(() => route.path)

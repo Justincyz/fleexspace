@@ -14,6 +14,7 @@ import com.fleexspace.integration.service.PlatformHealthService;
 import com.fleexspace.integration.service.PlatformSyncService;
 import com.fleexspace.platform.domain.Tenant;
 import com.fleexspace.platform.repo.TenantRepository;
+import com.fleexspace.platform.service.AttachmentCapacityService;
 import com.fleexspace.platform.service.WarningPushService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -55,6 +56,7 @@ public class ScheduledJobs {
     private final ForecastPoolService forecastPoolService;
     private final PlatformInventoryAutoPushService platformInventoryAutoPushService;
     private final PlatformHealthService platformHealthService;
+    private final AttachmentCapacityService attachmentCapacityService;
 
     @Value("${fleex.scheduling.jobs.claim-expiry.enabled:true}")
     private boolean claimExpiryEnabled;
@@ -72,6 +74,8 @@ public class ScheduledJobs {
     private boolean platformSyncEnabled;
     @Value("${fleex.scheduling.jobs.platform-health.enabled:true}")
     private boolean platformHealthEnabled;
+    @Value("${fleex.scheduling.jobs.attachment-capacity.enabled:true}")
+    private boolean attachmentCapacityEnabled;
 
     public ScheduledJobs(TenantRepository tenantRepository,
                          ClaimService claimService,
@@ -86,7 +90,8 @@ public class ScheduledJobs {
                          PlatformAutoConfirmService platformAutoConfirmService,
                          ForecastPoolService forecastPoolService,
                          PlatformInventoryAutoPushService platformInventoryAutoPushService,
-                         PlatformHealthService platformHealthService) {
+                         PlatformHealthService platformHealthService,
+                         AttachmentCapacityService attachmentCapacityService) {
         this.tenantRepository = tenantRepository;
         this.claimService = claimService;
         this.pricingPlanService = pricingPlanService;
@@ -101,6 +106,7 @@ public class ScheduledJobs {
         this.forecastPoolService = forecastPoolService;
         this.platformInventoryAutoPushService = platformInventoryAutoPushService;
         this.platformHealthService = platformHealthService;
+        this.attachmentCapacityService = attachmentCapacityService;
     }
 
     /** 认领单到期（创建 +30 天，WP-04 接续点）：每日 03:10 逐租户过期处理。 */
@@ -197,6 +203,16 @@ public class ScheduledJobs {
         }
         runPerTenant("platform-health", tenantId ->
                 platformHealthService.patrol(tenantId, OPERATOR).exceptionsRaised());
+    }
+
+    /** 附件卷容量水位巡检：默认每日 08:40 逐租户巡检，达 80% 落审计告警。 */
+    @Scheduled(cron = "${fleex.scheduling.jobs.attachment-capacity.cron:0 40 8 * * *}")
+    public void patrolAttachmentCapacity() {
+        if (!attachmentCapacityEnabled) {
+            return;
+        }
+        runPerTenant("attachment-capacity", tenantId ->
+                attachmentCapacityService.patrol(tenantId, OPERATOR).alertRaised() ? 1 : 0);
     }
 
     /** 逐租户执行并汇总：单租户异常隔离，不影响其余租户与下轮调度。 */

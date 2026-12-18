@@ -1204,3 +1204,119 @@ export function sanitizeAnnouncementHtml(html: string): string {
   if (dropDepth === 0) out += html.slice(last)
   return out
 }
+
+// ---------------------------------------------------------------------------
+// 附件卷租户容量水位（backend §114，契约 OMP v1.0.47，D0014 容量口径）：
+// 已用 = READY + QUARANTINED 附件 sizeBytes 合计（REMOVED 文件体已删、
+// LEGACY_UNAVAILABLE 无文件体均不计）；阈值默认 2GiB、告警水位 80%
+// （env 可调、数值待 Justin 定，mock 同默认）；等级 NORMAL / WARN
+// （≥80%）/ EXCEEDED（≥100%，uploadBlocked 超限阻新上传）。巡检达
+// 水位落审计告警、24h 同租户去重（mock 以 lastAlertAtIso 同语义）。
+// ---------------------------------------------------------------------------
+
+export type AttachmentCapacityLevel = 'NORMAL' | 'WARN' | 'EXCEEDED'
+
+export const ATTACHMENT_CAPACITY_LEVEL_LABELS: Record<AttachmentCapacityLevel, string> = {
+  NORMAL: '正常',
+  WARN: '告警水位',
+  EXCEEDED: '已超限',
+}
+
+export const ATTACHMENT_CAPACITY_LEVEL_TAG_TYPES: Record<
+  AttachmentCapacityLevel,
+  'success' | 'warning' | 'danger'
+> = {
+  NORMAL: 'success',
+  WARN: 'warning',
+  EXCEEDED: 'danger',
+}
+
+/** 租户容量阈值默认 2GiB（与后端 env 默认同值） */
+export const ATTACHMENT_CAPACITY_DEFAULT_LIMIT_BYTES = 2 * 1024 * 1024 * 1024
+/** 告警水位默认 80%（与后端 env 默认同值） */
+export const ATTACHMENT_CAPACITY_DEFAULT_WARN_RATIO = 0.8
+
+export interface AttachmentCapacityStatus {
+  usedBytes: number
+  limitBytes: number
+  warnBytes: number
+  usageRatio: number
+  level: AttachmentCapacityLevel
+  uploadBlocked: boolean
+}
+
+export interface AttachmentCapacityPatrolResult {
+  usedBytes: number
+  limitBytes: number
+  usageRatio: number
+  level: AttachmentCapacityLevel
+  alertRaised: boolean
+}
+
+export interface AttachmentCapacityOptions {
+  limitBytes?: number
+  warnRatio?: number
+}
+
+function capacityLimits(options: AttachmentCapacityOptions): { limit: number; warn: number } {
+  const limit = Math.max(1, options.limitBytes ?? ATTACHMENT_CAPACITY_DEFAULT_LIMIT_BYTES)
+  const ratio =
+    options.warnRatio == null || options.warnRatio <= 0 || options.warnRatio >= 1
+      ? ATTACHMENT_CAPACITY_DEFAULT_WARN_RATIO
+      : options.warnRatio
+  return { limit, warn: Math.ceil(limit * ratio) }
+}
+
+function capacityLevel(used: number, limit: number, warn: number): AttachmentCapacityLevel {
+  if (used >= limit) return 'EXCEEDED'
+  return used >= warn ? 'WARN' : 'NORMAL'
+}
+
+/** mock 水位：已用只计 READY+QUARANTINED，等级/阻上传同后端 AttachmentCapacityService */
+export function attachmentCapacityLocal(
+  rows: AnnouncementRecord[],
+  options: AttachmentCapacityOptions = {},
+): AttachmentCapacityStatus {
+  const { limit, warn } = capacityLimits(options)
+  let used = 0
+  for (const row of rows) {
+    for (const att of row.attachments) {
+      if (att.status === 'READY' || att.status === 'QUARANTINED') used += att.sizeBytes
+    }
+  }
+  return {
+    usedBytes: used,
+    limitBytes: limit,
+    warnBytes: warn,
+    usageRatio: used / limit,
+    level: capacityLevel(used, limit, warn),
+    uploadBlocked: used >= limit,
+  }
+}
+
+/** mock 巡检：达水位落告警，24h 内已有告警去重不重复落（同后端 audit 去重） */
+export function patrolAttachmentCapacityLocal(
+  rows: AnnouncementRecord[],
+  options: AttachmentCapacityOptions & { now?: Date; lastAlertAtIso?: string | null } = {},
+): AttachmentCapacityPatrolResult {
+  const status = attachmentCapacityLocal(rows, options)
+  const nowMs = (options.now ?? new Date()).getTime()
+  const lastMs = options.lastAlertAtIso ? Date.parse(options.lastAlertAtIso) : null
+  const alertRaised =
+    status.level !== 'NORMAL' && (lastMs == null || lastMs <= nowMs - 24 * 3600000)
+  return {
+    usedBytes: status.usedBytes,
+    limitBytes: status.limitBytes,
+    usageRatio: status.usageRatio,
+    level: status.level,
+    alertRaised,
+  }
+}
+
+/** 容量字节呈现（B / KB / MB / GB，保留一位小数） */
+export function formatCapacitySize(sizeBytes: number): string {
+  if (sizeBytes < 1024) return `${sizeBytes} B`
+  if (sizeBytes < 1024 * 1024) return `${(sizeBytes / 1024).toFixed(1)} KB`
+  if (sizeBytes < 1024 * 1024 * 1024) return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`
+  return `${(sizeBytes / (1024 * 1024 * 1024)).toFixed(1)} GB`
+}

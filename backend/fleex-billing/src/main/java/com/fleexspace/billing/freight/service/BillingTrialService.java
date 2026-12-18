@@ -81,4 +81,36 @@ public class BillingTrialService {
         BigDecimal total = freightTotal.add(operationTotal).setScale(4, RoundingMode.HALF_UP);
         return new TrialResult(freightTotal, operationTotal, total, lines, warnings, trace.toString());
     }
+
+    /**
+     * 入库试算（§88 登记清扫）：只算 INBOUND_OPERATION 操作费（与上架实扣
+     * 同一 FeeCalculationService 路径、同一分类口径，含逐箱 ELIGIBLE_BOX_QTY
+     * 事实）；入库无尾程物流费，freightTotal 恒 0 明示。无方案同出库降级。
+     */
+    @Transactional(readOnly = true)
+    public TrialResult trialInbound(Long tenantId, FeeFacts facts) {
+        List<TrialLine> lines = new ArrayList<>();
+        List<String> warnings = new ArrayList<>();
+        StringBuilder trace = new StringBuilder();
+        BigDecimal operationTotal = BigDecimal.ZERO;
+        PricingPlanService.PlanResolution resolution = pricingPlanService.resolvePlan(tenantId,
+                facts.customerId(), facts.warehouseId(), PricingPlan.Type.RECEIVABLE,
+                facts.businessDate());
+        if (resolution.kind() != PricingPlanService.ResolutionKind.FOUND) {
+            warnings.add("未找到对应报价方案，试算金额为 0（与实扣同口径：无方案不计费）");
+            return new TrialResult(BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, lines,
+                    warnings, "无方案，试算 0");
+        }
+        for (FeeCalculationService.CalculatedLine line : feeCalculationService.calculate(
+                tenantId, resolution.plan(), facts,
+                Set.of(FeeItem.Category.INBOUND_OPERATION))) {
+            lines.add(new TrialLine(line.feeItemName(), "OPERATION_FEE", line.amount(),
+                    line.calcTrace()));
+            operationTotal = operationTotal.add(line.amount());
+            trace.append(line.calcTrace()).append("；");
+        }
+        BigDecimal total = operationTotal.setScale(4, RoundingMode.HALF_UP);
+        return new TrialResult(BigDecimal.ZERO, operationTotal, total, lines, warnings,
+                trace.toString());
+    }
 }

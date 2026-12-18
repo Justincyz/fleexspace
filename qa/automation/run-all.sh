@@ -85,6 +85,9 @@ QA_SERVER_ENV=(
   # 第 71 轮库存自动回写（backend §108）：防抖窗口 QA 栈缩至
   # 5 秒（生产默认 60），到期失败重试腿可黑盒实证不拖全量。
   "FLEEX_PLATFORM_INVENTORY_PUSH_DEBOUNCE_SECONDS=5"
+  # 第 80 轮附件容量（backend §114）：QA 栈阈值缩至 4MiB，
+  # 水位 WARN/巡检去重/超限拒收可黑盒实证（生产默认 2GiB）。
+  "FLEEX_ANNOUNCEMENT_ATTACHMENT_TENANT_CAPACITY_BYTES=4194304"
   # 第 64 轮平台层骨架（D0017 B2）：只注入测试用 Shopify
   # webhook secret，client-id/redirect-uri 保持未配置——
   # begin-authorization 仍明示 400 PLATFORM_NOT_CONFIGURED

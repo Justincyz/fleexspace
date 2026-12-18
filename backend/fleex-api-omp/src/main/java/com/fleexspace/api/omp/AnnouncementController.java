@@ -9,6 +9,7 @@ import com.fleexspace.platform.domain.Announcement;
 import com.fleexspace.platform.domain.AnnouncementAttachment;
 import com.fleexspace.platform.service.AnnouncementAttachmentService;
 import com.fleexspace.platform.service.AnnouncementService;
+import com.fleexspace.platform.service.AttachmentCapacityService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import org.springframework.core.io.InputStreamResource;
@@ -55,15 +56,18 @@ public class AnnouncementController {
 
     private final AnnouncementService announcementService;
     private final AnnouncementAttachmentService attachmentService;
+    private final AttachmentCapacityService capacityService;
     private final CustomerService customerService;
     private final OmpActorResolver actorResolver;
 
     public AnnouncementController(AnnouncementService announcementService,
                                   AnnouncementAttachmentService attachmentService,
+                                  AttachmentCapacityService capacityService,
                                   CustomerService customerService,
                                   OmpActorResolver actorResolver) {
         this.announcementService = announcementService;
         this.attachmentService = attachmentService;
+        this.capacityService = capacityService;
         this.customerService = customerService;
         this.actorResolver = actorResolver;
     }
@@ -116,6 +120,27 @@ public class AnnouncementController {
         return ApiResponse.ok(announcements.stream()
                 .map(a -> AnnouncementView.of(a, attachments.getOrDefault(a.getId(), List.of())))
                 .toList());
+    }
+
+    /** 附件卷租户容量水位（D0014）：已用/阈值/告警水位/等级，公告详情权限。 */
+    @GetMapping("/attachment-capacity")
+    public ApiResponse<AttachmentCapacityService.CapacityStatus> attachmentCapacity(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestHeader(value = "Authorization", required = false) String authorization) {
+        OmpActorResolver.Actor actor = actorResolver.resolve(tenantId, authorization);
+        actor.require(actor.covers("OMP-7.2.1"), "无公告详情权限，不可查看附件容量");
+        return ApiResponse.ok(capacityService.status(tenantId));
+    }
+
+    /** 附件卷容量巡检（手动触发与调度同口径）：达 80% 水位落审计告警去重。 */
+    @PostMapping("/attachment-capacity/patrol")
+    public ApiResponse<AttachmentCapacityService.PatrolResult> attachmentCapacityPatrol(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestHeader(value = "Authorization", required = false) String authorization) {
+        OmpActorResolver.Actor actor = actorResolver.resolve(tenantId, authorization);
+        actor.require(actor.covers("OMP-7.2.3") || actor.covers("OMP-7.2.6"),
+                "无公告编辑/新建权限，不可巡检附件容量");
+        return ApiResponse.ok(capacityService.patrol(tenantId, actor.account()));
     }
 
     @GetMapping("/{id}")

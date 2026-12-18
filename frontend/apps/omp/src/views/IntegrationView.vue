@@ -2353,6 +2353,11 @@ onMounted(loadAll)
         <el-descriptions-item label="平台单号">{{
           poolDetailEntry.platformOrderNo ?? '—'
         }}</el-descriptions-item>
+        <el-descriptions-item label="平台履约引用">
+          <span data-testid="omp-integration-pool-fulfillment-ref">{{
+            poolDetailEntry.platformFulfillmentRef ?? '—'
+          }}</span>
+        </el-descriptions-item>
         <el-descriptions-item label="渠道">{{
           poolDetailEntry.channelCode ?? '—'
         }}</el-descriptions-item>

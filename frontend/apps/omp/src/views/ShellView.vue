@@ -9,6 +9,7 @@ import {
   stripHiddenMenus,
   type MenuNode,
 } from '@fleex/shared'
+import { isLockedMenuPath } from '@fleex/ui-shell'
 import { clearSession, session, updateContext } from '../session'
 
 const router = useRouter()
@@ -24,21 +25,10 @@ const customers = computed(() => session.result?.customers ?? [])
 const profile = computed(() => session.result?.profile)
 const activePath = computed(() => route.path)
 
-function findByPath(nodes: MenuNode[], path: string): MenuNode | undefined {
-  for (const node of nodes) {
-    if (node.path === path) return node
-    if (node.children) {
-      const hit = findByPath(node.children, path)
-      if (hit) return hit
-    }
-  }
-  return undefined
-}
-
 function onMenuSelect(path: string) {
   if (!path) return
   // 套餐锁定项：菜单可见但不可进入，点击弹升级提示（实测形态，批次 E）
-  if (findByPath(menus.value, path)?.locked) {
+  if (isLockedMenuPath(menus.value, path)) {
     ElMessage.warning('该功能为套餐锁定项，请升级套餐后使用')
     return
   }

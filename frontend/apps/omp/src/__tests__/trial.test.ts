@@ -86,4 +86,17 @@ describe('OMP 费用试算（第 2 波 #16）', () => {
     await nextTick()
     expect(wrapper.text()).toContain('未匹配到分区')
   })
+
+  it('入库试算面（backend §115）：只计入库操作费、运费恒 0 明示', async () => {
+    const wrapper = await mountPage(TrialView)
+    const btn = wrapper.find('[data-testid="omp-trial-inbound-submit"]')
+    expect(btn.exists()).toBe(true)
+    await btn.trigger('click')
+    await nextTick()
+    const text = wrapper.text()
+    expect(text).toContain('入库试算')
+    expect(text).toContain('入库操作费')
+    expect(text).toContain('运费 0.0000')
+    expect(text).toContain('入库试算总计 0.5000')
+  })
 })

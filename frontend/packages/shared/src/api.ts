@@ -66,6 +66,7 @@ import type {
   AnnouncementAttachmentUploadProgress,
   AnnouncementRecord,
   AnnouncementSaveInput,
+  AttachmentCapacityLevel,
   OmsAnnouncementRecord,
 } from './announcements'
 import type { MenuNode } from './permissions'
@@ -232,6 +233,11 @@ export class ApiError extends Error {
     this.status = status
     this.data = data ?? null
   }
+}
+
+/** 无权限判定（首页数据面权限门 B16② 等）：403 或 FORBIDDEN 错误码 */
+export function isForbiddenError(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 403 || error.code === 'FORBIDDEN')
 }
 
 export interface ApiResponseEnvelope<T> {
@@ -6920,6 +6926,71 @@ export function downloadOmpAnnouncementAttachment(
   )
 }
 
+/** 与后端 AttachmentCapacityService.CapacityStatus 逐字对齐（backend §114） */
+export interface AttachmentCapacityDto {
+  tenantId: number
+  usedBytes: number
+  limitBytes: number
+  warnBytes: number
+  usageRatio: number
+  level: AttachmentCapacityLevel
+  uploadBlocked: boolean
+}
+
+/** 与后端 AttachmentCapacityService.PatrolResult 逐字对齐（backend §114） */
+export interface AttachmentCapacityPatrolDto {
+  tenantId: number
+  usedBytes: number
+  limitBytes: number
+  usageRatio: number
+  level: AttachmentCapacityLevel
+  alertRaised: boolean
+}
+
+/** 附件卷租户容量水位（权限公告详情 OMP-7.2.1；阈值默认 2GiB/80%） */
+export function getOmpAttachmentCapacity(client: ApiClient): Promise<AttachmentCapacityDto> {
+  return client.get<AttachmentCapacityDto>('/api/omp/announcements/attachment-capacity')
+}
+
+/** 附件卷容量手动巡检（达 80% 落审计告警 24h 去重；权限公告编辑/新建） */
+export interface InboundTrialRequestDto {
+  customerId: number
+  warehouseId: number
+  businessDate: string
+  actualWeightKg: number
+  lengthCm?: number | null
+  widthCm?: number | null
+  heightCm?: number | null
+  qty?: number
+  boxWeightsLb?: number[] | null
+}
+
+export interface FreightTrialResultDto {
+  freightTotal: number
+  operationFeeTotal: number
+  total: number
+  lines: Array<{ label: string; amount: number; note?: string | null }>
+  warnings: string[]
+  trace: string
+}
+
+/** 入库试算（backend §115，契约 OMP v1.0.48）：只算入库操作费，freightTotal 恒 0 */
+export function trialOmpFreightInbound(
+  client: ApiClient,
+  req: InboundTrialRequestDto,
+): Promise<FreightTrialResultDto> {
+  return client.post<FreightTrialResultDto>('/api/omp/freight/trial-inbound', req)
+}
+
+export function patrolOmpAttachmentCapacity(
+  client: ApiClient,
+): Promise<AttachmentCapacityPatrolDto> {
+  return client.post<AttachmentCapacityPatrolDto>(
+    '/api/omp/announcements/attachment-capacity/patrol',
+    {},
+  )
+}
+
 /** 与后端 OmsAnnouncementController.OmsAnnouncementView 逐字对齐（只出展示字段） */
 export interface OmsAnnouncementDto {
   id: number
@@ -7108,6 +7179,8 @@ export interface OrderPoolEntryDto {
   externalOrderNo: string
   businessIdentityKey: string
   platformOrderNo: string | null
+  /** 平台履约引用（backend §115；ERP 单为 null，旧载荷缺字段防御） */
+  platformFulfillmentRef?: string | null
   storeCode: string | null
   status: OrderPoolStatus
   sourceType: string
@@ -7245,6 +7318,7 @@ export function orderPoolEntryFromDto(dto: OrderPoolEntryDto): OrderPoolEntry {
     externalOrderNo: dto.externalOrderNo,
     businessIdentityKey: dto.businessIdentityKey,
     platformOrderNo: dto.platformOrderNo,
+    platformFulfillmentRef: dto.platformFulfillmentRef ?? null,
     storeCode: dto.storeCode,
     status: dto.status,
     sourceType: dto.sourceType,

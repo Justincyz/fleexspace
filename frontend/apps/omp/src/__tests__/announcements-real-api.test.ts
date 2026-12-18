@@ -176,6 +176,20 @@ function stubFetch(handler?: (url: string, init?: RequestInit) => Response | nul
     if (custom) return custom
     if (url.startsWith('http://api.test/api/omp/customers')) return jsonResponse(ok(CUSTOMERS))
     if (url.startsWith('http://api.test/api/omp/announcements')) {
+      if (url.includes('/attachment-capacity')) {
+        return jsonResponse(
+          ok({
+            tenantId: 1,
+            usedBytes: 1024,
+            limitBytes: 2147483648,
+            warnBytes: 1717986919,
+            usageRatio: 1024 / 2147483648,
+            level: 'NORMAL',
+            uploadBlocked: false,
+            alertRaised: false,
+          }),
+        )
+      }
       if (init?.method === 'DELETE' && url.includes('/attachments/')) {
         return jsonResponse(
           ok({

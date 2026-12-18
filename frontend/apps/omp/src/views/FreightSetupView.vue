@@ -23,6 +23,10 @@ import {
   type ZoneScheme,
 } from '@fleex/shared'
 import BillingWeightPipelineForm from '../components/BillingWeightPipelineForm.vue'
+import { useMenuGate } from '../menu-gate'
+
+/** 高危按钮门扩围（B16④）：分区行删除无分区规则节点不呈现 */
+const canHighRisk = useMenuGate('omp.freight-setup.zones')
 
 const props = defineProps<{ tab?: 'fuel' | 'zones' | 'surcharges' | 'templates' }>()
 const activeTab = ref(props.tab ?? 'fuel')
@@ -309,6 +313,7 @@ async function runImport() {
           <el-table-column label="操作" width="80">
             <template #default="{ $index }">
               <el-button
+                v-if="canHighRisk"
                 link
                 type="danger"
                 :data-testid="`omp-freight-setup-zone-row-delete-${$index}`"

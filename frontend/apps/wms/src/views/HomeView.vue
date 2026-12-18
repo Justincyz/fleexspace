@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import {
   ApiError,
+  isForbiddenError,
   dateInTimeZone,
   defaultHomeRange,
   formatDateTimeInTimeZone,
@@ -56,6 +57,8 @@ const currentWarehouseId = computed<number | undefined>(() => sessionContext().w
 
 const realSummary = ref<WmsHomeSummary | null>(null)
 const summaryError = ref('')
+/** 首页数据面无权限（B16② 403）：整页明示无权限，不以供数错误呈现 */
+const forbidden = ref(false)
 const summary = computed<WmsHomeSummary | null>(() =>
   realMode ? realSummary.value : wmsHomeSummaryLocal(session.currentWarehouseCode),
 )
@@ -102,6 +105,7 @@ async function loadRange(initial = false) {
       })
     }
   } catch (error) {
+    if (isForbiddenError(error)) forbidden.value = true
     rangeError.value =
       error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
   }
@@ -127,6 +131,7 @@ async function loadSummary() {
     realSummary.value = await getWmsHomeSummary(getApiClient(), warehouseId)
     summaryError.value = ''
   } catch (error) {
+    if (isForbiddenError(error)) forbidden.value = true
     summaryError.value =
       error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
   }
@@ -179,12 +184,20 @@ watch(
   <div>
     <h2 class="page-title">首页 · 本仓作业概览</h2>
     <el-alert
-      v-if="summaryError"
+      v-if="summaryError && !forbidden"
       type="error"
       show-icon
       class="warning"
       :title="summaryError"
       data-testid="wms-home-summary-error"
+    />
+    <el-alert
+      v-if="forbidden"
+      type="warning"
+      show-icon
+      class="warning"
+      title="无首页看板权限：当前账号未授予首页节点，数据面已由服务端拦截（403）。请联系管理员授予权限。"
+      data-testid="wms-home-forbidden"
     />
     <el-row :gutter="16">
       <el-col :span="8">

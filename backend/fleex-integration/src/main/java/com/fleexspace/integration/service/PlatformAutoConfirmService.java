@@ -230,6 +230,7 @@ public class PlatformAutoConfirmService {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("platformConnectionId", conn.getId());
         payload.put("platformOrderId", pool.getExternalOrderNo());
+        payload.put("platformFulfillmentRef", pool.getPlatformFulfillmentRef());
         payload.put("carrierName", order.getChannelCode());
         payload.put("trackingNo", parcel.getTrackingNo().trim());
         payload.put("lines", lines.stream()
@@ -282,7 +283,8 @@ public class PlatformAutoConfirmService {
             PlatformSyncRun run = platformSyncService.confirmShipment(tenantId,
                     p.path("platformConnectionId").asLong(),
                     new PlatformCanonical.ShipmentConfirmation(
-                            p.path("platformOrderId").asText(), null,
+                            p.path("platformOrderId").asText(),
+                            p.path("platformFulfillmentRef").asText(null),
                             p.path("carrierName").asText(null),
                             p.path("trackingNo").asText(), true, lines),
                     operator);

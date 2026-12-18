@@ -53,6 +53,7 @@ public class AnnouncementAttachmentService {
     private final AttachmentVirusScanner virusScanner;
     private final OmsAccountService omsAccountService;
     private final AuditService auditService;
+    private final AttachmentCapacityService capacityService;
     private final boolean requireScan;
 
     public AnnouncementAttachmentService(AnnouncementRepository announcementRepository,
@@ -61,6 +62,7 @@ public class AnnouncementAttachmentService {
                                          AttachmentVirusScanner virusScanner,
                                          OmsAccountService omsAccountService,
                                          AuditService auditService,
+                                         AttachmentCapacityService capacityService,
                                          @Value("${fleex.announcement.attachment.require-scan:false}")
                                          boolean requireScan,
                                          @Value("${fleex.announcement.attachment.scan.provider:noop}")
@@ -71,6 +73,7 @@ public class AnnouncementAttachmentService {
         this.virusScanner = virusScanner;
         this.omsAccountService = omsAccountService;
         this.auditService = auditService;
+        this.capacityService = capacityService;
         // provider=clamav 时 require-scan 强制生效（D0017 B4）：已装配真实
         // 扫描的环境不允许未扫描附件发布，不依赖运维另记开关
         this.requireScan = requireScan || "clamav".equalsIgnoreCase(scanProvider);
@@ -147,6 +150,7 @@ public class AnnouncementAttachmentService {
                 AttachmentContentValidator.checkFileName(rawFileName);
         long existing = attachmentRepository.countByTenantIdAndAnnouncementIdAndStatusNot(
                 tenantId, announcementId, AnnouncementAttachment.Status.REMOVED);
+        capacityService.assertUploadAllowed(tenantId);
         if (existing >= AnnouncementService.ATTACHMENT_MAX_COUNT) {
             throw new BizException(ErrorCode.VALIDATION_FAILED,
                     "附件最多 " + AnnouncementService.ATTACHMENT_MAX_COUNT + " 个");
@@ -161,6 +165,7 @@ public class AnnouncementAttachmentService {
             throw new UncheckedIOException("附件存储失败", e);
         }
         try {
+            capacityService.assertWithinCapacity(tenantId, stored.sizeBytes());
             try (InputStream in = storage.open(stored.storageKey())) {
                 AttachmentContentValidator.checkContent(name.extension(), stored.sizeBytes(), in);
             }

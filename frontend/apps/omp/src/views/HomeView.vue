@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import {
   ApiError,
+  isForbiddenError,
   dateInTimeZone,
   defaultHomeRange,
   formatDateTimeInTimeZone,
@@ -55,6 +56,8 @@ const nowInWarehouseTz = computed(() =>
 
 const realSummary = ref<OmpHomeSummary | null>(null)
 const summaryError = ref('')
+/** 首页数据面无权限（B16② 403）：整页明示无权限，不以供数错误呈现 */
+const forbidden = ref(false)
 const summary = computed<OmpHomeSummary | null>(() =>
   realMode ? realSummary.value : ompHomeSummaryLocal(),
 )
@@ -92,6 +95,7 @@ async function loadRange(initial = false) {
       })
     }
   } catch (error) {
+    if (isForbiddenError(error)) forbidden.value = true
     rangeError.value =
       error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
   }
@@ -144,6 +148,7 @@ onMounted(async () => {
   try {
     realSummary.value = await getOmpHomeSummary(getApiClient())
   } catch (error) {
+    if (isForbiddenError(error)) forbidden.value = true
     summaryError.value =
       error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
   }
@@ -154,12 +159,20 @@ onMounted(async () => {
   <div>
     <h2 class="page-title">首页看板</h2>
     <el-alert
-      v-if="summaryError"
+      v-if="summaryError && !forbidden"
       type="error"
       show-icon
       class="warning"
       :title="summaryError"
       data-testid="omp-home-summary-error"
+    />
+    <el-alert
+      v-if="forbidden"
+      type="warning"
+      show-icon
+      class="warning"
+      title="无首页看板权限：当前账号未授予首页节点，数据面已由服务端拦截（403）。请联系管理员授予权限。"
+      data-testid="omp-home-forbidden"
     />
     <p class="scope-note" data-testid="omp-home-scope-note">
       统计范围：全租户（OMP 无仓库切换壳，仓库为筛选维度）

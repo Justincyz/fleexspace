@@ -96,6 +96,8 @@ export interface OrderPoolEntry {
   externalOrderNo: string
   businessIdentityKey: string
   platformOrderNo: string | null
+  /** 平台履约引用（backend §115 摄入持久化；ERP 单为 null） */
+  platformFulfillmentRef: string | null
   storeCode: string | null
   status: OrderPoolStatus
   sourceType: string
@@ -459,6 +461,7 @@ function seedState(): IntegrationMockState {
         externalOrderNo: 'LX-ORDER-1001',
         businessIdentityKey: 'AMAZON:111-0000001',
         platformOrderNo: '111-0000001',
+        platformFulfillmentRef: null,
         storeCode: 'STORE-US',
         status: 'PENDING_RELEASE',
         sourceType: 'ERP_PUSH',
@@ -481,6 +484,7 @@ function seedState(): IntegrationMockState {
         externalOrderNo: 'LX-ORDER-1002',
         businessIdentityKey: 'AMAZON:111-0000002',
         platformOrderNo: '111-0000002',
+        platformFulfillmentRef: null,
         storeCode: 'STORE-US',
         status: 'HELD_SKU_REVIEW',
         sourceType: 'ERP_PUSH',
@@ -503,6 +507,7 @@ function seedState(): IntegrationMockState {
         externalOrderNo: 'LX-ORDER-1003',
         businessIdentityKey: 'AMAZON:111-0000003',
         platformOrderNo: '111-0000003',
+        platformFulfillmentRef: null,
         storeCode: 'STORE-US',
         status: 'RELEASE_HELD',
         sourceType: 'ERP_PUSH',
@@ -525,6 +530,7 @@ function seedState(): IntegrationMockState {
         externalOrderNo: 'LX-ORDER-1004',
         businessIdentityKey: 'AMAZON:111-0000004',
         platformOrderNo: '111-0000004',
+        platformFulfillmentRef: null,
         storeCode: 'STORE-US',
         status: 'RELEASED',
         sourceType: 'ERP_PUSH',
@@ -548,6 +554,7 @@ function seedState(): IntegrationMockState {
         externalOrderNo: 'LX-ORDER-1005',
         businessIdentityKey: 'AMAZON:111-0000005',
         platformOrderNo: '111-0000005',
+        platformFulfillmentRef: null,
         storeCode: 'STORE-US',
         status: 'REJECTED',
         sourceType: 'ERP_PUSH',
@@ -556,6 +563,30 @@ function seedState(): IntegrationMockState {
         channelCode: 'UPS-GROUND',
         outboundDocNo: null,
         holdReason: '仓库配对缺失：LX-WH-XX 未配对',
+        releasedAtIso: null,
+        shippedAtIso: null,
+        createdAtIso: T0,
+        updatedAtIso: T0,
+      },
+      {
+        // 平台店铺单种子：履约引用摄入持久化呈现（backend §115）
+        id: 6,
+        docNo: 'POOL202612130006',
+        connectionId: 1,
+        customerId: 1,
+        warehouseId: 1,
+        externalOrderNo: 'SHOPIFY-1006',
+        businessIdentityKey: 'SHOPIFY:demo.myshopify.com:1006',
+        platformOrderNo: '1006',
+        platformFulfillmentRef: 'gid://shopify/FulfillmentOrder/1006',
+        storeCode: 'demo.myshopify.com',
+        status: 'PENDING_RELEASE',
+        sourceType: 'CHANNEL_STORE',
+        executionType: 'OWN_WMS',
+        settlementMode: 'PLATFORM_SETTLEMENT',
+        channelCode: null,
+        outboundDocNo: null,
+        holdReason: null,
         releasedAtIso: null,
         shippedAtIso: null,
         createdAtIso: T0,

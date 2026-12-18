@@ -1191,3 +1191,26 @@ Backend 在分支 `feat/backend-p0005-billing-weights` @ 63697ae 交付 P0005 �
 - Justin 拍板（生产部署就绪清单）：部署环境选型/地域/预算/域名（第 3 项）、调度主开关开启时点（第 1 项，开启前逐子任务核对 cron 时区）、凭证密钥生成与保管人（第 5 项）、附件卷备份保留期/异地落点（第 7 项）、租户容量阈值数值（第 9 项）、Jenkins 落位（第 4 项）、固定出口 IP 随首个白名单厂商（第 6 项）。
 - 拍板后部署包：生产机装 PG16/Redis/ClamAV（freshclam）、注入真密钥与 env、附件持久卷 + 备份巡检、prod 冷启全链实证（空库迁移 + validate + 健康 + 冒烟）、调度子任务逐个核对后开启。
 - QA 接：prod 启动校验黑盒腿（违规配置拒绝启动）可在部署环境就绪后补转；本包单测已钉口径。
+
+## 2026-12-18 · 迁移第三十四支落定（platformFulfillmentRef 持久化，Infra Owner，分支 feat/infra-migration34）
+
+- **背景**：剩余登记项清扫（backend/README §115，承 §92/§105 登记）提出第三十四支草案 `V20261218120000__add_platform_fulfillment_ref.sql`——无新表，`int_order_pool` 增 `platform_fulfillment_ref`（varchar(256) 可空、无 DB DEFAULT）：拉单/webhook 摄入时持久化 PlatformOrderRecord 的 platformFulfillmentRef，自动发货确认回传原样携带（Shopify FulfillmentOrder gid 等，此前恒传 null、Shopify fulfillmentCreate 缺引用必失败）；存量行与 ERP 单为空、不回填、不伪造。
+- **审核结论**：列定义与实体 `OrderPoolEntry.platformFulfillmentRef`（`@Column(name="platform_fulfillment_ref", length=256)`、可空）逐项一致；可空无默认与「存量/ERP 单为空」口径一致，不伪造引用。**落定修正：无**（DDL 与草案一字未动，仅头注转落定；既有 33 支原文未动）。
+- **空库全链（隔离库 fleex_m34，PG 15534/应用 18134，ddl-auto=validate，devseed）**：日志原文 `Migrating schema "public" to version "20261218120000 - add platform fulfillment ref"`、`Successfully applied 34 migrations to schema "public", now at version v20261218120000`；健康 UP、种子装载完成，`dev-smoke.sh`（BASE=18134）尾行 `SMOKE ALL PASS`。JDBC 回读 flyway=34、public 表=131（130 实体/集合表 + flyway_schema_history，本支无新表表数不变）。
+- **information_schema 实建核对**：`platform_fulfillment_ref | character varying | 256 | YES | null`，与落定文件逐项相符。
+- **存量升级路径（库 fleex_m34_stock）**：先以 `--spring.flyway.target=20261217130000` 应用 33 支（`Successfully applied 33 migrations … v20261217130000`，ddl-auto=none），植入存量池单 1 行（id=999001，ERP 口径），再全链 validate 启动：`Successfully applied 1 migration … now at version v20261218120000`，`Started FleexApplication` validate 冷启通过、健康 UP——第 34 支恰应用 1 支，存量行 `platform_fulfillment_ref` 为空、零改动。
+- **列探针（直写实测，2 路全符）**：写入 `gid://shopify/FulfillmentOrder/1` 放行并回读一致；写入 257 字符超长明示拒绝，错误原文 `ERROR: value too long for type character varying(256)`。
+- **后端全量回归**：后端根 `mvn -B -ntp -o -DforkCount=1 test`（跑前查无并行 surefire）→ `BUILD SUCCESS`、`Total time: 52:52 min`，分模块 inventory 33 / inbound 59 / outbound 60 / billing 135 / integration 7 / integration-adapters 43 / fleex-app 415 = **752 全绿**（基线 752 只增不减，Failures 0 / Errors 0 / Skipped 0；surefire 求和复核一致）。
+- 复验后已停隔离应用；隔离 PG（15534，fleex_m34/fleex_m34_stock 两库数据目录 /tmp/fleex-m34-pgdata）随本批收尾停服。共享 dev 未触碰；任一环境如曾以草案形态应用过第三十四支，落定后校验和变化（头注），须 reset 后重跑全链。
+
+### 落定处置（本批同批完成）
+
+- 迁移文件头改为落定版并注明审核结论与复验摘要（落定修正：无）。
+- `database/migrations/README.md` 第三十四支条目改为已落定：「34 支覆盖全部 130 实体/集合表（本支无新表，表数不变）」。
+- `database/schema/integration-tables.md` int_order_pool 行补 platform_fulfillment_ref 说明；`database/schema/README.md` 状态行同步第三十四支落定。
+- `backend/fleex-app/src/main/resources/application-dev.yml` 头注迁移口径同步为「34 支，130 表」（仅头注文字）。
+
+### 遗留（转总控）
+
+- 任一环境如曾以草案形态应用过第三十四支，落定后校验和变化（头注），须 reset 后重跑全链。
+- QA 接：platformFulfillmentRef 持久化/回传携带腿（backend §115 接续）；承运商代码映射仍随各平台真实联通另包（无真实映射数据不臆造）。

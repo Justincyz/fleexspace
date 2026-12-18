@@ -7,7 +7,10 @@ import {
   ANNOUNCEMENT_ATTACHMENT_STATUS_LABELS,
   ANNOUNCEMENT_STATUS_LABELS,
   ApiError,
+  ATTACHMENT_CAPACITY_LEVEL_LABELS,
+  ATTACHMENT_CAPACITY_LEVEL_TAG_TYPES,
   announcementAttachmentFromDto,
+  attachmentCapacityLocal,
   announcementFromDto,
   announcementSavePayload,
   cloneAnnouncementRecord,
@@ -19,6 +22,8 @@ import {
   downloadOmpAnnouncementAttachment,
   downloadOmpAnnouncementAttachmentLocal,
   formatAttachmentSize,
+  formatCapacitySize,
+  getOmpAttachmentCapacity,
   formatDateTimeInTimeZone,
   getApiClient,
   getOmpAnnouncement,
@@ -28,6 +33,8 @@ import {
   listOmpAnnouncementsLocal,
   MOCK_ANNOUNCEMENT_CUSTOMERS,
   MOCK_ANNOUNCEMENTS,
+  patrolAttachmentCapacityLocal,
+  patrolOmpAttachmentCapacity,
   publishAnnouncementLocal,
   publishOmpAnnouncement,
   removeAnnouncementAttachmentLocal,
@@ -39,6 +46,7 @@ import {
   uploadOmpAnnouncementAttachment,
   type AnnouncementAttachment,
   type AnnouncementAudienceCode,
+  type AttachmentCapacityStatus,
   type AnnouncementRecord,
   type AnnouncementStatusCode,
   sanitizeAnnouncementHtml,
@@ -181,9 +189,67 @@ function resetFilters() {
   applySearch()
 }
 
+// ---------------------------------------------------------------------------
+// 附件容量水位（backend §114，契约 OMP v1.0.47）：已用 READY+QUARANTINED
+// 合计 / 阈值默认 2GiB / 80% 告警水位；超限阻新上传明示；手动巡检达
+// 水位落审计告警 24h 去重。mock 本地同语义（巡检去重以本地时刻留痕）。
+// ---------------------------------------------------------------------------
+
+const capacity = ref<AttachmentCapacityStatus | null>(
+  realMode ? null : attachmentCapacityLocal(mockRows.value),
+)
+const capacityPatrolResult = ref('')
+const capacityPatrolling = ref(false)
+let mockCapacityLastAlertAtIso: string | null = null
+
+async function loadCapacity() {
+  if (!realMode) {
+    capacity.value = attachmentCapacityLocal(mockRows.value)
+    return
+  }
+  try {
+    capacity.value = await getOmpAttachmentCapacity(getApiClient())
+  } catch (error) {
+    pageError.value = errorText(error)
+  }
+}
+
+async function patrolCapacity() {
+  capacityPatrolling.value = true
+  try {
+    if (realMode) {
+      const result = await patrolOmpAttachmentCapacity(getApiClient())
+      capacityPatrolResult.value =
+        `巡检完成：${ATTACHMENT_CAPACITY_LEVEL_LABELS[result.level]}（${result.level}），` +
+        `已用 ${formatCapacitySize(result.usedBytes)} / ${formatCapacitySize(result.limitBytes)}` +
+        `（${(result.usageRatio * 100).toFixed(1)}%），` +
+        (result.alertRaised ? '已落容量告警' : '未落新告警（未达水位或 24h 内已告警）')
+      await loadCapacity()
+    } else {
+      const now = new Date()
+      const result = patrolAttachmentCapacityLocal(mockRows.value, {
+        now,
+        lastAlertAtIso: mockCapacityLastAlertAtIso,
+      })
+      if (result.alertRaised) mockCapacityLastAlertAtIso = now.toISOString()
+      capacityPatrolResult.value =
+        `巡检完成：${ATTACHMENT_CAPACITY_LEVEL_LABELS[result.level]}（${result.level}），` +
+        `已用 ${formatCapacitySize(result.usedBytes)} / ${formatCapacitySize(result.limitBytes)}` +
+        `（${(result.usageRatio * 100).toFixed(1)}%），` +
+        (result.alertRaised ? '已落容量告警' : '未落新告警（未达水位或 24h 内已告警）')
+      capacity.value = attachmentCapacityLocal(mockRows.value)
+    }
+  } catch (error) {
+    pageError.value = errorText(error)
+  } finally {
+    capacityPatrolling.value = false
+  }
+}
+
 onMounted(() => {
   void loadCustomers()
   void loadList()
+  void loadCapacity()
 })
 
 // ---------------------------------------------------------------------------
@@ -562,6 +628,51 @@ function statusTagType(status: AnnouncementStatusCode): 'info' | 'success' | 'wa
         </el-button>
       </div>
     </header>
+
+    <div v-if="capacity" class="capacity-panel" data-testid="omp-announcements-capacity">
+      <span class="capacity-title">附件容量</span>
+      <el-tag
+        :type="ATTACHMENT_CAPACITY_LEVEL_TAG_TYPES[capacity.level]"
+        data-testid="omp-announcements-capacity-level"
+      >
+        {{ ATTACHMENT_CAPACITY_LEVEL_LABELS[capacity.level] }}（{{ capacity.level }}）
+      </el-tag>
+      <span data-testid="omp-announcements-capacity-usage">
+        已用 {{ formatCapacitySize(capacity.usedBytes) }} /
+        {{ formatCapacitySize(capacity.limitBytes) }}（{{
+          (capacity.usageRatio * 100).toFixed(1)
+        }}%），告警水位 {{ formatCapacitySize(capacity.warnBytes) }}
+      </span>
+      <el-progress
+        class="capacity-progress"
+        :percentage="
+          Number.isFinite(capacity.usageRatio)
+            ? Math.min(100, Math.max(0, Math.round(capacity.usageRatio * 100)))
+            : 0
+        "
+        :status="
+          capacity.level === 'EXCEEDED'
+            ? 'exception'
+            : capacity.level === 'WARN'
+              ? 'warning'
+              : 'success'
+        "
+        data-testid="omp-announcements-capacity-progress"
+      />
+      <span v-if="capacity.uploadBlocked" data-testid="omp-announcements-capacity-blocked">
+        已达容量上限，新附件上传将被拒收；请扩容调阈值或处置存量附件
+      </span>
+      <el-button
+        :loading="capacityPatrolling"
+        data-testid="omp-announcements-capacity-patrol"
+        @click="patrolCapacity"
+      >
+        手动巡检
+      </el-button>
+      <span v-if="capacityPatrolResult" data-testid="omp-announcements-capacity-patrol-result">
+        {{ capacityPatrolResult }}
+      </span>
+    </div>
 
     <div class="toolbar">
       <el-select
@@ -998,6 +1109,19 @@ function statusTagType(status: AnnouncementStatusCode): 'info' | 'success' | 'wa
   display: flex;
   gap: 8px;
   flex-shrink: 0;
+}
+.capacity-panel {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 13px;
+}
+.capacity-title {
+  font-weight: 600;
+}
+.capacity-progress {
+  width: 180px;
 }
 .toolbar {
   display: flex;

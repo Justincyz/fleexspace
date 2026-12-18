@@ -2,6 +2,8 @@ package com.fleexspace.platform.repo;
 
 import com.fleexspace.platform.domain.AnnouncementAttachment;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import java.util.Collection;
 import java.util.List;
@@ -19,6 +21,13 @@ public interface AnnouncementAttachmentRepository extends JpaRepository<Announce
 
     Optional<AnnouncementAttachment> findByTenantIdAndAnnouncementIdAndId(
             Long tenantId, Long announcementId, Long id);
+
+    /** 租户附件卷已用字节：文件体仍在卷上的 READY + QUARANTINED 合计。 */
+    @Query("select coalesce(sum(a.sizeBytes), 0) from AnnouncementAttachment a "
+            + "where a.tenantId = :tenantId and a.status in "
+            + "(com.fleexspace.platform.domain.AnnouncementAttachment.Status.READY, "
+            + "com.fleexspace.platform.domain.AnnouncementAttachment.Status.QUARANTINED)")
+    Long sumStoredBytesByTenantId(@Param("tenantId") Long tenantId);
 
     long countByTenantIdAndAnnouncementIdAndStatusNot(
             Long tenantId, Long announcementId, AnnouncementAttachment.Status status);

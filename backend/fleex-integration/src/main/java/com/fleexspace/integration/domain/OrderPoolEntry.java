@@ -80,6 +80,11 @@ public class OrderPoolEntry extends BaseEntity {
     @Column(name = "store_code", length = 128)
     private String storeCode;
 
+    /** 平台履约引用（§92/§105 登记清扫）：拉单/webhook 摄入时持久化，
+     * 自动发货确认回传原样携带（Shopify FulfillmentOrder gid 等）；ERP 单为空。 */
+    @Column(name = "platform_fulfillment_ref", length = 256)
+    private String platformFulfillmentRef;
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false, length = 24)
     private Status status = Status.PENDING_RELEASE;
@@ -173,6 +178,8 @@ public class OrderPoolEntry extends BaseEntity {
     public void setPlatformOrderNo(String v) { this.platformOrderNo = v; }
     public String getStoreCode() { return storeCode; }
     public void setStoreCode(String v) { this.storeCode = v; }
+    public String getPlatformFulfillmentRef() { return platformFulfillmentRef; }
+    public void setPlatformFulfillmentRef(String v) { this.platformFulfillmentRef = v; }
     public Status getStatus() { return status; }
     public void setStatus(Status v) { this.status = v; }
     public IntegrationCanonical.SourceType getSourceType() { return sourceType; }

@@ -164,7 +164,12 @@ public class IntegrationConnectionService {
     }
 
     private static String platformCapabilityJson() {
-        var cap = com.fleexspace.integration.canonical.PlatformCanonical.platformChannel();
+        return renderCapability(
+                com.fleexspace.integration.canonical.PlatformCanonical.platformChannel());
+    }
+
+    /** 能力矩阵渲染（确定性排序，存量刷新比对同源）。 */
+    private static String renderCapability(IntegrationCanonical.CapabilityMatrix cap) {
         return "{\"documentTypes\":" + cap.documentTypes().stream().sorted()
                 .map(t -> "\"" + t + "\"").toList()
                 + ",\"parcelLevelTracking\":" + cap.parcelLevelTracking()
@@ -175,6 +180,12 @@ public class IntegrationConnectionService {
                 + ",\"callbackSupported\":" + cap.callbackSupported()
                 + ",\"idempotencyKeySupported\":" + cap.idempotencyKeySupported()
                 + ",\"rateLimitPerMinute\":" + cap.rateLimitPerMinute() + "}";
+    }
+
+    /** 连接现行能力声明：平台 backing（OAUTH）走平台矩阵，其余 ERP 矩阵。 */
+    private static String currentCapabilityJson(IntegrationConnection conn) {
+        return conn.getAuthType() == IntegrationCanonical.AuthType.OAUTH
+                ? platformCapabilityJson() : capabilityJson();
     }
 
     /** 运营审核开通：签发 AppKey/Secret + 回调签名密钥（明文仅回执一次）。 */
@@ -330,9 +341,28 @@ public class IntegrationConnectionService {
                         "对接连接不存在: " + connectionId));
     }
 
-    @Transactional(readOnly = true)
+    /**
+     * 连接列表（§85/§86 登记清扫）：存量 capabilityJson 与现行能力矩阵
+     * 不一致时同事务刷新落库 + 审计留痕——能力扩容（预报推单/费用回传）
+     * 后旧声明不再长期挂账；行为面本就不依赖声明值，刷新只正声明。
+     */
+    @Transactional
     public List<IntegrationConnection> list(Long tenantId) {
-        return connectionRepository.findByTenantIdOrderByIdDesc(tenantId);
+        List<IntegrationConnection> conns =
+                connectionRepository.findByTenantIdOrderByIdDesc(tenantId);
+        for (IntegrationConnection conn : conns) {
+            String current = currentCapabilityJson(conn);
+            if (!current.equals(conn.getCapabilityJson())) {
+                conn.setCapabilityJson(current);
+                conn.setUpdatedBy("system");
+                connectionRepository.save(conn);
+                auditService.record(tenantId, "SYSTEM", "system",
+                        "INTEGRATION_CAPABILITY_REFRESHED", "IntegrationConnection",
+                        String.valueOf(conn.getId()),
+                        "source=" + conn.getSourceSystemCode());
+            }
+        }
+        return conns;
     }
 
     @Transactional(readOnly = true)
@@ -369,17 +399,7 @@ public class IntegrationConnectionService {
     }
 
     private static String capabilityJson() {
-        var cap = IntegrationCanonical.CapabilityMatrix.erpPushInbound();
-        return "{\"documentTypes\":" + cap.documentTypes().stream().sorted()
-                .map(t -> "\"" + t + "\"").toList()
-                + ",\"parcelLevelTracking\":" + cap.parcelLevelTracking()
-                + ",\"actualWeightDims\":" + cap.actualWeightDims()
-                + ",\"structuredExceptions\":" + cap.structuredExceptions()
-                + ",\"inventorySyncMode\":\"" + cap.inventorySyncMode() + "\""
-                + ",\"feeDataForm\":\"" + cap.feeDataForm() + "\""
-                + ",\"callbackSupported\":" + cap.callbackSupported()
-                + ",\"idempotencyKeySupported\":" + cap.idempotencyKeySupported()
-                + ",\"rateLimitPerMinute\":" + cap.rateLimitPerMinute() + "}";
+        return renderCapability(IntegrationCanonical.CapabilityMatrix.erpPushInbound());
     }
 
     private static String blankToNull(String v) {

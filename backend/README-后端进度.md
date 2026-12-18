@@ -3371,3 +3371,24 @@ QA WP-02 收官补转卡点：`BoxTypeService.deleteBoxType` 经 `ObjectProvider
 - **测试**：TDD 先红后绿，新增 `B16BackendItemsTest` 3 例（三端 /me 逐仓币种 USD/EUR 不串仓；OMP 无首页节点三数据面 403、持 OMP-15.1.1 放行；WMS 按端判定——OMP 有节点 WMS 无仍 403、持 WMS-13.1.1 放行）。后端全量回归（backend 根 `mvn -B -ntp -o -DforkCount=1 test`，跑前查无并行 surefire）`BUILD SUCCESS`、`Total time: 18:25 min`，inventory 33 / inbound 59 / outbound 60 / billing 135 / integration 7 / integration-adapters 43 / fleex-app 405 = **742 全绿，Failures 0 / Errors 0 / Skipped 0**（基线 739 只增不减，+3 本包新例）。
 - **未做与接续**：**Infra 接**——第三十三支迁移审核落定；**QA 接**——币种下发/首页权限门腿（无节点 403、子节点放行、两端不串）。B16 其余小项按 D0019 维持现行/前端已收口（frontend §85），本包不重复。
 - **落档证据**：本节 + 契约 OMP v1.0.46 / OMS v1.0.33 / WMS v1.0.26 变更注 + 迁移草案头注 + `database/migrations/README.md` 第三十三支草案条目 + `SessionAssemblyService`/`WmsActorResolver`/四控制器类注释，互引决策 D0019、补丁 P0019、frontend/README §85、规格 §8.1/§9.2。
+
+## 114. 附件卷租户容量水位与备份巡检机制（2026-12-18，分支 feat/backend-attachment-capacity）——D0014 容量口径落地，契约 OMP v1.0.47
+
+- **水位口径**：`AttachmentCapacityService` 租户已用 = READY + QUARANTINED 附件 `size_bytes` 合计（文件体仍在卷上；REMOVED 文件体已删、LEGACY_UNAVAILABLE 无文件体均不计）。阈值默认 **2GiB**（`FLEEX_ANNOUNCEMENT_ATTACHMENT_TENANT_CAPACITY_BYTES`）、告警水位默认 **80%**（`FLEEX_ANNOUNCEMENT_ATTACHMENT_CAPACITY_WARN_RATIO`），env 可调、数值待 Justin 定，机制先行。等级 NORMAL / WARN（≥80%）/ EXCEEDED（≥100%）。
+- **超限阻新上传**：上传存前预检（已达上限直接拒收不落对象）+ 存后按实际字节复检（超限删对象拒收、不落行），回 400 明示 used/incoming/limit 字节数。
+- **巡检与告警落点**：`GET /api/omp/announcements/attachment-capacity` 水位面（公告详情 OMP-7.2.1）、`POST .../attachment-capacity/patrol` 手动巡检（公告编辑/新建），调度 `attachment-capacity` 默认每日 08:40（子开关/cron 可配，主开关仍默认关）。达 80% 落审计告警 `ANNOUNCEMENT_ATTACHMENT_CAPACITY_ALERT`（24h 同租户去重，带出清路径：扩容调阈值或处置存量附件）。**接口异常队列绑连接**（connection_id 非空 + shape 约束，§2.7 不产生无主异常），容量告警无连接可绑、不伪造连接，故落审计 + 水位面呈现；预警条件类型不新造（总控裁定）。备份本身（附件卷与 DB 协调备份、保留期）归 Infra 生产部署清单第 7 项，本包只做水位巡检与告警留痕，不冒充备份已执行。
+- **契约**：OMP v1.0.46 → **v1.0.47**（+2 操作 222 → 224，188 paths，YAML 解析机械核对）。需知会 Frontend（容量水位呈现）与 QA（容量水位/巡检/超限腿）。无迁移、无规格变更。
+- **测试**：新增 `AttachmentCapacityTest` 1 例（阈值 100B：85B 上传放行达 WARN、水位面呈现、巡检落告警 + 二次去重、再传超限拒收且已用不变）。后端全量回归（backend 根 `mvn -B -ntp -o -DforkCount=1 test`，跑前查无并行 surefire）`BUILD SUCCESS`、`Total time: 18:20 min`，inventory 33 / inbound 59 / outbound 60 / billing 135 / integration 7 / integration-adapters 43 / fleex-app 412 = **749 全绿，Failures 0 / Errors 0 / Skipped 0**（基线 748 只增不减，+1 本包新例，surefire 求和复核一致）。
+- **未做与接续**：**Justin（经总控）**——容量阈值数值（默认 2GiB/80% 待定）；**Infra 接**——附件卷备份执行与保留期（部署清单第 7 项）；**Frontend 接**——容量水位呈现；**QA 接**——容量腿。
+- **落档证据**：本节 + 契约 OMP v1.0.47 变更注 + `AttachmentCapacityService` 类注释 + application.yml 容量配置注，互引决策 D0014、生产部署就绪清单第 7/9 项、backend/README §110（巡检同构）。
+
+## 115. 剩余登记项全量清扫（2026-12-18，分支 feat/backend-remaining-sweep）——契约 OMP v1.0.48，迁移第三十四支草案
+
+- **盘点核对**：`开发文档/剩余登记项盘点-20261214.md` A 类后端项 A1/A2/A3/A5/A6/A7/A8/A9/A10/A12 已由 §85–§104 逐项销项；A4 规格措辞按派包口径除外；B6–B10 二期定位、B12/B15/B18（D0019 维持不做/登记）、C 类证据/真实对象/部署项为门控登记不做。本包清扫各 README 未做登记中未门控的后端残余三项。
+- **① platformFulfillmentRef 持久化**（§92/§105 登记）：`int_order_pool` 增 `platform_fulfillment_ref`（迁移第三十四支草案 `V20261218120000`，待 Infra 落定）；拉单/webhook 摄入经 `PushOrderCommand.platformFulfillmentRef` 落库（ERP 推单兼容构造恒 null），自动发货确认载荷与重试尝试原样携带（此前恒传 null，Shopify fulfillmentCreate 缺引用必失败）；OMP 订单池列表/详情 entry 呈现该字段。承运商代码映射仍随真实联通另包（无真实映射数据不臆造）。
+- **② 存量 capabilityJson 刷新**（§85/§86 登记「存量连接不回写」）：连接列表同事务比对现行能力矩阵（OAUTH 平台矩阵/其余 ERP 矩阵，渲染同源去重），不一致刷新落库 + `INTEGRATION_CAPABILITY_REFRESHED` 审计留痕；行为面本就不依赖声明值，刷新只正声明，旧声明（仅 OUTBOUND_ORDER/NONE_PHASE1）不再长期挂账。
+- **③ 入库试算面**（§88 登记「入库试算面未建」）：`BillingTrialService.trialInbound` 只算 INBOUND_OPERATION（与上架实扣同一 FeeCalculationService 路径/分类口径，含逐箱 ELIGIBLE_BOX_QTY 事实），freightTotal 恒 0 明示、无方案同出库降级；新端点 `POST /api/omp/freight/trial-inbound`。
+- **契约**：OMP v1.0.47 → **v1.0.48**（+1 操作 224 → 225，189 paths，YAML 解析机械核对）。需知会 Frontend（入库试算面/池单引用呈现）与 QA（清扫三腿）。无规格变更。
+- **测试**：TDD 先红（新例编译红：命令/字段不存在）后绿，新增 `RemainingSweepTest` 3 例（引用持久化+池单呈现、存量声明刷新落库、入库试算只计入库费 4.0000 且出库费不计）。后端全量回归（backend 根 `mvn -B -ntp -o -DforkCount=1 test`，跑前查无并行 surefire；首跑中途运行时重启中断已整轮重跑）`BUILD SUCCESS`、`Total time: 47:19 min`，inventory 33 / inbound 59 / outbound 60 / billing 135 / integration 7 / integration-adapters 43 / fleex-app 415 = **752 全绿，Failures 0 / Errors 0 / Skipped 0**（基线 749 只增不减，+3 本包新例）。
+- **未做与接续**：门控登记维持——A4 规格措辞（派包除外）、B6–B10 二期定位、B12 批量拒绝/B15 退货换标链/B18 时区归日（D0019）、真实平台探活/承运商映射/逐 SKU 增量回写（待首个客户 token）、分布式限流（随部署形态）、容量阈值数值与部署五项待另说项（D0020）。**Infra 接**——第三十四支迁移审核落定；**Frontend 接**——入库试算面/池单引用呈现；**QA 接**——清扫三腿。
+- **落档证据**：本节 + 契约 OMP v1.0.48 变更注 + 迁移草案头注 + `database/migrations/README.md` 第三十四支草案条目 + `OrderPoolEntry`/`IntegrationConnectionService.list`/`BillingTrialService.trialInbound` 代码注释，互引 backend/README §85/§86/§88/§92/§105、盘点 A 类与 D0019/D0020。
