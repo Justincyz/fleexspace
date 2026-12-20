@@ -5,6 +5,7 @@ import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.Table;
 
 import java.math.BigDecimal;
@@ -44,6 +45,15 @@ public class RechargeOrder extends BaseEntity {
     @Column(nullable = false, length = 12)
     private Status status = Status.PENDING;
 
+    /**
+     * 客户端幂等键（深挖三轮，契约 OMS v1.0.36）：OMS 提交时经 Idempotency-Key
+     * 头携带，同租户同客户同键唯一（迁移第三十六支部分唯一索引兜底）；未携带
+     * 为 null（多次提交各落一单，原口径）。不回显客户端。
+     */
+    @JsonIgnore
+    @Column(length = 128)
+    private String idempotencyKey;
+
     @Column(length = 64)
     private String auditedBy;
 
@@ -64,6 +74,8 @@ public class RechargeOrder extends BaseEntity {
     public void setVoucherRef(String v) { this.voucherRef = v; }
     public Status getStatus() { return status; }
     public void setStatus(Status v) { this.status = v; }
+    public String getIdempotencyKey() { return idempotencyKey; }
+    public void setIdempotencyKey(String v) { this.idempotencyKey = v; }
     public String getAuditedBy() { return auditedBy; }
     public void setAuditedBy(String v) { this.auditedBy = v; }
     public String getAuditNote() { return auditNote; }

@@ -71,7 +71,7 @@ public class ReturnQueryService {
                             + ", to=" + createdTo + "）");
         }
         String keywordPattern = keyword == null || keyword.isBlank()
-                ? null : "%" + keyword.trim().toLowerCase() + "%";
+                ? null : "%" + escapeLike(keyword.trim().toLowerCase()) + "%";
         Instant fromBound = createdFrom == null ? Instant.EPOCH : createdFrom;
         Instant toBound = createdTo == null ? Instant.parse("9999-12-31T23:59:59Z") : createdTo;
         Page<ReturnOrder> result = orderRepository.pageForCustomer(
@@ -99,5 +99,10 @@ public class ReturnQueryService {
     public List<ReturnLine> listLinesForCustomer(Long tenantId, String account, Long returnId) {
         getForCustomer(tenantId, account, returnId);
         return lineRepository.findByTenantIdAndReturnOrderId(tenantId, returnId);
+    }
+
+    /** LIKE 通配符转义（深挖 §118，同 AuditService 口径）：%/_/\ 按字面匹配。 */
+    private static String escapeLike(String value) {
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
     }
 }

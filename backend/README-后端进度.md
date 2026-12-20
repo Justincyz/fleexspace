@@ -3392,3 +3392,68 @@ QA WP-02 收官补转卡点：`BoxTypeService.deleteBoxType` 经 `ObjectProvider
 - **测试**：TDD 先红（新例编译红：命令/字段不存在）后绿，新增 `RemainingSweepTest` 3 例（引用持久化+池单呈现、存量声明刷新落库、入库试算只计入库费 4.0000 且出库费不计）。后端全量回归（backend 根 `mvn -B -ntp -o -DforkCount=1 test`，跑前查无并行 surefire；首跑中途运行时重启中断已整轮重跑）`BUILD SUCCESS`、`Total time: 47:19 min`，inventory 33 / inbound 59 / outbound 60 / billing 135 / integration 7 / integration-adapters 43 / fleex-app 415 = **752 全绿，Failures 0 / Errors 0 / Skipped 0**（基线 749 只增不减，+3 本包新例）。
 - **未做与接续**：门控登记维持——A4 规格措辞（派包除外）、B6–B10 二期定位、B12 批量拒绝/B15 退货换标链/B18 时区归日（D0019）、真实平台探活/承运商映射/逐 SKU 增量回写（待首个客户 token）、分布式限流（随部署形态）、容量阈值数值与部署五项待另说项（D0020）。**Infra 接**——第三十四支迁移审核落定；**Frontend 接**——入库试算面/池单引用呈现；**QA 接**——清扫三腿。
 - **落档证据**：本节 + 契约 OMP v1.0.48 变更注 + 迁移草案头注 + `database/migrations/README.md` 第三十四支草案条目 + `OrderPoolEntry`/`IntegrationConnectionService.list`/`BillingTrialService.trialInbound` 代码注释，互引 backend/README §85/§86/§88/§92/§105、盘点 A 类与 D0019/D0020。
+
+## 116. 平台订单规则引擎 TC-WP10-012（2026-12-19，分支 feat/backend-platform-rules）——规格 §11.1.5，契约 OMS v1.0.34 / OMP v1.0.49，迁移第三十五支草案
+
+- **背景**：QA 第 82 轮深挖核对 182 条用例，TC-WP10-012 为唯一未实现条（后端无实体/端点、OMS 两节点占位页）。本包按规格 §11.1.5 模型补齐后端面。
+- **规则实体/端点**：新表 `int_platform_order_rule`（客户级配置，OMP 不代配 §11.1.5.5）；OMS 面 `/api/oms/platform-order-rules` CRUD + `PUT /order` 拖拽重排 + `POST /batch-status` 批量启停 + `POST /batch-delete` 批量删除（正确文案「删除规则」，F8）+ `POST /apply-due` 延时到期应用，共 9 操作。客户范围守卫不属该客户回 404。
+- **条件组全集**（§11.1.5.2）：平台 44 代码（含 ERP 来源与 metro）/站点/店铺、收货国家、省州/城市/邮编开头匹配（行数上限 200/200/2000 服务层校验）、订单产品、估算重量 kg 双向阈值（明细申报重量×件数合计，未知不命中不臆造）、跟踪号开头/包含（各 ≤100）、订单标签、平台承运商、TikTok 仓库代码/Temu·Shein 仓库名称（各 ≤200）；平台专属事实经适配器 `extAttrs` 标准键（siteCode/trackingNo/orderTags/platformCarrierCode/platformWarehouseCode）透传摄入。
+- **动作三件套**（§11.1.5.3，仅此三件）：发货方式仅一件代发、发货仓库 + 物流渠道（三类面单 PLATFORM_LABEL/WAREHOUSE_LABEL/UPLOADED_LABEL 级联选定）+ 自动审核；无拦截/暂扣动作。列表序首命中即止（规格推定口径，待确认登记）；未命中停待处理等人工，未命中且无仓/无渠道仍摄入拦截 REJECTED 明示不静默。
+- **拉单应用**：摄入（拉单/webhook/ERP 推单同管道）命中即分仓/分物流落池单（matchedRuleId/ruleAppliedAt/labelType/ruleAutoAudit 留痕，OMP 池单呈现）；自动审核在摄入事务外触发放行链，校验不绕过（受阻落 RELEASE_HELD）。延时 0–24h 命中先留痕 ruleDueAt、等待期不拦截，到期由 OMS apply-due 或调度 `platform-order-rules`（默认每 10 分钟，总开关默认关）运行动作；规则已删/停用清留痕留待人工。规则变更只影响新摄入单。平台面单取单链未建（§11.1.7 登记），池单 labelType 留痕、出库暂按仓库面单作业不冒充；自上传面单映射 UPLOAD_LABEL。
+- **契约**：OMS v1.0.33 → **v1.0.34**（+9 操作 93 → 102，84 paths）；OMP v1.0.48 → **v1.0.49**（无操作增减，池单 entry 增规则留痕五字段），YAML 解析机械核对。需知会 Frontend（订单规则真页/池单留痕呈现）与 QA（TC-WP10-012 转化）。无规格变更。迁移第三十五支草案 `V20261219090000` 待 Infra 落定（新表 + 池单五列，表数 130 → 131）。
+- **测试**：TDD 先红（新例编译红：规则面不存在）后绿，新增 `PlatformOrderRuleTest` 4 例（CRUD/延时与邮编行数校验/重排/批量启停删除、首命中分仓分物流+兜底+池单留痕、无规则无仓仍拦截、延时未到不运行→到期应用+自动审核触发放行链）。后端全量回归（backend 根 `mvn -B -ntp -o -DforkCount=1 test`，跑前查无并行 surefire）`BUILD SUCCESS`、`Total time: 18:55 min`，inventory 33 / inbound 59 / outbound 60 / billing 135 / integration 7 / integration-adapters 43 / fleex-app 419 = **756 全绿，Failures 0 / Errors 0 / Skipped 0**（基线 752 只增不减，+4 本包新例）。
+- **未做与接续**：命中语义首命中为规格推定待确认；平台面单取单/自上传面单文件链（§11.1.7）未建；适配器 extAttrs 标准键填充随真实联通逐家核（替身/报文模拟口径先行）；OMS 销售订单页状态页签未建（池单承接待处理面）。**Infra 接**——第三十五支迁移审核落定；**Frontend 接**——订单规则真页（两占位节点）+ 池单规则留痕呈现；**QA 接**——TC-WP10-012 黑盒转化（182 条收官）。
+- **落档证据**：本节 + 契约 OMS v1.0.34 / OMP v1.0.49 变更注 + 迁移草案头注 + `database/migrations/README.md` 第三十五支草案条目 + `database/schema/integration-tables.md` 规则行 + `PlatformOrderRule`/`PlatformOrderRuleService`/`OrderPoolService.applyDueRules` 代码注释，互引规格 §11.1.5、QA 第 82 轮报告 TC-WP10-012 缺口登记、backend/README §92/§105/§115。
+## 117. 第三方 API 对接深挖：七平台报文级模拟（2026-12-18，分支 feat/backend-platform-simulation）——Justin 2026-12-18 指令「先设计、再实现、再找公开后台数据或 dummy data 进行模拟」
+
+- **设计先行**：`开发文档/第三方API对接模拟设计-20261218.md`——公开样例来源逐平台登记（Shopify shopify.dev / Amazon SP-API 静态沙盒教程 / eBay developer.ebay.com getOrders / TikTok 签名与 webhook 公开口径 / Walmart·Temu·Shopline 机制摘要；只取报文结构、不取任何真实店铺数据，dummy 全自造带 SIM- 标记）、字段映射、签名/分页/限流/错误码模拟口径、全链场景与边界（模拟通过 ≠ 真实联通，未核实口径维持 §92–§103）。
+- **实现**：`fleex-integration-adapters/.../adapters/simulation/`——`PlatformSimulator` 共通内核（有状态订单/库存/发货/请求日志、确定性种子含平台仓/已发货硬排除样本、错误注入 RATE_LIMITED/UNAUTHORIZED/SERVER_ERROR/USER_ERROR、配额限流）+ `SimulatedTransports` 七平台模拟传输（Shopify GraphQL 游标+userErrors、TikTok 逐请求验 sign+shop_cipher、eBay offset+ECDSA webhook、Amazon NextToken+AFN+RDT+SNS RSA webhook、Walmart nextCursor+WFS、Temu router 验 MD5 sign+pageNumber、Shopline page 分页+HMAC webhook）。非 Spring 组件、不进生产装配，适配器零改动注入即跑全链；发货确认后状态翻转、库存回写落定可断言。
+- **测试**：新增 `PlatformSimulationTest` 8 例（七平台全链：token/custom 校验→多页拉单+硬排除→webhook 真签名验签+篡改失败→库存落定→发货确认→状态翻转→限流/业务拒绝明示抛出；TikTok/Temu 签名错误被模拟器拒绝；dummy 确定性与 SIM- 标记）。定向先红 2 例（模拟器报文解析口径）后绿。
+- **未做与接续**：真实联通仍待各平台申请/首个客户 token，联通后以真实沙盒报文校准模拟器并收敛未核实标注；QA 黑盒转化另包（模拟器为后端单测资产）。无契约变更、无迁移、无规格变更。
+- **落档证据**：本节 + 设计文档 `开发文档/第三方API对接模拟设计-20261218.md` + `PlatformSimulator`/`SimulatedTransports` 类注释，互引 backend/README §92–§103、规格 §11.1。
+## 118. 深挖一轮·后端：余额过账并发串行化 + LIKE 通配符转义（2026-12-18，分支 feat/backend-deep-sweep）
+
+- **背景**：Justin 要求深挖不停，逐接口对照规格/契约找缺口。本轮核查分页上限（各查询面 size 1~200 已齐）、库存行锁（已有悲观锁）、无界列表与读-改-写并发面，实锤两项可做缺口。
+- **① 余额过账丢更新**：`BalanceLedgerService.post` 读客户余额→加 delta→回写，无锁无版本，并发扣费/入账会互相覆盖（流水 balanceAfter 链亦断）。修复：`CustomerRepository.findByTenantIdAndIdForUpdate` 悲观行锁，过账全程串行化；余额一切变动只经本服务，单点收口。新增 `BalanceConcurrencyTest`（20 线程各扣 1.0000，终余额 80.0000、流水 20 条）。
+- **② LIKE 通配符未转义**：认领/入库/退件 keyword 与员工 keyword 把用户输入的 `%`/`_` 当通配符（搜 `%` 等于全表、搜 `_` 任意单字），与审计面已转义口径不一致。修复：四处统一 `escapeLike`（同 AuditService），员工面补 escape 字符参数；PG/JPQL 默认反斜杠转义，字面匹配。
+- **登记未做（门控/另包）**：资金流水全量列表无分页（契约形状变更，须 Frontend 同步升版另包）；真实平台探活/承运商映射/逐 SKU 增量（待首个客户 token）；B6–B10/B12/B15/B18 维持 D0019/D0020 登记。无契约变更、无迁移、无规格变更。
+- **落档证据**：本节 + `BalanceLedgerService`/`CustomerRepository` 代码注释（§118 注记），互引 backend/README §112（审计转义口径）、§115。
+- **测试**：新增 `BalanceConcurrencyTest` 1 例定向全绿；后端全量回归多轮受并行包内嵌 PG 端口冲突/OOM/运行时重启中断，整轮重跑至 fleex-app 尾段后补跑尾段 21 类 `BUILD SUCCESS`；surefire 报告求和 **753 例，Failures 0 / Errors 0 / Skipped 0**（基线 752 只增不减，+1 本包新例）。
+
+## 119. 缺陷 D-84-01 修复：keyword 字面搜索三仓储 JPQL 补 ESCAPE（2026-12-19，分支 fix/backend-d84-01）——承接 QA 第 84 轮 R84-02/03
+
+- **缺陷**：深挖节（§118）给认领/入库/退件 keyword 加服务层 `escapeLike` 后，三仓储 JPQL `like :keywordPattern` 无 ESCAPE 子句，转义反斜杠被当字面要求，含 `%`/`_` 的字面搜索返回空（员工/审计面 Criteria 显式 escape 故正常）；QA 第 84 轮黑盒实锤、R84-02/03 以 `@d84-01` 隔离。
+- **修复**：`ClaimOrderRepository.pageForTenant`、`InboundOrderRepository.pageForCustomer`、`ReturnOrderRepository.pageForCustomer` 六处 like 补 `escape '\\'`，与服务层 `escapeLike`（`%`/`_`/`\` 转义）配对，字面匹配、通配符不泄漏。无契约变更、无迁移、无规格变更。
+- **测试**：TDD 先红后绿，新增 `KeywordLiteralMatchTest` 3 例（三面各造 `%`/`_`/`\` 字面件 + 同位 X 对照件，keyword 逐组只命中字面件；修复前三面 `%` 字面均返回空实锤）。后端全量回归（backend 根 `mvn -B -ntp -o -DforkCount=1 test`，跑前查无并行 surefire）`BUILD SUCCESS`、`Total time: 18:30 min`，inventory 33 / inbound 62 / outbound 60 / billing 135 / integration 7 / integration-adapters 51 / fleex-app 420 = **768 全绿，Failures 0 / Errors 0 / Skipped 0**（合并后基线 765 只增不减，+3 本包新例，surefire 求和复核一致）。
+- **附带修复（全量实证）**：首轮全量唯一红灯 `PlatformSkeletonEndpointsTest.platformSkeletonFullChain` 为既有时间炸弹——初始水位授权时 now−5d，运行日越过桩页固定水位 2026-12-14T03:00Z 后水位不再推进（2026-12-19 03:00Z 起必红，与本包无关）；桩页水位改相对时刻（now+3600s 整秒），精确等值断言不变、不降标准，定向与全量复跑转绿。
+- **未做与接续**：**QA 接**——去 `@d84-01` 隔离复跑 R84-02/03 转绿。
+- **落档证据**：本节 + 三仓储类注释 D-84-01 注记 + `KeywordLiteralMatchTest` 类注释，互引 QA 第 84 轮报告、backend/README §112（审计转义口径）/§118。
+
+## §120 资金流水分页（2026-12-19）
+
+深挖登记销项：OMP `GET /api/omp/balances/flows` 与 OMS `GET /api/oms/billing/flows`
+由全量列表改分页——`page`（默认 0）/`size`（默认 50，1~200 钳制，同其他查询面），
+响应 data 为 `{items,total,page,size}`；币种筛选与同源同序（TC-WP09-013）不变。
+服务层 `BalanceLedgerService.pageFlows`，仓储 Page 查询。契约 OMP v1.0.50 / OMS
+v1.0.35（无操作增减）。新增 `FlowPaginationTest` 1 例。需知会 Frontend（流水面
+分页呈现）与 QA（分页腿）。无迁移、无规格变更。
+
+## 121. 深挖二轮·后端：OMS customerId 自报守卫（2026-12-19，分支 feat/backend-deep-sweep2）
+
+- **核查面**：逐接口核权限守卫覆盖、租户隔离、异常落点、幂等、金额精度。金额面无 double/float 参与计费、divide 全带 scale+RoundingMode；异常面 catch 均转 BizException/异常队列落点；幂等面集成管道 dedup 齐。权限节点守卫现仅高危动作/首页/集成等面（B16 定案先接高危），其余 OMP 面维持员工令牌+租户定界，登记不擅自扩围。
+- **实锤缺口（租户内跨客户隔离）**：令牌身份已定归属客户，但多处 OMS 端点仍接受自报 `customerId`（query/body，如流水/账单/API 密钥读面、建入库/出库单、订单规则）且不与令牌归属核对——同租户客户 A 的令牌可读客户 B 的流水、替 B 建单。先红实证：A 令牌读 B 流水回 200。
+- **修复**：`TokenAuthFilter` OMS 面新增 customerId 守卫（同 account 参数口径）——query 参数或 JSON body 顶层 `customerId` 与令牌归属客户不一致回 403 FORBIDDEN；body 读后回放包装，下游字节不变；无该字段/解析失败交下游校验不误拦；legacy 过渡口径（无令牌）不变。无契约变更、无迁移、无规格变更。
+- **测试**：TDD 先红后绿，新增 `OmsCustomerScopeGuardTest` 1 例（query 他客户 403、body 他客户 403、本客户 200）。后端全量（backend 根 `mvn -B -ntp -o -DforkCount=1 test`，跑前查无并行 surefire）`BUILD SUCCESS`、`Total time: 18:38 min`，inventory 33 / inbound 62 / outbound 60 / billing 136 / integration 7 / integration-adapters 51 / fleex-app 421 = **770 全绿，Failures 0 / Errors 0 / Skipped 0**（基线 769 只增不减，+1，surefire 求和复核一致）。
+- **登记未做**：OMP 权限节点全覆盖扩围（B16 定案外，待总控/Justin 口径）；OMS id 型端点归属逐面核（多数已账号定界，个别状态查询面待 QA 黑盒扫）；充值重复提交无幂等键（审核制兜底，登记）。
+- **落档证据**：本节 + `TokenAuthFilter` 守卫注释 + `OmsCustomerScopeGuardTest` 类注释，互引 backend/README §113（B16 权限门口径）。
+
+## 122. 深挖三轮·后端：OMS id 型端点归属 + 充值幂等键（2026-12-20，分支 feat/backend-deep-sweep3）——契约 OMS v1.0.36，迁移第三十六支草案
+
+- **核查面**：逐面核 OMS 全部 path id 端点归属（承接 §121 登记「OMS id 型端点归属逐面核」）。已定界确认：账号/角色、公告确认/附件下载、异常件/入库/换标/退件详情、差异确认、退件出库申请、转运/出库详情、产品/箱型/店铺/订单规则（customerId 守卫 + 客户范围回 404）、认领（指定他客户回 403、无主件认领为业务口径）、组合子件同客户校验。
+- **实锤缺口**：入库提交/取消/状态、出库提交/确认截断/取消/改邮编/改渠道、账单确认此前只按租户取单（account 仅记操作者），同租户客户 A 令牌可操作客户 B 单据（账单确认不可逆尤甚）；入库状态面甚至无 account 入参。先红实证：A 令牌操作 B 单据回 200。
+- **修复**：服务层新增 ForCustomer 包装（`InboundService.submitForCustomer/cancelForCustomer`、`InboundQueryService.statusOfForCustomer`、`OutboundService` 五动作、`BillService.confirmBillForCustomer`）——账号定归属客户，他客户 id 一律 404 不泄露存在性（同 OMS 入库详情口径；出库/转运详情既有 403 口径不改）；OMS 控制器改走包装，OMP/WMS/集成内部调用原方法不变。入库状态面新增必填 account（契约同步）。
+- **充值幂等键**（承接 §121 登记「充值重复提交无幂等键」）：`POST /api/oms/billing/recharges` 新增可选 `Idempotency-Key` 头（≤128，空白视为未携带）。同租户同客户同键只落一单：同载荷（币种/金额/流水号/凭证引用）重复提交回原单，同键异载荷回 409 DUPLICATE_CODE 明示不静默改单；并发同键以客户行悲观锁串行化（同过账口径），DB 部分唯一索引兜底（迁移第三十六支草案 `V20261220090000`，`bl_recharge_order.idempotency_key` 可空不回填）。未携带维持原口径；审核制不变，幂等只防重复落单。
+- **契约**：OMS v1.0.35 → **v1.0.36**（无操作增减 102 不变、84 paths，YAML 解析机械核对）；状态面 account 必填、八动作面补 404、充值幂等头 + 409。需知会 Frontend（状态查询补 account、充值提交生成并在重试时复用幂等键）与 QA（跨客户 id 404 / 充值幂等腿）。无规格变更。
+- **测试**：TDD 先红后绿，新增 `OmsIdOwnershipAndRechargeIdempotencyTest` 2 例（他客户八动作面全 404 且单据状态不变、本客户状态/提交不受影响；同键同载荷回原单只落一单、同键异载荷 409、未携带两次各落一单）。后端全量回归（backend 根 `mvn -B -ntp -o -DforkCount=1 test`，跑前查无并行 surefire；首轮中途运行时重启中断已整轮重跑）`BUILD SUCCESS`、`Total time: 25:57 min`，inventory 33 / inbound 62 / outbound 60 / billing 136 / integration 7 / integration-adapters 51 / fleex-app 423 = **772 全绿，Failures 0 / Errors 0 / Skipped 0**（基线 770 只增不减，+2，surefire 求和复核一致）。
+- **未做与接续**：**Infra 接**——第三十六支迁移审核落定；**Frontend 接**——入库状态 account 接线 + 充值幂等键生成/复用；**QA 接**——跨客户 id 404 与充值幂等黑盒腿。OMP 权限节点全覆盖扩围维持 §121 登记（B16 定案外，待总控/Justin 口径）。
+- **落档证据**：本节 + 契约 OMS v1.0.36 变更注 + 迁移草案头注 + `database/migrations/README.md` 第三十六支草案条目 + `database/schema/closeout-tables.md` bl_recharge_order 节 + 各 ForCustomer 方法/`RechargeService.submit` 幂等注释，互引 backend/README §113/§121。

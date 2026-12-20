@@ -5,6 +5,7 @@ import com.fleexspace.billing.domain.RechargeOrder;
 import com.fleexspace.billing.repo.RechargeOrderRepository;
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.masterdata.repo.CustomerRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -27,20 +28,63 @@ public class RechargeService {
 
     private final RechargeOrderRepository rechargeRepository;
     private final BalanceLedgerService ledgerService;
+    private final CustomerRepository customerRepository;
 
-    public RechargeService(RechargeOrderRepository rechargeRepository, BalanceLedgerService ledgerService) {
+    public RechargeService(RechargeOrderRepository rechargeRepository, BalanceLedgerService ledgerService,
+                           CustomerRepository customerRepository) {
         this.rechargeRepository = rechargeRepository;
         this.ledgerService = ledgerService;
+        this.customerRepository = customerRepository;
     }
 
     @Transactional
     public RechargeOrder submit(Long tenantId, Long customerId, String currency, BigDecimal amount,
                                 String serialNo, String voucherRef, String operator) {
+        return submit(tenantId, customerId, currency, amount, serialNo, voucherRef, operator, null);
+    }
+
+    /**
+     * 充值提交（深挖三轮幂等键，契约 OMS v1.0.36）：携带 Idempotency-Key 时
+     * 同租户同客户同键只落一单——同载荷重复提交（双击/网络重试）回原单，
+     * 同键异载荷回 DUPLICATE_CODE 409 明示、不静默改单。并发同键以客户行
+     * 悲观锁串行化（同 BalanceLedgerService 过账口径），DB 部分唯一索引兜底
+     * （迁移第三十六支草案）。未携带/空白键维持原口径，每次提交各落一单；
+     * 审核制不变（幂等只防重复落单，不改变待审核→入账链）。
+     */
+    @Transactional
+    public RechargeOrder submit(Long tenantId, Long customerId, String currency, BigDecimal amount,
+                                String serialNo, String voucherRef, String operator,
+                                String idempotencyKey) {
         if (currency == null || currency.isBlank()) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "充值币种必选");
         }
         if (amount == null || amount.signum() <= 0) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "充值金额必须为正");
+        }
+        String key = idempotencyKey == null || idempotencyKey.isBlank()
+                ? null : idempotencyKey.trim();
+        if (key != null && key.length() > 128) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "Idempotency-Key 长度不得超过 128");
+        }
+        BigDecimal scaledAmount = amount.setScale(4, RoundingMode.HALF_UP);
+        if (key != null) {
+            // 客户行锁串行化同客户并发提交：后到事务等前一事务提交后回查命中原单
+            customerRepository.findByTenantIdAndIdForUpdate(tenantId, customerId)
+                    .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "客户不存在: " + customerId));
+            var existing = rechargeRepository
+                    .findByTenantIdAndCustomerIdAndIdempotencyKey(tenantId, customerId, key);
+            if (existing.isPresent()) {
+                RechargeOrder prior = existing.get();
+                boolean samePayload = prior.getCurrency().equals(currency)
+                        && prior.getAmount().compareTo(scaledAmount) == 0
+                        && java.util.Objects.equals(prior.getSerialNo(), serialNo)
+                        && java.util.Objects.equals(prior.getVoucherRef(), voucherRef);
+                if (!samePayload) {
+                    throw new BizException(ErrorCode.DUPLICATE_CODE,
+                            "Idempotency-Key 已用于另一笔充值提交: " + key);
+                }
+                return prior;
+            }
         }
         RechargeOrder order = new RechargeOrder();
         order.setTenantId(tenantId);
@@ -48,9 +92,10 @@ public class RechargeService {
                 + String.format("%04d", (int) (Math.random() * 10000)));
         order.setCustomerId(customerId);
         order.setCurrency(currency);
-        order.setAmount(amount.setScale(4, RoundingMode.HALF_UP));
+        order.setAmount(scaledAmount);
         order.setSerialNo(serialNo);
         order.setVoucherRef(voucherRef);
+        order.setIdempotencyKey(key);
         order.setStatus(RechargeOrder.Status.PENDING);
         order.setCreatedBy(operator);
         order.setUpdatedBy(operator);

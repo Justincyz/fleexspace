@@ -263,6 +263,8 @@ public class OmpIntegrationController {
                                 String status, String sourceType,
                                 String executionType, String settlementMode,
                                 String channelCode, String outboundDocNo, String holdReason,
+                                Long matchedRuleId, Instant ruleDueAt, Instant ruleAppliedAt,
+                                String labelType, boolean ruleAutoAudit,
                                 Instant releasedAt, Instant shippedAt,
                                 Instant createdAt, Instant updatedAt) {
         static PoolEntryView of(OrderPoolEntry e) {
@@ -272,7 +274,9 @@ public class OmpIntegrationController {
                     e.getStatus().name(),
                     e.getSourceType().name(), e.getExecutionType().name(),
                     e.getSettlementMode().name(), e.getChannelCode(), e.getOutboundDocNo(),
-                    e.getHoldReason(), e.getReleasedAt(), e.getShippedAt(),
+                    e.getHoldReason(), e.getMatchedRuleId(), e.getRuleDueAt(),
+                    e.getRuleAppliedAt(), e.getLabelType(), e.isRuleAutoAudit(),
+                    e.getReleasedAt(), e.getShippedAt(),
                     e.getCreatedAt(), e.getUpdatedAt());
         }
     }

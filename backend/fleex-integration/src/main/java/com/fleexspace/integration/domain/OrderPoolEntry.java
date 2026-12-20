@@ -157,6 +157,26 @@ public class OrderPoolEntry extends BaseEntity {
     @Column(name = "payload_json", length = 8192)
     private String payloadJson;
 
+    /** 命中的平台订单规则（TC-WP10-012，规格 §11.1.5；未命中为空）。 */
+    @Column(name = "matched_rule_id")
+    private Long matchedRuleId;
+
+    /** 延时规则运行到期时刻（摄入 + delayHours；即时规则为空）。 */
+    @Column(name = "rule_due_at")
+    private Instant ruleDueAt;
+
+    /** 规则动作实际运行时刻（分仓/分物流落定留痕）。 */
+    @Column(name = "rule_applied_at")
+    private Instant ruleAppliedAt;
+
+    /** 规则选定的面单类型（PLATFORM_LABEL/WAREHOUSE_LABEL/UPLOADED_LABEL）。 */
+    @Column(name = "label_type", length = 24)
+    private String labelType;
+
+    /** 命中规则的自动审核快照（规则后改不影响存量单口径）。 */
+    @Column(name = "rule_auto_audit", nullable = false)
+    private boolean ruleAutoAudit;
+
     @Column(name = "released_at")
     private Instant releasedAt;
     @Column(name = "shipped_at")
@@ -226,6 +246,16 @@ public class OrderPoolEntry extends BaseEntity {
     public void setPayloadFingerprint(String v) { this.payloadFingerprint = v; }
     public String getPayloadJson() { return payloadJson; }
     public void setPayloadJson(String v) { this.payloadJson = v; }
+    public Long getMatchedRuleId() { return matchedRuleId; }
+    public void setMatchedRuleId(Long v) { this.matchedRuleId = v; }
+    public Instant getRuleDueAt() { return ruleDueAt; }
+    public void setRuleDueAt(Instant v) { this.ruleDueAt = v; }
+    public Instant getRuleAppliedAt() { return ruleAppliedAt; }
+    public void setRuleAppliedAt(Instant v) { this.ruleAppliedAt = v; }
+    public String getLabelType() { return labelType; }
+    public void setLabelType(String v) { this.labelType = v; }
+    public boolean isRuleAutoAudit() { return ruleAutoAudit; }
+    public void setRuleAutoAudit(boolean v) { this.ruleAutoAudit = v; }
     public Instant getReleasedAt() { return releasedAt; }
     public void setReleasedAt(Instant v) { this.releasedAt = v; }
     public Instant getShippedAt() { return shippedAt; }

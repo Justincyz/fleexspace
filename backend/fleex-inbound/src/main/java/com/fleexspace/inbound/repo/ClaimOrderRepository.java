@@ -23,13 +23,15 @@ public interface ClaimOrderRepository extends JpaRepository<ClaimOrder, Long> {
      * OMP 认领单列表（租户维度监管，盘点 A25）：status / customerId / warehouseId
      * 可选筛选（null = 不过滤），keywordPattern 为服务层组装的大小写不敏感 like
      * 模式（命中 docNo 或 trackingNo，null = 不过滤），按 id 降序服务端分页。
+     * like 须带 escape '\\' 与服务层 escapeLike 配对（D-84-01：无 ESCAPE
+     * 子句时转义反斜杠被当字面要求，含通配符的字面搜索返回空）。
      */
     @Query("select c from ClaimOrder c where c.tenantId = :tenantId"
             + " and (:status is null or c.status = :status)"
             + " and (:customerId is null or c.customerId = :customerId)"
             + " and (:warehouseId is null or c.warehouseId = :warehouseId)"
-            + " and (:keywordPattern is null or lower(c.docNo) like :keywordPattern"
-            + " or lower(c.trackingNo) like :keywordPattern)"
+            + " and (:keywordPattern is null or lower(c.docNo) like :keywordPattern escape '\\'"
+            + " or lower(c.trackingNo) like :keywordPattern escape '\\')"
             + " order by c.id desc")
     Page<ClaimOrder> pageForTenant(@Param("tenantId") Long tenantId,
                                    @Param("status") ClaimOrder.Status status,

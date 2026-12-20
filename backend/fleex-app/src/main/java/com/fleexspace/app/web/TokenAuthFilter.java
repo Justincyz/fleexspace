@@ -98,6 +98,7 @@ public class TokenAuthFilter extends OncePerRequestFilter {
             writeError(response, HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN, "令牌与当前端不匹配");
             return;
         }
+        HttpServletRequest effective = request;
         if (path.startsWith("/api/oms/")) {
             String accountParam = request.getParameter("account");
             if (accountParam != null && !accountParam.equals(principal.account())) {
@@ -105,9 +106,28 @@ public class TokenAuthFilter extends OncePerRequestFilter {
                         "account 参数与令牌身份不一致");
                 return;
             }
+            // 深挖二轮：customerId 自报守卫（同 account 口径）——令牌已定归属客户，
+            // query/body 自报他客户 id 一律 403，堵同租户跨客户读流水/账单/密钥、替他客户建单。
+            String customerParam = request.getParameter("customerId");
+            if (customerParam != null && !customerParam.isBlank()
+                    && !customerParam.trim().equals(String.valueOf(principal.customerId()))) {
+                writeError(response, HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN,
+                        "customerId 参数与令牌归属客户不一致");
+                return;
+            }
+            if (isJsonBodyMethod(request)) {
+                byte[] body = request.getInputStream().readAllBytes();
+                Long bodyCustomerId = topLevelCustomerId(body);
+                if (bodyCustomerId != null && !bodyCustomerId.equals(principal.customerId())) {
+                    writeError(response, HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN,
+                            "customerId 参数与令牌归属客户不一致");
+                    return;
+                }
+                effective = new CachedBodyRequestWrapper(request, body);
+            }
         }
         request.setAttribute(PRINCIPAL_ATTRIBUTE, principal);
-        chain.doFilter(new TenantHeaderRequestWrapper(request, String.valueOf(principal.tenantId())), response);
+        chain.doFilter(new TenantHeaderRequestWrapper(effective, String.valueOf(principal.tenantId())), response);
     }
 
     private boolean endMatches(String path, AuthTokenService.AuthPrincipal principal) {
@@ -134,6 +154,90 @@ public class TokenAuthFilter extends OncePerRequestFilter {
         response.setCharacterEncoding("UTF-8");
         response.getWriter().write(MAPPER.writeValueAsString(
                 ApiResponse.error(code.code(), message)));
+    }
+
+    private static boolean isJsonBodyMethod(HttpServletRequest request) {
+        String method = request.getMethod();
+        if (!("POST".equals(method) || "PUT".equals(method) || "PATCH".equals(method))) {
+            return false;
+        }
+        String contentType = request.getContentType();
+        return contentType != null && contentType.toLowerCase().contains("application/json");
+    }
+
+    /** JSON body 顶层 customerId（数值或数字串）；无该字段/解析失败回 null 交下游校验，不在此误拦。 */
+    private static Long topLevelCustomerId(byte[] body) {
+        if (body == null || body.length == 0) {
+            return null;
+        }
+        try {
+            com.fasterxml.jackson.databind.JsonNode node = MAPPER.readTree(body).get("customerId");
+            if (node == null || node.isNull()) {
+                return null;
+            }
+            if (node.isIntegralNumber()) {
+                return node.longValue();
+            }
+            if (node.isTextual() && !node.asText().isBlank()) {
+                return Long.valueOf(node.asText().trim());
+            }
+            return null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 已读 body 的回放包装：守卫读过一遍后，下游仍能完整读到原始字节。 */
+    private static final class CachedBodyRequestWrapper extends HttpServletRequestWrapper {
+
+        private final byte[] body;
+
+        CachedBodyRequestWrapper(HttpServletRequest request, byte[] body) {
+            super(request);
+            this.body = body;
+        }
+
+        @Override
+        public jakarta.servlet.ServletInputStream getInputStream() {
+            java.io.ByteArrayInputStream in = new java.io.ByteArrayInputStream(body);
+            return new jakarta.servlet.ServletInputStream() {
+                @Override
+                public int read() {
+                    return in.read();
+                }
+
+                @Override
+                public boolean isFinished() {
+                    return in.available() == 0;
+                }
+
+                @Override
+                public boolean isReady() {
+                    return true;
+                }
+
+                @Override
+                public void setReadListener(jakarta.servlet.ReadListener readListener) {
+                    throw new UnsupportedOperationException();
+                }
+            };
+        }
+
+        @Override
+        public java.io.BufferedReader getReader() {
+            return new java.io.BufferedReader(new java.io.InputStreamReader(
+                    new java.io.ByteArrayInputStream(body), java.nio.charset.StandardCharsets.UTF_8));
+        }
+
+        @Override
+        public int getContentLength() {
+            return body.length;
+        }
+
+        @Override
+        public long getContentLengthLong() {
+            return body.length;
+        }
     }
 
     private static String bearerToken(String authorization) {

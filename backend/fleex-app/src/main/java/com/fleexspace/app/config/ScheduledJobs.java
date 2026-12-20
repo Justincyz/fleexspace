@@ -76,6 +76,8 @@ public class ScheduledJobs {
     private boolean platformHealthEnabled;
     @Value("${fleex.scheduling.jobs.attachment-capacity.enabled:true}")
     private boolean attachmentCapacityEnabled;
+    @Value("${fleex.scheduling.jobs.platform-order-rules.enabled:true}")
+    private boolean platformOrderRulesEnabled;
 
     public ScheduledJobs(TenantRepository tenantRepository,
                          ClaimService claimService,
@@ -213,6 +215,16 @@ public class ScheduledJobs {
         }
         runPerTenant("attachment-capacity", tenantId ->
                 attachmentCapacityService.patrol(tenantId, OPERATOR).alertRaised() ? 1 : 0);
+    }
+
+    /** 延时订单规则到期应用（TC-WP10-012）：默认每 10 分钟逐租户运行到期规则。 */
+    @Scheduled(cron = "${fleex.scheduling.jobs.platform-order-rules.cron:0 */10 * * * *}")
+    public void applyDueOrderRules() {
+        if (!platformOrderRulesEnabled) {
+            return;
+        }
+        runPerTenant("platform-order-rules", tenantId ->
+                orderPoolService.applyDueRules(tenantId, null, OPERATOR).applied());
     }
 
     /** 逐租户执行并汇总：单租户异常隔离，不影响其余租户与下轮调度。 */

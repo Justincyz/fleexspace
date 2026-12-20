@@ -132,7 +132,7 @@ public class InboundQueryService {
                             + ", to=" + createdTo + "）");
         }
         String keywordPattern = keyword == null || keyword.isBlank()
-                ? null : "%" + keyword.trim().toLowerCase() + "%";
+                ? null : "%" + escapeLike(keyword.trim().toLowerCase()) + "%";
         Instant fromBound = createdFrom == null ? Instant.EPOCH : createdFrom;
         Instant toBound = createdTo == null ? Instant.parse("9999-12-31T23:59:59Z") : createdTo;
         Page<InboundOrder> result = orderRepository.pageForCustomer(
@@ -173,6 +173,19 @@ public class InboundQueryService {
     }
 
     /**
+     * OMS 状态读面（深挖三轮 id 型端点归属）：账号定归属客户，他客户单据按
+     * 不存在处理（404）；OMP 状态面维持租户维度 {@link #statusOf} 不变。
+     */
+    @Transactional(readOnly = true)
+    public InboundOrder.Status statusOfForCustomer(Long tenantId, String account, Long orderId) {
+        OmsAccount acc = omsAccountService.getAccount(tenantId, account);
+        return orderRepository.findByTenantIdAndId(tenantId, orderId)
+                .filter(o -> o.getCustomerId().equals(acc.getCustomerId()))
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "入库单不存在: " + orderId))
+                .getStatus();
+    }
+
+    /**
      * 客户在途总量（D-53-01）：与逐产品 {@link #inTransitQty} 同一单据口径
      * （状态集 + 逐行超收钳制），供 OMS 首页/库存报表汇总消费；
      * warehouseIds 为 null = 不限仓库，非空 = 仅集合内（账号仓库范围收窄），
@@ -207,5 +220,10 @@ public class InboundQueryService {
             }
         }
         return total;
+    }
+
+    /** LIKE 通配符转义（深挖 §118，同 AuditService 口径）：%/_/\ 按字面匹配。 */
+    private static String escapeLike(String value) {
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
     }
 }

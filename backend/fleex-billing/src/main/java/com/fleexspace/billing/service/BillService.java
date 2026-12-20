@@ -13,6 +13,7 @@ import com.fleexspace.inbound.domain.FeeDocumentLine;
 import com.fleexspace.inbound.repo.FeeDocumentRepository;
 import com.fleexspace.masterdata.domain.Customer;
 import com.fleexspace.masterdata.repo.CustomerRepository;
+import com.fleexspace.platform.service.OmsAccountService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -49,19 +50,22 @@ public class BillService {
     private final CustomerRepository customerRepository;
     private final BalanceLedgerService ledgerService;
     private final TaskCenterService taskCenterService;
+    private final OmsAccountService omsAccountService;
 
     public BillService(BillRepository billRepository,
                        GenericFeeRecordRepository genericFeeRecordRepository,
                        FeeDocumentRepository feeDocumentRepository,
                        CustomerRepository customerRepository,
                        BalanceLedgerService ledgerService,
-                       TaskCenterService taskCenterService) {
+                       TaskCenterService taskCenterService,
+                       OmsAccountService omsAccountService) {
         this.billRepository = billRepository;
         this.genericFeeRecordRepository = genericFeeRecordRepository;
         this.feeDocumentRepository = feeDocumentRepository;
         this.customerRepository = customerRepository;
         this.ledgerService = ledgerService;
         this.taskCenterService = taskCenterService;
+        this.omsAccountService = omsAccountService;
     }
 
     // ---------------------------------------------------------------- 生成
@@ -247,6 +251,19 @@ public class BillService {
         bill.setStatus(Bill.Status.RECONCILED);
         bill.setUpdatedBy(operator);
         return billRepository.save(bill);
+    }
+
+    /**
+     * OMS 确认（深挖三轮 id 型端点归属）：账号定归属客户，他客户账单按不存在
+     * 处理（404，不泄露存在性）；确认语义沿 {@link #confirmBill}。
+     */
+    @Transactional
+    public Bill confirmBillForCustomer(Long tenantId, String account, Long billId) {
+        var acc = omsAccountService.getAccount(tenantId, account);
+        billRepository.findByTenantIdAndId(tenantId, billId)
+                .filter(b -> b.getCustomerId().equals(acc.getCustomerId()))
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "账单不存在: " + billId));
+        return confirmBill(tenantId, billId, account);
     }
 
     /** OMP 核销：仅已对账（含部分核销后）可核；金额须为正且累计不超账单总额；核满转已核销。 */

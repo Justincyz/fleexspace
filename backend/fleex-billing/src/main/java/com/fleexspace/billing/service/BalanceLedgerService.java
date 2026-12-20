@@ -12,6 +12,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.util.List;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
 
 /**
  * 余额过账台账（WP-09）：客户余额的一切变动只经本服务落账——同步更新余额 + 写资金流水
@@ -40,7 +42,7 @@ public class BalanceLedgerService {
     public BigDecimal post(Long tenantId, Long customerId, String currency, BalanceFlow.Type type,
                            BigDecimal delta, String refType, Long refId, String refDocNo,
                            String note, String operator) {
-        Customer customer = customerRepository.findByTenantIdAndId(tenantId, customerId)
+        Customer customer = customerRepository.findByTenantIdAndIdForUpdate(tenantId, customerId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "客户不存在: " + customerId));
         BigDecimal after = customer.getBalances().getOrDefault(currency, BigDecimal.ZERO).add(delta);
         if (delta.signum() != 0) {
@@ -98,6 +100,19 @@ public class BalanceLedgerService {
     @Transactional(readOnly = true)
     public List<BalanceFlow> flowsForCustomer(Long tenantId, Long customerId, String currency) {
         return flowRepository.findByTenantIdAndCustomerIdAndCurrencyOrderByIdAsc(tenantId, customerId, currency);
+    }
+
+    public record FlowPage(List<BalanceFlow> items, long total, int page, int size) {}
+
+    /** 资金流水分页（深挖登记销项）：size 钳制 1~200、page>=0，同其他查询面口径；OMS/OMP 同源。 */
+    @Transactional(readOnly = true)
+    public FlowPage pageFlows(Long tenantId, Long customerId, String currency, int page, int size) {
+        int p = Math.max(0, page);
+        int sz = Math.min(200, Math.max(1, size));
+        Page<BalanceFlow> result = currency == null
+                ? flowRepository.findByTenantIdAndCustomerIdOrderByIdAsc(tenantId, customerId, PageRequest.of(p, sz))
+                : flowRepository.findByTenantIdAndCustomerIdAndCurrencyOrderByIdAsc(tenantId, customerId, currency, PageRequest.of(p, sz));
+        return new FlowPage(result.getContent(), result.getTotalElements(), p, sz);
     }
 
     @Transactional(readOnly = true)

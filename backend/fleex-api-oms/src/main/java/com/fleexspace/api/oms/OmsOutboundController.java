@@ -83,25 +83,25 @@ public class OmsOutboundController {
     @PostMapping("/{id}/submit")
     public ApiResponse<OutboundService.SubmitResult> submit(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                             @PathVariable Long id, @RequestParam String account) {
-        return ApiResponse.ok(outboundService.submit(tenantId, id, account));
+        return ApiResponse.ok(outboundService.submitForCustomer(tenantId, account, id));
     }
 
     @PostMapping("/{id}/confirm-truncation")
     public ApiResponse<OutboundOrder> confirmTruncation(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                         @PathVariable Long id, @RequestParam String account) {
-        return ApiResponse.ok(outboundService.confirmTruncation(tenantId, id, account));
+        return ApiResponse.ok(outboundService.confirmTruncationForCustomer(tenantId, account, id));
     }
 
     @PostMapping("/{id}/cancel")
     public ApiResponse<OutboundOrder> cancelDraft(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                   @PathVariable Long id, @RequestParam String account) {
-        return ApiResponse.ok(outboundService.cancelDraft(tenantId, id, account));
+        return ApiResponse.ok(outboundService.cancelDraftForCustomer(tenantId, account, id));
     }
 
     @PostMapping("/{id}/change-zip")
     public ApiResponse<OutboundOrder> changeZip(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
                                                 @RequestParam String account, @RequestParam String newZip) {
-        return ApiResponse.ok(outboundService.changeRecipientZip(tenantId, id, newZip, account));
+        return ApiResponse.ok(outboundService.changeRecipientZipForCustomer(tenantId, account, id, newZip));
     }
 
     @PostMapping("/{id}/change-channel")
@@ -110,8 +110,8 @@ public class OmsOutboundController {
                                                     @RequestParam String channelCode,
                                                     @RequestParam OutboundOrder.ChannelType channelType,
                                                     @RequestParam(required = false) String labelFileRef) {
-        return ApiResponse.ok(outboundService.changeChannel(tenantId, id, channelCode, channelType,
-                labelFileRef, account));
+        return ApiResponse.ok(outboundService.changeChannelForCustomer(tenantId, account, id,
+                channelCode, channelType, labelFileRef));
     }
 
     /**

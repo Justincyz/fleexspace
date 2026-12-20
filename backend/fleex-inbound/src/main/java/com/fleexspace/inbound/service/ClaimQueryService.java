@@ -44,7 +44,7 @@ public class ClaimQueryService {
                     "分页参数非法：page 须 ≥ 0、size 须在 1~200 之间（收到 page=" + page + ", size=" + size + "）");
         }
         String keywordPattern = keyword == null || keyword.isBlank()
-                ? null : "%" + keyword.trim().toLowerCase() + "%";
+                ? null : "%" + escapeLike(keyword.trim().toLowerCase()) + "%";
         Page<ClaimOrder> result = claimRepository.pageForTenant(
                 tenantId, status, customerId, warehouseId, keywordPattern, PageRequest.of(page, size));
         return new ClaimOrderPage(result.getContent(), result.getTotalElements(), page, size);
@@ -55,5 +55,10 @@ public class ClaimQueryService {
     public ClaimOrder getForTenant(Long tenantId, Long claimId) {
         return claimRepository.findByTenantIdAndId(tenantId, claimId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "认领单不存在: " + claimId));
+    }
+
+    /** LIKE 通配符转义（深挖 §118，同 AuditService 口径）：%/_/\ 按字面匹配。 */
+    private static String escapeLike(String value) {
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
     }
 }

@@ -103,19 +103,20 @@ public class OmsInboundController {
     @PostMapping("/{id}/submit")
     public ApiResponse<InboundOrder> submit(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
                                             @RequestParam String account) {
-        return ApiResponse.ok(inboundService.submit(tenantId, id, account));
+        return ApiResponse.ok(inboundService.submitForCustomer(tenantId, account, id));
     }
 
     @PostMapping("/{id}/cancel")
     public ApiResponse<InboundOrder> cancel(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
                                             @RequestParam String account) {
-        return ApiResponse.ok(inboundService.cancel(tenantId, id, account));
+        return ApiResponse.ok(inboundService.cancelForCustomer(tenantId, account, id));
     }
 
     @GetMapping("/{id}/status")
     public ApiResponse<InboundOrder.Status> statusOf(@RequestHeader("X-Tenant-Id") Long tenantId,
-                                                     @PathVariable Long id) {
-        return ApiResponse.ok(queryService.statusOf(tenantId, id));
+                                                     @PathVariable Long id,
+                                                     @RequestParam String account) {
+        return ApiResponse.ok(queryService.statusOfForCustomer(tenantId, account, id));
     }
 
     @GetMapping("/discrepancies")

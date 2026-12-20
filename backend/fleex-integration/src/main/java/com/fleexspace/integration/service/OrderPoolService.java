@@ -62,7 +62,24 @@ public class OrderPoolService {
                                    String recipientState, String recipientCity,
                                    String recipientAddress, String recipientZip,
                                    BigDecimal declaredAmount, String declaredCurrency,
-                                   List<PushLine> lines, String platformFulfillmentRef) {
+                                   List<PushLine> lines, String platformFulfillmentRef,
+                                   Map<String, String> extAttrs) {
+        /** 平台拉单无规则事实扩展（§115 形态兼容）。 */
+        public PushOrderCommand(String externalOrderNo, String businessIdentityKey,
+                                String platformOrderNo, String storeCode,
+                                String externalWarehouseCode, String externalChannelCode,
+                                String recipientName, String recipientCountry,
+                                String recipientState, String recipientCity,
+                                String recipientAddress, String recipientZip,
+                                BigDecimal declaredAmount, String declaredCurrency,
+                                List<PushLine> lines, String platformFulfillmentRef) {
+            this(externalOrderNo, businessIdentityKey, platformOrderNo, storeCode,
+                    externalWarehouseCode, externalChannelCode, recipientName,
+                    recipientCountry, recipientState, recipientCity, recipientAddress,
+                    recipientZip, declaredAmount, declaredCurrency, lines,
+                    platformFulfillmentRef, null);
+        }
+
         /** ERP 推单无平台履约引用（§115 清扫前形态兼容）。 */
         public PushOrderCommand(String externalOrderNo, String businessIdentityKey,
                                 String platformOrderNo, String storeCode,
@@ -75,7 +92,7 @@ public class OrderPoolService {
             this(externalOrderNo, businessIdentityKey, platformOrderNo, storeCode,
                     externalWarehouseCode, externalChannelCode, recipientName,
                     recipientCountry, recipientState, recipientCity, recipientAddress,
-                    recipientZip, declaredAmount, declaredCurrency, lines, null);
+                    recipientZip, declaredAmount, declaredCurrency, lines, null, null);
         }
     }
 
@@ -126,6 +143,7 @@ public class OrderPoolService {
     private final OutboundDocNoGenerator docNoGenerator;
     private final FeeDocumentRepository feeDocumentRepository;
     private final AuditService auditService;
+    private final PlatformOrderRuleService ruleService;
     private final TransactionTemplate tx;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -144,6 +162,7 @@ public class OrderPoolService {
                             OutboundDocNoGenerator docNoGenerator,
                             FeeDocumentRepository feeDocumentRepository,
                             AuditService auditService,
+                            PlatformOrderRuleService ruleService,
                             PlatformTransactionManager transactionManager) {
         this.poolRepository = poolRepository;
         this.lineRepository = lineRepository;
@@ -160,6 +179,7 @@ public class OrderPoolService {
         this.docNoGenerator = docNoGenerator;
         this.feeDocumentRepository = feeDocumentRepository;
         this.auditService = auditService;
+        this.ruleService = ruleService;
         this.tx = new TransactionTemplate(transactionManager);
     }
 
@@ -173,8 +193,17 @@ public class OrderPoolService {
         String operator = "integration:" + conn.getSourceSystemCode();
         String fingerprint = CredentialCipher.fingerprint(rawBody == null ? "" : rawBody);
         PushReceipt receipt = tx.execute(status -> ingest(conn, cmd, rawBody, fingerprint, operator));
-        // 直通放行在摄入事务外执行（放行失败不回滚接单事实）
-        if (receipt != null && conn.isDirectRelease()
+        // 直通放行/规则自动审核在摄入事务外执行（放行失败不回滚接单事实；
+        // TC-WP10-012 自动审核与「审核成功自动提交仓库」叠加成全自动链）
+        boolean autoRelease = conn.isDirectRelease();
+        if (receipt != null && !autoRelease
+                && OrderPoolEntry.Status.PENDING_RELEASE.name().equals(receipt.status())) {
+            autoRelease = poolRepository.findByTenantIdAndConnectionIdAndExternalOrderNo(
+                            conn.getTenantId(), conn.getId(), cmd.externalOrderNo())
+                    .map(e -> e.isRuleAutoAudit() && e.getRuleAppliedAt() != null)
+                    .orElse(false);
+        }
+        if (receipt != null && autoRelease
                 && OrderPoolEntry.Status.PENDING_RELEASE.name().equals(receipt.status())) {
             try {
                 OrderPoolEntry released = release(conn.getTenantId(),
@@ -313,6 +342,35 @@ public class OrderPoolService {
             }
         }
 
+        // 平台订单规则引擎（TC-WP10-012）：首命中分仓/分物流/自动审核；
+        // 延时规则先留痕待到期运行，等待期不因仓/渠道未定拦截（异常必有落点：
+        // 池内待放行 + ruleDueAt 可见，到期应用面出清）
+        var matchedRule = ruleService.firstMatch(tenantId, conn.getCustomerId(),
+                matchContext(conn, cmd));
+        if (matchedRule != null) {
+            pool.setMatchedRuleId(matchedRule.getId());
+            if (matchedRule.getDelayHours() > 0) {
+                pool.setRuleDueAt(Instant.now()
+                        .plusSeconds(matchedRule.getDelayHours() * 3600L));
+                rejectReasons.clear();
+            } else {
+                ruleService.applyActions(pool, matchedRule);
+                rejectReasons.clear();
+                if (!connectionService.warehouseInScope(tenantId, conn.getId(),
+                        matchedRule.getWarehouseId())) {
+                    rejectReasons.add("规则发货仓库不在连接范围内: "
+                            + matchedRule.getWarehouseId());
+                }
+            }
+            pool.setUpdatedBy(operator);
+            pool = poolRepository.save(pool);
+            auditService.record(tenantId, "INTEGRATION", operator,
+                    "PLATFORM_ORDER_RULE_MATCHED", "OrderPoolEntry",
+                    String.valueOf(pool.getId()),
+                    "ruleId=" + matchedRule.getId() + " ruleName=" + matchedRule.getName()
+                            + " delayHours=" + matchedRule.getDelayHours());
+        }
+
         if (!rejectReasons.isEmpty()) {
             pool.setStatus(OrderPoolEntry.Status.REJECTED);
             pool.setHoldReason(String.join("；", rejectReasons));
@@ -386,9 +444,8 @@ public class OrderPoolService {
         if (cmd.businessIdentityKey() == null || cmd.businessIdentityKey().isBlank()) {
             errors.add("businessIdentityKey（业务身份键）必填：平台订单填平台单号，非平台订单填 ERP 稳定订单身份");
         }
-        if (cmd.externalWarehouseCode() == null || cmd.externalWarehouseCode().isBlank()) {
-            errors.add("externalWarehouseCode（仓库编码）必填");
-        }
+        // externalWarehouseCode 可空：平台单分仓可由订单规则引擎指派
+        // （TC-WP10-012）；无规则命中且无仓在摄入拦截面明示 REJECTED
         if (cmd.lines() == null || cmd.lines().isEmpty()) {
             errors.add("lines（明细行）至少一行");
         } else {
@@ -555,7 +612,12 @@ public class OrderPoolService {
             OutboundOrder order = outboundService.createOrderForExternalSource(tenantId,
                     new OutboundService.CreateOutboundCommand(pool.getCustomerId(),
                             pool.getWarehouseId(), pool.getChannelCode(),
-                            OutboundOrder.ChannelType.WAREHOUSE_LABEL,
+                            // 规则面单类型映射：自上传面单→UPLOAD_LABEL；平台面单
+                            // 取单链未建（§11.1.7 登记），池单 labelType 留痕，
+                            // 出库暂按仓库面单作业不冒充平台面单已取
+                            "UPLOADED_LABEL".equals(pool.getLabelType())
+                                    ? OutboundOrder.ChannelType.UPLOAD_LABEL
+                                    : OutboundOrder.ChannelType.WAREHOUSE_LABEL,
                             pool.getRecipientName(), pool.getRecipientCountry(),
                             pool.getRecipientState(), pool.getRecipientCity(),
                             pool.getRecipientAddress(), pool.getRecipientZip(),
@@ -903,6 +965,112 @@ public class OrderPoolService {
                     stock.inTransit(), "POSITIVE_AVAILABLE", Instant.now()));
         }
         return views;
+    }
+
+    // ------------------------------------------------------------ 规则到期应用
+
+    public record RuleApplyResult(int applied, int autoAuditAttempted, int skipped) {
+    }
+
+    /**
+     * 延时规则到期应用（TC-WP10-012）：到期未运行单逐单运行动作三件套，
+     * 自动审核单随即触发放行链（校验不绕过，受阻落 RELEASE_HELD 明示）；
+     * 规则已删除/停用则清命中留痕、单留待放行等人工（不静默分仓）。
+     * customerId 为空 = 全租户（调度面），非空 = 本客户（OMS 手动面）。
+     */
+    public RuleApplyResult applyDueRules(Long tenantId, Long customerId, String operator) {
+        List<OrderPoolEntry> due = poolRepository
+                .findByTenantIdAndStatusAndMatchedRuleIdIsNotNullAndRuleAppliedAtIsNullAndRuleDueAtLessThanEqual(
+                        tenantId, OrderPoolEntry.Status.PENDING_RELEASE, Instant.now());
+        int applied = 0;
+        int autoAuditAttempted = 0;
+        int skipped = 0;
+        for (OrderPoolEntry entry : due) {
+            if (customerId != null && !customerId.equals(entry.getCustomerId())) {
+                continue;
+            }
+            var rule = ruleService.list(tenantId, entry.getCustomerId()).stream()
+                    .filter(r -> r.getId().equals(entry.getMatchedRuleId()))
+                    .findFirst().orElse(null);
+            if (rule == null || !rule.isEnabled()) {
+                tx.executeWithoutResult(s -> {
+                    OrderPoolEntry fresh = poolRepository
+                            .findByTenantIdAndId(tenantId, entry.getId()).orElseThrow();
+                    fresh.setMatchedRuleId(null);
+                    fresh.setRuleDueAt(null);
+                    fresh.setUpdatedBy(operator);
+                    poolRepository.save(fresh);
+                });
+                auditService.record(tenantId, "INTEGRATION", operator,
+                        "PLATFORM_ORDER_RULE_SKIPPED", "OrderPoolEntry",
+                        String.valueOf(entry.getId()),
+                        "ruleId=" + entry.getMatchedRuleId() + " 已删除或停用，留待人工分配");
+                skipped++;
+                continue;
+            }
+            tx.executeWithoutResult(s -> {
+                OrderPoolEntry fresh = poolRepository
+                        .findByTenantIdAndId(tenantId, entry.getId()).orElseThrow();
+                ruleService.applyActions(fresh, rule);
+                fresh.setUpdatedBy(operator);
+                poolRepository.save(fresh);
+            });
+            auditService.record(tenantId, "INTEGRATION", operator,
+                    "PLATFORM_ORDER_RULE_APPLIED", "OrderPoolEntry",
+                    String.valueOf(entry.getId()),
+                    "ruleId=" + rule.getId() + " warehouseId=" + rule.getWarehouseId()
+                            + " channel=" + rule.getChannelCode());
+            applied++;
+            if (rule.isAutoAudit()) {
+                autoAuditAttempted++;
+                try {
+                    release(tenantId, entry.getId(), operator);
+                } catch (BizException e) {
+                    // release 已落 RELEASE_HELD + 异常队列，不吞不假报
+                }
+            }
+        }
+        return new RuleApplyResult(applied, autoAuditAttempted, skipped);
+    }
+
+    /** 摄入事实 → 规则匹配上下文；平台专属事实经 extAttrs 标准键透传。 */
+    private PlatformOrderRuleService.MatchContext matchContext(IntegrationConnection conn,
+                                                               PushOrderCommand cmd) {
+        Map<String, String> ext = cmd.extAttrs() == null ? Map.of() : cmd.extAttrs();
+        String source = conn.getSourceSystemCode() == null ? "" : conn.getSourceSystemCode();
+        String platformCode = source.contains(":")
+                ? source.substring(0, source.indexOf(':')) : source;
+        java.util.Set<String> skus = new java.util.HashSet<>();
+        BigDecimal estimated = BigDecimal.ZERO;
+        boolean weightKnown = cmd.lines() != null && !cmd.lines().isEmpty();
+        if (cmd.lines() != null) {
+            for (PushLine line : cmd.lines()) {
+                if (line.externalSku() != null) {
+                    skus.add(line.externalSku().trim());
+                }
+                if (line.declaredWeightKg() == null) {
+                    weightKnown = false;
+                } else {
+                    estimated = estimated.add(line.declaredWeightKg()
+                            .multiply(BigDecimal.valueOf(line.qty())));
+                }
+            }
+        }
+        java.util.Set<String> tags = new java.util.HashSet<>();
+        String tagText = ext.get("orderTags");
+        if (tagText != null) {
+            for (String tag : tagText.split(",")) {
+                if (!tag.isBlank()) {
+                    tags.add(tag.trim());
+                }
+            }
+        }
+        return new PlatformOrderRuleService.MatchContext(
+                platformCode, ext.get("siteCode"), cmd.storeCode(),
+                cmd.recipientCountry(), cmd.recipientState(), cmd.recipientCity(),
+                cmd.recipientZip(), skus, weightKnown ? estimated : null,
+                ext.get("trackingNo"), tags,
+                ext.get("platformCarrierCode"), ext.get("platformWarehouseCode"));
     }
 
     // ------------------------------------------------------------ 查询

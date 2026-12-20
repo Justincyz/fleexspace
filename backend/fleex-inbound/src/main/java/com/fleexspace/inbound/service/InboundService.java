@@ -224,6 +224,30 @@ public class InboundService {
         }
     }
 
+    /**
+     * OMS 提交（深挖三轮 id 型端点归属）：账号定归属客户，他客户单据按不存在
+     * 处理（404，不泄露存在性，同 OMS 详情口径）；状态流转沿 {@link #submit}。
+     */
+    @Transactional
+    public InboundOrder submitForCustomer(Long tenantId, String account, Long orderId) {
+        requireOwnedByAccount(tenantId, account, orderId);
+        return submit(tenantId, orderId, account);
+    }
+
+    /** OMS 取消（深挖三轮 id 型端点归属）：口径同 {@link #submitForCustomer}。 */
+    @Transactional
+    public InboundOrder cancelForCustomer(Long tenantId, String account, Long orderId) {
+        requireOwnedByAccount(tenantId, account, orderId);
+        return cancel(tenantId, orderId, account);
+    }
+
+    private void requireOwnedByAccount(Long tenantId, String account, Long orderId) {
+        var acc = omsAccountService.getAccount(tenantId, account);
+        orderRepository.findByTenantIdAndId(tenantId, orderId)
+                .filter(o -> o.getCustomerId().equals(acc.getCustomerId()))
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "入库单不存在: " + orderId));
+    }
+
     @Transactional
     public InboundOrder completeCancel(Long tenantId, Long orderId, String operator) {
         InboundOrder order = order(tenantId, orderId);

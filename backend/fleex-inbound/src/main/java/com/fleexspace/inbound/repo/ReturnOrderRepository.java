@@ -23,7 +23,8 @@ public interface ReturnOrderRepository extends JpaRepository<ReturnOrder, Long> 
      * OMS 退件单列表（客户维度，契约 OMS v1.0.19）：customerId 为账号归属定死的范围
      * （非筛选条件，不接受自报扩权）；status / requested（退货出库申请标记）/
      * warehouseId 可选（null = 不过滤）；keywordPattern 为服务层组装的大小写不敏感
-     * like 模式（命中 docNo 或 trackingNo，null = 不过滤）；创建时间窗
+     * like 模式（命中 docNo 或 trackingNo，null = 不过滤，escape '\\' 与
+     * 服务层 escapeLike 配对，D-84-01）；创建时间窗
      * [createdFrom, createdTo] 双闭、由服务层以哨兵收口。按 id 降序服务端分页
      * （与 InboundOrderRepository.pageForCustomer 同口径）。
      */
@@ -32,8 +33,8 @@ public interface ReturnOrderRepository extends JpaRepository<ReturnOrder, Long> 
             + " and (:status is null or o.status = :status)"
             + " and (:requested is null or o.returnOutboundRequested = :requested)"
             + " and (:warehouseId is null or o.warehouseId = :warehouseId)"
-            + " and (:keywordPattern is null or lower(o.docNo) like :keywordPattern"
-            + " or lower(coalesce(o.trackingNo, '')) like :keywordPattern)"
+            + " and (:keywordPattern is null or lower(o.docNo) like :keywordPattern escape '\\'"
+            + " or lower(coalesce(o.trackingNo, '')) like :keywordPattern escape '\\')"
             + " and o.createdAt >= :createdFrom and o.createdAt <= :createdTo"
             + " order by o.id desc")
     Page<ReturnOrder> pageForCustomer(@Param("tenantId") Long tenantId,

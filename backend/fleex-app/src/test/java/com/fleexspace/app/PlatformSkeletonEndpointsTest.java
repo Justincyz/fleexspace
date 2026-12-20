@@ -64,6 +64,9 @@ class PlatformSkeletonEndpointsTest extends AbstractIntegrationTest {
     private static final AtomicInteger SEQ = new AtomicInteger();
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final String OP = "plat-test-op";
+    /** 桩页水位须晚于初始水位（授权时 now-5d）才会推进；固定日期会在
+     *  运行日越过后变时间炸弹（2026-12-19 实证），故取相对时刻，断言不变。 */
+    private static final Instant PAGE_WATERMARK = Instant.ofEpochSecond(Instant.now().getEpochSecond() + 3600);
 
     static final List<PlatformCanonical.InventoryLevelCommand> STOCK_CALLS =
             new CopyOnWriteArrayList<>();
@@ -132,7 +135,7 @@ class PlatformSkeletonEndpointsTest extends AbstractIntegrationTest {
             return new PlatformCanonical.OrderPullPage(List.of(
                     order("gid://shopify/Order/200", pullSku, true),
                     order("gid://shopify/Order/201", pullSku, false)),
-                    null, Instant.parse("2026-12-14T03:00:00Z"));
+                    null, PAGE_WATERMARK);
         }
         @Override public void setStock(PlatformCanonical.ShopRef shop, String accessToken,
                                        PlatformCanonical.InventoryLevelCommand command) {
@@ -367,7 +370,7 @@ class PlatformSkeletonEndpointsTest extends AbstractIntegrationTest {
         assertEquals(1, pull.path("accepted").asInt());
         assertEquals(1, pull.path("excluded").asInt());
         stored = platformConnectionRepository.findById(connId).orElseThrow();
-        assertEquals(Instant.parse("2026-12-14T03:00:00Z"), stored.getOrderWatermark());
+        assertEquals(PAGE_WATERMARK, stored.getOrderWatermark());
 
         // 库存回写：未启用 SKIPPED → 启用比例 50% 后 20 件可用推 10
         JsonNode skipped = omp(fx.tid(), post(

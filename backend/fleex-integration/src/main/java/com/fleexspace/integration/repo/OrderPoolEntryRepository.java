@@ -16,4 +16,7 @@ public interface OrderPoolEntryRepository extends JpaRepository<OrderPoolEntry, 
     List<OrderPoolEntry> findByTenantIdAndStatusOrderByIdDesc(Long tenantId, OrderPoolEntry.Status status);
     List<OrderPoolEntry> findByTenantIdAndStatusIn(Long tenantId, List<OrderPoolEntry.Status> statuses);
     Optional<OrderPoolEntry> findByTenantIdAndOutboundOrderId(Long tenantId, Long outboundOrderId);
+    /** 延时规则到期未运行单（TC-WP10-012 到期应用面）。 */
+    java.util.List<OrderPoolEntry> findByTenantIdAndStatusAndMatchedRuleIdIsNotNullAndRuleAppliedAtIsNullAndRuleDueAtLessThanEqual(
+            Long tenantId, OrderPoolEntry.Status status, java.time.Instant dueBefore);
 }

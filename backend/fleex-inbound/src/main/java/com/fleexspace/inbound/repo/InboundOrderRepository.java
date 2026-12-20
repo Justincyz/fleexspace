@@ -50,14 +50,15 @@ public interface InboundOrderRepository extends JpaRepository<InboundOrder, Long
      * （非筛选条件，不接受自报扩权）；status / warehouseId 可选（null = 不过滤）；
      * keywordPattern 为服务层组装的大小写不敏感 like 模式（命中 docNo 或 trackingNo，
      * null = 不过滤）；创建时间窗 [createdFrom, createdTo] 双闭、由服务层以哨兵收口。
+     * like 须带 escape '\\' 与服务层 escapeLike 配对（D-84-01）。
      * 按 id 降序服务端分页。
      */
     @Query("select o from InboundOrder o where o.tenantId = :tenantId"
             + " and o.customerId = :customerId"
             + " and (:status is null or o.status = :status)"
             + " and (:warehouseId is null or o.warehouseId = :warehouseId)"
-            + " and (:keywordPattern is null or lower(o.docNo) like :keywordPattern"
-            + " or lower(coalesce(o.trackingNo, '')) like :keywordPattern)"
+            + " and (:keywordPattern is null or lower(o.docNo) like :keywordPattern escape '\\'"
+            + " or lower(coalesce(o.trackingNo, '')) like :keywordPattern escape '\\')"
             + " and o.createdAt >= :createdFrom and o.createdAt <= :createdTo"
             + " order by o.id desc")
     Page<InboundOrder> pageForCustomer(@Param("tenantId") Long tenantId,

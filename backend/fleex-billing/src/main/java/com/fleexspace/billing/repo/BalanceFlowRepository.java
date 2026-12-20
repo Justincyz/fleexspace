@@ -4,6 +4,8 @@ import com.fleexspace.billing.domain.BalanceFlow;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 import java.util.List;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 
 public interface BalanceFlowRepository extends JpaRepository<BalanceFlow, Long> {
 
@@ -11,6 +13,10 @@ public interface BalanceFlowRepository extends JpaRepository<BalanceFlow, Long> 
     List<BalanceFlow> findByTenantIdAndCustomerIdOrderByIdAsc(Long tenantId, Long customerId);
 
     List<BalanceFlow> findByTenantIdAndCustomerIdAndCurrencyOrderByIdAsc(Long tenantId, Long customerId, String currency);
+
+    Page<BalanceFlow> findByTenantIdAndCustomerIdOrderByIdAsc(Long tenantId, Long customerId, Pageable pageable);
+
+    Page<BalanceFlow> findByTenantIdAndCustomerIdAndCurrencyOrderByIdAsc(Long tenantId, Long customerId, String currency, Pageable pageable);
 
     boolean existsByTenantIdAndTypeAndRefDocNo(Long tenantId, BalanceFlow.Type type, String refDocNo);
 }

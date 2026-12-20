@@ -101,7 +101,7 @@ public class OmsBillingController {
     @PostMapping("/bills/{id}/confirm")
     public ApiResponse<Bill> confirmBill(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
                                          @RequestParam String account) {
-        return ApiResponse.ok(billService.confirmBill(tenantId, id, account));
+        return ApiResponse.ok(billService.confirmBillForCustomer(tenantId, account, id));
     }
 
     @GetMapping("/balance")
@@ -129,20 +129,27 @@ public class OmsBillingController {
         return ApiResponse.ok(balanceWarningService.balanceWarningView(tenantId, acc.getCustomerId()));
     }
 
+    public record FlowPageView(List<BalanceFlow> items, long total, int page, int size) {}
+
+    /** 资金流水分页（size 1~200 钳制；OMS/OMP 同源同序 TC-WP09-013）。 */
     @GetMapping("/flows")
-    public ApiResponse<List<BalanceFlow>> flows(@RequestHeader("X-Tenant-Id") Long tenantId,
-                                                @RequestParam Long customerId,
-                                                @RequestParam(required = false) String currency) {
-        return ApiResponse.ok(currency == null ? ledgerService.flowsForCustomer(tenantId, customerId)
-                : ledgerService.flowsForCustomer(tenantId, customerId, currency));
+    public ApiResponse<FlowPageView> flows(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                           @RequestParam Long customerId,
+                                           @RequestParam(required = false) String currency,
+                                           @RequestParam(defaultValue = "0") int page,
+                                           @RequestParam(defaultValue = "50") int size) {
+        BalanceLedgerService.FlowPage result = ledgerService.pageFlows(tenantId, customerId, currency, page, size);
+        return ApiResponse.ok(new FlowPageView(result.items(), result.total(), result.page(), result.size()));
     }
 
     @PostMapping("/recharges")
     public ApiResponse<RechargeOrder> submitRecharge(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                      @RequestParam Long customerId, @RequestParam String account,
+                                                     @RequestHeader(value = "Idempotency-Key", required = false)
+                                                     String idempotencyKey,
                                                      @Valid @RequestBody SubmitRechargeRequest req) {
         return ApiResponse.ok(rechargeService.submit(tenantId, customerId, req.currency(), req.amount(),
-                req.serialNo(), req.voucherRef(), account));
+                req.serialNo(), req.voucherRef(), account, idempotencyKey));
     }
 
     @GetMapping("/recharges")
