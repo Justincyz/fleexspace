@@ -2,7 +2,6 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
-  ApiError,
   customerCodeDirectory,
   formatDateTimeInTimeZone,
   getApiClient,
@@ -19,6 +18,7 @@ import {
   transshipmentOrderFromDto,
   transshipmentViewToRecord,
   type TransshipmentOrderRecord,
+  pageErrorText,
 } from '@fleex/shared'
 import { session, sessionContext } from '../session'
 
@@ -130,7 +130,7 @@ async function loadOrders() {
     )
     pageError.value = ''
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     pageError.value = `转运台账加载失败：${text}`
   }
 }
@@ -186,7 +186,7 @@ async function loadDetail(id: number) {
       relabelQtys[line.id] = relabelQtys[line.id] ?? line.relabelQty
     }
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     detailError.value = `转运单详情加载失败：${text}`
   }
 }
@@ -225,7 +225,7 @@ async function doReceive(lineId: number) {
       await loadDetail(order.id)
       await loadOrders()
     } catch (error) {
-      const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      const text = pageErrorText(error)
       detailError.value = `收货失败：${text}`
     }
     return
@@ -254,7 +254,7 @@ async function doShip(lineId: number) {
       await loadDetail(order.id)
       await loadOrders()
     } catch (error) {
-      const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      const text = pageErrorText(error)
       detailError.value = `出库失败：${text}`
       // 拦截留痕独立落库：重拉详情让 SHIP_BLOCKED 出现在留痕表（状态不变）
       await loadDetail(order.id)

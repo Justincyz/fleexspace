@@ -2,11 +2,11 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
-  ApiError,
   getApiClient,
   getWmsInboundSettings,
   isRealApiMode,
   setWmsOverReceipt,
+  pageErrorText,
 } from '@fleex/shared'
 import { session, sessionContext } from '../session'
 
@@ -44,7 +44,7 @@ async function loadSettings() {
     allowOverReceipt.value = view.allowOverReceipt
     pageError.value = ''
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     pageError.value = `入库设置加载失败：${text}`
   }
 }
@@ -67,7 +67,7 @@ async function onToggleOverReceipt(next: boolean) {
     pageError.value = ''
     ElMessage.success(`超收开关已${saved.allowOverReceipt ? '开启' : '关闭'}`)
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     pageError.value = `超收开关保存失败：${text}`
   } finally {
     saving.value = false

@@ -686,3 +686,17 @@ describe('公告本地规则 · OMS 展示与确认', () => {
     expect(listOmsAnnouncementsLocal(rows, 1).map((r) => r.id)).toEqual([2, 1])
   })
 })
+
+describe('D-89-01 附件追加按 id 去重', () => {
+  it('并发上传两路回同一 attachment 只呈现一行，不同 id 正常追加', async () => {
+    const { appendAnnouncementAttachment } = await import('../announcements')
+    const att = {
+      id: 901, fileName: 'a.pdf', extension: 'pdf', contentType: 'application/pdf',
+      sizeBytes: 10, status: 'READY' as const, scanStatus: 'PASSED' as const, downloadable: true,
+    }
+    const once = appendAnnouncementAttachment([], att)
+    const twice = appendAnnouncementAttachment(once, { ...att })
+    expect(twice).toHaveLength(1)
+    expect(appendAnnouncementAttachment(twice, { ...att, id: 902 })).toHaveLength(2)
+  })
+})

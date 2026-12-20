@@ -1820,9 +1820,11 @@ describe('OMS 入库读面与动作（契约 v1.0.13 接真包 + v1.0.14 real �
   it('状态回读/提交/取消/差异四端点路径与参数逐字对齐', async () => {
     const fetchFn = vi.fn<FetchFn>(async () => jsonResponse(ok('SUBMITTED')))
     const client = createApiClient({ baseUrl: 'http://api.test', fetchFn })
-    const status = await getOmsInboundOrderStatus(client, 41)
+    const status = await getOmsInboundOrderStatus(client, 'devcust', 41)
     expect(status).toBe('SUBMITTED')
-    expect(fetchFn.mock.calls[0]![0]).toBe('http://api.test/api/oms/inbound-orders/41/status')
+    expect(fetchFn.mock.calls[0]![0]).toBe(
+      'http://api.test/api/oms/inbound-orders/41/status?account=devcust',
+    )
 
     const entity = {
       id: 41,

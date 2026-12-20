@@ -4,7 +4,6 @@ import { ElMessage } from 'element-plus'
 import {
   adjustableRowFromLocationStock,
   adjustInventoryLocal,
-  ApiError,
   boxFrameFromDto,
   boxInventoryFromDto,
   convertBoxInventoryLocal,
@@ -60,6 +59,7 @@ import {
   type StocktakeDetailRecord,
   type StocktakeSummaryRecord,
   type StockTransactionRecord,
+  pageErrorText,
 } from '@fleex/shared'
 import { session, sessionContext } from '../session'
 
@@ -132,7 +132,7 @@ function warehouseIdOrError(setError: (text: string) => void): number | null {
 }
 
 function errorText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 // ---------------------------------------------------------------------------

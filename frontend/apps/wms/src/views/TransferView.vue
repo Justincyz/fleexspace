@@ -2,7 +2,6 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
-  ApiError,
   MOCK_ADJUSTABLE_ROWS,
   adjustableRowFromLocationStock,
   completeWmsTransfer,
@@ -25,6 +24,7 @@ import {
   type AdjustableInventoryRow,
   type LocationDirectoryEntryDto,
   type TransferOrderRecord,
+  pageErrorText,
 } from '@fleex/shared'
 import { session, sessionContext } from '../session'
 
@@ -91,7 +91,7 @@ const pendingOrder = ref<TransferOrderRecord | null>(null)
 let mockOrderSeq = 0
 
 function errorText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 function sourceLabel(row: AdjustableInventoryRow): string {

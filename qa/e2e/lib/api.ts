@@ -1100,3 +1100,28 @@ export async function createIsolatedWarehouseLocationsFixture(): Promise<Isolate
   );
   return { warehouseId: wh.id, warehouseCode, enabledLocationCode, disabledLocationCode };
 }
+
+/**
+ * 第 86 轮流水夹具：OMS 提交充值 + OMP 审核入账，落一条真实
+ * RECHARGE_CREDIT 流水（备注含流水号 serialNo）。frontend §91
+ * 资产页流水改 real 分页取数后，种子客户本身无流水行，页面
+ * 回显断言须以真实夹具流水为锚（旧 mock 演示链 RC-261124-001
+ * 不再呈现于 real 模式）。
+ */
+export async function seedRechargeFlowFixture(
+  serialNo: string,
+): Promise<{ serialNo: string; docNo?: string }> {
+  const oms = await omsAdminToken();
+  const order = await api<{ id: number; docNo?: string }>(
+    'POST',
+    `/api/oms/billing/recharges?account=${encodeURIComponent(OMS_CUSTOMER.account)}&customerId=${SEED_CUSTOMER_ID}`,
+    { token: oms, body: { currency: 'USD', amount: 0.01, serialNo } },
+  );
+  const emp = await employeeToken();
+  const approved = await api<{ docNo?: string }>(
+    'POST',
+    `/api/omp/recharges/${order.id}/approve`,
+    { token: emp, body: {} },
+  );
+  return { serialNo, docNo: approved.docNo ?? order.docNo };
+}

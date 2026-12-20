@@ -2,7 +2,6 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
-  ApiError,
   channelName,
   createManualWave,
   customerCodeDirectory,
@@ -20,6 +19,7 @@ import {
   wmsQueueRowFromDto,
   type OutboundOrderRecord,
   type WmsQueueRow,
+  pageErrorText,
 } from '@fleex/shared'
 import { session, sessionContext } from '../session'
 
@@ -93,7 +93,7 @@ async function onExpandChange(row: WmsQueueRow, expandedRows: WmsQueueRow[]) {
       }),
     }
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     detailFailed.value = { ...detailFailed.value, [row.code]: text }
     loadError.value = `出库单详情加载失败：${text}`
   }
@@ -119,7 +119,7 @@ async function loadLists() {
       wmsQueueRowFromDto(dto, { warehouseCode: warehouseCode.value, customerCodeById: directory }),
     )
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     loadError.value = `处理队列加载失败：${text}`
     ElMessage.error(loadError.value)
   }
@@ -129,7 +129,7 @@ async function loadLists() {
       wmsQueueRowFromDto(dto, { warehouseCode: warehouseCode.value, customerCodeById: directory }),
     )
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     loadError.value = `已出库列表加载失败：${text}`
     ElMessage.error(loadError.value)
   }

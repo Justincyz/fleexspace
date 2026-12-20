@@ -2,7 +2,6 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
-  ApiError,
   customerCodeDirectory,
   feeDocState,
   getApiClient,
@@ -26,6 +25,7 @@ import {
   submitReceiving,
   type DiscrepancyRecord,
   type InboundOrderRecord,
+  pageErrorText,
 } from '@fleex/shared'
 import { session, sessionContext } from '../session'
 
@@ -122,7 +122,7 @@ async function loadOrders() {
     )
     loadError.value = ''
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     loadError.value = `入库单列表加载失败：${text}`
   }
 }
@@ -193,7 +193,7 @@ async function loadDetail(code: string) {
     })
     detailError.value = ''
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     detailError.value = `入库单详情加载失败：${text}`
   }
 }

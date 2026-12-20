@@ -2,7 +2,6 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
-  ApiError,
   DISPOSITION_ACTION_TYPE_LABELS,
   formatDateTimeInTimeZone,
   getApiClient,
@@ -19,6 +18,7 @@ import {
   type DispositionStateDto,
   type LocationDirectoryEntryDto,
   type ReturnRecord,
+  pageErrorText,
 } from '@fleex/shared'
 import { session, sessionContext } from '../session'
 
@@ -89,7 +89,7 @@ const dispError = ref('')
 const dispResult = ref('')
 
 function errorText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 // --- real 模式：ID 直达 + 目录库位 ---

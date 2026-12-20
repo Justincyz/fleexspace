@@ -1,6 +1,7 @@
 import { test } from '@playwright/test';
 import { OMS_CUSTOMER } from '../lib/env';
 import { loginAsOmsCustomer, prepareOmsTrustedDevice } from '../lib/login';
+import { seedRechargeFlowFixture } from '../lib/api';
 import { OmsAccountAssetsPage, OmsOutboundPage } from '../lib/pages';
 
 /**
@@ -14,10 +15,13 @@ test.describe('OMS 冒烟', () => {
   });
 
   test('客户登录 → 出库单列表渲染 + 资产页 USD 余额回显', async ({ page }) => {
+    // §91 后资产页流水走 real 分页取数：先落一条真实充值流水为回显锚
+    const serialNo = `R86-SMOKE-${Date.now().toString(36).toUpperCase()}`;
+    await seedRechargeFlowFixture(serialNo);
     await loginAsOmsCustomer(page, OMS_CUSTOMER.account, OMS_CUSTOMER.password);
     await new OmsOutboundPage(page).goto();
     const assets = new OmsAccountAssetsPage(page);
     await assets.goto();
-    await assets.expectCurrencyRow('USD');
+    await assets.expectCurrencyRow('USD', serialNo);
   });
 });

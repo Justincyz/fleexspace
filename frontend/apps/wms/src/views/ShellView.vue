@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   getApiClient,
@@ -7,11 +7,18 @@ import {
   logoutFromServer,
   stripHiddenMenus,
   type MenuNode,
+  subscribePageRequests,
 } from '@fleex/shared'
 import { splitShellMenus } from '@fleex/ui-shell'
 import { clearSession, session, updateContext } from '../session'
 
 const router = useRouter()
+// 五态深挖·加载态（§89）：请求在途计数驱动全局加载条，real 模式请求未回时明示加载中
+const pageLoading = ref(false)
+const offPageRequests = subscribePageRequests((count) => {
+  pageLoading.value = count > 0
+})
+onBeforeUnmount(offPageRequests)
 const route = useRoute()
 
 // D0017 B1 锁藏节点不展示（权限节点保留，real/mock 同口径按 code 剔除）
@@ -43,6 +50,7 @@ function onCommand(command: string) {
 
 <template>
   <el-container class="shell">
+    <div v-if="pageLoading" class="page-loading" data-testid="wms-shell-loading">加载中…</div>
     <el-aside width="230px" class="aside">
       <div class="brand">
         <div class="brand-name">飞思博物流管理体系</div>
@@ -196,5 +204,17 @@ function onCommand(command: string) {
 }
 .main {
   background: #f2f4f7;
+}
+.page-loading {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 3000;
+  padding: 4px 12px;
+  background: var(--el-color-primary-light-9, #ecf5ff);
+  color: var(--el-color-primary, #409eff);
+  font-size: 13px;
+  text-align: center;
 }
 </style>

@@ -1083,6 +1083,31 @@ export function verifyFlowChain(
   return { ok: true, brokenFlowId: null }
 }
 
+export interface BalanceFlowPage {
+  items: BalanceFlowRecord[]
+  total: number
+  page: number
+  size: number
+}
+
+/**
+ * 资金流水分页（backend §120，契约 OMP v1.0.50 / OMS v1.0.35）：mock 本地
+ * 分页与后端同语义——按客户+币种筛选、同源同序（落账序，TC-WP09-013），
+ * page 负数归 0、size 钳制 1~200，total 为筛选后全量。
+ */
+export function pageBalanceFlowsLocal(
+  flows: BalanceFlowRecord[],
+  customerCode: string,
+  currency: string,
+  page: number,
+  size: number,
+): BalanceFlowPage {
+  const filtered = flows.filter((f) => f.customerCode === customerCode && f.currency === currency)
+  const p = Math.max(0, page)
+  const sz = Math.min(200, Math.max(1, size))
+  return { items: filtered.slice(p * sz, p * sz + sz), total: filtered.length, page: p, size: sz }
+}
+
 export interface AccountCards {
   balance: string
   creditLimit: string

@@ -39,13 +39,14 @@ export class OmsAccountAssetsPage {
   }
 
   /**
-   * 真实数据回显（2026-12-12 首跑按真实页面结构校准）：资产页为余额流水表、
+   * 真实数据回显（2026-12-12 首跑按真实页面结构校准；第 86 轮
+   * frontend §91 流水改 real 分页取数后校准）：资产页为余额流水表、
    * 币种不在表内列而在币种选择器（默认 USD）；断言选择器回显币种 +
-   * 流水表含种子充值单号（真实数据经 API 落页，非空表冒充）。
+   * 流水表含真实夹具流水号（REST 充值入账落页，非空表/mock 冒充）。
    */
-  async expectCurrencyRow(currency: string): Promise<void> {
+  async expectCurrencyRow(currency: string, flowSerialNo: string): Promise<void> {
     await expect(this.page.getByTestId('oms-account-currency-select')).toContainText(currency);
-    await expect(this.page.getByTestId('oms-account-table')).toContainText('RC-261124-001');
+    await expect(this.page.getByTestId('oms-account-table')).toContainText(flowSerialNo);
   }
 }
 

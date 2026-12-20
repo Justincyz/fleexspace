@@ -41,6 +41,11 @@ import type {
   StoreRecord,
 } from './masterdata'
 import type {
+  BalanceFlowPage,
+  BalanceFlowRecord,
+  BalanceFlowType,
+  RechargeRecord,
+  RechargeStatus,
   BillRecord,
   BillStatus,
   BillingSettingsRecord,
@@ -49,6 +54,7 @@ import type {
   WarningMessageRecord,
 } from './billing'
 import { feeItemLadderFromRules } from './pricing'
+import { beginPageRequest, endPageRequest } from './page-state'
 import type {
   FeeItem,
   FeeItemRule,
@@ -125,6 +131,8 @@ import type {
   WarehouseRoutingConfig,
   WarehouseRoutingConfigInput,
 } from './routing'
+import type { OrderRule, RuleConditions } from './order-rules'
+import { emptyRuleConditions } from './order-rules'
 import type {
   CustomerResponsibleEmployeeDto,
   EmployeeDisablePreviewDto,
@@ -357,7 +365,12 @@ export interface ApiUploadOptions {
 
 export interface ApiClient {
   get<T>(path: string, query?: Record<string, QueryValue>): Promise<T>
-  post<T>(path: string, body?: unknown, query?: Record<string, QueryValue>): Promise<T>
+  post<T>(
+    path: string,
+    body?: unknown,
+    query?: Record<string, QueryValue>,
+    headers?: Record<string, string>,
+  ): Promise<T>
   /** PUT 动词（处置簇接线包新增：PUT /api/wms/disposition-states/{id} 为首个消费方） */
   put<T>(path: string, body?: unknown, query?: Record<string, QueryValue>): Promise<T>
   /** DELETE 动词（账号簇接线包新增：OMP 客户软删 DELETE /api/omp/customers/{id} 为首个消费方） */
@@ -387,6 +400,41 @@ export interface ApiClientOptions {
   baseUrl?: string
   tenantId?: string
   fetchFn?: FetchFn
+}
+
+/**
+ * 深挖二轮·重复提交防护（frontend/README §92）：84 视图多数提交按钮无在途
+ * 禁用，real 模式双击即双发变更请求（重复建单/重复审核）。客户端边界收口：
+ * 在途的相同变更请求（method+url+body+租户/账号身份）合并为一次发送，
+ * 后到调用共享同一结果；落定即清在途，同请求随后可再发（合法重复不受影响），
+ * 不同 body 不合并、GET 不合并。模块级登记——getApiClient() 每调用新建实例，
+ * 跨实例双击同样合并。键仅在途期间驻留内存，不落盘不记录。
+ */
+const inFlightMutations = new Map<string, Promise<unknown>>()
+
+/**
+ * 上传在途去重（§92 登记销项，幂等键前端接包）：FormData 不在变更
+ * 合并面，双击上传即双发附件。按 url+租户/账号身份+表单指纹合并
+ * 在途相同上传（文件以 name/size/type 元数据指纹，不读文件内容、
+ * 不取 lastModified——重建 FormData/重选同一文件修改时刻会变；
+ * 同名同大小同类型的不同内容在途会被误合并，落定即清在途、随后
+ * 可再传）。
+ */
+const inFlightUploads = new Map<string, Promise<unknown>>()
+
+function formDataFingerprint(formData: FormData): string {
+  const parts: string[] = []
+  formData.forEach((value, key) => {
+    if (typeof value === 'object' && value !== null && 'size' in value) {
+      const file = value as File
+      parts.push(
+        `file:${key}:${file.name ?? ''}:${file.size}:${file.type ?? ''}`,
+      )
+    } else {
+      parts.push(`field:${key}:${String(value)}`)
+    }
+  })
+  return parts.join('\n')
 }
 
 export function createApiClient(options: ApiClientOptions = {}): ApiClient {
@@ -466,9 +514,50 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     path: string,
     body?: unknown,
     query?: Record<string, QueryValue>,
+    extraHeaders?: Record<string, string>,
+  ): Promise<T> {
+    if (method !== 'GET') {
+      const auth = getAuthToken()
+      const key = [
+        method,
+        buildUrl(baseUrl, path, query),
+        tenantId,
+        auth ? `${auth.end}:${auth.account}` : '',
+        JSON.stringify(body ?? null),
+        // 幂等键等自定义头参与合并键：同键双击合并、异键不合并
+        JSON.stringify(extraHeaders ?? null),
+      ].join('\n')
+      const inFlight = inFlightMutations.get(key)
+      if (inFlight) return inFlight as Promise<T>
+      const promise = (async (): Promise<T> => {
+        beginPageRequest()
+        try {
+          return await requestInner<T>(method, path, body, query, extraHeaders)
+        } finally {
+          endPageRequest()
+          inFlightMutations.delete(key)
+        }
+      })()
+      inFlightMutations.set(key, promise)
+      return promise
+    }
+    beginPageRequest()
+    try {
+      return await requestInner<T>(method, path, body, query, extraHeaders)
+    } finally {
+      endPageRequest()
+    }
+  }
+
+  async function requestInner<T>(
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    path: string,
+    body?: unknown,
+    query?: Record<string, QueryValue>,
+    extraHeaders?: Record<string, string>,
   ): Promise<T> {
     const prepared = prepareRequest(path, query)
-    const headers = { ...prepared.headers }
+    const headers = { ...prepared.headers, ...(extraHeaders ?? {}) }
     if (method === 'POST' || method === 'PUT') headers['Content-Type'] = 'application/json'
     let response: Response
     try {
@@ -488,6 +577,31 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
   }
 
   async function upload<T>(
+    path: string,
+    formData: FormData,
+    uploadOptions: ApiUploadOptions = {},
+  ): Promise<T> {
+    const auth = getAuthToken()
+    const key = [
+      buildUrl(baseUrl, path, uploadOptions.query),
+      tenantId,
+      auth ? `${auth.end}:${auth.account}` : '',
+      formDataFingerprint(formData),
+    ].join('\n')
+    const inFlight = inFlightUploads.get(key)
+    if (inFlight) return inFlight as Promise<T>
+    const promise = (async (): Promise<T> => {
+      try {
+        return await uploadInner<T>(path, formData, uploadOptions)
+      } finally {
+        inFlightUploads.delete(key)
+      }
+    })()
+    inFlightUploads.set(key, promise)
+    return promise
+  }
+
+  async function uploadInner<T>(
     path: string,
     formData: FormData,
     uploadOptions: ApiUploadOptions = {},
@@ -599,14 +713,32 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
   return {
     get: <T>(path: string, query?: Record<string, QueryValue>) =>
       request<T>('GET', path, undefined, query),
-    post: <T>(path: string, body?: unknown, query?: Record<string, QueryValue>) =>
-      request<T>('POST', path, body, query),
+    post: <T>(
+      path: string,
+      body?: unknown,
+      query?: Record<string, QueryValue>,
+      headers?: Record<string, string>,
+    ) => request<T>('POST', path, body, query, headers),
     put: <T>(path: string, body?: unknown, query?: Record<string, QueryValue>) =>
       request<T>('PUT', path, body, query),
     del: <T>(path: string, query?: Record<string, QueryValue>) =>
       request<T>('DELETE', path, undefined, query),
-    upload,
-    download,
+    upload: async <T>(path: string, formData: FormData, uploadOptions?: ApiUploadOptions) => {
+      beginPageRequest()
+      try {
+        return await upload<T>(path, formData, uploadOptions)
+      } finally {
+        endPageRequest()
+      }
+    },
+    download: async (path: string, query?: Record<string, QueryValue>) => {
+      beginPageRequest()
+      try {
+        return await download(path, query)
+      } finally {
+        endPageRequest()
+      }
+    },
   }
 }
 
@@ -1307,6 +1439,164 @@ export async function listOmsBalanceWarnings(
     orderableAmount: amountString(row.orderableAmount),
     warningBalance: row.warningBalance === null ? null : amountString(row.warningBalance),
   }))
+}
+
+/** 资金流水原始行（后端 BalanceFlow 实体序列化，金额为 JSON number） */
+interface BalanceFlowDto {
+  id: number
+  customerId: number
+  currency: string
+  type: string
+  amount: number | string
+  balanceAfter: number | string
+  refType: string
+  refId: number | null
+  refDocNo: string
+  note: string
+  createdAt: string
+}
+
+interface BalanceFlowPageDto {
+  items: BalanceFlowDto[]
+  total: number
+  page: number
+  size: number
+}
+
+function balanceFlowPageFromDto(dto: BalanceFlowPageDto): BalanceFlowPage {
+  return {
+    items: (dto.items ?? []).map(
+      (row): BalanceFlowRecord => ({
+        id: row.id,
+        customerCode: '',
+        currency: row.currency,
+        type: row.type as BalanceFlowType,
+        amount: moneyString(row.amount),
+        balanceAfter: moneyString(row.balanceAfter),
+        refType: row.refType ?? '',
+        refDocNo: row.refDocNo ?? '',
+        note: row.note ?? '',
+        createdAtIso: row.createdAt ?? '',
+      }),
+    ),
+    total: dto.total ?? 0,
+    page: dto.page ?? 0,
+    size: dto.size ?? 50,
+  }
+}
+
+/**
+ * 资金流水分页（backend §120，契约 OMP v1.0.50 / OMS v1.0.35）：page 默认 0、
+ * size 默认 50 且后端钳制 1~200，响应 {items,total,page,size}；OMP 与 OMS
+ * 同源同序（TC-WP09-013），仅端点不同。
+ */
+export async function listOmpBalanceFlows(
+  client: ApiClient,
+  customerId: number,
+  currency: string,
+  page = 0,
+  size = 50,
+): Promise<BalanceFlowPage> {
+  const dto = await client.get<BalanceFlowPageDto>('/api/omp/balances/flows', {
+    customerId,
+    currency,
+    page,
+    size,
+  })
+  return balanceFlowPageFromDto(dto)
+}
+
+export async function listOmsBalanceFlows(
+  client: ApiClient,
+  customerId: number,
+  currency: string,
+  page = 0,
+  size = 50,
+): Promise<BalanceFlowPage> {
+  const dto = await client.get<BalanceFlowPageDto>('/api/oms/billing/flows', {
+    customerId,
+    currency,
+    page,
+    size,
+  })
+  return balanceFlowPageFromDto(dto)
+}
+
+/** 充值单原始行（后端 RechargeOrder 实体序列化，金额为 JSON number，幂等键不回显） */
+interface RechargeOrderDto {
+  id: number
+  docNo: string
+  customerId: number
+  currency: string
+  amount: number | string
+  serialNo?: string | null
+  voucherRef?: string | null
+  status: string
+  auditedBy?: string | null
+  auditNote?: string | null
+  createdAt?: string
+}
+
+function rechargeRecordFromDto(dto: RechargeOrderDto): RechargeRecord {
+  return {
+    id: dto.id,
+    docNo: dto.docNo,
+    customerCode: '',
+    currency: dto.currency,
+    amount: moneyString(dto.amount),
+    serialNo: dto.serialNo ?? null,
+    voucherRef: dto.voucherRef ?? null,
+    status: dto.status as RechargeStatus,
+    auditedBy: dto.auditedBy ?? null,
+    auditNote: dto.auditNote ?? null,
+    createdAtIso: dto.createdAt ?? '',
+  }
+}
+
+export interface SubmitRechargePayload {
+  currency: string
+  /** 金额字符串（页面口径）；下发转 JSON number 同后端 BigDecimal */
+  amount: string
+  serialNo?: string | null
+  voucherRef?: string | null
+}
+
+/**
+ * OMS 提交充值（backend §122，契约 OMS v1.0.36）：Idempotency-Key 头
+ * 必带（页面以 createSubmitIntent 生成/复用）——同客户同键同载荷
+ * 重复提交回原单不重复落单，同键异载荷 409 DUPLICATE_CODE 原文
+ * 透传。customerId/account 双参同契约（服务端守卫核对归属）。
+ */
+export async function submitOmsRecharge(
+  client: ApiClient,
+  customerId: number,
+  account: string,
+  payload: SubmitRechargePayload,
+  idempotencyKey: string,
+): Promise<RechargeRecord> {
+  const dto = await client.post<RechargeOrderDto>(
+    '/api/oms/billing/recharges',
+    {
+      currency: payload.currency,
+      amount: Number(payload.amount),
+      serialNo: payload.serialNo ?? null,
+      voucherRef: payload.voucherRef ?? null,
+    },
+    { customerId, account },
+    { 'Idempotency-Key': idempotencyKey },
+  )
+  return rechargeRecordFromDto(dto)
+}
+
+/** OMS 本客户充值记录（GET /api/oms/billing/recharges?customerId=） */
+export async function listOmsRecharges(
+  client: ApiClient,
+  customerId: number,
+): Promise<RechargeRecord[]> {
+  const rows = await client.get<RechargeOrderDto[]>('/api/oms/billing/recharges', {
+    customerId,
+  })
+  return (rows ?? []).map(rechargeRecordFromDto)
 }
 
 /** OMS 库存汇总（契约 OMS v1.0.24 /report/stock 数据面，OMS 口径） */
@@ -4340,9 +4630,17 @@ export function omsInboundDetailToOrder(
   return record
 }
 
-/** OMS 入库单状态回读（GET /{id}/status → 后端 Status 枚举名原文，如 SUBMITTED） */
-export function getOmsInboundOrderStatus(client: ApiClient, id: number): Promise<string> {
-  return client.get<string>(`/api/oms/inbound-orders/${id}/status`)
+/**
+ * OMS 入库单状态回读（GET /{id}/status?account= → 后端 Status 枚举名
+ * 原文，如 SUBMITTED；account 契约 OMS v1.0.36 新增必填，账号定归属
+ * 客户、他客户 id 回 404，backend §122）。
+ */
+export function getOmsInboundOrderStatus(
+  client: ApiClient,
+  account: string,
+  id: number,
+): Promise<string> {
+  return client.get<string>(`/api/oms/inbound-orders/${id}/status`, { account })
 }
 
 /** OMS 提交预报（DRAFT / REJECTED → PENDING_REVIEW；回保存后实体） */
@@ -7181,6 +7479,12 @@ export interface OrderPoolEntryDto {
   platformOrderNo: string | null
   /** 平台履约引用（backend §115；ERP 单为 null，旧载荷缺字段防御） */
   platformFulfillmentRef?: string | null
+  /** 规则命中留痕五字段（backend §116；未命中 null/false，旧载荷缺字段防御） */
+  matchedRuleId?: number | null
+  ruleDueAt?: string | null
+  ruleAppliedAt?: string | null
+  labelType?: string | null
+  ruleAutoAudit?: boolean
   storeCode: string | null
   status: OrderPoolStatus
   sourceType: string
@@ -7319,6 +7623,11 @@ export function orderPoolEntryFromDto(dto: OrderPoolEntryDto): OrderPoolEntry {
     businessIdentityKey: dto.businessIdentityKey,
     platformOrderNo: dto.platformOrderNo,
     platformFulfillmentRef: dto.platformFulfillmentRef ?? null,
+    matchedRuleId: dto.matchedRuleId ?? null,
+    ruleDueAtIso: dto.ruleDueAt ?? null,
+    ruleAppliedAtIso: dto.ruleAppliedAt ?? null,
+    labelType: dto.labelType ?? null,
+    ruleAutoAudit: dto.ruleAutoAudit ?? false,
     storeCode: dto.storeCode,
     status: dto.status,
     sourceType: dto.sourceType,
@@ -8005,4 +8314,149 @@ export function importOmpCarrierZones(
     carrierCode,
     rows,
   })
+}
+
+// --- 平台订单规则（backend §116，契约 OMS v1.0.34，TC-WP10-012） ---------------
+
+export interface PlatformOrderRuleDto {
+  id: number
+  customerId: number
+  name: string
+  enabled: boolean
+  priority: number
+  delayHours: number
+  applyScope: OrderRule['applyScope']
+  conditions: Partial<RuleConditions> | null
+  deliveryMode: 'DROP_SHIPPING'
+  warehouseId: number
+  channelCode: string
+  labelType: OrderRule['labelType']
+  autoAudit: boolean
+}
+
+export interface PlatformOrderRulePayload {
+  customerId: number
+  name: string
+  enabled?: boolean
+  delayHours?: number
+  applyScope?: OrderRule['applyScope']
+  conditions?: RuleConditions
+  deliveryMode?: 'DROP_SHIPPING'
+  warehouseId: number
+  channelCode: string
+  labelType?: OrderRule['labelType']
+  autoAudit?: boolean
+}
+
+export interface PlatformOrderRuleBatchPayload {
+  customerId: number
+  ruleIds: number[]
+  enabled?: boolean
+}
+
+export function platformOrderRuleFromDto(dto: PlatformOrderRuleDto): OrderRule {
+  return {
+    id: dto.id,
+    customerId: dto.customerId,
+    name: dto.name,
+    enabled: dto.enabled,
+    priority: dto.priority,
+    delayHours: dto.delayHours,
+    applyScope: dto.applyScope,
+    conditions: { ...emptyRuleConditions(), ...(dto.conditions ?? {}) },
+    deliveryMode: dto.deliveryMode,
+    warehouseId: dto.warehouseId,
+    channelCode: dto.channelCode,
+    labelType: dto.labelType,
+    autoAudit: dto.autoAudit,
+  }
+}
+
+const ORDER_RULES_BASE = '/api/oms/platform-order-rules'
+
+export function listOmsPlatformOrderRules(
+  client: ApiClient,
+  account: string,
+  customerId: number,
+): Promise<PlatformOrderRuleDto[]> {
+  return client.get<PlatformOrderRuleDto[]>(ORDER_RULES_BASE, { account, customerId })
+}
+
+export function createOmsPlatformOrderRule(
+  client: ApiClient,
+  account: string,
+  payload: PlatformOrderRulePayload,
+): Promise<PlatformOrderRuleDto> {
+  return client.post<PlatformOrderRuleDto>(ORDER_RULES_BASE, payload, { account })
+}
+
+export function getOmsPlatformOrderRule(
+  client: ApiClient,
+  account: string,
+  customerId: number,
+  id: number,
+): Promise<PlatformOrderRuleDto> {
+  return client.get<PlatformOrderRuleDto>(`${ORDER_RULES_BASE}/${id}`, { account, customerId })
+}
+
+export function updateOmsPlatformOrderRule(
+  client: ApiClient,
+  account: string,
+  id: number,
+  payload: PlatformOrderRulePayload,
+): Promise<PlatformOrderRuleDto> {
+  return client.put<PlatformOrderRuleDto>(`${ORDER_RULES_BASE}/${id}`, payload, { account })
+}
+
+export function deleteOmsPlatformOrderRule(
+  client: ApiClient,
+  account: string,
+  customerId: number,
+  id: number,
+): Promise<null> {
+  return client.del<null>(`${ORDER_RULES_BASE}/${id}`, { account, customerId })
+}
+
+export function reorderOmsPlatformOrderRules(
+  client: ApiClient,
+  account: string,
+  payload: PlatformOrderRuleBatchPayload,
+): Promise<PlatformOrderRuleDto[]> {
+  return client.put<PlatformOrderRuleDto[]>(`${ORDER_RULES_BASE}/order`, payload, { account })
+}
+
+export function batchStatusOmsPlatformOrderRules(
+  client: ApiClient,
+  account: string,
+  payload: PlatformOrderRuleBatchPayload,
+): Promise<PlatformOrderRuleDto[]> {
+  return client.post<PlatformOrderRuleDto[]>(`${ORDER_RULES_BASE}/batch-status`, payload, {
+    account,
+  })
+}
+
+export function batchDeleteOmsPlatformOrderRules(
+  client: ApiClient,
+  account: string,
+  payload: PlatformOrderRuleBatchPayload,
+): Promise<number> {
+  return client.post<number>(`${ORDER_RULES_BASE}/batch-delete`, payload, { account })
+}
+
+export interface ApplyDueResultDto {
+  applied: number
+  autoAuditAttempted: number
+  skipped: number
+}
+
+export function applyDueOmsPlatformOrderRules(
+  client: ApiClient,
+  account: string,
+  customerId: number,
+): Promise<ApplyDueResultDto> {
+  return client.post<ApplyDueResultDto>(
+    `${ORDER_RULES_BASE}/apply-due`,
+    { customerId },
+    { account },
+  )
 }

@@ -98,6 +98,12 @@ export interface OrderPoolEntry {
   platformOrderNo: string | null
   /** 平台履约引用（backend §115 摄入持久化；ERP 单为 null） */
   platformFulfillmentRef: string | null
+  /** 规则命中留痕（backend §116；未命中 null/false） */
+  matchedRuleId: number | null
+  ruleDueAtIso: string | null
+  ruleAppliedAtIso: string | null
+  labelType: string | null
+  ruleAutoAudit: boolean
   storeCode: string | null
   status: OrderPoolStatus
   sourceType: string
@@ -462,6 +468,11 @@ function seedState(): IntegrationMockState {
         businessIdentityKey: 'AMAZON:111-0000001',
         platformOrderNo: '111-0000001',
         platformFulfillmentRef: null,
+        matchedRuleId: null,
+        ruleDueAtIso: null,
+        ruleAppliedAtIso: null,
+        labelType: null,
+        ruleAutoAudit: false,
         storeCode: 'STORE-US',
         status: 'PENDING_RELEASE',
         sourceType: 'ERP_PUSH',
@@ -485,6 +496,11 @@ function seedState(): IntegrationMockState {
         businessIdentityKey: 'AMAZON:111-0000002',
         platformOrderNo: '111-0000002',
         platformFulfillmentRef: null,
+        matchedRuleId: null,
+        ruleDueAtIso: null,
+        ruleAppliedAtIso: null,
+        labelType: null,
+        ruleAutoAudit: false,
         storeCode: 'STORE-US',
         status: 'HELD_SKU_REVIEW',
         sourceType: 'ERP_PUSH',
@@ -508,6 +524,11 @@ function seedState(): IntegrationMockState {
         businessIdentityKey: 'AMAZON:111-0000003',
         platformOrderNo: '111-0000003',
         platformFulfillmentRef: null,
+        matchedRuleId: null,
+        ruleDueAtIso: null,
+        ruleAppliedAtIso: null,
+        labelType: null,
+        ruleAutoAudit: false,
         storeCode: 'STORE-US',
         status: 'RELEASE_HELD',
         sourceType: 'ERP_PUSH',
@@ -531,6 +552,11 @@ function seedState(): IntegrationMockState {
         businessIdentityKey: 'AMAZON:111-0000004',
         platformOrderNo: '111-0000004',
         platformFulfillmentRef: null,
+        matchedRuleId: null,
+        ruleDueAtIso: null,
+        ruleAppliedAtIso: null,
+        labelType: null,
+        ruleAutoAudit: false,
         storeCode: 'STORE-US',
         status: 'RELEASED',
         sourceType: 'ERP_PUSH',
@@ -555,6 +581,11 @@ function seedState(): IntegrationMockState {
         businessIdentityKey: 'AMAZON:111-0000005',
         platformOrderNo: '111-0000005',
         platformFulfillmentRef: null,
+        matchedRuleId: null,
+        ruleDueAtIso: null,
+        ruleAppliedAtIso: null,
+        labelType: null,
+        ruleAutoAudit: false,
         storeCode: 'STORE-US',
         status: 'REJECTED',
         sourceType: 'ERP_PUSH',
@@ -579,6 +610,11 @@ function seedState(): IntegrationMockState {
         businessIdentityKey: 'SHOPIFY:demo.myshopify.com:1006',
         platformOrderNo: '1006',
         platformFulfillmentRef: 'gid://shopify/FulfillmentOrder/1006',
+        matchedRuleId: 1,
+        ruleDueAtIso: null,
+        ruleAppliedAtIso: '2026-12-18T10:00:00Z',
+        labelType: 'PLATFORM_LABEL',
+        ruleAutoAudit: true,
         storeCode: 'demo.myshopify.com',
         status: 'PENDING_RELEASE',
         sourceType: 'CHANNEL_STORE',
@@ -1506,7 +1542,10 @@ export function batchResolveIntegrationExceptionsLocal(
   if (resolution != null && resolution.length > 512) {
     throw new Error('出清说明不能超过 512 字')
   }
-  return runBatchLocal(ids, (id) => resolveIntegrationExceptionLocal(id, resolution, operator).status)
+  return runBatchLocal(
+    ids,
+    (id) => resolveIntegrationExceptionLocal(id, resolution, operator).status,
+  )
 }
 
 export function batchReplayIntegrationMessagesLocal(ids: number[]): IntegrationBatchResult {

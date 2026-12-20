@@ -7,6 +7,12 @@
 ## 当前状态（2026-12-17，第 79 轮 B13–B17 页面腿，66 例）
 - **第 80 轮附件容量页面腿**（2026-12-18）：`tests/omp-round80-attachment-capacity.spec.ts`（水位面板等级/用量/进度呈现 + 手动巡检摘要）1 例，套件 66→67 全绿零缺陷零隔离；数字见 `qa/reports/QA核验报告-第80轮-附件容量核验.md`。
 - **第 81 轮清扫腿页面腿**（2026-12-18）：`tests/omp-round81-sweep.spec.ts` 4 例（入库试算面、OMP 首页无权限呈现、按钮门客户删除无/持节点）+ `tests/wms-round81-sweep.spec.ts` 1 例（WMS 首页无权限呈现），套件 67→72 全绿零缺陷零隔离；数字见 `qa/reports/QA核验报告-第81轮-清扫腿核验.md`。
+- **第 82 轮 WP10 深转化页面腿**（2026-12-19）：`tests/omp-round82-deep-conversion.spec.ts` 2 例（TC-WP10-016 打印模板菜单锁藏不展示/直达明示未开放、TC-WP10-013/014 平台行状态水位呈现与同步设置临界三选字段面），套件 72→74 全绿零缺陷零隔离；数字见 `qa/reports/QA核验报告-第82轮-WP10深转化.md`。
+- **第 83 轮订单规则页面腿**（2026-12-19）：`tests/oms-round83-rules.spec.ts` 1 例（新建两条落表、上移重排、批量禁用后重新勾选批量删除规则、延时到期应用入口），套件 74→75 全绿零缺陷零隔离；数字见 `qa/reports/QA核验报告-第83轮-规则引擎转化.md`。
+- **第 86 轮流水分页页面腿**（2026-12-19）：`tests/oms-round86-fund-pagination.spec.ts` 1 例（账户资产页分页控件共 N 条/每页条数选择器/真实夹具流水回显/无加载错误；frontend §91 real 取数后冒烟资产页锚同步改真实流水夹具 `seedRechargeFlowFixture`），套件 75→76 全绿零缺陷零隔离；数字见 `qa/reports/QA核验报告-第86轮-流水分页.md`。
+- **第 88 轮深挖二轮前端腿**（2026-12-19）：`tests/oms-round88-deep2.spec.ts` 2 例（新建入库预报双击提交只发一次 POST 只落一单、列表 403 错误区明示无权限并保留 [FORBIDDEN] 原文；frontend §92），套件 76→78 全绿零缺陷零隔离；数字见 `qa/reports/QA核验报告-第88轮-重复提交与403文案.md`。
+- **第 90 轮 D-89-01 去隔离**（2026-12-20）：`tests/omp-round89-deep3.spec.ts` 去 fixme 原断言复跑绿（同文件并发上传 POST 恰 1 次、只落一行附件；frontend §94 按 attachment.id 去重），套件 79+1 隔离→80 passed、零隔离；数字见 `qa/reports/QA核验报告-第90轮-D89-01去隔离.md`。
+- **第 89 轮深挖三轮页面腿**（2026-12-20）：`tests/oms-round89-deep3.spec.ts` 1 例（充值双击只发一次 POST 只增一行、成功后再充换新键落第二单；frontend §93）+ `tests/omp-round89-deep3.spec.ts` 1 例 fixme 隔离（**D-89-01**：同文件并发上传 POST 恰 1 次但同 id 附件行重复呈现，待 Frontend 去重修复），套件 78→79 passed + 1 隔离；数字见 `qa/reports/QA核验报告-第89轮-跨客户id与幂等.md`。
 
 - **第 79 轮 B13–B17 页面腿**（2026-12-17）：`tests/omp-round79-b13-b17.spec.ts`（B13 公告详情消毒渲染注入不执行、B14 仓租费锁藏菜单不展示/直达未开放/仓租表页签保留）+ `tests/oms-round79-b13-b16.spec.ts`（B13 登录弹窗与首页公告区消毒渲染、B16③ 转运/出库异常/充值三页整页门无节点收口与管理员对照）共 4 例，套件 62→66 全绿零缺陷零隔离；数字与首跑套件口径定性见 `qa/reports/QA核验报告-第79轮-B13至B17核验.md`。
 

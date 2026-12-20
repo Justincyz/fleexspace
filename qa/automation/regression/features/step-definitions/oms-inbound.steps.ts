@@ -241,10 +241,17 @@ Then(
 );
 
 Then(
-  '他客户自报演示客户 ID 并以关键字 {string} 查询总数仍为 {int}',
-  async function (this: FleexWorld, keyword: string, total: number) {
-    const data = await listAs(this, A2, { keyword, size: 50, extra: { customerId: CID } });
-    assert.equal(data.total, total, `自报 customerId 不得扩围，他客户总数实际 ${data.total}`);
+  '他客户自报演示客户 ID 并以关键字 {string} 查询被守卫以 403 拒绝',
+  async function (this: FleexWorld, keyword: string) {
+    // 第 87 轮口径同步（backend §121）：自报他客户 customerId 由
+    // 「服务端忽略不扩围」改 TokenAuthFilter 先行 403 FORBIDDEN，
+    // 更早拦截、断言未放宽。
+    const res = await this.client.omsInboundList(A2, {
+      keyword, size: 50, extra: { customerId: CID },
+    });
+    assert.equal(res.status, 403,
+      `自报他客户 customerId 应 403，实际 ${res.status}：${JSON.stringify(res.body)}`);
+    assert.equal(res.body.code, 'FORBIDDEN');
   },
 );
 

@@ -3,7 +3,6 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { session, sessionContext } from '../session'
 import {
-  ApiError,
   completeWmsRelabelWork,
   createRelabelWorkRecordLocal,
   createWmsRelabelWorkRecord,
@@ -21,6 +20,7 @@ import {
   completeRelabelWorkLocal,
   type RelabelWorkRecordDto,
   type RelabelWorkStatus,
+  pageErrorText,
 } from '@fleex/shared'
 
 /**
@@ -93,7 +93,7 @@ const tabCounts = computed<Record<string, number>>(() => {
 })
 
 function errorText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 function replaceRecord(next: RelabelWorkRecordDto) {

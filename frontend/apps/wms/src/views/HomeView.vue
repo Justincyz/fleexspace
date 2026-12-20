@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import {
-  ApiError,
   isForbiddenError,
   dateInTimeZone,
   defaultHomeRange,
@@ -25,6 +24,7 @@ import {
   type HomeFeeCaliber,
   type HomeRangeSummary,
   type WmsHomeSummary,
+  pageErrorText,
 } from '@fleex/shared'
 import DashboardBoard from '../components/DashboardBoard.vue'
 import { session, sessionContext } from '../session'
@@ -107,7 +107,7 @@ async function loadRange(initial = false) {
   } catch (error) {
     if (isForbiddenError(error)) forbidden.value = true
     rangeError.value =
-      error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      pageErrorText(error)
   }
 }
 
@@ -133,7 +133,7 @@ async function loadSummary() {
   } catch (error) {
     if (isForbiddenError(error)) forbidden.value = true
     summaryError.value =
-      error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      pageErrorText(error)
   }
 }
 

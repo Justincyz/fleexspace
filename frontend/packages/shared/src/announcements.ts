@@ -52,6 +52,17 @@ export interface AnnouncementAttachment {
   downloadable: boolean
 }
 
+/**
+ * 编辑器附件追加（D-89-01）：上传在途合并后两路 pending 回同一
+ * attachment，按 id 去重只呈现一行；不同 id 正常追加。
+ */
+export function appendAnnouncementAttachment(
+  list: AnnouncementAttachment[],
+  attachment: AnnouncementAttachment,
+): AnnouncementAttachment[] {
+  return list.some((item) => item.id === attachment.id) ? list : [...list, attachment]
+}
+
 /** 旧名称兼容别名；新代码统一使用 AnnouncementAttachment。 */
 export type AnnouncementAttachmentMeta = AnnouncementAttachment
 

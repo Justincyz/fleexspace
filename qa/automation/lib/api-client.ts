@@ -327,6 +327,29 @@ export class FleexClient {
     );
   }
 
+  /** OMS 充值带 Idempotency-Key（backend §122，契约 OMS v1.0.36；第 89 轮）。 */
+  async submitRechargeIdempotent(
+    account: string, customerId: number, body: Record<string, unknown>, key?: string,
+  ) {
+    const token = await omsToken(account);
+    const resp = await fetch(
+      `${this.base}/api/oms/billing/recharges?account=${encodeURIComponent(account)}&customerId=${customerId}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          ...(key !== undefined ? { 'Idempotency-Key': key } : {}),
+        },
+        body: JSON.stringify(body),
+      },
+    );
+    const text = await resp.text();
+    let parsed: any;
+    try { parsed = JSON.parse(text); } catch { parsed = { message: text }; }
+    return { status: resp.status, body: parsed };
+  }
+
   pendingRecharges() {
     return this.empGet('/api/omp/recharges/pending');
   }
@@ -592,7 +615,7 @@ export class FleexClient {
   /** OMS 侧入库单状态（与 WMS/OMP 同源 statusOf）。 */
   async omsInboundStatus(account: string, orderId: number) {
     const token = await omsToken(account);
-    return this.get(`/api/oms/inbound-orders/${orderId}/status`, token);
+    return this.get(`/api/oms/inbound-orders/${orderId}/status?account=${encodeURIComponent(account)}`, token);
   }
 
   /** OMS 客户可见差异清单（少收/超收落点，客户侧确认入口数据源）。 */
@@ -1804,10 +1827,31 @@ export class FleexClient {
     );
   }
 
-  /** OMS 资金流水（与 OMP 同读 bl_balance_flow 一表，逐项同源）。 */
-  async omsFlows(account: string, customerId: number) {
+  /**
+   * OMS 资金流水单页（backend §120 分页视图 {items,total,page,size}，
+   * 与 OMP 同读 bl_balance_flow 一表，逐项同源）。
+   * page/size/currency 不传时不带参，验后端默认口径。
+   */
+  async omsFlowsPage(
+    account: string,
+    customerId: number,
+    opts: { page?: number; size?: number; currency?: string } = {},
+  ) {
     const token = await omsToken(account);
-    return this.get(`/api/oms/billing/flows?customerId=${customerId}`, token);
+    const q = new URLSearchParams({ customerId: String(customerId) });
+    if (opts.currency !== undefined) q.set('currency', opts.currency);
+    if (opts.page !== undefined) q.set('page', String(opts.page));
+    if (opts.size !== undefined) q.set('size', String(opts.size));
+    return this.get(`/api/oms/billing/flows?${q}`, token);
+  }
+
+  /**
+   * OMS 资金流水全量（第 86 轮适配 §120 分页契约）：逐页拉齐
+   * 拼接为数组 data，既有卷「全量流水」语义不变、不静默截断。
+   */
+  async omsFlows(account: string, customerId: number) {
+    return this.allFlowPages((page) =>
+      this.omsFlowsPage(account, customerId, { page, size: 200 }));
   }
 
   /** OMP 客户余额（按币种，默认 USD）。 */
@@ -1815,9 +1859,42 @@ export class FleexClient {
     return this.empGet(`/api/omp/balances?customerId=${customerId}&currency=${currency}`);
   }
 
-  /** OMP 客户资金流水（行级 4 位舍入，D0008：显示=结算=实扣）。 */
-  ompFlows(customerId: number) {
-    return this.empGet(`/api/omp/balances/flows?customerId=${customerId}`);
+  /** OMP 客户资金流水单页（§120 分页视图；行级 4 位舍入，D0008）。 */
+  ompFlowsPage(
+    customerId: number,
+    opts: { page?: number; size?: number; currency?: string } = {},
+  ) {
+    const q = new URLSearchParams({ customerId: String(customerId) });
+    if (opts.currency !== undefined) q.set('currency', opts.currency);
+    if (opts.page !== undefined) q.set('page', String(opts.page));
+    if (opts.size !== undefined) q.set('size', String(opts.size));
+    return this.empGet(`/api/omp/balances/flows?${q}`);
+  }
+
+  /** OMP 客户资金流水全量（逐页拉齐拼接，语义同 omsFlows）。 */
+  async ompFlows(customerId: number) {
+    return this.allFlowPages((page) =>
+      this.ompFlowsPage(customerId, { page, size: 200 }));
+  }
+
+  /** 流水分页逐页拉齐：以 total 为准收满为止，任一页失败原样返回。 */
+  private async allFlowPages(
+    fetchPage: (page: number) => Promise<{ status: number; body: any }>,
+  ) {
+    const first = await fetchPage(0);
+    const data = first.body?.data;
+    if (!data || !Array.isArray(data.items)) return first;
+    const items = [...data.items];
+    const total = Number(data.total);
+    for (let page = 1; items.length < total; page += 1) {
+      const res = await fetchPage(page);
+      const pageData = res.body?.data;
+      if (!pageData || !Array.isArray(pageData.items) || pageData.items.length === 0) {
+        return res;
+      }
+      items.push(...pageData.items);
+    }
+    return { ...first, body: { ...first.body, data: items } };
   }
 
   /** 费用单手动调整（仅 BILLED 可调；feeItemId 指向 VALUE_ADDED 增值项勾选，或人工增减行）。 */
