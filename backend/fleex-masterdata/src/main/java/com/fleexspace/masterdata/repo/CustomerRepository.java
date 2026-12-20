@@ -3,7 +3,11 @@ package com.fleexspace.masterdata.repo;
 import com.fleexspace.masterdata.domain.Customer;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import java.util.Collection;
 import java.util.List;
@@ -15,6 +19,11 @@ public interface CustomerRepository extends JpaRepository<Customer, Long> {
     boolean existsByTenantIdAndCode(Long tenantId, String code);
     boolean existsByTenantIdAndAdminAccount(Long tenantId, String adminAccount);
     Optional<Customer> findByTenantIdAndId(Long tenantId, Long id);
+
+    /** 余额过账行锁（深挖 §118）：读-改-写余额须串行化，防并发扣费丢更新。 */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select c from Customer c where c.tenantId = :tenantId and c.id = :id")
+    Optional<Customer> findByTenantIdAndIdForUpdate(@Param("tenantId") Long tenantId, @Param("id") Long id);
     List<Customer> findByTenantId(Long tenantId);
     /** 业务列表口径：排除软删 */
     List<Customer> findByTenantIdAndDeletedFalse(Long tenantId);

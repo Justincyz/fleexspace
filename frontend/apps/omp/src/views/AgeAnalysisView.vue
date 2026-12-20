@@ -2,7 +2,6 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import {
   ageAnalysisLocal,
-  ApiError,
   buildMockReportDataset,
   customerCodeDirectory,
   getApiClient,
@@ -18,6 +17,7 @@ import {
   warehouseCodeDirectory,
   type AgeAnalysisDto,
   type AgeRowDto,
+  pageErrorText,
 } from '@fleex/shared'
 
 /**
@@ -40,7 +40,7 @@ import {
 const realMode = isRealApiMode()
 
 function errorText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 // ---------------------------------------------------------------------------

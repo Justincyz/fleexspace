@@ -2,7 +2,6 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
-  ApiError,
   canDisableEmployeeActor,
   createOmpEmployee,
   disableEmployeeLocal,
@@ -48,6 +47,7 @@ import {
   type ResponsibilityActor,
   type ResponsibilityFallbackDto,
   type ResponsibilityVacuumTodoDto,
+  pageErrorText,
 } from '@fleex/shared'
 import { session } from '../session'
 
@@ -71,7 +71,7 @@ function roleName(roleId: string): string {
 }
 
 function errorText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 // ---------------------------------------------------------------------------

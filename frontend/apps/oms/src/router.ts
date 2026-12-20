@@ -8,6 +8,7 @@ const PlaceholderView = () => import('./views/PlaceholderView.vue')
 const ProductsView = () => import('./views/ProductsView.vue')
 const BoxTypesView = () => import('./views/BoxTypesView.vue')
 const StoresView = () => import('./views/StoresView.vue')
+const OrderRulesView = () => import('./views/OrderRulesView.vue')
 const AccountsView = () => import('./views/AccountsView.vue')
 const ApiInfoView = () => import('./views/ApiInfoView.vue')
 const InboundView = () => import('./views/InboundView.vue')
@@ -48,6 +49,9 @@ export const router = createRouter({
         { path: '/products/box-types', name: 'box-types', component: BoxTypesView },
         // 店铺授权（菜单 oms.platform-orders.stores 既有节点落真页：店铺主数据 CRUD）
         { path: '/platform/stores', name: 'platform-stores', component: StoresView },
+        // 平台订单规则（菜单 oms.platform-orders.rules / oms.system.order-rules 两占位节点落同一真页，backend §116）
+        { path: '/platform/rules', name: 'platform-rules', component: OrderRulesView },
+        { path: '/system/order-rules', name: 'system-order-rules', component: OrderRulesView },
         {
           path: '/system/accounts',
           name: 'accounts',

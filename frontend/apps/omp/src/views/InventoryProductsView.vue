@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import {
-  ApiError,
   getApiClient,
   getOmpStockSummary,
   isRealApiMode,
@@ -12,6 +11,7 @@ import {
   stockSummaryFromStockRecord,
   type ProductDirectoryEntryDto,
   type StockSummaryRecord,
+  pageErrorText,
 } from '@fleex/shared'
 import { session, sessionContext } from '../session'
 
@@ -108,7 +108,7 @@ async function queryStock() {
     ]
     stockError.value = ''
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     stockError.value = `库存汇总查询失败：${text}`
   }
 }

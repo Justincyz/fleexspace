@@ -29,6 +29,7 @@ import {
   type CarrierZoneRule,
   type LogisticsCarrier,
   type LogisticsChannel,
+  pageErrorText,
 } from '@fleex/shared'
 
 const props = defineProps<{ tab?: 'carriers' | 'channels' | 'routing' }>()
@@ -143,7 +144,7 @@ const routingForm = reactive({
 const routingConfigured = ref(false)
 
 function routingErrText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 async function loadRoutingDirectories() {

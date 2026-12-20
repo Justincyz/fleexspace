@@ -28,6 +28,7 @@ import {
   type OmsRole,
   type OmsRoleDto,
   type SubAccountRecord,
+  pageErrorText,
 } from '@fleex/shared'
 import { session } from '../session'
 
@@ -258,7 +259,7 @@ function realScopeText(row: OmsAccountDto): string {
 }
 
 function apiFail(error: unknown, target: 'page' | 'dialog'): string {
-  const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  const text = pageErrorText(error)
   if (target === 'page') pageError.value = text
   return text
 }

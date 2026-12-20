@@ -4,7 +4,6 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { confirmBox } from '../confirm'
 import {
-  ApiError,
   createOmsComboProduct,
   createOmsProduct,
   deleteOmsProduct,
@@ -25,6 +24,7 @@ import {
   type OmsProductSavePayload,
   type ProductRecord,
   type ProductStatus,
+  pageErrorText,
 } from '@fleex/shared'
 import { session, sessionContext } from '../session'
 
@@ -60,7 +60,7 @@ async function loadRealProducts() {
     products.value = dtos.map((dto) => omsProductFromDto(dto, { customerCode: customerCode.value }))
     loadError.value = ''
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     loadError.value = `产品列表加载失败：${text}`
   }
 }
@@ -83,7 +83,7 @@ const filtered = computed(() =>
 const hasSystemProduct = computed(() => filtered.value.some((p) => p.systemGenerated))
 
 function errorText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 // --- 新建 / 编辑 ---------------------------------------------------------------

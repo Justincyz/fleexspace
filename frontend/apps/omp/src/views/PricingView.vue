@@ -57,6 +57,7 @@ import {
   type RentInventoryType,
   type RentTableRecord,
   type RentTierRecord,
+  pageErrorText,
 } from '@fleex/shared'
 import BillingWeightPipelineForm from '../components/BillingWeightPipelineForm.vue'
 
@@ -144,7 +145,7 @@ async function loadRealFeeItems() {
     feeItems.value = dtos.map((dto) => feeItemFromDto(dto))
     feeLoadError.value = ''
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     feeLoadError.value = `费用项列表加载失败：${text}`
   }
 }
@@ -294,7 +295,7 @@ async function saveFeeItem() {
       }
       feeDialog.value = false
     } catch (error) {
-      const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      const text = pageErrorText(error)
       ElMessage.error(text)
     }
     return
@@ -570,7 +571,7 @@ async function queryRentTable() {
         rentMinVolume.value = ''
         rentTiers.value = [blankRentTier()]
       } else {
-        const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+        const text = pageErrorText(error)
         rentError.value = `仓租表查询失败：${text}`
       }
     }
@@ -621,7 +622,7 @@ async function saveRentTable() {
     }
     ElMessage.success('仓租表已保存（整表替换）')
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     rentError.value = `仓租表保存失败：${text}`
   }
 }
@@ -666,7 +667,7 @@ async function loadBillingSettings() {
     realCustomerIdByCode.value = new Map(customers.map((c) => [c.code, c.id]))
     Object.assign(settingsForm, billingSettingsFromDto(dto, customerCodeDirectory(customers)))
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     settingsError.value = `计费设置加载失败：${text}`
   }
 }
@@ -687,7 +688,7 @@ async function saveBillingSettings() {
     }
     ElMessage.success('计费设置已保存')
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     settingsError.value = `计费设置保存失败：${text}`
   }
 }

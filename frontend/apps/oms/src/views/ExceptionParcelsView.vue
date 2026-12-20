@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import {
-  ApiError,
   dispositionStateNameOf,
   exceptionQueueItemFromDto,
   formatDateTimeInTimeZone,
@@ -21,6 +20,7 @@ import {
   type ExceptionQueueRow,
   type OmsBusinessWarehouseDto,
   type OmsDispositionStateDto,
+  pageErrorText,
 } from '@fleex/shared'
 import { session, sessionContext } from '../session'
 
@@ -57,7 +57,7 @@ const warehouseTz =
 const fmtTime = (iso: string) => (iso ? formatDateTimeInTimeZone(iso, warehouseTz) : '—')
 
 function errText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 // ---------------------------------------------------------------------------

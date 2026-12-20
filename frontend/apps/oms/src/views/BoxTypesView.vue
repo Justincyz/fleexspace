@@ -3,7 +3,6 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { confirmBox } from '../confirm'
 import {
-  ApiError,
   boxTypeFromDto,
   createBoxTypeLocal,
   createOmsBoxType,
@@ -17,6 +16,7 @@ import {
   updateOmsBoxType,
   type BoxTypeInput,
   type BoxTypeRecord,
+  pageErrorText,
 } from '@fleex/shared'
 import { session, sessionContext } from '../session'
 
@@ -46,7 +46,7 @@ async function loadRealBoxTypes() {
     boxTypes.value = dtos.map((dto) => boxTypeFromDto(dto, { customerCode: customerCode.value }))
     loadError.value = ''
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     loadError.value = `箱型列表加载失败：${text}`
   }
 }
@@ -58,7 +58,7 @@ onMounted(() => {
 const mine = computed(() => boxTypes.value.filter((b) => b.customerCode === customerCode.value))
 
 function errorText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 // --- 新建 / 编辑 ---------------------------------------------------------------

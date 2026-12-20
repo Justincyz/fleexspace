@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import {
-  ApiError,
   getApiClient,
   getOmsRelabelWorkRecord,
   getOmsRelabelWorkRecordLocal,
@@ -11,6 +10,7 @@ import {
   MOCK_RELABEL_WORK_RECORDS,
   relabelWorkStatusLabel,
   type RelabelWorkRecordDto,
+  pageErrorText,
 } from '@fleex/shared'
 import { session } from '../session'
 
@@ -35,7 +35,7 @@ const detail = ref<RelabelWorkRecordDto | null>(null)
 const detailError = ref('')
 
 function errorText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 async function load() {

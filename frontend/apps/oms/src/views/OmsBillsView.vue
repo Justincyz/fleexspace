@@ -3,7 +3,6 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { confirmBox } from '../confirm'
 import {
-  ApiError,
   BILL_STATUS_LABELS,
   GENERIC_FEE_STATUS_LABELS,
   MOCK_BILLS,
@@ -18,6 +17,7 @@ import {
   omsVisibleBills,
   type BillRecord,
   type GenericFeeRecord,
+  pageErrorText,
 } from '@fleex/shared'
 import { session } from '../session'
 
@@ -55,7 +55,7 @@ async function loadGenericFees() {
     )
   } catch (e) {
     genericFees.value = []
-    genericFeeError.value = e instanceof ApiError ? `[${e.code}] ${e.message}` : String(e)
+    genericFeeError.value = pageErrorText(e)
   }
 }
 
@@ -79,7 +79,7 @@ async function runConfirm(bill: BillRecord) {
     bills.value = bills.value.map((b) => (b.docNo === next.docNo ? next : b))
     ElMessage.success('账单已确认（已对账）')
   } catch (e) {
-    ElMessage.error(e instanceof Error ? e.message : String(e))
+    ElMessage.error(pageErrorText(e))
   }
 }
 </script>

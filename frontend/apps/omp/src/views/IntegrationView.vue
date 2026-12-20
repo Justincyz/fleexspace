@@ -12,7 +12,6 @@ import {
   batchReplayOmpIntegrationMessages,
   batchResolveOmpIntegrationExceptions,
   activateOmpIntegrationConnection,
-  ApiError,
   approveIntegrationConnectionLocal,
   approveOmpIntegrationConnection,
   changeIntegrationConnectionStatusLocal,
@@ -163,6 +162,7 @@ import {
   type PlatformSkuMapping,
   type PlatformSyncRun,
   type PlatformThresholdAction,
+  pageErrorText,
 } from '@fleex/shared'
 import { session } from '../session'
 
@@ -189,7 +189,7 @@ const fmtTime = (iso: string | null) => (iso ? formatDateTimeInTimeZone(iso, war
 const operator = computed(() => session.result?.profile.account ?? 'admin')
 
 function errorText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 const activeTab = ref('connections')
@@ -2357,6 +2357,23 @@ onMounted(loadAll)
           <span data-testid="omp-integration-pool-fulfillment-ref">{{
             poolDetailEntry.platformFulfillmentRef ?? '—'
           }}</span>
+        </el-descriptions-item>
+        <el-descriptions-item label="命中规则">
+          <span data-testid="omp-integration-pool-rule-trace">{{
+            poolDetailEntry.matchedRuleId === null
+              ? '未命中'
+              : `规则 #${poolDetailEntry.matchedRuleId}`
+          }}</span>
+        </el-descriptions-item>
+        <el-descriptions-item label="规则应用时间">{{
+          poolDetailEntry.ruleAppliedAtIso ?? '—'
+        }}</el-descriptions-item>
+        <el-descriptions-item label="规则到期时间">{{
+          poolDetailEntry.ruleDueAtIso ?? '—'
+        }}</el-descriptions-item>
+        <el-descriptions-item label="面单类型 / 自动审核">
+          {{ poolDetailEntry.labelType ?? '—' }} /
+          {{ poolDetailEntry.ruleAutoAudit ? '自动审核' : '人工审核' }}
         </el-descriptions-item>
         <el-descriptions-item label="渠道">{{
           poolDetailEntry.channelCode ?? '—'

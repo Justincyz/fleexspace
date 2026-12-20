@@ -2,7 +2,6 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
-  ApiError,
   createOmsTransshipmentOrder,
   createTransshipmentLocal,
   formatDateTimeInTimeZone,
@@ -20,6 +19,7 @@ import {
   type OmsBusinessWarehouseDto,
   type SelectableProductDto,
   type TransshipmentOrderRecord,
+  pageErrorText,
 } from '@fleex/shared'
 import { session, sessionContext } from '../session'
 import { useMenuGate } from '../menu-gate'
@@ -126,7 +126,7 @@ async function loadOrders() {
     )
     pageError.value = ''
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     pageError.value = `转运单列表加载失败：${text}`
   }
 }
@@ -167,7 +167,7 @@ async function openDetail(row: TransshipmentOrderRecord) {
         warehouseCode: session.currentWarehouseCode,
       })
     } catch (error) {
-      const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      const text = pageErrorText(error)
       detailError.value = `转运单详情加载失败：${text}`
     }
     return
@@ -232,7 +232,7 @@ async function loadRealProductsForSelectedWarehouse() {
   try {
     realProducts.value = await listSelectableProducts(getApiClient(), customerId, warehouseId)
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     createDialog.error = `可选产品加载失败：${text}`
   }
 }
@@ -252,7 +252,7 @@ async function openCreate() {
     try {
       businessWarehouses.value = await listOmsBusinessWarehouses(getApiClient())
     } catch (error) {
-      const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      const text = pageErrorText(error)
       createDialog.error = `业务仓库加载失败：${text}`
       return
     }
@@ -315,7 +315,7 @@ async function submitCreate() {
       ElMessage.success(`转运单已创建：${created.docNo}（转运全程不生成费用单）`)
       await loadOrders()
     } catch (error) {
-      const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      const text = pageErrorText(error)
       createDialog.error = `建单失败：${text}`
     }
     return

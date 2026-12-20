@@ -3,7 +3,6 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { confirmBox } from '../confirm'
 import {
-  ApiError,
   BILL_STATUS_LABELS,
   MOCK_BILLS,
   MOCK_CUSTOMERS,
@@ -39,6 +38,7 @@ import {
   type CustomerDto,
   type FeeDocumentRecord,
   type GenericFeeRecord,
+  pageErrorText,
 } from '@fleex/shared'
 
 /**
@@ -75,7 +75,7 @@ const realCustomers = ref<CustomerDto[]>([])
 const pageError = ref('')
 
 function errorText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 // ---- 生成账单 ----
@@ -223,7 +223,7 @@ async function runGenerate() {
     refreshMockBillableGenericFees()
     ElMessage.success(`账单 ${bill.docNo} 已生成，所选费用单与通用费用记录已转已出账`)
   } catch (e) {
-    ElMessage.error(e instanceof Error ? e.message : String(e))
+    ElMessage.error(pageErrorText(e))
   }
 }
 
@@ -258,7 +258,7 @@ async function runAudit(bill: BillRecord) {
     replaceBill(auditBill(bill))
     ElMessage.success('已审核：账单进入对账中，OMS 侧可见')
   } catch (e) {
-    ElMessage.error(e instanceof Error ? e.message : String(e))
+    ElMessage.error(pageErrorText(e))
   }
 }
 
@@ -289,7 +289,7 @@ async function runWriteOff() {
     writeOffVisible.value = false
     ElMessage.success('核销已记录（核销状态与金额同步 OMS）')
   } catch (e) {
-    ElMessage.error(e instanceof Error ? e.message : String(e))
+    ElMessage.error(pageErrorText(e))
   }
 }
 
@@ -333,7 +333,7 @@ async function runDiscard(bill: BillRecord) {
     refreshMockBillableGenericFees()
     ElMessage.success('账单已废弃，费用单与通用费用记录已回滚')
   } catch (e) {
-    ElMessage.error(e instanceof Error ? e.message : String(e))
+    ElMessage.error(pageErrorText(e))
   }
 }
 

@@ -4,7 +4,7 @@ import ElementPlus from 'element-plus'
 import { elementPlusOptions } from '../element-plus'
 import { defineComponent } from 'vue'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
-import { mockLogin } from '@fleex/shared'
+import { beginPageRequest, endPageRequest, mockLogin } from '@fleex/shared'
 import ShellView from '../views/ShellView.vue'
 import { session } from '../session'
 import { seedSession } from './helpers'
@@ -114,5 +114,18 @@ describe('OMP 应用壳 · 菜单权威枚举对齐（QA 第 4 轮 S3-4）', () 
     expect(banner.text()).toContain('菜单服务不可用（INTERNAL）')
     expect(banner.text()).toContain('上次装配的菜单')
     session.menuError = ''
+  })
+})
+
+describe('五态深挖·加载态（§89）', () => {
+  it('请求在途时 Shell 明示加载中，归零后消失', async () => {
+    const wrapper = await mountShell('admin')
+    expect(wrapper.find('[data-testid="omp-shell-loading"]').exists()).toBe(false)
+    beginPageRequest()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="omp-shell-loading"]').text()).toContain('加载中')
+    endPageRequest()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="omp-shell-loading"]').exists()).toBe(false)
   })
 })

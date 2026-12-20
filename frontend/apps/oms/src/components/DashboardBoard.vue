@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import {
-  ApiError,
   formatDashboardValue,
   type DashboardConfig,
   type DashboardConfigItem,
   type DashboardFieldCatalog,
   type DashboardFieldDef,
   type DashboardValues,
+  pageErrorText,
 } from '@fleex/shared'
 
 /**
@@ -47,7 +47,7 @@ const categories = computed(() => {
 })
 
 function errorText(e: unknown): string {
-  return e instanceof ApiError ? `[${e.code}] ${e.message}` : String(e)
+  return pageErrorText(e)
 }
 
 async function load() {

@@ -4,7 +4,6 @@ import { ElMessage } from 'element-plus'
 import { confirmBox } from '../confirm'
 import {
   ADJUSTMENT_WARNING,
-  ApiError,
   FEE_DOCUMENT_STATUS_LABELS,
   GENERIC_FEE_RELATED_DOC_TYPE_LABELS,
   GENERIC_FEE_STATUS_LABELS,
@@ -41,6 +40,7 @@ import {
   type GenericFeeRecordStatus,
   type GenericFeeRelatedDocType,
   type ResponsibilityActor,
+  pageErrorText,
 } from '@fleex/shared'
 import { session } from '../session'
 
@@ -109,7 +109,7 @@ async function submitAdjust() {
     adjustVisible.value = false
     ElMessage.success(`已调整：${ADJUSTMENT_WARNING}`)
   } catch (e) {
-    ElMessage.error(e instanceof Error ? e.message : String(e))
+    ElMessage.error(pageErrorText(e))
   }
 }
 
@@ -159,7 +159,7 @@ const gfCustomerOptions = computed(() =>
 )
 
 function gfErrorText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 async function loadGenericFees() {
@@ -292,7 +292,7 @@ async function submitGenericFeeCreate() {
     gfCustomerKey.value = record.customerCode
     await loadGenericFees()
   } catch (e) {
-    gfError.value = e instanceof Error ? e.message : String(e)
+    gfError.value = pageErrorText(e)
   }
 }
 
@@ -340,7 +340,7 @@ async function submitGenericFeeVoid() {
     ElMessage.success(`通用费用记录 ${target.docNo} 已作废（终态不可恢复）`)
     await loadGenericFees()
   } catch (e) {
-    gfError.value = e instanceof Error ? e.message : String(e)
+    gfError.value = pageErrorText(e)
   }
 }
 

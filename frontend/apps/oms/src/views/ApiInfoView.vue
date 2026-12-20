@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import {
-  ApiError,
   apiKeyFromDto,
   apiKeyViewsLocal,
   getApiClient,
   isRealApiMode,
   listOmsApiKeys,
   type ApiKeyViewRecord,
+  pageErrorText,
 } from '@fleex/shared'
 import { session, sessionContext } from '../session'
 
@@ -35,7 +35,7 @@ async function loadRealApiKeys() {
     credentials.value = dtos.map((dto) => apiKeyFromDto(dto, { customerCode: customerCode.value }))
     loadError.value = ''
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     loadError.value = `API 信息加载失败：${text}`
   }
 }

@@ -3,7 +3,6 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { confirmBox } from '../confirm'
 import {
-  ApiError,
   approveOmpProduct,
   customerCodeDirectory,
   formatMoney,
@@ -17,6 +16,7 @@ import {
   productVolumetricWeightKg,
   rejectOmpProduct,
   type ProductRecord,
+  pageErrorText,
 } from '@fleex/shared'
 
 /**
@@ -77,7 +77,7 @@ async function loadRealPending() {
       }))
     loadError.value = ''
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     loadError.value = `待审核队列加载失败：${text}`
   }
 }
@@ -105,7 +105,7 @@ const rows = computed<ReviewRow[]>(() =>
 const rejectDialog = reactive({ visible: false, reason: '', target: null as ReviewRow | null })
 
 function errorText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 async function approve(row: ReviewRow) {

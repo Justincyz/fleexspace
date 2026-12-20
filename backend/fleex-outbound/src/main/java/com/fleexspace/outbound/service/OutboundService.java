@@ -554,6 +554,54 @@ public class OutboundService {
         return orderRepository.save(order);
     }
 
+    // ------------------------------------------------ OMS id 型动作归属（深挖三轮）
+
+    /**
+     * OMS 动作面归属守卫：账号定归属客户，他客户单据按不存在处理（404，
+     * 不泄露存在性）；动作语义沿各既有方法，OMP/WMS/集成内部调用不受影响。
+     */
+    private void requireOwnedByAccount(Long tenantId, String account, Long orderId) {
+        var acc = accessGuard.resolveAccount(tenantId, account);
+        OutboundOrder order = getOrder(tenantId, orderId);
+        if (!acc.getCustomerId().equals(order.getCustomerId())) {
+            throw new BizException(ErrorCode.NOT_FOUND, "出库单不存在: " + orderId);
+        }
+    }
+
+    @Transactional
+    public SubmitResult submitForCustomer(Long tenantId, String account, Long orderId) {
+        requireOwnedByAccount(tenantId, account, orderId);
+        return submit(tenantId, orderId, account);
+    }
+
+    @Transactional
+    public OutboundOrder confirmTruncationForCustomer(Long tenantId, String account, Long orderId) {
+        requireOwnedByAccount(tenantId, account, orderId);
+        return confirmTruncation(tenantId, orderId, account);
+    }
+
+    @Transactional
+    public OutboundOrder cancelDraftForCustomer(Long tenantId, String account, Long orderId) {
+        requireOwnedByAccount(tenantId, account, orderId);
+        return cancelDraft(tenantId, orderId, account);
+    }
+
+    @Transactional
+    public OutboundOrder changeRecipientZipForCustomer(Long tenantId, String account, Long orderId,
+                                                        String newZip) {
+        requireOwnedByAccount(tenantId, account, orderId);
+        return changeRecipientZip(tenantId, orderId, newZip, account);
+    }
+
+    @Transactional
+    public OutboundOrder changeChannelForCustomer(Long tenantId, String account, Long orderId,
+                                                   String channelCode,
+                                                   OutboundOrder.ChannelType channelType,
+                                                   String labelFileRef) {
+        requireOwnedByAccount(tenantId, account, orderId);
+        return changeChannel(tenantId, orderId, channelCode, channelType, labelFileRef, account);
+    }
+
     // ---------------------------------------------------------------- 称重（TC-WP05-009）
 
     /**

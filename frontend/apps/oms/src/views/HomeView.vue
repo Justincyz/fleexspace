@@ -46,6 +46,7 @@ import {
   type OmsAnnouncementRecord,
   type OmsStockSummary,
   sanitizeAnnouncementHtml,
+  pageErrorText,
 } from '@fleex/shared'
 import DashboardBoard from '../components/DashboardBoard.vue'
 import { session, sessionContext } from '../session'
@@ -139,7 +140,7 @@ async function loadDashboard() {
   if (failed?.status === 'rejected') {
     const error: unknown = failed.reason
     dashboardError.value =
-      error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      pageErrorText(error)
   }
 }
 
@@ -187,7 +188,7 @@ async function loadRange(initial = false) {
     }
   } catch (error) {
     rangeError.value =
-      error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      pageErrorText(error)
   }
 }
 
@@ -224,7 +225,7 @@ async function loadAnnouncements() {
     }
   } catch (error) {
     announcementsError.value =
-      error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      pageErrorText(error)
   }
 }
 
@@ -262,7 +263,7 @@ async function downloadAnnouncementAttachment(
     saveBlobAsDownload(download)
   } catch (error) {
     announcementAttachmentError.value =
-      error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      pageErrorText(error)
   }
 }
 

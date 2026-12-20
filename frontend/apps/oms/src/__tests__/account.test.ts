@@ -37,6 +37,16 @@ describe('OMS 我的账户（第 5 波）', { timeout: 30000 }, () => {
     expect(document.body.querySelector('[data-testid="oms-account-balance"]')?.textContent).toContain('12.6000')
   })
 
+  it('业务流水分页呈现（backend §120）：分页控件 + total 为筛选后全量', async () => {
+    seedSession()
+    const wrapper = await mountPage(AccountAssetsView)
+    await settle()
+    const pagination = document.body.querySelector('[data-testid="oms-account-flows-pagination"]')
+    expect(pagination).not.toBeNull()
+    expect(pagination?.textContent).toContain('3')
+    expect(wrapper.text()).toContain('25.1000')
+  })
+
   it('账单：仅 OMP 审核后可见（未对账不出现），核销状态同步呈现', async () => {
     seedSession({ customerCode: '5PAE003' })
     const wrapper = await mountPage(OmsBillsView)

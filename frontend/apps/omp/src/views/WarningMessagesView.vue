@@ -2,7 +2,6 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
-  ApiError,
   customerCodeDirectory,
   getApiClient,
   handleWarning,
@@ -14,6 +13,7 @@ import {
   unhandledWarningCount,
   warningEventToRecord,
   type WarningMessageRecord,
+  pageErrorText,
 } from '@fleex/shared'
 
 /**
@@ -74,7 +74,7 @@ async function load() {
     customerDirectory.value = customerCodeDirectory(customers)
     warnings.value = dtos.map((dto) => warningEventToRecord(dto, customerDirectory.value))
   } catch (error) {
-    loadError.value = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    loadError.value = pageErrorText(error)
     ElMessage.error(loadError.value)
   }
 }
@@ -89,7 +89,7 @@ async function handle(id: number) {
     const next = warningEventToRecord(dto, customerDirectory.value)
     warnings.value = warnings.value.map((w) => (w.id === id ? next : w))
   } catch (error) {
-    const message = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const message = pageErrorText(error)
     ElMessage.error(message)
   }
 }

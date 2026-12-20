@@ -3,7 +3,6 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { confirmBox } from '../confirm'
 import {
-  ApiError,
   canCustomerTransition,
   createOmpCustomer,
   creditLimitFromDto,
@@ -39,6 +38,7 @@ import {
   type CustomerStatus,
   type EmployeeDto,
   type ResponsibilityActor,
+  pageErrorText,
 } from '@fleex/shared'
 import { session } from '../session'
 import { useMenuGate } from '../menu-gate'
@@ -80,7 +80,7 @@ async function loadRealPage() {
     serverTotal.value = page.total
     loadError.value = ''
   } catch (error) {
-    const message = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const message = pageErrorText(error)
     loadError.value = `客户列表加载失败：${message}`
     ElMessage.error(loadError.value)
   }
@@ -223,7 +223,7 @@ async function loadResponsibility() {
     bindingsLoaded.value = true
   } catch (error) {
     bindingError.value =
-      error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      pageErrorText(error)
     bindings.value = []
     bindingsLoaded.value = false
   }
@@ -337,7 +337,7 @@ async function submitBinding(employeeId: number | null) {
   } catch (error) {
     // 403/409 后端原文呈现（权限双保险的最终判定）
     bindingDialog.error =
-      error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      pageErrorText(error)
   }
 }
 
@@ -438,7 +438,7 @@ async function jumpToOms(row: CustomerRecord) {
               type: 'warning',
             }
     } catch (error) {
-      const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      const text = pageErrorText(error)
       ssoNotice.value = { text: `SSO 发起失败：${text}`, type: 'error' }
     }
     return
@@ -479,7 +479,7 @@ async function deleteCustomer(row: CustomerRecord) {
       ElMessage.success(`客户 ${row.code} 已删除（软删）：业务列表不可见，代码永久保留不复用`)
       await loadRealPage()
     } catch (error) {
-      const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      const text = pageErrorText(error)
       ElMessage.error(`客户删除失败：${text}`)
     }
     return
@@ -531,7 +531,7 @@ async function submitResetPassword() {
     )
   } catch (error) {
     resetDialog.error =
-      error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      pageErrorText(error)
     return
   }
   const code = resetDialog.customerCode
@@ -630,7 +630,7 @@ const mockCreditByCustomer = ref<Map<string, CustomerCreditLimitRecord[]>>(new M
 const mockWarningByCode = ref<Map<string, string | null>>(new Map())
 
 function billingFail(error: unknown) {
-  const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  const text = pageErrorText(error)
   billingError.value = text
 }
 
@@ -833,7 +833,7 @@ async function saveCustomer() {
       try {
         await setOmpCustomerResponsibleEmployee(getApiClient(), dto.id, responsibleId)
       } catch (error) {
-        const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+        const text = pageErrorText(error)
         ElMessage.warning(`客户 ${dto.code} 已创建，但负责员工绑定失败：${text}`)
         dialogVisible.value = false
         await loadRealPage()
@@ -846,7 +846,7 @@ async function saveCustomer() {
     await loadRealPage()
     await loadResponsibility()
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     ElMessage.error(`客户创建失败：${text}`)
   }
 }

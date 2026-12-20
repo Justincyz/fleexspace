@@ -2,7 +2,6 @@
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
-  ApiError,
   AUDIT_LOG_CATEGORY_OPTIONS,
   auditLogCategoryLabel,
   classifyAuditLogLocal,
@@ -14,6 +13,7 @@ import {
   MOCK_AUDIT_LOGS,
   type AuditLogCategory,
   type AuditLogRecord,
+  pageErrorText,
 } from '@fleex/shared'
 import { session } from '../session'
 
@@ -116,7 +116,7 @@ async function load() {
       total.value = result.total
     }
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     loadError.value = `审计日志加载失败：${text}`
     ElMessage.error(loadError.value)
   }

@@ -2,7 +2,6 @@
 import { computed, onMounted, ref } from 'vue'
 import {
   ageAnalysisLocal,
-  ApiError,
   buildMockReportDataset,
   getApiClient,
   getOmsAgeAnalysis,
@@ -15,6 +14,7 @@ import {
   type AgeAnalysisDto,
   type AgeRowDto,
   type OmsBusinessWarehouseDto,
+  pageErrorText,
 } from '@fleex/shared'
 import { session, sessionContext } from '../session'
 
@@ -41,7 +41,7 @@ const account = computed(() => session.result?.profile.account ?? '')
 const customerCode = computed(() => session.result?.profile.customerCode ?? '')
 
 function errorText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 // ---------------------------------------------------------------------------

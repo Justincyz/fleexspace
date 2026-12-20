@@ -3,7 +3,6 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { confirmBox } from '../confirm'
 import {
-  ApiError,
   cancelOutboundOrder,
   channelName,
   confirmOutboundTruncation,
@@ -36,6 +35,7 @@ import {
   type OutboundExceptionRecord,
   type OutboundOrderRecord,
   type SelectableProductDto,
+  pageErrorText,
 } from '@fleex/shared'
 import { session, sessionContext } from '../session'
 import { useMenuGate } from '../menu-gate'
@@ -138,7 +138,7 @@ async function loadRealOrders() {
     orders.value = dtos.map(mapListDto)
     listError.value = ''
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     listError.value = `出库单列表加载失败：${text}`
   }
 }
@@ -206,7 +206,7 @@ async function loadDetail(row: OutboundOrderRecord) {
     ]
     detailError.value = ''
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     detailError.value = `出库单详情加载失败：${text}`
   }
 }
@@ -260,7 +260,7 @@ async function doSubmitReal(order: OutboundOrderRecord) {
   } catch (error) {
     // D0007：ORDERABLE_INSUFFICIENT / ORDER_LIMIT_EXCEEDED 等业务错误——
     // 错误码 + 后端明示文案（含试算金额与可下单/限额数字）双通道呈现，不收敛为笼统失败
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     submitError.value = text
     ElMessage.error(text)
   }
@@ -399,7 +399,7 @@ async function loadRealProducts() {
       apiContext.value.warehouseId,
     )
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     ElMessage.error(`可选产品加载失败：${text}`)
   }
 }
@@ -483,7 +483,7 @@ async function submitCreateReal() {
     dialogVisible.value = false
     ElMessage.success(`出库单 ${dto.docNo} 已创建（待提交），可在列表提交`)
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     ElMessage.error(text)
   }
 }

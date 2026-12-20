@@ -187,10 +187,10 @@ public class EmployeeService {
             List<Predicate> predicates = new ArrayList<>();
             predicates.add(cb.equal(root.get("tenantId"), tenantId));
             if (kw != null) {
-                String pattern = "%" + kw + "%";
+                String pattern = "%" + escapeLike(kw) + "%";
                 predicates.add(cb.or(
-                        cb.like(cb.lower(root.get("account")), pattern),
-                        cb.like(cb.lower(root.get("name")), pattern)));
+                        cb.like(cb.lower(root.get("account")), pattern, '\\'),
+                        cb.like(cb.lower(root.get("name")), pattern, '\\')));
             }
             if (status != null) {
                 predicates.add(cb.equal(root.get("status"), status));
@@ -214,5 +214,10 @@ public class EmployeeService {
         return employeeRepository.findById(employeeId)
                 .filter(e -> e.getTenantId().equals(tenantId))
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "员工不存在: " + employeeId));
+    }
+
+    /** LIKE 通配符转义（深挖 §118，同 AuditService 口径）：%/_/\ 按字面匹配。 */
+    private static String escapeLike(String value) {
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
     }
 }

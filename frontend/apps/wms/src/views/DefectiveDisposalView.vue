@@ -2,7 +2,6 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
-  ApiError,
   approveDefectiveDisposal,
   approveDefectiveDisposalLocal,
   createDispositionState,
@@ -44,6 +43,7 @@ import {
   type DispositionStateDto,
   type DispositionTargetPart,
   type LocationStockRecord,
+  pageErrorText,
 } from '@fleex/shared'
 import { session, sessionContext } from '../session'
 
@@ -94,7 +94,7 @@ function warehouseIdOrError(setError: (text: string) => void): number | null {
 }
 
 function errorText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 function fmt(iso: string | null): string {

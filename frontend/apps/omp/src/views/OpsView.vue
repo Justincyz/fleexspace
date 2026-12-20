@@ -2,7 +2,6 @@
 import { onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
-  ApiError,
   claimExpiryRunLocal,
   completeCancelLocal,
   completeCancelOmpInboundOrder,
@@ -27,6 +26,7 @@ import {
   warehouseCodeDirectory,
   type CustomerCreditLimitRecord,
   type InboundOrderRecord,
+  pageErrorText,
 } from '@fleex/shared'
 import { session } from '../session'
 
@@ -93,7 +93,7 @@ async function runClaimExpiry() {
       : '本次触发完成：到期 0 单（无已过失效日的待认领单）'
     ElMessage.success(expiryResult.value)
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     expiryError.value = `认领到期触发失败：${text}`
   } finally {
     expiryRunning.value = false
@@ -145,7 +145,7 @@ async function loadCancelling() {
     )
     cancelError.value = ''
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     cancelError.value = `取消中清单加载失败：${text}`
   }
 }
@@ -164,7 +164,7 @@ async function completeCancelRealRow(order: InboundOrderRecord) {
     ElMessage.success(cancelResult.value)
     await loadCancelling()
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     cancelError.value = `完成取消失败：${text}`
   }
 }
@@ -208,7 +208,7 @@ async function runRentSettlement() {
     rentResult.value = `本次触发完成：仓租日 ${result.rentDate}，新生成仓租费用单 ${result.createdCount} 单`
     ElMessage.success(rentResult.value)
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     rentError.value = `仓租日结触发失败：${text}`
   } finally {
     rentRunning.value = false
@@ -243,7 +243,7 @@ async function runCreditExpiry() {
     creditResult.value = `本次触发完成：清零授信行 ${result.clearedCount} 行（到期行额度清零并清空到期日，其余币种行不动）`
     ElMessage.success(creditResult.value)
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     creditError.value = `授信到期清零触发失败：${text}`
   } finally {
     creditRunning.value = false

@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import {
-  ApiError,
   boxInventoryFromDto,
   getApiClient,
   isRealApiMode,
@@ -14,6 +13,7 @@ import {
   wmsBoxInventoryRows,
   type BoxInventoryRecord,
   type ProductDirectoryEntryDto,
+  pageErrorText,
 } from '@fleex/shared'
 import { session, sessionContext } from '../session'
 
@@ -150,7 +150,7 @@ async function runQuery() {
     }
     error.value = ''
   } catch (e) {
-    const text = e instanceof ApiError ? `[${e.code}] ${e.message}` : String(e)
+    const text = pageErrorText(e)
     error.value = `${title.value}查询失败：${text}`
   }
 }

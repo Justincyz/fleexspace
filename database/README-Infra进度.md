@@ -1214,3 +1214,49 @@ Backend 在分支 `feat/backend-p0005-billing-weights` @ 63697ae 交付 P0005 �
 
 - 任一环境如曾以草案形态应用过第三十四支，落定后校验和变化（头注），须 reset 后重跑全链。
 - QA 接：platformFulfillmentRef 持久化/回传携带腿（backend §115 接续）；承运商代码映射仍随各平台真实联通另包（无真实映射数据不臆造）。
+
+## 2026-12-19 · 迁移第三十五支落定（平台订单规则引擎，Infra Owner，分支 feat/infra-migration35）
+
+- **背景**：平台订单规则引擎（backend/README §116，TC-WP10-012 / 规格 §11.1.5）提出第三十五支草案 `V20261219090000__add_platform_order_rule.sql`——新表 `int_platform_order_rule`（客户级订单规则：条件组 JSON、动作三件套发货仓库+物流渠道三类面单+自动审核、延时 0–24h、列表序优先级首命中）+ 1 条索引 `idx_int_platform_order_rule_customer`；存量 `int_order_pool` 增规则命中留痕五列（matched_rule_id/rule_due_at/rule_applied_at/label_type 可空、rule_auto_audit 非空默认 false）。存量口径：新表空起步、无回填，存量池单不伪造命中。表数 130 → 131 实体/集合表。
+- **审核结论**：新表 18 列与 `PlatformOrderRule` 实体（BaseEntity 六列 + 业务十二列：customer_id/name(128)/enabled/priority/delay_hours/apply_scope(16)/conditions_json(16384)/delivery_mode(24)/warehouse_id/channel_code(64)/label_type(24)/auto_audit，非空口径）逐项一致；池单五列与 `OrderPoolEntry` 注解（label_type length=24、rule_auto_audit nullable=false，其余可空）一致；延时 0–24、apply_scope 两值、delivery_mode 仅 DROP_SHIPPING、label_type 三值四条 CHECK 与实体枚举及服务层口径一致。**落定修正：无**（DDL 与草案一字未动，仅头注转落定；既有 34 支原文未动）。
+- **空库全链（隔离库 fleex_m35，PG 15535/应用 18135，ddl-auto=validate，devseed）**：日志原文 `Migrating schema "public" to version "20261219090000 - add platform order rule"`、`Successfully applied 35 migrations to schema "public", now at version v20261219090000`；健康 UP、种子装载完成，`dev-smoke.sh`（BASE=18135）尾行 `SMOKE ALL PASS`。JDBC 回读 flyway=35、public 表=132（131 实体/集合表 + flyway_schema_history）。
+- **pg_catalog/information_schema 实建核对**：`int_platform_order_rule` 18 列类型/长度/可空与落定文件逐项相符；池单五列为 matched_rule_id bigint 可空、rule_due_at/rule_applied_at timestamptz 可空、label_type varchar(24) 可空、rule_auto_audit boolean 非空默认 false；约束 `ck_int_platform_order_rule_delay/scope/delivery/label` 四 CHECK + 主键、索引 `idx_int_platform_order_rule_customer` 在册，定义与落定文件逐项相符。
+- **约束探针（直写实测，7 路全符，事务回滚零残留）**：delay_hours=0 与 =24 放行；25 与 -1 被 `ck_int_platform_order_rule_delay` 按名拦截；非法 apply_scope/delivery_mode/label_type 分别被对应 CHECK 按名拦截。
+- **存量升级路径（库 fleex_m35_stock）**：先以 `--spring.flyway.target=20261218120000` 应用 34 支（`Successfully applied 34 migrations … v20261218120000`，ddl-auto=none），植入存量池单 1 行（id=999001，ERP_CONNECTION 口径），再全链 validate 启动：`Successfully applied 1 migration … now at version v20261219090000`，`Started FleexApplication` validate 冷启通过、健康 UP——第 35 支恰应用 1 支，存量行命中五列为空/false、零改动，新表 rules=0 空起步。
+- **后端全量回归**：后端根 `mvn -B -ntp -o -DforkCount=1 test`（跑前查无并行 surefire）→ `BUILD SUCCESS`、`Total time: 29:17 min`，分模块 inventory 33 / inbound 59 / outbound 60 / billing 135 / integration 7 / integration-adapters 43 / fleex-app 419 = **756 全绿**（基线 756 只增不减，Failures 0 / Errors 0 / Skipped 0；surefire 求和复核一致）。
+- 复验后已停隔离应用与隔离 PG（15535，fleex_m35/fleex_m35_stock 两库数据目录 /tmp/fleex-m35-pgdata）。共享 dev 未触碰；任一环境如曾以草案形态应用过第三十五支，落定后校验和变化（头注），须 reset 后重跑全链。
+
+### 落定处置（本批同批完成）
+
+- 迁移文件头改为落定版并注明审核结论与复验摘要（落定修正：无）。
+- `database/migrations/README.md` 第三十五支条目改为已落定：「35 支覆盖全部 131 实体/集合表」。
+- `database/schema/integration-tables.md` int_platform_order_rule 行去草案注；`database/schema/README.md` 状态行同步第三十五支落定、覆盖 131 表。
+- `backend/fleex-app/src/main/resources/application-dev.yml` 头注迁移口径同步为「35 支，131 表」（仅头注文字）。
+
+### 遗留（转总控）
+
+- 任一环境如曾以草案形态应用过第三十五支，落定后校验和变化（头注），须 reset 后重跑全链。
+- QA 接：平台订单规则引擎黑盒腿（backend §116 接续，TC-WP10-012）。
+
+## 2026-12-20 · 迁移第三十六支落定（充值幂等键，Infra Owner，分支 feat/infra-migration36）
+
+- **背景**：深挖三轮·后端（backend/README §122，契约 OMS v1.0.36）提出第三十六支草案 `V20261220090000__add_recharge_idempotency_key.sql`——无新表，存量 `bl_recharge_order` 增 `idempotency_key`（varchar(128) 可空、无 DB DEFAULT；OMS 经 Idempotency-Key 头携带，未携带为空维持原口径）+ 部分唯一索引 `uq_bl_recharge_order_idempotency_key`（tenant_id + customer_id + idempotency_key，WHERE idempotency_key IS NOT NULL）。存量口径：存量行新列为空、不回填（历史提交无幂等键事实，不伪造）。表数不变，仍为 131 实体/集合表。
+- **审核结论**：新列与 `RechargeOrder.idempotencyKey` 注解（`@Column(length = 128)`、可空）逐项一致；索引三列（tenant_id/customer_id 既有非空列 + 新列）与服务层口径一致——`RechargeService.submit` 空白键归 null、trim 后超 128 拒绝、同键同载荷回原单、同键异载荷 409，客户行悲观锁串行化、DB 部分唯一索引兜底。空串键在 DB 层按非空键唯一（探针 P7/P8），服务层空白归 null 使该形态经 API 不可达，不构成口径冲突。**落定修正：无**（DDL 与草案一字未动，仅头注转落定；既有 35 支原文未动）。
+- **空库全链（隔离库 fleex_m36，PG 15536/应用 18136，ddl-auto=validate，devseed）**：日志原文 `Migrating schema "public" to version "20261220090000 - add recharge idempotency key"`、`Successfully applied 36 migrations to schema "public", now at version v20261220090000`；健康 UP、种子装载完成，`dev-smoke.sh`（BASE=18136）尾行 `SMOKE ALL PASS`。JDBC 回读 flyway=36、public 表=132（131 实体/集合表 + flyway_schema_history，本支无新表表数不变）。
+- **pg_catalog/information_schema 实建核对**：`idempotency_key | character varying | 128 | YES | null`，与落定文件逐项相符；`bl_recharge_order` 共 16 列；索引定义原文 `CREATE UNIQUE INDEX uq_bl_recharge_order_idempotency_key ON public.bl_recharge_order USING btree (tenant_id, customer_id, idempotency_key) WHERE (idempotency_key IS NOT NULL)`，与落定文件逐项相符。
+- **约束探针（直写实测，10 路全符，事务回滚零残留）**：首键放行；同租户同客户同键被 `uq_bl_recharge_order_idempotency_key` 按名拦截（23505）；同键异客户、异租户放行；null 键同租户同客户两行放行（部分索引不约束空键）；空串键首行放行、第二行按名拦截；128 字符键放行、129 字符明示拒绝（`value too long for type character varying(128)`）。回滚后探针租户残留 0 行。
+- **存量升级路径（库 fleex_m36_stock）**：先以 `--spring.flyway.target=20261219090000` 应用 35 支（`Successfully applied 35 migrations … v20261219090000`，ddl-auto=none），植入存量充值单 1 行（id=999001，M36STOCK001，植入前确认 idempotency_key 列不存在），再全链 validate 启动：`Successfully applied 1 migration … now at version v20261220090000`，`Started FleexApplication` validate 冷启通过、健康 UP——第 36 支恰应用 1 支，存量行回读 `M36STOCK001|USD|10.0000|PENDING|<null>` 新列为空、零改动。
+- **后端全量回归**：后端根 `mvn -B -ntp -o -DforkCount=1 test`（跑前查无并行 surefire）→ `BUILD SUCCESS`、`Total time: 58:01 min`，分模块 inventory 33 / inbound 62 / outbound 60 / billing 136 / integration 7 / integration-adapters 51 / fleex-app 423 = **772 全绿**（基线 772 只增不减，Failures 0 / Errors 0 / Skipped 0；surefire 求和复核一致）。
+- 复验后已停隔离应用与隔离 PG（15536，fleex_m36/fleex_m36_stock 两库数据目录 /tmp/fleex-m36-pgdata）。共享 dev 未触碰；任一环境如曾以草案形态应用过第三十六支，落定后校验和变化（头注），须 reset 后重跑全链。
+
+### 落定处置（本批同批完成）
+
+- 迁移文件头改为落定版并注明审核结论与复验摘要（落定修正：无）。
+- `database/migrations/README.md` 第三十六支条目改为已落定：「36 支覆盖全部 131 实体/集合表（本支无新表，表数不变）」。
+- `database/schema/closeout-tables.md` bl_recharge_order 节 idempotency_key 行与索引行去草案注；`database/schema/README.md` 状态行同步第三十六支落定、覆盖 131 表。
+- `backend/fleex-app/src/main/resources/application-dev.yml` 头注迁移口径同步为「36 支，131 表」（仅头注文字）。
+
+### 遗留（转总控）
+
+- 任一环境如曾以草案形态应用过第三十六支，落定后校验和变化（头注），须 reset 后重跑全链。
+- Frontend 接：入库状态查询补 account、充值提交生成/复用幂等键（backend §122 接续）；QA 接：跨客户 id 404 + 充值幂等黑盒腿。

@@ -45,3 +45,4 @@ Backend 提出草案，Infra 已评审、独立复验通过，已落定 2026-12-
 | `int_platform_sku_mapping` | PlatformSkuMapping | 平台 SKU↔系统产品 + 平台商品/变体/库存项不可变标识（库存回写以不可变 ID 为准）；(租户,连接,平台 SKU) 唯一；维护时同步 upsert int_pairing 供订单池 SKU 解析 |
 | `int_platform_location_mapping` | PlatformLocationMapping | 平台位置↔系统仓（仓库配对）；决定订单分仓落点与库存回写来源仓；(租户,连接,平台位置) 唯一 |
 | `int_platform_sync_run` | PlatformSyncRun | 同步运行记录：ORDER_PULL/INVENTORY_PUSH/FULFILLMENT_CONFIRM/WEBHOOK × RUNNING/SUCCEEDED/PARTIAL/FAILED/SKIPPED，水位区间 + 六计数（fetched/accepted/duplicates/held/rejected/excluded），漂移只登记不自动抹平 |
+| `int_platform_order_rule` | PlatformOrderRule | 平台订单规则（TC-WP10-012/规格 §11.1.5，第三十五支 V20261219090000 落定）：客户级配置，条件组 JSON（平台44代码/站点/店铺/收货国家·省州·城市·邮编开头匹配/产品/估算重量/跟踪号/标签/平台专属仓与承运商）、动作三件套（发货仓库+物流渠道三类面单+自动审核，无拦截动作）、延时 0–24h、列表序优先级首命中；订单池 matched_rule_id/rule_due_at/rule_applied_at/label_type/rule_auto_audit 命中留痕 |

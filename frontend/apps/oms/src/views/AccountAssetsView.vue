@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import {
   BALANCE_FLOW_TYPE_LABELS,
   MOCK_BALANCE_FLOWS,
@@ -7,9 +7,15 @@ import {
   MOCK_CUSTOMER_BALANCES,
   accountCards,
   formatMoney,
+  getApiClient,
+  isRealApiMode,
+  listOmsBalanceFlows,
+  pageBalanceFlowsLocal,
+  pageErrorText,
   verifyFlowChain,
+  type BalanceFlowRecord,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
 
 /**
  * #36 我的账户：余额五格卡（余额/授信/可下单/预警余额/待核销账单额）+ 业务流水。
@@ -25,7 +31,60 @@ const balance = computed(() =>
   ),
 )
 const cards = computed(() => (balance.value ? accountCards(balance.value, MOCK_BILLS) : null))
-const flows = computed(() =>
+const realMode = isRealApiMode()
+const flows = ref<BalanceFlowRecord[]>([])
+const flowsTotal = ref(0)
+const currentPage = ref(1)
+const pageSize = ref(20)
+const flowsError = ref('')
+
+/**
+ * 业务流水分页（backend §120，契约 OMS v1.0.35）：real 走
+ * GET /api/oms/billing/flows 分页视图，mock 本地分页同语义
+ * （page 0 起、size 1~200 钳制、total 为筛选后全量）。
+ */
+async function loadFlows() {
+  flowsError.value = ''
+  try {
+    const customerId = sessionContext().customerId
+    if (realMode && customerId !== undefined) {
+      const page = await listOmsBalanceFlows(
+        getApiClient(),
+        customerId,
+        currency.value,
+        currentPage.value - 1,
+        pageSize.value,
+      )
+      flows.value = page.items
+      flowsTotal.value = page.total
+    } else {
+      const page = pageBalanceFlowsLocal(
+        MOCK_BALANCE_FLOWS,
+        customerCode.value,
+        currency.value,
+        currentPage.value - 1,
+        pageSize.value,
+      )
+      flows.value = page.items
+      flowsTotal.value = page.total
+    }
+  } catch (error) {
+    flowsError.value = `业务流水加载失败：${pageErrorText(error)}`
+    flows.value = []
+    flowsTotal.value = 0
+  }
+}
+
+function applyFlowFilters() {
+  currentPage.value = 1
+  void loadFlows()
+}
+
+watch(currency, applyFlowFilters)
+onMounted(loadFlows)
+
+/** mock 演示链全量（链复算口径不变，不随分页切片） */
+const allFlows = computed(() =>
   MOCK_BALANCE_FLOWS.filter(
     (f) => f.customerCode === customerCode.value && f.currency === currency.value,
   ),
@@ -33,7 +92,7 @@ const flows = computed(() =>
 /** 演示链期初（与 shared 种子链对应客户的期初值） */
 const OPENING: Record<string, string> = { '5PAE001': '31.600000', '5PAE003': '318.431500' }
 const chain = computed(() =>
-  verifyFlowChain(flows.value, OPENING[customerCode.value] ?? '0.000000'),
+  verifyFlowChain(allFlows.value, OPENING[customerCode.value] ?? '0.000000'),
 )
 </script>
 
@@ -94,7 +153,7 @@ const chain = computed(() =>
 
     <h3 style="margin-top: 24px">业务流水</h3>
     <el-alert
-      v-if="flows.length > 0"
+      v-if="!realMode && allFlows.length > 0"
       :type="chain.ok ? 'success' : 'error'"
       :closable="false"
       style="margin-bottom: 12px"
@@ -120,5 +179,24 @@ const chain = computed(() =>
       <el-table-column prop="note" label="备注" min-width="260" />
       <el-table-column prop="createdAtIso" label="时间" min-width="180" />
     </el-table>
+    <el-alert
+      v-if="flowsError"
+      type="error"
+      :closable="false"
+      style="margin-top: 12px"
+      :title="flowsError"
+      data-testid="oms-account-flows-error"
+    />
+    <el-pagination
+      v-model:current-page="currentPage"
+      v-model:page-size="pageSize"
+      :total="flowsTotal"
+      :page-sizes="[10, 20, 50, 100, 200]"
+      layout="total, sizes, prev, pager, next"
+      style="margin-top: 12px"
+      data-testid="oms-account-flows-pagination"
+      @current-change="loadFlows"
+      @size-change="applyFlowFilters"
+    />
   </div>
 </template>

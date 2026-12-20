@@ -1,9 +1,27 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMS 客户端 API
-  version: 1.0.33
+  version: 1.0.36
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.36（2026-12-20，深挖三轮 OMS id 型端点归属 + 充值幂等键，
+    backend/README §122）无操作增减（102 不变）：入库提交/取消/状态、出库提交/
+    确认截断/取消/改邮编/改渠道、账单确认均以 account 归属客户定界，他客户
+    id 一律 404 不泄露存在性；GET inbound-orders/{id}/status 新增必填 account。
+    POST billing/recharges 新增可选 Idempotency-Key 头（≤128）：同客户同键同
+    载荷重复提交回原充值单、不重复落单，同键异载荷 409 DUPLICATE_CODE；
+    未携带维持原提交口径。迁移第三十六支草案待 Infra 落定。需知会 Frontend
+    （状态查询补 account、充值提交生成并复用幂等键）与 QA（跨客户 id/幂等腿）。
+    变更记录：1.0.35（2026-12-19，资金流水分页，backend/README §120）无操作增减：GET /api/oms/billing/flows 增 page/size（size 1~200 钳制），响应 data 改分页视图 {items,total,page,size}。需知会 Frontend 与 QA。
+    变更记录：1.0.34（2026-12-19，平台订单规则引擎 TC-WP10-012，
+    规格 §11.1.5）新增 9 个操作（93 → 102）：/api/oms/
+    platform-order-rules 规则 CRUD + PUT /order 拖拽重排 +
+    POST /batch-status 批量启停 + POST /batch-delete 批量删除 +
+    POST /apply-due 延时规则到期应用。条件组全集/动作三件套
+    （发货仓库+物流渠道三类面单+自动审核）/延时 0–24h/列表序
+    首命中。迁移第三十五支草案待 Infra 落定。需知会 Frontend
+    （订单规则真页）与 QA（TC-WP10-012 转化）。实现与测试见
+    backend/README §116。
     变更记录：1.0.33（2026-12-17，B16 后端小项，D0019 B16①）无操作
     增减（93 不变）：GET /api/oms/auth/me 的 warehouses 逐仓新增
     currency（仓库结算币种原值，与 timezone 同批下发，三端同源）。
@@ -843,26 +861,29 @@ paths:
   /api/oms/inbound-orders/{id}/submit:
     post:
       tags: [inbound]
-      summary: 提交预报
+      summary: 提交预报（本客户单据；他客户 id 回 404）
       parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id', $ref: '#/components/parameters/Account']
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/oms/inbound-orders/{id}/cancel:
     post:
       tags: [inbound]
-      summary: 取消预报
+      summary: 取消预报（本客户单据；他客户 id 回 404）
       parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id', $ref: '#/components/parameters/Account']
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/oms/inbound-orders/{id}/status:
     get:
       tags: [inbound]
-      summary: 入库单状态
-      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      summary: 入库单状态（本客户单据；他客户 id 回 404）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id', $ref: '#/components/parameters/Account']
       responses:
         '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/oms/inbound-orders/discrepancies:
     get:
       tags: [inbound]
@@ -1116,7 +1137,7 @@ paths:
   /api/oms/outbound-orders/{id}/submit:
     post:
       tags: [outbound]
-      summary: 提交出库单（D0007 试算门槛；结果 outcome=SUBMITTED / TRUNCATION_CONFIRMATION_REQUIRED / VALIDATION_FAILED_ABNORMAL）
+      summary: 提交出库单（本客户单据，他客户 id 回 404；D0007 试算门槛；结果 outcome=SUBMITTED / TRUNCATION_CONFIRMATION_REQUIRED / VALIDATION_FAILED_ABNORMAL）
       parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id', $ref: '#/components/parameters/Account']
       responses:
         '200':
@@ -1125,26 +1146,29 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ApiResponse'}
         '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/oms/outbound-orders/{id}/confirm-truncation:
     post:
       tags: [outbound]
-      summary: 确认超量截断后提交
+      summary: 确认超量截断后提交（本客户单据；他客户 id 回 404）
       parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id', $ref: '#/components/parameters/Account']
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/oms/outbound-orders/{id}/cancel:
     post:
       tags: [outbound]
-      summary: 取消草稿单
+      summary: 取消草稿单（本客户单据；他客户 id 回 404）
       parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id', $ref: '#/components/parameters/Account']
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/oms/outbound-orders/{id}/change-zip:
     post:
       tags: [outbound]
-      summary: 异常单改邮编（分区称重校验异常的修正路径）
+      summary: 异常单改邮编（分区称重校验异常的修正路径；他客户 id 回 404）
       parameters:
         - $ref: '#/components/parameters/TenantId'
         - $ref: '#/components/parameters/Id'
@@ -1153,10 +1177,11 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/oms/outbound-orders/{id}/change-channel:
     post:
       tags: [outbound]
-      summary: 异常单改渠道
+      summary: 异常单改渠道（本客户单据；他客户 id 回 404）
       parameters:
         - $ref: '#/components/parameters/TenantId'
         - $ref: '#/components/parameters/Id'
@@ -1167,6 +1192,7 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/oms/outbound-orders/{id}:
     get:
       tags: [outbound]
@@ -1293,11 +1319,12 @@ paths:
   /api/oms/billing/bills/{id}/confirm:
     post:
       tags: [billing]
-      summary: 确认账单（不可逆）
+      summary: 确认账单（不可逆；本客户账单，他客户 id 回 404）
       parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id', $ref: '#/components/parameters/Account']
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/oms/billing/balance:
     get:
       tags: [billing]
@@ -1337,16 +1364,23 @@ paths:
         - $ref: '#/components/parameters/TenantId'
         - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
         - {name: currency, in: query, schema: {type: string}}
+        - {name: page, in: query, schema: {type: integer, default: 0}}
+        - {name: size, in: query, schema: {type: integer, default: 50}, description: '1~200 钳制；响应 data 为 {items,total,page,size} 分页视图'}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
   /api/oms/billing/recharges:
     post:
       tags: [billing]
-      summary: 提交充值（线下登记，待 OMP 审核）
+      summary: 提交充值（线下登记，待 OMP 审核；Idempotency-Key 同键同载荷回原单）
       parameters:
         - $ref: '#/components/parameters/TenantId'
         - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
         - $ref: '#/components/parameters/Account'
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: '可选幂等键（≤128 字符）：同客户同键同载荷重复提交回原充值单；同键异载荷 409'
+          schema: {type: string, maxLength: 128}
       requestBody:
         required: true
         content:
@@ -1362,6 +1396,7 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
     get:
       tags: [billing]
       summary: 本客户充值记录
@@ -1609,6 +1644,133 @@ paths:
         - {name: from, in: query, required: false, schema: {type: string, format: date}, description: 起始日（含）；与 to 均省略=近7日，只给一端按7日补齐，区间最长366日}
         - {name: to, in: query, required: false, schema: {type: string, format: date}, description: 结束日（含）；早于 from 回400}
         - {name: keys, in: query, required: false, schema: {type: array, items: {type: string}}, style: form, explode: false, description: 显式字段 key 列表（逗号分隔）；省略=按保存配置/默认可见项}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/oms/platform-order-rules:
+    post:
+      tags: [platform-order-rules]
+      summary: 新建平台订单规则（TC-WP10-012；条件组全集、动作三件套、延时0–24h，列表序排尾）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PlatformOrderRuleRequest'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [platform-order-rules]
+      summary: 本客户订单规则列表（列表序即优先级，越靠上越高）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/oms/platform-order-rules/order:
+    put:
+      tags: [platform-order-rules]
+      summary: 拖拽重排（给定序为新列表序，未列入者按原序排后）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PlatformOrderRuleBatchRequest'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/oms/platform-order-rules/batch-status:
+    post:
+      tags: [platform-order-rules]
+      summary: 批量启用/禁用规则
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PlatformOrderRuleBatchRequest'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/oms/platform-order-rules/batch-delete:
+    post:
+      tags: [platform-order-rules]
+      summary: 批量删除规则（正确文案「删除规则」，不照抄领星错位文案 F8）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PlatformOrderRuleBatchRequest'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/oms/platform-order-rules/apply-due:
+    post:
+      tags: [platform-order-rules]
+      summary: 延时规则到期应用（本客户范围；自动审核随即触发放行链，校验不绕过）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [customerId]
+              properties:
+                customerId: {type: integer, format: int64}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/oms/platform-order-rules/{id}:
+    get:
+      tags: [platform-order-rules]
+      summary: 规则详情（不属该客户回404，不泄露存在性）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+        - $ref: '#/components/parameters/Id'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+    put:
+      tags: [platform-order-rules]
+      summary: 更新规则（优先级不变，重排走 /order）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PlatformOrderRuleRequest'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+    delete:
+      tags: [platform-order-rules]
+      summary: 删除规则
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+        - $ref: '#/components/parameters/Id'
+        - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
@@ -2126,3 +2288,47 @@ components:
         actionType: {type: string, enum: [PUTAWAY_POSITIVE, PUTAWAY_DEFECTIVE, RETURN_TO_MERCHANT, DISPOSE, RESTORE], description: 落点动作}
         enabled: {type: boolean, description: 启用态（停用态照常回读，历史单据去向名称解析不断链）}
         sortOrder: {type: integer, description: 呈现排序（列表按此升序、同序 id 升序）}
+
+    PlatformOrderRuleConditions:
+      type: object
+      description: 条件组全集（规格 §11.1.5.2；空集合/空值=该维度不限；省州/城市/邮编开头匹配，行数上限 200/200/2000，跟踪号开头/包含各≤100，平台仓≤200）
+      properties:
+        platformCodes: {type: array, items: {type: string}, description: 订单平台44代码含ERP来源与metro}
+        siteCodes: {type: array, items: {type: string}, description: 订单站点}
+        storeCodes: {type: array, items: {type: string}, description: 订单店铺}
+        recipientCountries: {type: array, items: {type: string}}
+        recipientStates: {type: array, items: {type: string}, description: 开头匹配多行≤200}
+        recipientCities: {type: array, items: {type: string}, description: 开头匹配多行≤200}
+        recipientZips: {type: array, items: {type: string}, description: 开头匹配多行≤2000}
+        skus: {type: array, items: {type: string}, description: 订单产品SKU任一命中}
+        weightGtKg: {type: number, nullable: true, description: 估算重量大于（kg，明细申报重量×件数合计，未知不命中）}
+        weightLtKg: {type: number, nullable: true, description: 估算重量小于（kg）}
+        trackingNoPrefixes: {type: array, items: {type: string}, description: 跟踪号开头多行≤100}
+        trackingNoContains: {type: array, items: {type: string}, description: 跟踪号包含多行≤100}
+        orderTags: {type: array, items: {type: string}, description: 订单标签任一命中}
+        platformCarrierCodes: {type: array, items: {type: string}, description: 平台承运商/物流商（Mercado/TikTok/Shopee）}
+        tiktokWarehouseCodes: {type: array, items: {type: string}, description: TikTok仓库代码多行≤200}
+        temuWarehouseNames: {type: array, items: {type: string}, description: Temu仓库名称多行≤200}
+        sheinWarehouseNames: {type: array, items: {type: string}, description: Shein仓库名称多行≤200}
+    PlatformOrderRuleRequest:
+      type: object
+      required: [customerId, name, warehouseId, channelCode]
+      properties:
+        customerId: {type: integer, format: int64}
+        name: {type: string, description: 规则名称必填}
+        enabled: {type: boolean, description: 默认启用}
+        delayHours: {type: integer, minimum: 0, maximum: 24, description: 延时生效小时数，默认0摄入即运行}
+        applyScope: {type: string, enum: [CONDITIONS, ALL], description: 默认CONDITIONS}
+        conditions: {$ref: '#/components/schemas/PlatformOrderRuleConditions'}
+        deliveryMode: {type: string, enum: [DROP_SHIPPING], description: 发货方式实测仅一件代发}
+        warehouseId: {type: integer, format: int64, description: 动作发货仓库}
+        channelCode: {type: string, description: 动作物流渠道编码}
+        labelType: {type: string, enum: [PLATFORM_LABEL, WAREHOUSE_LABEL, UPLOADED_LABEL], description: 面单三页签，默认仓库面单}
+        autoAudit: {type: boolean, description: 动作自动审核，默认false}
+    PlatformOrderRuleBatchRequest:
+      type: object
+      required: [customerId, ruleIds]
+      properties:
+        customerId: {type: integer, format: int64}
+        ruleIds: {type: array, items: {type: integer, format: int64}}
+        enabled: {type: boolean, description: batch-status用}

@@ -92,8 +92,9 @@
 | status | varchar(12) 非空 | `PENDING` 待审核 / `APPROVED` 已通过（已入账）/ `REJECTED` 已驳回（不入账） |
 | audited_by | varchar(64) | 审核人 |
 | audit_note | varchar(255) | 审核备注 |
+| idempotency_key | varchar(128) | 客户端幂等键（第三十六支迁移，2026-12-20 Infra 已落定；OMS Idempotency-Key 头，未携带为空；同键同载荷回原单、同键异载荷 409，backend/README §122） |
 
-索引：`idx_bl_recharge_order_customer`（tenant_id + customer_id）、`idx_bl_recharge_order_status`（tenant_id + status，OMP 审核队列）。
+索引：`idx_bl_recharge_order_customer`（tenant_id + customer_id）、`idx_bl_recharge_order_status`（tenant_id + status，OMP 审核队列）；部分唯一索引 `uq_bl_recharge_order_idempotency_key`（tenant_id + customer_id + idempotency_key，WHERE idempotency_key IS NOT NULL，第三十六支落定）。
 
 ## 存量表扩展（ALTER，非新表）
 

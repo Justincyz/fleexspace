@@ -3,7 +3,6 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
-  ApiError,
   cancelOmsInboundOrder,
   confirmOmsInboundDiscrepancy,
   listOmsBusinessWarehouses,
@@ -36,6 +35,7 @@ import {
   type OmsBusinessWarehouseDto,
   type OmsInboundOrderDetailDto,
   type SelectableProductDto,
+  pageErrorText,
 } from '@fleex/shared'
 import { session, sessionContext } from '../session'
 import { useMenuGate } from '../menu-gate'
@@ -91,7 +91,7 @@ function loadingTypeLabel(value: string | null): string {
 }
 
 function errText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 const orders = ref<InboundOrderRecord[]>(
@@ -259,7 +259,7 @@ async function refreshSelected() {
   const id = realIds.value.get(order.code)
   if (id === undefined) return
   try {
-    const apiStatus = await getOmsInboundOrderStatus(getApiClient(), id)
+    const apiStatus = await getOmsInboundOrderStatus(getApiClient(), account.value, id)
     realApiStatus.value.set(order.code, apiStatus)
     order.status = INBOUND_STATUS_FROM_API[apiStatus] ?? apiStatus.toLowerCase()
     detailError.value = ''

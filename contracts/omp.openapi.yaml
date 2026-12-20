@@ -1,9 +1,16 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMP 管理后台 API
-  version: 1.0.48
+  version: 1.0.50
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.50（2026-12-19，资金流水分页，backend/README §120）无操作增减（225 不变）：GET /api/omp/balances/flows 增 page/size（size 1~200 钳制），响应 data 改分页视图 {items,total,page,size}。需知会 Frontend 与 QA。
+    变更记录：1.0.49（2026-12-19，平台订单规则引擎 TC-WP10-012，
+    backend/README §116）无操作增减（225 不变）：订单池列表/详情
+    entry 增 matchedRuleId/ruleDueAt/ruleAppliedAt/labelType/
+    ruleAutoAudit 规则命中留痕（未命中为 null/false）。规则管理面在
+    OMS 契约 v1.0.34。迁移第三十五支草案待 Infra 落定。需知会
+    Frontend（池单规则留痕呈现）与 QA（规则引擎腿）。
     变更记录：1.0.48（2026-12-18，剩余登记项清扫，backend/README §115）
     新增 1 个操作（224 → 225）：POST /api/omp/freight/trial-inbound
     入库试算（只算 INBOUND_OPERATION 操作费、freightTotal 恒 0、逐箱
@@ -2440,6 +2447,8 @@ paths:
         - $ref: '#/components/parameters/TenantId'
         - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
         - {name: currency, in: query, schema: {type: string}}
+        - {name: page, in: query, schema: {type: integer, default: 0}}
+        - {name: size, in: query, schema: {type: integer, default: 50}, description: '1~200 钳制；响应 data 为 {items,total,page,size} 分页视图'}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
   /api/omp/warnings:

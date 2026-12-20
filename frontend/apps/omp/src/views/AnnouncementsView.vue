@@ -17,6 +17,7 @@ import {
   createAnnouncementLocal,
   createLocalAnnouncementAttachmentStore,
   createOmpAnnouncement,
+  appendAnnouncementAttachment,
   discardAnnouncementLocal,
   discardOmpAnnouncement,
   downloadOmpAnnouncementAttachment,
@@ -50,6 +51,7 @@ import {
   type AnnouncementRecord,
   type AnnouncementStatusCode,
   sanitizeAnnouncementHtml,
+  pageErrorText,
 } from '@fleex/shared'
 import { session } from '../session'
 import { useMenuGate } from '../menu-gate'
@@ -78,7 +80,7 @@ const warehouseTz =
 const fmtTime = (iso: string | null) => (iso ? formatDateTimeInTimeZone(iso, warehouseTz) : '—')
 
 function errorText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 // ---------------------------------------------------------------------------
@@ -397,7 +399,7 @@ async function uploadPendingAttachment(pending: PendingAttachmentUpload) {
       mockRows.value = result.value.rows
       attachment = result.value.attachment
     }
-    editorAttachments.value = [...editorAttachments.value, attachment]
+    editorAttachments.value = appendAnnouncementAttachment(editorAttachments.value, attachment)
     pendingUploads.value = pendingUploads.value.filter((item) => item.key !== pending.key)
     ElMessage.success(`附件已上传：${attachment.fileName}`)
   } catch (error) {

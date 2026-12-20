@@ -4,7 +4,6 @@ import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { confirmBox } from '../confirm'
 import {
-  ApiError,
   createWarningRule,
   createWarningRuleLocal,
   deleteWarningRule,
@@ -30,6 +29,7 @@ import {
   type WarningRemindType,
   type WarningRuleViewDto,
   type WarningTestPushResultDto,
+  pageErrorText,
 } from '@fleex/shared'
 import { session } from '../session'
 
@@ -75,7 +75,7 @@ const pageError = ref('')
 const testResult = ref<{ ok: boolean; text: string } | null>(null)
 
 function errorText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 async function loadRules() {

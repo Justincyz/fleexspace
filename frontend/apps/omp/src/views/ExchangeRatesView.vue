@@ -3,7 +3,6 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { confirmBox } from '../confirm'
 import {
-  ApiError,
   classifyAuditLogLocal,
   deleteExchangeRateLocal,
   deleteOmpExchangeRate,
@@ -22,6 +21,7 @@ import {
   type AuditLogRecord,
   type ExchangeRateDto,
   type ExchangeRateRecord,
+  pageErrorText,
 } from '@fleex/shared'
 import { session } from '../session'
 
@@ -44,7 +44,7 @@ const warehouseTz =
 const fmtTime = (iso: string) => (iso ? formatDateTimeInTimeZone(iso, warehouseTz) : '—')
 
 function errorText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 function dtoToRecord(dto: ExchangeRateDto): ExchangeRateRecord {

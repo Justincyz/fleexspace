@@ -23,6 +23,7 @@ import {
   type OmsBusinessWarehouseDto,
   type OmsDispositionStateDto,
   type ReturnOrderPageRecord,
+  pageErrorText,
 } from '@fleex/shared'
 import { session, sessionContext } from '../session'
 
@@ -60,7 +61,7 @@ const warehouseTz =
 const fmtTime = (iso: string) => (iso ? formatDateTimeInTimeZone(iso, warehouseTz) : '—')
 
 function errText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 // ---------------------------------------------------------------------------

@@ -2,7 +2,6 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
-  ApiError,
   createOmsStore,
   createStoreLocal,
   getApiClient,
@@ -20,6 +19,7 @@ import {
   type StoreRecord,
   type StoreSyncStatus,
   type StoreUpdateInput,
+  pageErrorText,
 } from '@fleex/shared'
 import { session, sessionContext } from '../session'
 
@@ -62,7 +62,7 @@ onMounted(() => {
 const mine = computed(() => stores.value.filter((s) => s.customerCode === customerCode.value))
 
 function errorText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 // --- 新建 ----------------------------------------------------------------------

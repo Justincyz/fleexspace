@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import {
-  ApiError,
   buildMockReportDataset,
   customerCodeDirectory,
   getApiClient,
@@ -18,6 +17,7 @@ import {
   warehouseCodeDirectory,
   type PeriodAnalysisDto,
   type PeriodRowDto,
+  pageErrorText,
 } from '@fleex/shared'
 
 /**
@@ -41,7 +41,7 @@ import {
 const realMode = isRealApiMode()
 
 function errorText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 // ---------------------------------------------------------------------------

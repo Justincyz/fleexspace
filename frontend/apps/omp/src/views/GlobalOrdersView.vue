@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import {
-  ApiError,
   claimFromDto,
   claimStatusLabel,
   getApiClient,
@@ -17,6 +16,7 @@ import {
   statusLabel,
   type ClaimRecord,
   type GlobalOrderRow,
+  pageErrorText,
 } from '@fleex/shared'
 
 /**
@@ -104,7 +104,7 @@ const claimDetail = ref<ClaimRecord | null>(null)
 const claimDetailVisible = ref(false)
 
 function errText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 async function loadClaimDirectories() {

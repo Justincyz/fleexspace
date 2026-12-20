@@ -10,6 +10,7 @@ import {
   formatMoney,
   rejectRecharge,
   type RechargeRecord,
+  pageErrorText,
 } from '@fleex/shared'
 
 /** 充值审核：待审更正（OCR 误读）→ 通过入账 / 驳回不入账（终态、无流水、余额不动） */
@@ -42,7 +43,7 @@ function runCorrect() {
     correctVisible.value = false
     ElMessage.success('已更正（审核前可改金额/流水号）')
   } catch (e) {
-    ElMessage.error(e instanceof Error ? e.message : String(e))
+    ElMessage.error(pageErrorText(e))
   }
 }
 
@@ -56,7 +57,7 @@ function runApprove(r: RechargeRecord) {
     replace(recharge)
     ElMessage.success(`已入账：流水 ${flow.refDocNo}，入账后余额 ${formatMoney(flow.balanceAfter)}`)
   } catch (e) {
-    ElMessage.error(e instanceof Error ? e.message : String(e))
+    ElMessage.error(pageErrorText(e))
   }
 }
 
@@ -74,7 +75,7 @@ function runReject() {
     rejectVisible.value = false
     ElMessage.success('已驳回：不入账、无流水')
   } catch (e) {
-    ElMessage.error(e instanceof Error ? e.message : String(e))
+    ElMessage.error(pageErrorText(e))
   }
 }
 </script>

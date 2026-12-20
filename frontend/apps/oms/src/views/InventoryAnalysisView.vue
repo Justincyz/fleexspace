@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import {
-  ApiError,
   buildMockReportDataset,
   getApiClient,
   getOmsInventoryAnalysis,
@@ -15,6 +14,7 @@ import {
   type OmsBusinessWarehouseDto,
   type PeriodAnalysisDto,
   type PeriodRowDto,
+  pageErrorText,
 } from '@fleex/shared'
 import { session, sessionContext } from '../session'
 
@@ -45,7 +45,7 @@ const account = computed(() => session.result?.profile.account ?? '')
 const customerCode = computed(() => session.result?.profile.customerCode ?? '')
 
 function errorText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 // ---------------------------------------------------------------------------

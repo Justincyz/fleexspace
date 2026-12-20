@@ -2,7 +2,6 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
-  ApiError,
   createOmpSourcePlatform,
   createSourcePlatformLocal,
   getApiClient,
@@ -12,6 +11,7 @@ import {
   sourcePlatformFromDto,
   type SourcePlatformRecord,
   type SourceTypeCode,
+  pageErrorText,
 } from '@fleex/shared'
 
 /**
@@ -44,7 +44,7 @@ async function loadRealSources() {
     sources.value = [...platforms, ...erps].map((dto) => sourcePlatformFromDto(dto))
     loadError.value = ''
   } catch (error) {
-    const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+    const text = pageErrorText(error)
     loadError.value = `来源列表加载失败：${text}`
   }
 }
@@ -54,7 +54,7 @@ onMounted(() => {
 })
 
 function errorText(error: unknown): string {
-  return error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  return pageErrorText(error)
 }
 
 // --- 新建 ----------------------------------------------------------------------

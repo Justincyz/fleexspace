@@ -360,7 +360,9 @@ public class PlatformSyncService {
                 record.recipientName(), record.recipientCountry(), record.recipientState(),
                 record.recipientCity(), record.recipientAddress(), record.recipientZip(),
                 record.declaredAmount(), record.declaredCurrency(), lines,
-                record.platformFulfillmentRef());
+                record.platformFulfillmentRef(),
+                // 规则引擎匹配事实（TC-WP10-012）：适配器 extAttrs 标准键透传
+                record.extAttrs());
         String payload = rawBody != null ? rawBody
                 : "platformOrderId=" + record.platformOrderId()
                         + " rawStatus=" + record.rawStatus();

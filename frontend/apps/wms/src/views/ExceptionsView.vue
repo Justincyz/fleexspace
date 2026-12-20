@@ -3,7 +3,6 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
-  ApiError,
   approveExceptionParcelDestruction,
   approveWmsExceptionParcelDestruction,
   buildExceptionQueue,
@@ -52,6 +51,7 @@ import {
   type ExceptionQueueType,
   type LocationDirectoryEntryDto,
   type ProductDirectoryEntryDto,
+  pageErrorText,
 } from '@fleex/shared'
 import { session, sessionContext } from '../session'
 
@@ -160,7 +160,7 @@ const rows = computed<ExceptionQueueRow[]>(() =>
 
 const pageError = ref('')
 function showError(prefix: string, error: unknown) {
-  const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+  const text = pageErrorText(error)
   pageError.value = `${prefix}：${text}`
 }
 
@@ -345,7 +345,7 @@ async function submitRegister() {
       ElMessage.success(`异常件已登记：${created.docNo}（落点必填，登记即入队并留痕）`)
       await loadQueue()
     } catch (error) {
-      const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      const text = pageErrorText(error)
       registerDialog.error = `登记失败：${text}`
     }
     return
@@ -403,7 +403,7 @@ async function openDetail(row: ExceptionQueueRow) {
         registeredAtIso: row.registeredAtIso,
       })
     } catch (error) {
-      const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      const text = pageErrorText(error)
       detailError.value = `异常件详情加载失败：${text}`
     }
     return
@@ -587,7 +587,7 @@ async function submitDisposition() {
       await loadQueue()
       await refreshDetailIfOpen(row)
     } catch (error) {
-      const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      const text = pageErrorText(error)
       dispositionDialog.error = `确认处置失败：${text}`
     }
     return
@@ -662,7 +662,7 @@ async function submitDestruction() {
       await loadQueue()
       await refreshDetailIfOpen(row)
     } catch (error) {
-      const text = error instanceof ApiError ? `[${error.code}] ${error.message}` : String(error)
+      const text = pageErrorText(error)
       destructionDialog.error = `销毁申请失败：${text}`
     }
     return
