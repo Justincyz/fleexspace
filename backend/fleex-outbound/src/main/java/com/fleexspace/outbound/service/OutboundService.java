@@ -323,7 +323,7 @@ public class OutboundService {
      */
     @Transactional
     public SubmitResult submit(Long tenantId, Long orderId, String operator) {
-        OutboundOrder order = getOrder(tenantId, orderId);
+        OutboundOrder order = getOrderForUpdate(tenantId, orderId);
         if (order.getOmsStatus() != OutboundOrder.OmsStatus.PENDING_SUBMIT
                 && order.getOmsStatus() != OutboundOrder.OmsStatus.DRAFT) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
@@ -467,8 +467,10 @@ public class OutboundService {
                 }
             }
         }
-        // ④ 逐行锁定（整单同一事务：任一行量不足整体回滚，不部分锁定）
-        for (OutboundLine line : lines) {
+        // ④ 逐行锁定（整单同一事务：任一行量不足整体回滚，不部分锁定；
+        // 深挖十轮：按 productId 升序锁定，两单行序相反时不互等死锁）
+        for (OutboundLine line : lines.stream()
+                .sorted(java.util.Comparator.comparing(OutboundLine::getProductId)).toList()) {
             inventoryService.lockForOrder(tenantId, new InventoryService.LockCommand(
                     order.getDocNo(), "OUTBOUND", order.getCustomerId(), order.getWarehouseId(),
                     line.getProductId(), line.getConfirmedQty()), operator);
@@ -483,7 +485,13 @@ public class OutboundService {
     /** 客户确认超量截断（TC-WP05-001）：确认后再次 submit 按可用量成单。 */
     @Transactional
     public OutboundOrder confirmTruncation(Long tenantId, Long orderId, String operator) {
-        OutboundOrder order = getOrder(tenantId, orderId);
+        OutboundOrder order = getOrderForUpdate(tenantId, orderId);
+        // 深挖十轮：仅草稿/待提交可确认截断（已提交/已取消单的残留提示不得再确认改口径）
+        if (order.getOmsStatus() != OutboundOrder.OmsStatus.DRAFT
+                && order.getOmsStatus() != OutboundOrder.OmsStatus.PENDING_SUBMIT) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "当前状态不可确认截断: " + order.getOmsStatus());
+        }
         if (order.getTruncationNotice() == null) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "本单无待确认的截断提示");
         }
@@ -495,7 +503,7 @@ public class OutboundService {
     /** 草稿/待提交取消：从未同步 WMS、无锁定，直接取消（已提交单无直接取消，只能走截单——WP-06）。 */
     @Transactional
     public OutboundOrder cancelDraft(Long tenantId, Long orderId, String operator) {
-        OutboundOrder order = getOrder(tenantId, orderId);
+        OutboundOrder order = getOrderForUpdate(tenantId, orderId);
         if (order.getOmsStatus() != OutboundOrder.OmsStatus.DRAFT
                 && order.getOmsStatus() != OutboundOrder.OmsStatus.PENDING_SUBMIT) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
@@ -514,7 +522,7 @@ public class OutboundService {
      */
     @Transactional
     public OutboundOrder changeRecipientZip(Long tenantId, Long orderId, String newZip, String operator) {
-        OutboundOrder order = getOrder(tenantId, orderId);
+        OutboundOrder order = getOrderForUpdate(tenantId, orderId);
         if (order.getOmsStatus() != OutboundOrder.OmsStatus.ABNORMAL) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "仅异常单可改址");
         }
@@ -536,7 +544,7 @@ public class OutboundService {
     public OutboundOrder changeChannel(Long tenantId, Long orderId, String channelCode,
                                        OutboundOrder.ChannelType channelType, String labelFileRef,
                                        String operator) {
-        OutboundOrder order = getOrder(tenantId, orderId);
+        OutboundOrder order = getOrderForUpdate(tenantId, orderId);
         if (order.getOmsStatus() != OutboundOrder.OmsStatus.ABNORMAL) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "仅异常单可改渠道");
         }
@@ -610,7 +618,7 @@ public class OutboundService {
      */
     @Transactional
     public OutboundOrder weigh(Long tenantId, Long orderId, BigDecimal actualWeightKg, String operator) {
-        OutboundOrder order = getOrder(tenantId, orderId);
+        OutboundOrder order = getOrderForUpdate(tenantId, orderId);
         if (actualWeightKg == null
                 || actualWeightKg.compareTo(new BigDecimal("0.001")) < 0
                 || actualWeightKg.compareTo(new BigDecimal("9999.999")) > 0) {
@@ -643,7 +651,7 @@ public class OutboundService {
      */
     @Transactional
     public List<OutboundParcel> pack(Long tenantId, Long orderId, List<ParcelSpec> boxes, String operator) {
-        OutboundOrder order = getOrder(tenantId, orderId);
+        OutboundOrder order = getOrderForUpdate(tenantId, orderId);
         if (order.getWmsStatus() != OutboundOrder.WmsStatus.PENDING_REVIEW
                 && order.getWmsStatus() != OutboundOrder.WmsStatus.PENDING_OUTBOUND) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
@@ -687,7 +695,7 @@ public class OutboundService {
     /** 移除单个子包裹（出库前，TC-WP05-010 子包裹可单独管理）。 */
     @Transactional
     public OutboundParcel removeParcel(Long tenantId, Long orderId, int parcelNo, String operator) {
-        OutboundOrder order = getOrder(tenantId, orderId);
+        OutboundOrder order = getOrderForUpdate(tenantId, orderId);
         OutboundParcel parcel = parcelRepository
                 .findByTenantIdAndOutboundOrderIdAndParcelNo(tenantId, orderId, parcelNo)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "包裹不存在: " + parcelNo));
@@ -713,7 +721,7 @@ public class OutboundService {
     /** 出库完成（正常路径）：须已打包至待出库 + 已复核；扣减时点 = 此刻（规格 §6.2）。 */
     @Transactional
     public OutboundOrder completeOutbound(Long tenantId, Long orderId, String operator) {
-        OutboundOrder order = getOrder(tenantId, orderId);
+        OutboundOrder order = getOrderForUpdate(tenantId, orderId);
         if (order.getWmsStatus() != OutboundOrder.WmsStatus.PENDING_OUTBOUND) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
                     "仅待出库状态可完成出库，当前: " + order.getWmsStatus());
@@ -724,7 +732,7 @@ public class OutboundService {
     /** 快捷出库：跳过波次/拣货/打包中间态，但复核门槛不跳（TC-WP05-007）。 */
     @Transactional
     public OutboundOrder quickOutbound(Long tenantId, Long orderId, String operator) {
-        OutboundOrder order = getOrder(tenantId, orderId);
+        OutboundOrder order = getOrderForUpdate(tenantId, orderId);
         if (order.getWmsStatus() == OutboundOrder.WmsStatus.SHIPPED
                 || order.getWmsStatus() == OutboundOrder.WmsStatus.NOT_SYNCED
                 || order.getWmsStatus() == OutboundOrder.WmsStatus.ABNORMAL_HOLD) {
@@ -831,6 +839,13 @@ public class OutboundService {
     }
 
     // ---------------------------------------------------------------- 查询
+
+    /** 深挖十轮：状态机变更一律行锁取单——并发双提交/双完成/提交 vs 取消串行化，
+     *  后到者在锁后重检状态被拦，库存锁定/扣减恰一次。 */
+    private OutboundOrder getOrderForUpdate(Long tenantId, Long orderId) {
+        return orderRepository.findByTenantIdAndIdLocked(tenantId, orderId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "出库单不存在: " + orderId));
+    }
 
     @Transactional(readOnly = true)
     public OutboundOrder getOrder(Long tenantId, Long orderId) {

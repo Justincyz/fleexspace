@@ -43,11 +43,19 @@ public class OutboundExceptionService {
         if (reason == null || reason.isBlank()) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "确认异常必须填写异常原因");
         }
-        OutboundOrder order = orderRepository.findByTenantIdAndId(tenantId, orderId)
+        // 深挖十轮：订单行锁串行化确认异常；同单已有 OPEN 确认异常单时拒绝重复落单
+        // （双 OPEN 时处置一张回主线、另一张仍可释放取消已回主线/已出库订单，落点失控）。
+        OutboundOrder order = orderRepository.findByTenantIdAndIdLocked(tenantId, orderId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "出库单不存在: " + orderId));
         if (order.getWmsStatus() != OutboundOrder.WmsStatus.ABNORMAL_HOLD) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
                     "仅异常挂起的订单可确认异常，当前: " + order.getWmsStatus());
+        }
+        if (exceptionRepository.existsByTenantIdAndOutboundOrderIdAndTypeAndStatus(
+                tenantId, orderId, OutboundException.Type.ABNORMAL_CONFIRMED,
+                OutboundException.Status.OPEN)) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "本单已有待处置的确认异常单，请经异常单处置出清，勿重复确认");
         }
         OutboundException exception = new OutboundException();
         exception.setTenantId(tenantId);
@@ -82,14 +90,26 @@ public class OutboundExceptionService {
     public OutboundException dispose(Long tenantId, Long exceptionId,
                                      OutboundException.Disposition disposition, String note,
                                      String operator) {
-        OutboundException exception = exceptionRepository.findByTenantIdAndId(tenantId, exceptionId)
+        // 深挖十轮：异常单→订单行锁序串行化处置（并发双处置恰一出清）
+        OutboundException exception = exceptionRepository.findByTenantIdAndIdLocked(tenantId, exceptionId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "异常单不存在: " + exceptionId));
         if (exception.getStatus() != OutboundException.Status.OPEN) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
                     "异常单已关闭: " + exception.getStatus());
         }
-        OutboundOrder order = orderRepository.findByTenantIdAndId(tenantId, exception.getOutboundOrderId())
+        OutboundOrder order = orderRepository.findByTenantIdAndIdLocked(tenantId, exception.getOutboundOrderId())
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "出库单不存在"));
+        if (order.getOmsStatus() == OutboundOrder.OmsStatus.SHIPPED
+                || order.getWmsStatus() == OutboundOrder.WmsStatus.SHIPPED) {
+            // 深挖十轮：出库后实扣类异常（余额为负/超限）货已出仓不可回滚——
+            // 处置只关异常单（出清=充值/授信恢复后确认关闭），绝不复活/取消已出库订单，
+            // 也不因无锁定可释放而让异常单永远卡在 OPEN 无出清路径（异常必有落点）。
+            exception.setStatus(OutboundException.Status.RESOLVED);
+            exception.setDisposition(disposition);
+            exception.setDispositionNote(note);
+            exception.setUpdatedBy(operator);
+            return exceptionRepository.save(exception);
+        }
         switch (disposition) {
             case RETURN_TO_PENDING -> {
                 if (exception.getType() == OutboundException.Type.ZONE_WEIGH_VALIDATION

@@ -105,7 +105,8 @@ public class ReviewService {
     }
 
     private OutboundOrder getOrder(Long tenantId, Long orderId) {
-        return orderRepository.findByTenantIdAndId(tenantId, orderId)
+        // 深挖十轮：复核计件行锁取单——并发双扫同件不得双计件/超量
+        return orderRepository.findByTenantIdAndIdLocked(tenantId, orderId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "出库单不存在: " + orderId));
     }
 }

@@ -83,6 +83,13 @@ public class IntegrationSupportService {
     public IntegrationExceptionRecord raise(Long tenantId, Long connectionId, Long poolEntryId,
                                             Long warehouseId, IntegrationExceptionRecord.Type type,
                                             String reason, String ownerAccount) {
+        // 深挖六轮同因去重：调度周期性失败（库存回写/平台同步每轮重试）同键同因
+        // OPEN 已存在时复用既有行不刷屏；出清后同因再发可再落（同健康巡检 marker 口径）。
+        IntegrationExceptionRecord existing = findOpenDuplicate(tenantId, connectionId,
+                poolEntryId, null, warehouseId, type, reason);
+        if (existing != null) {
+            return existing;
+        }
         IntegrationExceptionRecord record = new IntegrationExceptionRecord();
         record.setTenantId(tenantId);
         record.setConnectionId(connectionId);
@@ -114,6 +121,11 @@ public class IntegrationSupportService {
                                                       Long forecastPoolEntryId, Long warehouseId,
                                                       IntegrationExceptionRecord.Type type,
                                                       String reason, String ownerAccount) {
+        IntegrationExceptionRecord existing = findOpenDuplicate(tenantId, connectionId,
+                null, forecastPoolEntryId, warehouseId, type, reason);
+        if (existing != null) {
+            return existing;
+        }
         IntegrationExceptionRecord record = new IntegrationExceptionRecord();
         record.setTenantId(tenantId);
         record.setConnectionId(connectionId);
@@ -125,6 +137,26 @@ public class IntegrationSupportService {
         record.setCreatedBy(ownerAccount);
         record.setUpdatedBy(ownerAccount);
         return exceptionRepository.save(record);
+    }
+
+    /** 同键同因 OPEN 查重：连接+类型+订单池/预报池落点+仓库+原因逐项相等才算重复。 */
+    private IntegrationExceptionRecord findOpenDuplicate(Long tenantId, Long connectionId,
+                                                         Long poolEntryId, Long forecastPoolEntryId,
+                                                         Long warehouseId,
+                                                         IntegrationExceptionRecord.Type type,
+                                                         String reason) {
+        String normalized = reason == null ? "" : reason;
+        for (IntegrationExceptionRecord e : exceptionRepository
+                .findByTenantIdAndConnectionIdAndTypeAndStatus(tenantId, connectionId, type,
+                        IntegrationExceptionRecord.Status.OPEN)) {
+            if (java.util.Objects.equals(e.getPoolEntryId(), poolEntryId)
+                    && java.util.Objects.equals(e.getForecastPoolEntryId(), forecastPoolEntryId)
+                    && java.util.Objects.equals(e.getWarehouseId(), warehouseId)
+                    && normalized.equals(e.getReason())) {
+                return e;
+            }
+        }
+        return null;
     }
 
     @Transactional

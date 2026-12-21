@@ -48,7 +48,9 @@ import {
   type ResponsibilityFallbackDto,
   type ResponsibilityVacuumTodoDto,
   pageErrorText,
+  createDirtyTracker,
 } from '@fleex/shared'
+import { useDirtyLeaveGuard } from '@fleex/ui-shell'
 import { session } from '../session'
 
 /**
@@ -144,7 +146,7 @@ async function saveFallback() {
       void loadAllRealEmployees()
     } else {
       const result = setFallbackLocal(mockState, fallbackSelectId.value, actor.value)
-      if (!result.ok || !result.value) throw new Error(`[${result.code}] ${result.message}`)
+      if (!result.ok || !result.value) throw new Error(`${pageErrorText(result)}`)
       fallback.value = result.value
       mockVersion.value += 1
     }
@@ -166,7 +168,7 @@ async function loadTodos() {
       const result = listVacuumTodosLocal(mockState, actor.value, {
         status: todoStatusFilter.value || undefined,
       })
-      if (!result.ok || !result.value) throw new Error(`[${result.code}] ${result.message}`)
+      if (!result.ok || !result.value) throw new Error(`${pageErrorText(result)}`)
       todos.value = result.value
     }
   } catch (error) {
@@ -182,7 +184,7 @@ async function resolveTodo(todo: ResponsibilityVacuumTodoDto) {
       await resolveOmpResponsibilityVacuumTodo(getApiClient(), todo.id)
     } else {
       const result = resolveVacuumTodoLocal(mockState, todo.id, actor.value)
-      if (!result.ok) throw new Error(`[${result.code}] ${result.message}`)
+      if (!result.ok) throw new Error(`${pageErrorText(result)}`)
       mockVersion.value += 1
     }
     ElMessage.success(`真空待办 #${todo.id} 已出清`)
@@ -301,7 +303,7 @@ async function loadPreview() {
         fallbackAdministratorId:
           previewFallbackId.value === '' ? undefined : previewFallbackId.value,
       })
-      if (!result.ok || !result.value) throw new Error(`[${result.code}] ${result.message}`)
+      if (!result.ok || !result.value) throw new Error(`${pageErrorText(result)}`)
       preview.value = result.value
     }
   } catch (error) {
@@ -338,7 +340,7 @@ async function confirmDisable() {
       if (realDetail.value?.id === employee.id) void selectRealEmployee(employee.id)
     } else {
       const result = disableEmployeeLocal(mockState, employee.id, actor.value, payload)
-      if (!result.ok || !result.value) throw new Error(`[${result.code}] ${result.message}`)
+      if (!result.ok || !result.value) throw new Error(`${pageErrorText(result)}`)
       disableResult.value = result.value
       mockVersion.value += 1
       void loadFallback()
@@ -404,7 +406,7 @@ async function confirmEmergency() {
       const result = emergencyDisableLocal(mockState, employee.id, payload.reason, actor.value, {
         fallbackAdministratorId: payload.fallbackAdministratorId,
       })
-      if (!result.ok || !result.value) throw new Error(`[${result.code}] ${result.message}`)
+      if (!result.ok || !result.value) throw new Error(`${pageErrorText(result)}`)
       disableResult.value = result.value
       mockVersion.value += 1
       void loadFallback()
@@ -559,6 +561,25 @@ const form = reactive({
   superiorId: '' as number | '',
 })
 
+// 深挖九轮：员工编辑弹窗脏守卫；D-97-01 扩 real 新建弹窗（此前仅 mock 分支）
+const realCreateVisible = ref(false)
+const realCreateError = ref('')
+const realCreateForm = reactive({
+  account: '',
+  name: '',
+  password: '',
+  superiorId: '' as number | '',
+  roleId: '' as number | '',
+})
+const employeeDirtyTracker = createDirtyTracker(form)
+const realCreateDirtyTracker = createDirtyTracker(realCreateForm)
+useDirtyLeaveGuard(
+  () =>
+    (dialogVisible.value && employeeDirtyTracker.isDirty(form)) ||
+    (realCreateVisible.value && realCreateDirtyTracker.isDirty(realCreateForm)),
+  'omp-employees-dirty-leave-dialog',
+)
+
 function openCreate() {
   editingId.value = null
   dialogError.value = ''
@@ -573,6 +594,7 @@ function openCreate() {
     superiorId: '',
   })
   dialogVisible.value = true
+  employeeDirtyTracker.markClean(form)
 }
 
 function openEdit(row: MockEmployeeRow) {
@@ -589,6 +611,7 @@ function openEdit(row: MockEmployeeRow) {
     superiorId: row.superiorEmployeeId ?? '',
   })
   dialogVisible.value = true
+  employeeDirtyTracker.markClean(form)
 }
 
 function saveEmployee() {
@@ -623,7 +646,7 @@ function saveEmployee() {
       const result = setSuperiorLocal(mockState, id, superiorId, actor.value)
       if (!result.ok) {
         mockState.employees = mockState.employees.filter((e) => e.id !== id)
-        dialogError.value = `[${result.code}] ${result.message}`
+        dialogError.value = `${pageErrorText(result)}`
         return
       }
     } else {
@@ -642,7 +665,7 @@ function saveEmployee() {
     }
     const superiorResult = setSuperiorLocal(mockState, employee.id, superiorId, actor.value)
     if (!superiorResult.ok) {
-      dialogError.value = `[${superiorResult.code}] ${superiorResult.message}`
+      dialogError.value = `${pageErrorText(superiorResult)}`
       return
     }
     employee.name = form.name
@@ -658,7 +681,7 @@ function saveEmployee() {
     if (employee.status === 'DISABLED' && form.status === '启用') {
       const enabled = enableEmployeeLocal(mockState, employee.id, actor.value)
       if (!enabled.ok) {
-        dialogError.value = `[${enabled.code}] ${enabled.message}`
+        dialogError.value = `${pageErrorText(enabled)}`
         return
       }
     }
@@ -671,7 +694,7 @@ function saveEmployee() {
 
 function enableMockEmployee(row: MockEmployeeRow) {
   const result = enableEmployeeLocal(mockState, row.id, actor.value)
-  if (!result.ok) return ElMessage.error(`[${result.code}] ${result.message}`)
+  if (!result.ok) return ElMessage.error(`${pageErrorText(result)}`)
   mockVersion.value += 1
   ElMessage.success(`员工 ${row.account} 已启用（已转交客户不拉回）`)
 }
@@ -707,15 +730,6 @@ const scopeSnapshot = ref<{
 const realSuperiorSelectId = ref<number | ''>('')
 const realSuperiorError = ref('')
 
-const realCreateVisible = ref(false)
-const realCreateError = ref('')
-const realCreateForm = reactive({
-  account: '',
-  name: '',
-  password: '',
-  superiorId: '' as number | '',
-  roleId: '' as number | '',
-})
 /** real 角色候选（盘点 A20，契约 OMP v1.0.35 GET /api/omp/roles） */
 const realRoleOptions = ref<PlatformRoleOptionDto[]>([])
 
@@ -874,6 +888,7 @@ async function openRealCreate() {
   realCreateError.value = ''
   Object.assign(realCreateForm, { account: '', name: '', password: '', superiorId: '', roleId: '' })
   realCreateVisible.value = true
+  realCreateDirtyTracker.markClean(realCreateForm)
   try {
     realRoleOptions.value = (await listOmpRoles(getApiClient())) ?? []
   } catch (error) {

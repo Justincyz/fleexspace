@@ -169,6 +169,8 @@
 | cost_total_amount | numeric(19,4) | 成本合计（应付侧；cost_status = CALCULATED 时有值，成本行以 in_fee_document_line.side = COST 落同一单据） |
 | cost_note | varchar(255) | 成本口径标注：未计成本时必须明示原因（如「未计成本：无生效应付方案，利润口径不可用」），禁止以收入充利润（批次 M3 复刻修正） |
 
+生成幂等键 DB 兜底（迁移第三十七支 V20261220180000，2026-12-20 已落定）：部分唯一索引 `uq_in_fee_document_source_key`（tenant_id + source_type + source_id + source_ref，WHERE source_ref IS NOT NULL），同租户同来源至多一单防并发双单双扣，source_ref 为空行不约束。
+
 另：`ck_in_fee_document_source_type` 取值集由（'INBOUND','RETURN','OUTBOUND'）扩为含 'RENT'（仓租日结出单的 source_type）；索引 `idx_in_fee_document_plan`（tenant_id, plan_id）供按方案对账。回滚方式见迁移文件注释。
 
 ### in_fee_document_line 增三列

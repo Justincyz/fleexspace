@@ -1,9 +1,23 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMP 管理后台 API
-  version: 1.0.50
+  version: 1.0.52
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.52（2026-12-21，OMP PDA 设备管理面，backend/README
+    §128）新增 4 个操作（227 → 231）：POST /api/omp/pda/bind-tokens
+    绑定令牌签发（明文仅回一次、24h 一次性、审计留痕不落明文）、GET
+    /api/omp/pda/devices 设备列表（仓库/启停筛选、分页 size 1~200 钳制、
+    不回凭证哈希）、POST /api/omp/pda/devices/{id}/disable|enable
+    停用/启用（停用即全扫码端点 403、他租户 id 404）。设备实体/服务
+    迁主数据层供 OMP/WMS 共用。需知会 Frontend（设备管理页）与 QA
+    （签发/列表/启停腿）。
+    变更记录：1.0.51（2026-12-20，深挖五轮充值凭证文件体，
+    backend/README §125）新增 2 个操作（225 → 227）：GET
+    /api/omp/recharges/{id}/voucher 审核面凭证清单、GET
+    .../voucher/{attachmentId}/download 审核面下载代理（仅 READY，
+    隔离 404）。OMS 上传面见 OMS 契约 v1.0.37。迁移第三十八支草案
+    待 Infra 落定。需知会 Frontend 与 QA。
     变更记录：1.0.50（2026-12-19，资金流水分页，backend/README §120）无操作增减（225 不变）：GET /api/omp/balances/flows 增 page/size（size 1~200 钳制），响应 data 改分页视图 {items,total,page,size}。需知会 Frontend 与 QA。
     变更记录：1.0.49（2026-12-19，平台订单规则引擎 TC-WP10-012，
     backend/README §116）无操作增减（225 不变）：订单池列表/详情
@@ -2412,6 +2426,25 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+  /api/omp/recharges/{id}/voucher:
+    get:
+      tags: [billing]
+      summary: 审核面充值凭证清单（隔离件呈现状态不可下载）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/recharges/{id}/voucher/{attachmentId}/download:
+    get:
+      tags: [billing]
+      summary: 审核面下载充值凭证（后端鉴权代理，仅 READY，隔离 404）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+        - {name: attachmentId, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {description: 凭证文件体流}
+        '404': {$ref: '#/components/responses/Error'}
   /api/omp/tasks:
     get:
       tags: [billing]
@@ -3383,6 +3416,53 @@ paths:
         '200': {description: 成功}
         '400': {description: 参数/状态错误}
         '404': {description: 不存在}
+
+  /api/omp/pda/bind-tokens:
+    post:
+      tags: [pda]
+      summary: 签发 PDA 一次性绑定令牌（明文仅回一次供生成二维码，24h 过期，审计留痕）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [warehouseId]
+              properties:
+                warehouseId: {type: integer, format: int64}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/pda/devices:
+    get:
+      tags: [pda]
+      summary: PDA 设备列表（仓库/启停筛选，分页 {items,total,page,size}，size 1~200 钳制，不回凭证哈希）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: enabled, in: query, required: false, schema: {type: boolean}}
+        - {name: page, in: query, required: false, schema: {type: integer, default: 0}}
+        - {name: size, in: query, required: false, schema: {type: integer, default: 50}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/pda/devices/{id}/disable:
+    post:
+      tags: [pda]
+      summary: 停用 PDA 设备（停用即全扫码端点 403，他租户 id 404，审计留痕）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/pda/devices/{id}/enable:
+    post:
+      tags: [pda]
+      summary: 启用 PDA 设备（他租户 id 404，审计留痕）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
 
 components:
   securitySchemes:

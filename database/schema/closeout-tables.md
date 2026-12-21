@@ -96,6 +96,10 @@
 
 索引：`idx_bl_recharge_order_customer`（tenant_id + customer_id）、`idx_bl_recharge_order_status`（tenant_id + status，OMP 审核队列）；部分唯一索引 `uq_bl_recharge_order_idempotency_key`（tenant_id + customer_id + idempotency_key，WHERE idempotency_key IS NOT NULL，第三十六支落定）。
 
+## bl_recharge_voucher_attachment — 充值凭证附件（第三十八支，已落定 2026-12-20）
+
+充值单凭证文件体子资源（深挖五轮，backend/README §125）：文件体落公告附件同一存储抽象（本地持久卷首发），本表存元数据/状态/校验和/不透明 storage_key（唯一、永不回前端）。状态两值 READY（可下载）/ QUARANTINED（扫描命中隔离不可下载），扫描三值 PASSED/INFECTED/NOT_SCANNED；状态形状 CHECK 与服务层写入形态对应。上传仅待审充值单、单单最多 5 份、单文件 ≤10MB + 文件头校验 + ClamAV fail-closed。索引 `idx_bl_recharge_voucher_order`（tenant_id + recharge_order_id）。存量 voucher_ref 字符串维持原口径不迁移。
+
 ## 存量表扩展（ALTER，非新表）
 
 | 表 | 变更 | 口径 |

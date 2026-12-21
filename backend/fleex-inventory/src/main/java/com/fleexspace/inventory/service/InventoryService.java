@@ -147,8 +147,12 @@ public class InventoryService {
         }
         assertLocationInWarehouse(tenantId, cmd.warehouseId(), cmd.locationId());
         assertQualityMatchesZone(tenantId, cmd.locationId(), cmd.quality());
+        // 深挖十轮：库位行锁作 grain find-or-create 互斥（并发同 grain 双建撞唯一键/丢更新），
+        // 既有行再经行锁取行后查盘点冻结——与盘点开始/提交同临界区串行化。
+        locationRepository.findByTenantIdAndIdLocked(tenantId, cmd.locationId())
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "库位不存在: " + cmd.locationId()));
         Inventory row = inventoryRepository
-                .findByTenantIdAndCustomerIdAndWarehouseIdAndProductIdAndLocationIdAndBatchNoAndQuality(
+                .findByGrainLocked(
                         tenantId, cmd.customerId(), cmd.warehouseId(), cmd.productId(),
                         cmd.locationId(), cmd.batchDate(), cmd.quality())
                 .orElseGet(() -> {
@@ -164,6 +168,7 @@ public class InventoryService {
                     fresh.setCreatedBy(operator);
                     return fresh;
                 });
+        assertNotStocktakeFrozen(row, "上架入账");
         int[] before = snapshot(row);
         row.setQtyTotal(row.getQtyTotal() + cmd.qty());
         row.setQtyAvailable(row.getQtyAvailable() + cmd.qty());
@@ -249,7 +254,8 @@ public class InventoryService {
     }
 
     private void doRelease(Long tenantId, String docNo, String reason, String operator) {
-        List<InventoryLock> locks = lockRepository.findByTenantIdAndDocNoAndStatus(
+        // 深挖十轮：明细行锁串行化释放 vs 扣减/双释放，后到者只见仍 ACTIVE 者
+        List<InventoryLock> locks = lockRepository.findByTenantIdAndDocNoAndStatusLocked(
                 tenantId, docNo, InventoryLock.Status.ACTIVE);
         if (locks.isEmpty()) {
             throw new BizException(ErrorCode.NOT_FOUND, "无可释放的锁定: " + docNo);
@@ -276,7 +282,7 @@ public class InventoryService {
     /** 出库完成扣减（规格 §6.2：扣减时点 = 出库完成，锁定 → 出仓）；盘点冻结中的行禁止扣减（§5.8）。 */
     @Transactional
     public void deductForOutbound(Long tenantId, String docNo, String operator) {
-        List<InventoryLock> locks = lockRepository.findByTenantIdAndDocNoAndStatus(
+        List<InventoryLock> locks = lockRepository.findByTenantIdAndDocNoAndStatusLocked(
                 tenantId, docNo, InventoryLock.Status.ACTIVE);
         if (locks.isEmpty()) {
             throw new BizException(ErrorCode.NOT_FOUND, "无可扣减的锁定: " + docNo);
@@ -321,6 +327,7 @@ public class InventoryService {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "调整量不可为 0");
         }
         Inventory row = getRowForUpdate(tenantId, inventoryId);
+        assertNotStocktakeFrozen(row, "调整");
         if (!txRepository.existsByTenantIdAndInventoryId(tenantId, inventoryId)) {
             throw new BizException(ErrorCode.VALIDATION_FAILED,
                     "仅可调整产生过流水的库存（inventory=" + inventoryId + "）");
@@ -398,14 +405,17 @@ public class InventoryService {
     /** 移库完成（第二步）：落目标库位行（同批次、同失效日期、目标质量），总量守恒。 */
     @Transactional
     public TransferOrder completeTransfer(Long tenantId, Long transferId, String operator) {
-        TransferOrder order = transferRepository.findByTenantIdAndId(tenantId, transferId)
+        // 深挖十轮：移库单行锁——并发双完成恰一入账，另一被状态检查拦下
+        TransferOrder order = transferRepository.findByTenantIdAndIdLocked(tenantId, transferId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "移库单不存在: " + transferId));
         if (order.getStatus() != TransferOrder.Status.IN_TRANSIT) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
                     "只有在途移库单可完成，当前状态: " + order.getStatus());
         }
+        locationRepository.findByTenantIdAndIdLocked(tenantId, order.getToLocationId())
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "目标库位不存在: " + order.getToLocationId()));
         Inventory target = inventoryRepository
-                .findByTenantIdAndCustomerIdAndWarehouseIdAndProductIdAndLocationIdAndBatchNoAndQuality(
+                .findByGrainLocked(
                         tenantId, order.getCustomerId(), order.getWarehouseId(), order.getProductId(),
                         order.getToLocationId(), order.getBatchNo(), order.getToQuality())
                 .orElseGet(() -> {
@@ -421,6 +431,7 @@ public class InventoryService {
                     fresh.setCreatedBy(operator);
                     return fresh;
                 });
+        assertNotStocktakeFrozen(target, "移库落入");
         int[] before = snapshot(target);
         target.setQtyTotal(target.getQtyTotal() + order.getQty());
         target.setQtyAvailable(target.getQtyAvailable() + order.getQty());
@@ -457,6 +468,9 @@ public class InventoryService {
                 }
                 // 盘点库位须属盘点仓（盘点 A5）：归属不一致明示，不以「范围内无库存」掩盖
                 assertLocationInWarehouse(tenantId, warehouseId, locationId);
+                // 深挖十轮：库位行锁与上架入账同互斥，范围内行集快照不被并发上架击穿
+                locationRepository.findByTenantIdAndIdLocked(tenantId, locationId)
+                        .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "库位不存在: " + locationId));
                 yield inventoryRepository.findByTenantIdAndCustomerIdAndWarehouseIdAndLocationId(
                         tenantId, customerId, warehouseId, locationId);
             }
@@ -464,6 +478,10 @@ public class InventoryService {
         if (rows.isEmpty()) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "盘点范围内无库存");
         }
+        // 深挖十轮：范围内行按 id 升序行锁后复检冻结——并发双盘点/盘点 vs 上架串行化，
+        // 账面快照取锁后行值。
+        rows = rows.stream().map(Inventory::getId).sorted()
+                .map(id -> getRowForUpdate(tenantId, id)).toList();
         for (Inventory row : rows) {
             if (row.getStocktakeId() != null) {
                 throw new BizException(ErrorCode.VALIDATION_FAILED,
@@ -502,13 +520,16 @@ public class InventoryService {
     @Transactional
     public StocktakeOrder submitStocktake(Long tenantId, Long stocktakeId,
                                           Map<Long, Integer> countedByInventoryId, String operator) {
-        StocktakeOrder order = stocktakeRepository.findByTenantIdAndId(tenantId, stocktakeId)
+        // 深挖十轮：盘点单行锁——并发双提交/提交 vs 取消恰一落账
+        StocktakeOrder order = stocktakeRepository.findByTenantIdAndIdLocked(tenantId, stocktakeId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "盘点单不存在: " + stocktakeId));
         if (order.getStatus() != StocktakeOrder.Status.IN_PROGRESS) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
                     "只有进行中的盘点单可提交，当前状态: " + order.getStatus());
         }
-        List<StocktakeLine> lines = stocktakeLineRepository.findByTenantIdAndStocktakeId(tenantId, stocktakeId);
+        // 深挖十轮：盘点行按 inventoryId 升序处理，与盘点开始的行锁序一致防死锁
+        List<StocktakeLine> lines = stocktakeLineRepository.findByTenantIdAndStocktakeId(tenantId, stocktakeId)
+                .stream().sorted(java.util.Comparator.comparing(StocktakeLine::getInventoryId)).toList();
         for (StocktakeLine line : lines) {
             Integer counted = countedByInventoryId.get(line.getInventoryId());
             if (counted == null || counted < 0) {
@@ -545,13 +566,14 @@ public class InventoryService {
     /** 盘点取消：解冻全部范围内行，不落账。 */
     @Transactional
     public StocktakeOrder cancelStocktake(Long tenantId, Long stocktakeId, String operator) {
-        StocktakeOrder order = stocktakeRepository.findByTenantIdAndId(tenantId, stocktakeId)
+        StocktakeOrder order = stocktakeRepository.findByTenantIdAndIdLocked(tenantId, stocktakeId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "盘点单不存在: " + stocktakeId));
         if (order.getStatus() != StocktakeOrder.Status.IN_PROGRESS) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
                     "只有进行中的盘点单可取消，当前状态: " + order.getStatus());
         }
-        for (StocktakeLine line : stocktakeLineRepository.findByTenantIdAndStocktakeId(tenantId, stocktakeId)) {
+        for (StocktakeLine line : stocktakeLineRepository.findByTenantIdAndStocktakeId(tenantId, stocktakeId)
+                .stream().sorted(java.util.Comparator.comparing(StocktakeLine::getInventoryId)).toList()) {
             Inventory row = getRowForUpdate(tenantId, line.getInventoryId());
             row.setStocktakeId(null);
             row.setUpdatedBy(operator);
@@ -584,6 +606,7 @@ public class InventoryService {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "数量必须为正: " + qty);
         }
         Inventory row = getRowForUpdate(tenantId, inventoryId);
+        assertNotStocktakeFrozen(row, "次品出仓");
         if (row.getQuality() != Inventory.Quality.DEFECTIVE) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "仅次品库存可销毁/处置（inventory=" + inventoryId + "）");
         }
@@ -601,6 +624,15 @@ public class InventoryService {
     }
 
     // ---------------------------------------------------------------- 内部
+
+    /** 深挖十轮：盘点冻结守卫收口——冻结行一切数量变更（调整/次品出仓/上架/移库落入）一律拒绝，
+     *  与锁定候选排除、扣减/移库源行既有口径一致，保护账面快照不被击穿。 */
+    private void assertNotStocktakeFrozen(Inventory row, String action) {
+        if (row.getId() != null && row.getStocktakeId() != null) {
+            throw new BizException(ErrorCode.INVENTORY_FROZEN,
+                    "库存行处于盘点冻结中，不可" + action + "（inventory=" + row.getId() + "）");
+        }
+    }
 
     private Inventory getRowForUpdate(Long tenantId, Long inventoryId) {
         return inventoryRepository.findByTenantIdAndIdLocked(tenantId, inventoryId)

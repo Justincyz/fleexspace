@@ -112,7 +112,7 @@ async function completeCancelMock(order: InboundOrderRecord) {
   cancelError.value = ''
   const res = completeCancelLocal(order)
   if (!res.ok || !res.order) {
-    cancelError.value = `完成取消失败：[ILLEGAL_STATE_TRANSITION] ${res.message}`
+    cancelError.value = `完成取消失败：${pageErrorText({ code: 'ILLEGAL_STATE_TRANSITION', message: res.message })}`
     return
   }
   mockOrders.value = mockOrders.value.map((o) =>

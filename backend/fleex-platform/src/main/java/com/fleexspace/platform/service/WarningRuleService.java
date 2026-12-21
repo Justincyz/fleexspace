@@ -35,13 +35,27 @@ public class WarningRuleService {
 private final WarningRuleRepository ruleRepository;
 private final WarningMessageRepository messageRepository;
 private final WarningPushService pushService;
+private final AuditService auditService;
 
 public WarningRuleService(WarningRuleRepository ruleRepository,
 WarningMessageRepository messageRepository,
-WarningPushService pushService) {
+WarningPushService pushService,
+AuditService auditService) {
 this.ruleRepository = ruleRepository;
 this.messageRepository = messageRepository;
 this.pushService = pushService;
+this.auditService = auditService;
+}
+
+/** 深挖八轮审计完整性：预警规则为配置变更（classify 已预留 WARNING_RULE 分类），统一留痕；detail 不落 webhook 目标原文。 */
+private WarningRule saveWithAudit(Long tenantId, WarningRule rule, String operator, String action) {
+WarningRule saved = ruleRepository.save(rule);
+auditService.record(tenantId, "EMPLOYEE", operator, action,
+"WarningRule", String.valueOf(saved.getId()),
+"name=" + saved.getName() + " remindType=" + saved.getRemindType()
++ " remindTargetPresent=" + (saved.getRemindTarget() != null && !saved.getRemindTarget().isBlank())
++ " enabled=" + saved.isEnabled());
+return saved;
 }
 
 /** 规则保存入参：remindTarget == null 表示未提供（更新时保留原值；新建时视为未填）。 */
@@ -66,7 +80,7 @@ rule.setConditionsJson(WarningConditionsCodec.encode(validated.conditions()));
 rule.setEnabled(cmd.enabled() == null || cmd.enabled());
 rule.setCreatedBy(operator);
 rule.setUpdatedBy(operator);
-return ruleRepository.save(rule);
+return saveWithAudit(tenantId, rule, operator, "WARNING_RULE_CREATED");
 }
 
 @Transactional
@@ -86,7 +100,7 @@ if (cmd.enabled()!= null) {
 rule.setEnabled(cmd.enabled());
 }
 rule.setUpdatedBy(operator);
-return ruleRepository.save(rule);
+return saveWithAudit(tenantId, rule, operator, "WARNING_RULE_UPDATED");
 }
 
 @Transactional
@@ -94,7 +108,7 @@ public WarningRule setEnabled(Long tenantId, Long ruleId, boolean enabled, Strin
 WarningRule rule = get(tenantId, ruleId);
 rule.setEnabled(enabled);
 rule.setUpdatedBy(operator);
-return ruleRepository.save(rule);
+return saveWithAudit(tenantId, rule, operator, "WARNING_RULE_ENABLED_CHANGED");
 }
 
 /**
@@ -102,8 +116,11 @@ return ruleRepository.save(rule);
 * 按 ruleId 保留可筛，不随规则删除而消失（落点不灭）。
 */
 @Transactional
-public void delete(Long tenantId, Long ruleId) {
+public void delete(Long tenantId, Long ruleId, String operator) {
 WarningRule rule = get(tenantId, ruleId);
+auditService.record(tenantId, "EMPLOYEE", operator, "WARNING_RULE_DELETED",
+"WarningRule", String.valueOf(rule.getId()),
+"name=" + rule.getName() + " remindType=" + rule.getRemindType());
 ruleRepository.delete(rule);
 }
 

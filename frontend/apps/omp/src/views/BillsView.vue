@@ -394,6 +394,12 @@ async function openDetail(bill: BillRecord) {
 <template>
   <div>
     <h2>应收账单</h2>
+    <el-button
+      style="margin-bottom: 12px"
+      data-testid="omp-bill-balance-flows-entry"
+      @click="$router.push('/finance/balance-flows')"
+      >资金流水</el-button
+    >
     <el-alert
       v-if="pageError"
       :title="pageError"

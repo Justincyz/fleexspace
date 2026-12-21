@@ -18,6 +18,7 @@ const FeeDocumentsView = () => import('./views/FeeDocumentsView.vue')
 const BillsView = () => import('./views/BillsView.vue')
 const CostReconcileView = () => import('./views/CostReconcileView.vue')
 const RechargeAuditView = () => import('./views/RechargeAuditView.vue')
+const BalanceFlowsView = () => import('./views/BalanceFlowsView.vue')
 const WarningMessagesView = () => import('./views/WarningMessagesView.vue')
 const WarningRulesView = () => import('./views/WarningRulesView.vue')
 const WarningQueueView = () => import('./views/WarningQueueView.vue')
@@ -33,6 +34,7 @@ const AnnouncementsView = () => import('./views/AnnouncementsView.vue')
 const InventoryAnalysisView = () => import('./views/InventoryAnalysisView.vue')
 const AgeAnalysisView = () => import('./views/AgeAnalysisView.vue')
 const IntegrationView = () => import('./views/IntegrationView.vue')
+const PdaDevicesView = () => import('./views/PdaDevicesView.vue')
 import { isRealApiMode, setSessionInvalidHandler } from '@fleex/shared'
 import { clearSession, isLoggedIn, refreshSessionFromServer, restoreSession } from './session'
 
@@ -142,6 +144,8 @@ export const router = createRouter({
         { path: '/finance/bills', name: 'bills', component: BillsView },
         { path: '/finance/cost', name: 'cost-reconcile', component: CostReconcileView },
         { path: '/customer/recharge-audit', name: 'recharge-audit', component: RechargeAuditView },
+        // 资金流水（深挖四轮 §91 缺口销项）：无新增菜单节点，经应收账单页内入口进入
+        { path: '/finance/balance-flows', name: 'balance-flows', component: BalanceFlowsView },
         { path: '/system/alert-messages', name: 'alert-messages', component: WarningMessagesView },
         // 汇率管理（系统设置 · TC-WP01-014 汇率腿）：菜单节点 omp.system.exchange-rates 既有挂载落真页
         { path: '/system/exchange-rates', name: 'exchange-rates', component: ExchangeRatesView },
@@ -162,6 +166,8 @@ export const router = createRouter({
         { path: '/tools/ops', name: 'tools-ops', component: OpsView },
         // 审计日志查询：同 OpsView 口径无新增菜单节点，经任务中心页内入口进入（账号簇接线包登记）
         { path: '/tools/audit-logs', name: 'tools-audit-logs', component: AuditLogsView },
+        // PDA 设备管理（backend §128）：无新增菜单节点，经任务中心页内入口进入
+        { path: '/tools/pda-devices', name: 'tools-pda-devices', component: PdaDevicesView },
         // 来源平台维护（平台/ERP 全局维度）：无新增菜单节点，经任务中心页内入口进入（主数据簇接线包登记）
         {
           path: '/tools/source-platforms',

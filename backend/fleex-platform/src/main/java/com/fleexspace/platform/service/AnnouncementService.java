@@ -96,7 +96,7 @@ public class AnnouncementService {
     /** 编辑：仅草稿可改；已发布拦截（改内容走废弃 + 新建）、已废弃终态拦截。 */
     @Transactional
     public Announcement update(Long tenantId, Long announcementId, SaveCommand cmd, String operator) {
-        Announcement a = get(tenantId, announcementId);
+        Announcement a = getForUpdate(tenantId, announcementId);
         if (a.getStatus() == Announcement.Status.PUBLISHED) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
                     "已发布公告不可直接编辑，请废弃后新建: " + announcementId);
@@ -116,7 +116,7 @@ public class AnnouncementService {
     /** 发布：仅草稿可发布，发布时间 = 发布动作时刻（仅立即发布，不做定时）。 */
     @Transactional
     public Announcement publish(Long tenantId, Long announcementId, String operator) {
-        Announcement a = get(tenantId, announcementId);
+        Announcement a = getForUpdate(tenantId, announcementId);
         if (a.getStatus() != Announcement.Status.DRAFT) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
                     "只有草稿公告可发布，当前: " + a.getStatus());
@@ -135,7 +135,7 @@ public class AnnouncementService {
     /** 废弃：草稿/已发布均可废弃；已废弃为终态（废弃 ≠ 删除，记录留痕可查）。 */
     @Transactional
     public Announcement discard(Long tenantId, Long announcementId, String operator) {
-        Announcement a = get(tenantId, announcementId);
+        Announcement a = getForUpdate(tenantId, announcementId);
         if (a.getStatus() == Announcement.Status.DISCARDED) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
                     "已废弃公告为终态，不可重复废弃: " + announcementId);
@@ -146,6 +146,12 @@ public class AnnouncementService {
         auditService.record(tenantId, "EMPLOYEE", operator, "ANNOUNCEMENT_DISCARDED",
                 "Announcement", String.valueOf(saved.getId()), null);
         return saved;
+    }
+
+    private Announcement getForUpdate(Long tenantId, Long announcementId) {
+        // 深挖十轮：公告编辑/发布/废弃行锁串行化（发布 vs 废弃不双跳终态）
+        return announcementRepository.findByTenantIdAndIdLocked(tenantId, announcementId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "公告不存在: " + announcementId));
     }
 
     @Transactional(readOnly = true)

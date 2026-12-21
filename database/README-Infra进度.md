@@ -1260,3 +1260,87 @@ Backend 在分支 `feat/backend-p0005-billing-weights` @ 63697ae 交付 P0005 �
 
 - 任一环境如曾以草案形态应用过第三十六支，落定后校验和变化（头注），须 reset 后重跑全链。
 - Frontend 接：入库状态查询补 account、充值提交生成/复用幂等键（backend §122 接续）；QA 接：跨客户 id 404 + 充值幂等黑盒腿。
+
+## 2026-12-20 · 迁移第三十七支落定（费用单生成幂等键，Infra Owner，分支 feat/infra-migration37）
+
+- **背景**：深挖四轮·后端（backend/README §123）提出第三十七支草案 `V20261220180000__add_fee_document_source_unique.sql`——无新表，存量 `in_fee_document` 增部分唯一索引 `uq_in_fee_document_source_key`（tenant_id + source_type + source_id + source_ref，WHERE source_ref IS NOT NULL）。生成全系先查后插（入库/补收/退件/次品弃置/异常件/出库/仓租日结），并发下可双单双扣；同租户同来源至多一单与服务层去重键逐字一致，source_ref 为空行不入索引（无引用事实不伪造唯一性）。表数不变，仍为 131 实体/集合表。
+- **审核结论**：索引四列与 `FeeDocument` 实体 `@UniqueConstraint(name = "uq_in_fee_document_source_key", columnNames = {tenant_id, source_type, source_id, source_ref})` 逐项一致；部分索引谓词使空引用行不受约束，与服务层口径一致。存量若已有重复来源单，建索引明示失败、运营处置，不静默删单（负向腿实证）。**落定修正：无**（DDL 与草案一字未动，仅头注转落定；既有 36 支原文未动）。
+- **空库全链（隔离库 fleex_m37，PG 15537/应用 18137，ddl-auto=validate，devseed）**：日志原文 `Successfully applied 37 migrations to schema "public", now at version v20261220180000`；健康 UP、种子装载完成，`dev-smoke.sh` 尾行 `SMOKE ALL PASS`。JDBC 回读 flyway=37、public 表=132（131 实体/集合表 + flyway_schema_history，本支无新表表数不变）。
+- **pg_indexes 实建核对**：索引定义原文 `CREATE UNIQUE INDEX uq_in_fee_document_source_key ON public.in_fee_document USING btree (tenant_id, source_type, source_id, source_ref) WHERE (source_ref IS NOT NULL)`，与落定文件逐项相符。
+- **约束探针（直写实测，8 路全符）**：首单放行；同租户同类型同来源单同引用被 `uq_in_fee_document_source_key` 按名拦截（duplicate key，Detail 含四列键值）；异租户、异 source_type、异 source_id、异 source_ref 各放行；source_ref 为 null 两行放行（部分索引不约束空引用）。探针行清理后残留 0 行。
+- **存量升级路径（库 fleex_m37_stock）**：先以 `--spring.flyway.target=20261220090000` 应用 36 支（ddl-auto=none），植入存量费用单 1 行（id=999001，M37STOCK001），再全链 validate 启动：`Successfully applied 1 migration … now at version v20261220180000`，`Started FleexApplication` validate 冷启通过、健康 UP——第 37 支恰应用 1 支，存量行回读 `M37STOCK001|INBOUND|42|PUTAWAY-42|10.0000` 零改动。
+- **重复存量负向腿（库 fleex_m37_bad）**：36 支 + 同源重复费用单 2 行，升级日志原文 `Migration of schema "public" to version "20261220180000 - add fee document source unique" failed! Changes successfully rolled back.`——明示失败并回滚，存量 2 行完好、索引未建，不静默删单。
+- **后端全量回归**：后端根 `mvn -B -ntp -o -DforkCount=1 test`（跑前查无并行 surefire）→ `BUILD SUCCESS`、`Total time: 01:00 h`，分模块 inventory 33 / inbound 62 / outbound 60 / billing 136 / integration 7 / integration-adapters 51 / fleex-app 425 = **774 全绿**（基线 774 只增不减，Failures 0 / Errors 0 / Skipped 0；surefire 求和复核一致）。
+- 复验后已停隔离应用与隔离 PG（15537，fleex_m37/fleex_m37_stock/fleex_m37_bad 三库数据目录 /tmp/fleex-m37-pgdata）。共享 dev 未触碰；任一环境如曾以草案形态应用过第三十七支，落定后校验和变化（头注），须 reset 后重跑全链。
+
+### 落定处置（本批同批完成）
+
+- 迁移文件头改为落定版并注明审核结论与复验摘要（落定修正：无）。
+- `database/migrations/README.md` 第三十七支条目改为已落定：「37 支覆盖全部 131 实体/集合表（本支无新表，表数不变）」。
+- `database/schema/billing-tables.md` in_fee_document 节补部分唯一索引说明；`database/schema/README.md` 状态行同步第三十七支落定、覆盖 131 表。
+- `backend/fleex-app/src/main/resources/application-dev.yml` 头注迁移口径同步为「37 支，131 表」（仅头注文字）。
+
+### 遗留（转总控）
+
+- 任一环境如曾以草案形态应用过第三十七支，落定后校验和变化（头注），须 reset 后重跑全链；生产/共享环境应用前先排查存量重复来源单（重复即明示失败，运营处置）。
+- QA 接：费用单生成并发幂等黑盒腿（backend §123 接续）。
+
+## 2026-12-20 · 迁移第三十八支落定（充值凭证附件，Infra Owner，分支 feat/infra-migration38）
+
+- **背景**：深挖五轮·后端（backend/README §125，契约 OMS v1.0.37/OMP v1.0.51）提出第三十八支草案 `V20261221090000__add_recharge_voucher_attachment.sql`——新表 `bl_recharge_voucher_attachment`（充值单凭证文件体子资源：文件体落公告附件同一存储抽象/本地持久卷，本表存元数据、状态两值 READY·QUARANTINED、扫描三值 PASSED·INFECTED·NOT_SCANNED、校验和与不透明 storage_key 唯一）+ 索引 `idx_bl_recharge_voucher_order`（tenant_id + recharge_order_id）。存量口径：新表空起步、无回填，既有 voucher_ref 字符串维持原口径不迁移。表数 131 → **132 实体/集合表**。
+- **审核结论**：新表 19 列与 `RechargeVoucherAttachment` 实体（BaseEntity 六列 + 业务十三列，含长度/可空）逐项一致；唯一约束 `uq_bl_recharge_voucher_storage_key` 与实体 `@UniqueConstraint` 一致；状态/扫描值域、size 非负、状态形状（READY 须有 storage_key 且扫描非 INFECTED；QUARANTINED 须有 storage_key 且扫描 INFECTED）四条 CHECK 与实体枚举/服务层写入形态一致。**落定修正：无**（DDL 与草案一字未动，仅头注转落定；既有 37 支原文未动）。
+- **空库全链（隔离库 fleex_m38，PG 15538/应用 18138，ddl-auto=validate，devseed）**：日志原文 `Successfully applied 38 migrations to schema "public", now at version v20261221090000`；健康 UP、种子装载完成，`dev-smoke.sh` 尾行 `SMOKE ALL PASS`。回读 flyway=38、public 表=133（132 实体/集合表 + flyway_schema_history）、新表 19 列。
+- **pg_catalog 实建核对**：主键 + 唯一约束 + 四条 CHECK 定义与落定文件逐项相符；索引 `idx_bl_recharge_voucher_order` 定义原文 `CREATE INDEX idx_bl_recharge_voucher_order ON public.bl_recharge_voucher_attachment USING btree (tenant_id, recharge_order_id)`。
+- **约束探针（直写实测，9 路全符）**：READY+PASSED、QUARANTINED+INFECTED 合法形态放行；同 storage_key 被 `uq_bl_recharge_voucher_storage_key` 按名拦截；READY+INFECTED、QUARANTINED+PASSED、READY 无 storage_key 被 `ck_bl_recharge_voucher_status_shape` 按名拦截；负 size、非法 status、非法 scan_status 分别按名拦截。探针行清理零残留。
+- **存量升级路径（库 fleex_m38_stock）**：先以 `--spring.flyway.target=20261220180000` 应用 37 支（新表不存在），再全链 validate 启动：`Successfully applied 1 migration … now at version v20261221090000`，`Started FleexApplication` validate 冷启通过、健康 UP——第 38 支恰应用 1 支，新表空起步（0 行）。
+- **后端全量回归**：其余模块整轮全绿（inventory 33 / inbound 62 / outbound 60 / billing 136 / integration 7 / integration-adapters 51）；fleex-app 整轮跑至 255 例零失败时 fork 被 OOM 杀（并行线内存竞争/陈旧 embedded-PG 孤儿进程占端口已清理），按类名三段限堆补跑 144 + 127 + 156 全绿。分段合计 **776 全绿，Failures 0 / Errors 0 / Skipped 0**（fleex-app 427；过程登记：中途并行线 embedded-PG 端口碰撞致整段连接关闭错误，错峰重跑转绿，非产品缺陷）。
+- 复验后已停隔离应用与隔离 PG（15538）。共享 dev 未触碰；任一环境如曾以草案形态应用过第三十八支，落定后校验和变化（头注），须 reset 后重跑全链。
+
+### 落定处置（本批同批完成）
+
+- 迁移文件头改为落定版并注明审核结论与复验摘要（落定修正：无）。
+- `database/migrations/README.md` 第三十八支条目改为已落定：「38 支覆盖全部 132 实体/集合表」。
+- `database/schema/closeout-tables.md` bl_recharge_voucher_attachment 节去草案注；`database/schema/README.md` 状态行同步第三十八支落定、覆盖 132 表。
+- `backend/fleex-app/src/main/resources/application-dev.yml` 头注迁移口径同步为「38 支，132 表」（仅头注文字）。
+
+### 遗留（转总控）
+
+- 任一环境如曾以草案形态应用过第三十八支，落定后校验和变化（头注），须 reset 后重跑全链。
+- QA 接：充值凭证上传/下载/隔离黑盒腿（backend §125 接续）。
+## 2026-12-20 · Jenkins 夜间回归本机落地（B17/D0019、D0020，Infra Owner，分支 feat/infra-jenkins）
+
+- **背景**：Justin 2026-12-20 指令「先干活，一刻不停的干。包括 jenkins 那边」。B17/D0020 口径：夜间全量回归含 E2E 挂 Jenkins 独立小机、不与生产同机；独立小机环境/预算仍待 Justin 另说。本批先在本机把同一套配置真正装起来跑通，配置可移植，迁小机零改动（步骤见 `qa/config/jenkins/README-夜间回归job配置.md` 迁移节）。
+- **装配**：`qa/config/jenkins/jenkins-local.sh setup|start|stop|status|trigger` 一条命令装配——Jenkins LTS 2.580.3 war 落 `~/workspace/tools/jenkins/jenkins.war`，JENKINS_HOME `~/workspace/jenkins-home`，监听 127.0.0.1:18090 仅本机；插件 workflow-aggregator/git/timestamper + 依赖 58 个经 update-center.actual.json 解析 curl 拉取（plugin-manager Java 直连在本机代理下 SSL 不通）；job `fleexspace-nightly-regression` 由 `job-config.xml.tmpl` 生成（Pipeline script from SCM，Script Path `qa/config/jenkins/Jenkinsfile.nightly`，cron 每日 02:00 Asia/Shanghai，禁并发，90 分钟超时，报告归档 30 天）；内置节点标签 `fleexspace-nightly` 单执行器由 `init-label.groovy` 打标。SCM 默认本机仓库 main 分支，`FLEEX_REPO_URL`/`FLEEX_REPO_BRANCH` 可覆盖。
+- **本机三坑处置**：① /tmp 512M tmpfs 低于 Jenkins 磁盘阈值 1GiB 把节点置离线 → java.io.tmpdir 指 JENKINS_HOME/tmp；② 本地目录 SCM 被 git 插件拦截 → ALLOW_LOCAL_CHECKOUT（小机走 https 可移除）；③ Jenkins sh 走 dash 无 /dev/tcp → Jenkinsfile clamd 探活改 python3 socket、mvn 回退改 command -v 分支（QA R79-04 断言锚 `127.0.0.1/3310` 保留）。触发走 HTTP POST（jenkins-cli websocket 本机代理下握手失败）。
+- **实跑证据（job builds #1–#10，控制台与 artifacts 在 JENKINS_HOME）**：#4 全链跑通 61.8 分钟——API `21 passed`、Cucumber `444 scenarios (3 failed, 441 passed)`（1 为探活改写丢断言锚、已修；2 为 5 秒步超时）、E2E `80 passed / 2 failed`，失败明示 `NIGHTLY REGRESSION FAILED` + 三份报告归档；#5/#9 clamd 未运行前置段明示红（失败路径口径实证）；#8 全链 50.9 分钟——API `21 passed`、Cucumber `444 scenarios (10 failed, 434 passed)` 失败全为 5 秒步超时/等待超时、E2E `82 passed (9.3m)` `E2E ALL PASS`，artifacts 4 件（API/Cucumber/E2E HTML + cucumber.json）；#6 后端健康检查超时、#7 运行时重启中断后 ABORTED、#10 后端中途退出 fetch failed 48 场景后人工 ABORTED。**未取得整轮全绿**：红灯全部为本机多 Agent 并行高负载（load 峰值 26）下的超时/进程被杀，无断言型产品缺陷；这正是 D0020 独立小机的理由——夜间独占机器跑才有干净信号。QA 第 91 轮同套件在错峰下零缺陷（Cucumber 444 / E2E 82）为对照。
+- **失败通知口径**：post failure 明示日志行 + 报告归档，不自动回滚/开单，QA 次日归因，汇总进开发日报；即时通知通道待 Justin 定（接法已写 README）。
+- **现状**：Jenkins 在本机运行中（127.0.0.1:18090），job 已切回 main 分支，02:00 定时已备；运行时重启会杀 Jenkins/clamd，重启后 `scripts/clamav-local.sh start` + `qa/config/jenkins/jenkins-local.sh start` 拉起（build 历史不丢）。无账号体系仅限本机回环监听，小机落位须启用安全域。
+
+### 遗留（转总控/Justin）
+
+- 独立小机环境/预算待 Justin 另说（D0020）；到位后按 README 迁移五步搬 JENKINS_HOME + 改 SCM 远端 + 凭据库 + 安全域，首跑全绿 + 停 clamd 前置红两项证据齐后启用定时。
+- 本机整轮全绿待夜间独占时段自然产生（02:00 定时），晨报核对 build 结果归因。
+
+## 2026-12-21 · 迁移第三十九支落定（PDA 扫码面三表，Infra Owner，分支 feat/infra-pda-migration）
+
+- **背景**：PDA 扫码面后端一期（Justin 已批准开始 PDA 开发，设计 `开发文档/PDA联动设计-20261220.md` §5.2，契约 WMS v1.0.27）提出草案 `V20261220220000__add_pda_scan_tables.sql`——新表 `wms_pda_device`（设备注册表：绑定仓库、凭证只存 SHA-256 哈希、停用开关、心跳留痕，`(tenant_id, device_serial)` 唯一）/ `wms_pda_bind_token`（一次性绑定令牌只存哈希、24h 过期、消费留痕）/ `wms_pda_scan_action`（扫码动作留痕+幂等键，`(tenant_id, device_id, client_action_id)` 唯一，重发回原回执）。存量口径：三表空起步、无回填。表数 132 → **135 实体/集合表**。
+- **顺序核对（本批关键修正）**：草案时间戳 `20261220220000` 早于已落定第三十八支 `V20261221090000`（充值凭证附件，2026-12-20 落定、132 表）；Flyway 配置未开 out-of-order（application.yml/dev/prod 均无此项，默认 false），已应用 38 支的环境再引入低版本未应用迁移会校验报错。草案未落定、未进共享环境，按并行撞号惯例**顺延改名** `V20261221120000__add_pda_scan_tables.sql`，为第三十九支；DDL 一字未动，既有 38 支原文未动。任一环境如曾以草案原号应用过本支（本机隔离库外未见），须 reset 后重跑全链。
+- **审核结论**：三表列与实体逐项一致——`wms_pda_device` 16 列（BaseEntity 六列 + 业务十列，含长度/可空，enabled 默认 true）、`wms_pda_bind_token` 11 列（六 + 五）、`wms_pda_scan_action` 16 列（六 + 十）；唯一约束 `uq_wms_pda_device_serial` / `uq_wms_pda_scan_action_idem` 与实体 `@UniqueConstraint` 一致。**落定修正：仅版本号顺延改名**（见上），DDL 与草案一字未动。
+- **空库全链（隔离库 fleex_m39，PG 15539/应用 18139，ddl-auto=validate，devseed）**：日志原文 `Successfully applied 39 migrations to schema "public", now at version v20261221120000`；健康 UP、种子装载完成，`dev-smoke.sh` 尾行 `SMOKE ALL PASS`。回读 flyway=39、public 表=136（135 实体/集合表 + flyway_schema_history）、三表列数 16/11/16。
+- **pg_catalog 实建核对**：三表主键 + 两条唯一约束定义与落定文件逐项相符（`uq_wms_pda_device_serial UNIQUE (tenant_id, device_serial)`、`uq_wms_pda_scan_action_idem UNIQUE (tenant_id, device_id, client_action_id)`）。
+- **约束探针（直写实测，8 路全符）**：设备首行放行且 enabled 默认 true；同租户同序列号被 `uq_wms_pda_device_serial` 按名拦截；异租户同序列号放行；绑定令牌行放行；扫码动作首行放行；同租户同设备同 client_action_id 被 `uq_wms_pda_scan_action_idem` 按名拦截；异设备同 client_action_id 放行；warehouse_id 空被 not-null 拦截。探针行清理零残留（三表回读 0 行）。
+- **存量升级路径（库 fleex_m39_stock，PG 15540/应用 18140）**：先以 `--spring.flyway.target=20261221090000` 应用 38 支（PDA 三表不存在，实测 pda_tables=0），再全链 validate 启动：`Successfully applied 1 migration … now at version v20261221120000`，`Started FleexApplication` validate 冷启通过、健康 UP——第 39 支恰应用 1 支，三表空起步（0 行）。这同时实证顺延改名后已应用 38 支的环境可平滑升级、无 out-of-order 报错。
+- **后端回归**：定向 `PdaScanEndpointsTest` 2 例全绿（`Tests run: 2, Failures: 0, Errors: 0`，BUILD SUCCESS）。后端全量整轮曾启动，首模块 fleex-inventory 因并行包 embedded-PG 同端口（15441）碰撞致 `relation "inv_inventory" does not exist` 4 例 Errors 中断（非产品缺陷、与本批改名/文档变更无关）；并行线持续占用 surefire，本批未整轮重跑全量，合并前由总控/QA 错峰整轮复跑为准，如实登记不冒充全绿。
+- 复验后已停隔离应用与隔离 PG（15539/15540）。共享 dev 未触碰。
+
+### 落定处置（本批同批完成）
+
+- 迁移文件顺延改名 `V20261221120000`，头注改为落定版并注明改名理由与审核结论。
+- `database/migrations/README.md` 草案条目改为第三十九支已落定：「39 支覆盖全部 135 实体/集合表」（原条目误记第三十八支/134 表，与已落定 38 支撞号，一并订正）。
+- `database/schema/platform-extension-tables.md` PDA 节标题去草案注转第三十九支；`database/schema/README.md` 状态行同步第三十九支落定、覆盖 135 表。
+- `backend/fleex-app/src/main/resources/application-dev.yml` 头注迁移口径同步为「39 支，135 表」（仅头注文字）；backend/README PDA 扫码面节迁移行同步订正（第三十九支/新版本号/132→135/已落定）。
+
+### 遗留（转总控）
+
+- QA 接：PDA 扫码面黑盒腿（设备注册/绑定令牌一次性/凭证守卫/动作幂等/离线补传，backend PDA 节接续）。
+- Flutter 扫描端与 OMP 设备管理页为各自包范围，不在本批。

@@ -10,6 +10,8 @@ import java.util.Optional;
 public interface ProductRepository extends JpaRepository<Product, Long> {
     boolean existsByTenantIdAndCustomerIdAndSku(Long tenantId, Long customerId, String sku);
     Optional<Product> findByTenantIdAndId(Long tenantId, Long id);
+    List<Product> findByTenantIdAndBarcode(Long tenantId, String barcode);
+    List<Product> findByTenantIdAndSku(Long tenantId, String sku);
     List<Product> findByTenantIdAndCustomerId(Long tenantId, Long customerId);
     /** 产品目录（租户维度）：按客户、SKU 升序稳定呈现 */
     List<Product> findByTenantIdOrderByCustomerIdAscSkuAsc(Long tenantId);

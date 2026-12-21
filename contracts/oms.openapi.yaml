@@ -1,9 +1,17 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMS 客户端 API
-  version: 1.0.36
+  version: 1.0.37
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.37（2026-12-20，深挖五轮充值凭证文件体，
+    backend/README §125）新增 3 个操作（102 → 105）：POST
+    /api/oms/billing/recharges/{id}/voucher 本客户待审充值单凭证上传
+    （multipart 单文件流式 ≤10MB + 文件头校验 + ClamAV fail-closed，
+    单单最多 5 份，他客户单 404）、GET 同路径凭证清单、GET
+    .../voucher/{attachmentId}/download 下载代理（READY 才可下，
+    隔离/他客户 404）。迁移第三十八支草案待 Infra 落定。需知会
+    Frontend（充值页凭证上传接线）与 QA（凭证腿）。
     变更记录：1.0.36（2026-12-20，深挖三轮 OMS id 型端点归属 + 充值幂等键，
     backend/README §122）无操作增减（102 不变）：入库提交/取消/状态、出库提交/
     确认截断/取消/改邮编/改渠道、账单确认均以 account 归属客户定界，他客户
@@ -1405,6 +1413,43 @@ paths:
         - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
+  /api/oms/billing/recharges/{id}/voucher:
+    post:
+      tags: [billing]
+      summary: 上传充值凭证文件体（本客户待审单，≤10MB，文件头校验+扫描 fail-closed，他客户 404）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Account', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, format: binary}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [billing]
+      summary: 本客户充值单凭证清单（READY/QUARANTINED 状态明示）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Account', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/billing/recharges/{id}/voucher/{attachmentId}/download:
+    get:
+      tags: [billing]
+      summary: 下载充值凭证（后端鉴权代理，仅 READY，他客户/隔离 404）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+        - $ref: '#/components/parameters/Id'
+        - {name: attachmentId, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {description: 凭证文件体流}
+        '404': {$ref: '#/components/responses/Error'}
   /api/oms/permissions/tree:
     get:
       tags: [platform]

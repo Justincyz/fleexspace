@@ -137,3 +137,9 @@ OMS 登录弹窗「一次确认」的账号维度留痕：待确认集 = 客户�
 ### platform_responsibility_vacuum_todo — 数据范围真空待办
 
 紧急停用绕过拦截后的落点队列。列：BaseEntity 六列 + `employee_id` 非空（待办责任人）+ `customer_id` / `warehouse_id` 可空（按维度落点）+ `dimension` varchar(24) 非空（WMS_WAREHOUSE / OMP_WAREHOUSE / VISIBLE_CUSTOMER，CHECK）+ `reason` varchar(512) 非空 + `status` varchar(16) 非空（PENDING / RESOLVED，CHECK）+ `resolved_by` / `resolved_at` 可空。约束：`ck_platform_responsibility_vacuum_todo_target`（客户维须 customer_id 非空且 warehouse_id 空；仓库维须 warehouse_id 非空，customer_id 可作在途客户上下文）、`ck_platform_responsibility_vacuum_todo_reason`（reason 非空白）、`ck_platform_responsibility_vacuum_todo_resolution`（PENDING 须 resolved_by/resolved_at 均空；RESOLVED 须二者非空且 resolved_by 非空白）。索引：`idx_platform_responsibility_vacuum_todo_owner`（tenant_id, employee_id, status）、`idx_platform_responsibility_vacuum_todo_status`（tenant_id, status）。
+
+## PDA 扫码面三表（第三十九支，2026-12-20 草案、2026-12-21 落定）
+
+- `wms_pda_device`：设备注册表，绑定仓库，凭证只存 SHA-256 哈希，`enabled=false` 即全扫码端点 403；`(tenant_id, device_serial)` 唯一，心跳回写版本/电量/待同步条数。
+- `wms_pda_bind_token`：一次性绑定令牌，只存哈希，24h 过期，消费留痕（consumed_at/consumed_device_id）。
+- `wms_pda_scan_action`：扫码动作留痕与幂等键，`(tenant_id, device_id, client_action_id)` 唯一，重发回原回执；审计双记 employee_account + device_id。

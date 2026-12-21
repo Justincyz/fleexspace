@@ -39,7 +39,9 @@ import {
   type EmployeeDto,
   type ResponsibilityActor,
   pageErrorText,
+  createDirtyTracker,
 } from '@fleex/shared'
+import { useDirtyLeaveGuard } from '@fleex/ui-shell'
 import { session } from '../session'
 import { useMenuGate } from '../menu-gate'
 
@@ -196,7 +198,7 @@ async function loadBindingPages(): Promise<CustomerResponsibleEmployeeDto[]> {
       total = result?.total ?? items.length
     } else {
       const result = listBindingsLocal(mockState, { page, size: 200 })
-      if (!result.ok || !result.value) throw new Error(`[${result.code}] ${result.message}`)
+      if (!result.ok || !result.value) throw new Error(`${pageErrorText(result)}`)
       items = result.value.items
       total = result.value.total
     }
@@ -222,8 +224,7 @@ async function loadResponsibility() {
     }
     bindingsLoaded.value = true
   } catch (error) {
-    bindingError.value =
-      pageErrorText(error)
+    bindingError.value = pageErrorText(error)
     bindings.value = []
     bindingsLoaded.value = false
   }
@@ -323,7 +324,7 @@ async function submitBinding(employeeId: number | null) {
     } else {
       const customerId = ensureMockCustomer(row)
       const result = setCustomerBindingLocal(mockState, customerId, employeeId, actor.value)
-      if (!result.ok || !result.value) throw new Error(`[${result.code}] ${result.message}`)
+      if (!result.ok || !result.value) throw new Error(`${pageErrorText(result)}`)
       bindingDialog.warnings = result.value.warnings
       mockVersion.value += 1
     }
@@ -336,8 +337,7 @@ async function submitBinding(employeeId: number | null) {
     )
   } catch (error) {
     // 403/409 后端原文呈现（权限双保险的最终判定）
-    bindingDialog.error =
-      pageErrorText(error)
+    bindingDialog.error = pageErrorText(error)
   }
 }
 
@@ -530,8 +530,7 @@ async function submitResetPassword() {
       resetDialog.newPassword,
     )
   } catch (error) {
-    resetDialog.error =
-      pageErrorText(error)
+    resetDialog.error = pageErrorText(error)
     return
   }
   const code = resetDialog.customerCode
@@ -585,6 +584,18 @@ const createResponsibleCandidates = computed(() =>
   employeeCandidates.value.filter((e) => e.status === 'ENABLED'),
 )
 
+// 深挖九轮：客户编辑弹窗脏守卫（表单 + 负责员工/初始密码一并判定）
+const customerSnapshot = () => ({
+  form: { ...form, usableWarehouses: [...form.usableWarehouses], balances: { ...form.balances } },
+  formResponsibleId: formResponsibleId.value,
+  formAdminPassword: formAdminPassword.value,
+})
+const customerDirtyTracker = createDirtyTracker(customerSnapshot())
+useDirtyLeaveGuard(
+  () => dialogVisible.value && customerDirtyTracker.isDirty(customerSnapshot()),
+  'omp-customer-dirty-leave-dialog',
+)
+
 function openCreate() {
   editingCode.value = null
   Object.assign(form, {
@@ -607,12 +618,14 @@ function openCreate() {
   formResponsibleId.value = ''
   formAdminPassword.value = ''
   dialogVisible.value = true
+  customerDirtyTracker.markClean(customerSnapshot())
 }
 
 function openEdit(row: CustomerRecord) {
   editingCode.value = row.code
   Object.assign(form, { ...row, balances: { ...row.balances } })
   dialogVisible.value = true
+  customerDirtyTracker.markClean(customerSnapshot())
 }
 
 // --- 计费维护（预警余额 + 授信矩阵；计费设置面接线包 2026-12-08，契约 OMP v1.0.10） ---
@@ -795,9 +808,7 @@ async function saveCustomer() {
       const customerId = ensureMockCustomer(row)
       const result = setCustomerBindingLocal(mockState, customerId, responsibleId, actor.value)
       if (!result.ok) {
-        ElMessage.warning(
-          `客户 ${form.code} 已创建，但负责员工绑定失败：[${result.code}] ${result.message}`,
-        )
+        ElMessage.warning(`客户 ${form.code} 已创建，但负责员工绑定失败：${pageErrorText(result)}`)
         dialogVisible.value = false
         return
       }

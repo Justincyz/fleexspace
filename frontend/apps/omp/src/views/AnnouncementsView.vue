@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { confirmBox } from '../confirm'
 import {
@@ -18,6 +19,9 @@ import {
   createLocalAnnouncementAttachmentStore,
   createOmpAnnouncement,
   appendAnnouncementAttachment,
+  createDirtyTracker,
+  dirtyLeaveMessage,
+  guardBeforeUnload,
   discardAnnouncementLocal,
   discardOmpAnnouncement,
   downloadOmpAnnouncementAttachment,
@@ -176,7 +180,7 @@ function applySearch() {
       createdToIso: toIso(createdTo.value),
     })
     if (!probe.ok) {
-      pageError.value = `[${probe.code}] ${probe.message}`
+      pageError.value = `${pageErrorText(probe)}`
       return
     }
   }
@@ -309,6 +313,32 @@ const form = reactive<{
 
 const canManageEditorAttachments = computed(() => editingRow.value?.status === 'DRAFT')
 
+/** 脏表单离开提示（深挖四轮）：编辑弹窗打开且表单偏离打开时基线，离开页面先确认 */
+const dirtyTracker = createDirtyTracker({ ...form, targetCustomerIds: [...form.targetCustomerIds] })
+const isEditorDirty = () =>
+  dialogVisible.value &&
+  dirtyTracker.isDirty({ ...form, targetCustomerIds: [...form.targetCustomerIds] })
+let disposeUnloadGuard: (() => void) | undefined
+onMounted(() => {
+  disposeUnloadGuard = guardBeforeUnload(isEditorDirty)
+})
+onBeforeUnmount(() => disposeUnloadGuard?.())
+onBeforeRouteLeave(async () => {
+  if (!isEditorDirty()) return true
+  try {
+    await confirmBox(dirtyLeaveMessage(), '未保存修改', {
+      type: 'warning',
+      testId: 'omp-announcements-dirty-leave-dialog',
+    })
+    return true
+  } catch {
+    return false
+  }
+})
+function markEditorClean() {
+  dirtyTracker.markClean({ ...form, targetCustomerIds: [...form.targetCustomerIds] })
+}
+
 function openCreate() {
   editingRow.value = null
   form.title = ''
@@ -319,6 +349,7 @@ function openCreate() {
   editorAttachments.value = []
   pendingUploads.value = []
   dialogError.value = ''
+  markEditorClean()
   dialogVisible.value = true
 }
 
@@ -332,6 +363,7 @@ function openEdit(row: AnnouncementRecord) {
   editorAttachments.value = row.attachments.map((att) => ({ ...att }))
   pendingUploads.value = []
   dialogError.value = ''
+  markEditorClean()
   dialogVisible.value = true
 }
 
@@ -501,6 +533,7 @@ async function saveAnnouncement() {
           announcementSavePayload(input),
         )
         ElMessage.success('公告已保存')
+        markEditorClean()
         await loadList()
         dialogVisible.value = false
       } else {
@@ -510,6 +543,7 @@ async function saveAnnouncement() {
         editingRow.value = created
         editorAttachments.value = created.attachments.map((att) => ({ ...att }))
         ElMessage.success('公告已新建（草稿），可继续上传附件')
+        markEditorClean()
         await loadList()
       }
     } else {
@@ -522,7 +556,7 @@ async function saveAnnouncement() {
             operator: 'omp-operator',
           })
       if (!result.ok || !result.value) {
-        dialogError.value = `[${result.code}] ${result.message}`
+        dialogError.value = `${pageErrorText(result)}`
         return
       }
       const wasCreate = !editingRow.value
@@ -532,8 +566,10 @@ async function saveAnnouncement() {
         editingRow.value = cloneAnnouncementRecord(result.value.saved)
         editorAttachments.value = []
         ElMessage.success('公告已新建（草稿），可继续上传附件')
+        markEditorClean()
       } else {
         ElMessage.success('公告已保存')
+        markEditorClean()
         dialogVisible.value = false
       }
     }
@@ -558,7 +594,7 @@ async function publishRow(row: AnnouncementRecord) {
         attachmentBodies: mockAttachmentStore.bodies,
       })
       if (!result.ok || !result.value) {
-        pageError.value = `[${result.code}] ${result.message}`
+        pageError.value = `${pageErrorText(result)}`
         return
       }
       mockRows.value = result.value.rows
@@ -595,7 +631,7 @@ async function discardRow(row: AnnouncementRecord) {
         nowIso: new Date().toISOString(),
       })
       if (!result.ok || !result.value) {
-        pageError.value = `[${result.code}] ${result.message}`
+        pageError.value = `${pageErrorText(result)}`
         return
       }
       mockRows.value = result.value.rows

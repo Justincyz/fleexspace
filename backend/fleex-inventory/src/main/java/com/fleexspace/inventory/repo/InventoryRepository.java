@@ -120,4 +120,17 @@ public interface InventoryRepository extends JpaRepository<Inventory, Long> {
                                        @Param("warehouseId") Long warehouseId,
                                        @Param("productId") Long productId,
                                        @Param("quality") Inventory.Quality quality);
+
+    /** 深挖十轮：上架/移库完成目标行经行锁取行（find-or-create 临界区由库位行锁另行串行化）。 */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select i from Inventory i where i.tenantId = :tenantId and i.customerId = :customerId"
+            + " and i.warehouseId = :warehouseId and i.productId = :productId"
+            + " and i.locationId = :locationId and i.batchNo = :batchNo and i.quality = :quality")
+    Optional<Inventory> findByGrainLocked(@Param("tenantId") Long tenantId,
+                                          @Param("customerId") Long customerId,
+                                          @Param("warehouseId") Long warehouseId,
+                                          @Param("productId") Long productId,
+                                          @Param("locationId") Long locationId,
+                                          @Param("batchNo") LocalDate batchNo,
+                                          @Param("quality") Inventory.Quality quality);
 }

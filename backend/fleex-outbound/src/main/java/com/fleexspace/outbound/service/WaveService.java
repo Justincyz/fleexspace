@@ -11,6 +11,8 @@ import com.fleexspace.outbound.domain.OutboundOrder;
 import com.fleexspace.outbound.domain.WaveOrder;
 import com.fleexspace.outbound.domain.WavePickLine;
 import com.fleexspace.outbound.domain.WaveRule;
+import com.fleexspace.outbound.domain.OutboundException;
+import com.fleexspace.outbound.repo.OutboundExceptionRepository;
 import com.fleexspace.outbound.repo.OutboundLineRepository;
 import com.fleexspace.outbound.repo.OutboundOrderRepository;
 import com.fleexspace.outbound.repo.WaveOrderRepository;
@@ -40,6 +42,7 @@ public class WaveService {
     private final InventoryLockRepository lockRepository;
     private final InventoryRepository inventoryRepository;
     private final OutboundDocNoGenerator docNoGenerator;
+    private final OutboundExceptionRepository exceptionRepository;
 
     public WaveService(WaveOrderRepository waveRepository,
                        WaveRuleRepository ruleRepository,
@@ -48,7 +51,8 @@ public class WaveService {
                        OutboundLineRepository lineRepository,
                        InventoryLockRepository lockRepository,
                        InventoryRepository inventoryRepository,
-                       OutboundDocNoGenerator docNoGenerator) {
+                       OutboundDocNoGenerator docNoGenerator,
+                       OutboundExceptionRepository exceptionRepository) {
         this.waveRepository = waveRepository;
         this.ruleRepository = ruleRepository;
         this.pickLineRepository = pickLineRepository;
@@ -57,6 +61,7 @@ public class WaveService {
         this.lockRepository = lockRepository;
         this.inventoryRepository = inventoryRepository;
         this.docNoGenerator = docNoGenerator;
+        this.exceptionRepository = exceptionRepository;
     }
 
     public WaveRule createRule(Long tenantId, String name, Long warehouseId, int maxOrdersPerWave,
@@ -79,10 +84,15 @@ public class WaveService {
         if (orderIds == null || orderIds.isEmpty()) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "手工波次至少勾选一单");
         }
+        // 深挖十轮：重复勾选同一单明示拒绝（拣货行不得双倍）；订单按 id 升序行锁取单，
+        // 并发双建波/建波 vs 截单串行化且不互等死锁。
+        if (orderIds.stream().distinct().count() != orderIds.size()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "手工波次勾选含重复出库单");
+        }
         List<OutboundOrder> orders = new ArrayList<>();
         Long warehouseId = null;
-        for (Long orderId : orderIds) {
-            OutboundOrder order = orderRepository.findByTenantIdAndId(tenantId, orderId)
+        for (Long orderId : orderIds.stream().sorted().toList()) {
+            OutboundOrder order = orderRepository.findByTenantIdAndIdLocked(tenantId, orderId)
                     .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "出库单不存在: " + orderId));
             assertWaveCandidate(order);
             if (warehouseId == null) {
@@ -121,7 +131,24 @@ public class WaveService {
                     "待波次单量 " + candidates.size() + " 小于每波上限 " + rule.getMaxOrdersPerWave()
                             + "，且规则「" + rule.getName() + "」未勾选不足量单独成波，本次不生成波次");
         }
-        List<OutboundOrder> picked = candidates.stream().limit(rule.getMaxOrdersPerWave()).toList();
+        // 深挖十轮：候选快照后逐单行锁复检（并发截单/建波后状态已变者剔除，不重复入波）
+        List<OutboundOrder> picked = new ArrayList<>();
+        for (OutboundOrder candidate : candidates.stream()
+                .sorted(java.util.Comparator.comparing(OutboundOrder::getId)).toList()) {
+            if (picked.size() >= rule.getMaxOrdersPerWave()) {
+                break;
+            }
+            OutboundOrder locked = orderRepository.findByTenantIdAndIdLocked(tenantId, candidate.getId())
+                    .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "出库单不存在: " + candidate.getId()));
+            if (locked.getWmsStatus() == OutboundOrder.WmsStatus.PENDING
+                    && locked.getInterceptionStatus() == OutboundOrder.InterceptionStatus.NONE) {
+                picked.add(locked);
+            }
+        }
+        if (picked.isEmpty()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "当前无待处理出库单可成波（仓库 " + rule.getWarehouseId() + "）");
+        }
         return buildWave(tenantId, rule.getWarehouseId(), WaveOrder.Type.RULE, rule.getName(), picked, operator);
     }
 
@@ -190,8 +217,22 @@ public class WaveService {
     /** 拣货完成：波次内全部订单转待复核。 */
     @Transactional
     public WaveOrder completePicking(Long tenantId, Long waveId, String operator) {
-        WaveOrder wave = getWave(tenantId, waveId);
-        for (OutboundOrder order : orderRepository.findByTenantIdAndWaveId(tenantId, waveId)) {
+        // 深挖十轮：订单（id 升序）→波次行锁序与标记异常/截单摘单一致；
+        // 已消散/已完成波次不可再完成拣货，已拣货完成重复触发幂等返回。
+        List<OutboundOrder> waveOrders = orderRepository.findByTenantIdAndWaveId(tenantId, waveId).stream()
+                .map(OutboundOrder::getId).sorted()
+                .map(id -> orderRepository.findByTenantIdAndIdLocked(tenantId, id).orElseThrow())
+                .toList();
+        WaveOrder wave = waveRepository.findByTenantIdAndIdLocked(tenantId, waveId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "波次不存在: " + waveId));
+        if (wave.getStatus() == WaveOrder.Status.PICKING_DONE) {
+            return wave;
+        }
+        if (wave.getStatus() != WaveOrder.Status.OPEN) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "波次当前状态不可完成拣货: " + wave.getStatus());
+        }
+        for (OutboundOrder order : waveOrders) {
             // 截单处理中的订单不推进作业（TC-WP06-008 硬拦截）：留在拣货中，待截单终态后继续或摘单
             if (order.getWmsStatus() == OutboundOrder.WmsStatus.PICKING
                     && order.getInterceptionStatus() == OutboundOrder.InterceptionStatus.NONE) {
@@ -212,10 +253,16 @@ public class WaveService {
      */
     @Transactional
     public OutboundOrder markAbnormalInWave(Long tenantId, Long orderId, String operator) {
-        OutboundOrder order = orderRepository.findByTenantIdAndId(tenantId, orderId)
+        OutboundOrder order = orderRepository.findByTenantIdAndIdLocked(tenantId, orderId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "出库单不存在: " + orderId));
         if (order.getWaveId() == null) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "订单不在波次内，不可标记异常");
+        }
+        // 深挖十轮：仅拣货中订单可标记异常——已复核/已打包/已出库订单 waveId 仍在，
+        // 不得被打回异常挂起（状态机完整性）。
+        if (order.getWmsStatus() != OutboundOrder.WmsStatus.PICKING) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "仅拣货中订单可标记异常，当前: " + order.getWmsStatus());
         }
         Long waveId = order.getWaveId();
         detachFromWave(tenantId, order, operator);
@@ -231,7 +278,7 @@ public class WaveService {
      */
     @Transactional
     public void detachOrderForInterception(Long tenantId, Long orderId, String operator) {
-        OutboundOrder order = orderRepository.findByTenantIdAndId(tenantId, orderId)
+        OutboundOrder order = orderRepository.findByTenantIdAndIdLocked(tenantId, orderId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "出库单不存在: " + orderId));
         if (order.getWaveId() == null) {
             return;
@@ -244,11 +291,18 @@ public class WaveService {
     /** 移除异常：异常挂起 → 回待处理，可重新建波（TC-WP05-005）。 */
     @Transactional
     public OutboundOrder removeAbnormal(Long tenantId, Long orderId, String operator) {
-        OutboundOrder order = orderRepository.findByTenantIdAndId(tenantId, orderId)
+        OutboundOrder order = orderRepository.findByTenantIdAndIdLocked(tenantId, orderId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "出库单不存在: " + orderId));
         if (order.getWmsStatus() != OutboundOrder.WmsStatus.ABNORMAL_HOLD) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
                     "订单未处于异常挂起状态: " + order.getWmsStatus());
+        }
+        // 深挖十轮：已确认异常（OPEN 异常单在队）必须经异常单处置出清，
+        // 不得经移除异常绕过回主线（否则异常单处置时可释放取消已回主线订单）。
+        if (exceptionRepository.existsByTenantIdAndOutboundOrderIdAndStatus(
+                tenantId, orderId, OutboundException.Status.OPEN)) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "本单已有待处置异常单，请经异常单处置出清，不可直接移除异常");
         }
         order.setWmsStatus(OutboundOrder.WmsStatus.PENDING);
         order.setUpdatedBy(operator);
@@ -294,7 +348,8 @@ public class WaveService {
 
     private void dissolveIfEmpty(Long tenantId, Long waveId, String operator) {
         if (orderRepository.findByTenantIdAndWaveId(tenantId, waveId).isEmpty()) {
-            WaveOrder wave = getWave(tenantId, waveId);
+            WaveOrder wave = waveRepository.findByTenantIdAndIdLocked(tenantId, waveId)
+                    .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "波次不存在: " + waveId));
             wave.setStatus(WaveOrder.Status.DISSOLVED);
             wave.setUpdatedBy(operator);
             waveRepository.save(wave);

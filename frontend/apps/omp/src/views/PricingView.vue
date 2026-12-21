@@ -58,7 +58,9 @@ import {
   type RentTableRecord,
   type RentTierRecord,
   pageErrorText,
+  createDirtyTracker,
 } from '@fleex/shared'
+import { useDirtyLeaveGuard } from '@fleex/ui-shell'
 import BillingWeightPipelineForm from '../components/BillingWeightPipelineForm.vue'
 
 const props = defineProps<{ tab?: 'freight' | 'fees' | 'plans' | 'rent' | 'settings' }>()
@@ -386,6 +388,12 @@ const eligibleCustomers = computed(() =>
       ),
 )
 
+const planDirtyTracker = createDirtyTracker(planForm)
+useDirtyLeaveGuard(
+  () => planDialog.value && planDirtyTracker.isDirty(planForm),
+  'omp-pricing-plan-dirty-leave-dialog',
+)
+
 function openPlanCreate() {
   editingPlanId.value = null
   Object.assign(planForm, {
@@ -405,6 +413,7 @@ function openPlanCreate() {
     adjustments: [],
   })
   planDialog.value = true
+  planDirtyTracker.markClean(planForm)
 }
 
 function openPlanEdit(row: PricingPlan) {
@@ -416,6 +425,7 @@ function openPlanEdit(row: PricingPlan) {
     adjustments: row.adjustments.map((a) => ({ ...a })),
   })
   planDialog.value = true
+  planDirtyTracker.markClean(planForm)
 }
 
 function adjustmentFor(feeItemId: string): PlanAdjustment {
@@ -567,7 +577,7 @@ async function queryRentTable() {
     } catch (error) {
       if (error instanceof ApiError && error.code === 'NOT_FOUND') {
         // 未配表 404 明示（不返回空壳）：呈现后端原文，不作失败处理
-        rentNotConfigured.value = `[${error.code}] ${error.message}`
+        rentNotConfigured.value = `${pageErrorText(error)}`
         rentMinVolume.value = ''
         rentTiers.value = [blankRentTier()]
       } else {

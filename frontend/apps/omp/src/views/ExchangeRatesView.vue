@@ -158,7 +158,7 @@ async function saveRate() {
         nowIso: new Date().toISOString(),
       })
       if (!result.ok || !result.value) {
-        dialogError.value = `[${result.code}] ${result.message}`
+        dialogError.value = `${pageErrorText(result)}`
         return
       }
       mockRows.value = result.value.rows
@@ -201,7 +201,7 @@ async function removeRate(row: ExchangeRateRecord) {
         nowIso: new Date().toISOString(),
       })
       if (!result.ok || !result.value) {
-        pageError.value = `[${result.code}] ${result.message}`
+        pageError.value = `${pageErrorText(result)}`
         return
       }
       mockRows.value = result.value.rows

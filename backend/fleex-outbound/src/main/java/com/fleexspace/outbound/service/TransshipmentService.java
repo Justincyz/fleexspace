@@ -136,9 +136,11 @@ public class TransshipmentService {
         if (boxCount < 1) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "收货箱数至少为 1，不可提交 0 箱收货");
         }
-        TransshipmentLine line = lineRepository.findByTenantIdAndId(tenantId, lineId)
+        // 深挖十轮：行→单行锁序串行化收货/出库（并发双收/双出不得超量）
+        TransshipmentLine line = lineRepository.findByTenantIdAndIdLocked(tenantId, lineId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "转运行不存在: " + lineId));
-        TransshipmentOrder order = getOrder(tenantId, line.getTransshipmentOrderId());
+        TransshipmentOrder order = orderRepository.findByTenantIdAndIdLocked(tenantId, line.getTransshipmentOrderId())
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "转运单不存在"));
         if (order.getStatus() == TransshipmentOrder.Status.SHIPPED
                 || order.getStatus() == TransshipmentOrder.Status.PARTIALLY_SHIPPED) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
@@ -178,9 +180,11 @@ public class TransshipmentService {
      */
     @Transactional
     public TransshipmentOrder shipLine(Long tenantId, Long lineId, int relabelQty, String operator) {
-        TransshipmentLine line = lineRepository.findByTenantIdAndId(tenantId, lineId)
+        // 深挖十轮：行→单行锁序串行化收货/出库（并发双收/双出不得超量）
+        TransshipmentLine line = lineRepository.findByTenantIdAndIdLocked(tenantId, lineId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "转运行不存在: " + lineId));
-        TransshipmentOrder order = getOrder(tenantId, line.getTransshipmentOrderId());
+        TransshipmentOrder order = orderRepository.findByTenantIdAndIdLocked(tenantId, line.getTransshipmentOrderId())
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "转运单不存在"));
         if (!allReceived(tenantId, order.getId())) {
             // 拦截事实走独立事务留痕：本方法随异常回滚，留痕不得一同消失
             traceRecorder.recordBlocked(tenantId, order.getId(), order.getStatus().name(),

@@ -282,12 +282,12 @@ public class InterceptionService {
     }
 
     private InterceptionRequest getRequest(Long tenantId, Long requestId) {
-        return requestRepository.findByTenantIdAndId(tenantId, requestId)
+        return requestRepository.findByTenantIdAndIdLocked(tenantId, requestId) // 深挖十轮：截单单行锁
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "截单单不存在: " + requestId));
     }
 
     private OutboundOrder getOrder(Long tenantId, Long orderId) {
-        return orderRepository.findByTenantIdAndId(tenantId, orderId)
+        return orderRepository.findByTenantIdAndIdLocked(tenantId, orderId) // 深挖十轮：订单行锁
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "出库单不存在: " + orderId));
     }
 }

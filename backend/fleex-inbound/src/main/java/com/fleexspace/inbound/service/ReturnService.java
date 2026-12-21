@@ -140,7 +140,7 @@ public class ReturnService {
     /** 收货登记事件：状态转 RECEIVED 且到仓状态翻转为 ARRIVED（此后任何环节不回退）。 */
     @Transactional
     public ReturnOrder registerArrival(Long tenantId, Long returnId, String operator) {
-        ReturnOrder order = get(tenantId, returnId);
+        ReturnOrder order = getForUpdate(tenantId, returnId);
         if (order.getArrivalStatus() == ReturnOrder.ArrivalStatus.ARRIVED) {
             return order;
         }
@@ -162,7 +162,7 @@ public class ReturnService {
     @Transactional
     public ReturnOrder count(Long tenantId, Long returnId, Long lineId, int goodQty, int defectiveQty,
                              String operator) {
-        ReturnOrder order = get(tenantId, returnId);
+        ReturnOrder order = getForUpdate(tenantId, returnId);
         if (order.getStatus() != ReturnOrder.Status.RECEIVED && order.getStatus() != ReturnOrder.Status.COUNTING) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "退件单未在清点环节，不可清点");
         }
@@ -196,7 +196,7 @@ public class ReturnService {
     /** 结束清点须显式确认（清点总数达预报时领星有确认弹窗口径，复刻统一为必确认）。 */
     @Transactional
     public ReturnOrder closeCounting(Long tenantId, Long returnId, boolean confirm, String operator) {
-        ReturnOrder order = get(tenantId, returnId);
+        ReturnOrder order = getForUpdate(tenantId, returnId);
         if (!confirm) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "结束清点须确认：确认后清点结果锁定并进入处置环节");
         }
@@ -227,7 +227,7 @@ public class ReturnService {
 
     @Transactional
     public ReturnOrder processGoodPart(Long tenantId, Long returnId, Long lineId, Long locationId, String operator) {
-        ReturnOrder order = get(tenantId, returnId);
+        ReturnOrder order = getForUpdate(tenantId, returnId);
         requireCounted(order);
         ReturnLine line = line(tenantId, returnId, lineId);
         if (line.isGoodProcessed()) {
@@ -263,7 +263,7 @@ public class ReturnService {
     public ReturnOrder processDefectivePart(Long tenantId, Long returnId, Long lineId,
                                             String dispositionCode, Long locationId, String destination,
                                             String operator) {
-        ReturnOrder order = get(tenantId, returnId);
+        ReturnOrder order = getForUpdate(tenantId, returnId);
         requireCounted(order);
         ReturnLine line = line(tenantId, returnId, lineId);
         if (line.isDefectiveProcessed()) {
@@ -324,7 +324,7 @@ public class ReturnService {
             throw new BizException(ErrorCode.DESTRUCTION_APPROVAL_REQUIRED,
                     "销毁为不可逆操作，须二次确认后提交审批（领星一键无确认销毁为缺陷，不复刻）");
         }
-        ReturnOrder order = get(tenantId, returnId);
+        ReturnOrder order = getForUpdate(tenantId, returnId);
         requireCounted(order);
         ReturnLine line = line(tenantId, returnId, lineId);
         if (line.isDefectiveProcessed() || line.getCountedDefectiveQty() <= 0) {
@@ -351,12 +351,12 @@ public class ReturnService {
     /** 审批通过 → 同一事务内执行：次品先入账（落点=销毁区）再销毁扣减，审计留痕闭环。 */
     @Transactional
     public DestructionAudit approveDestruction(Long tenantId, Long auditId, String approver) {
-        DestructionAudit audit = auditRepository.findByTenantIdAndId(tenantId, auditId)
+        DestructionAudit audit = auditRepository.findByTenantIdAndIdLocked(tenantId, auditId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "销毁申请不存在: " + auditId));
         if (audit.getStatus() != DestructionAudit.Status.PENDING_APPROVAL) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "销毁申请已处理，不可重复审批");
         }
-        ReturnOrder order = get(tenantId, audit.getReturnOrderId());
+        ReturnOrder order = getForUpdate(tenantId, audit.getReturnOrderId());
         ReturnLine line = line(tenantId, order.getId(), audit.getReturnLineId());
         Inventory row = inventoryService.putaway(tenantId, new InventoryService.PutawayCommand(
                 order.getCustomerId(), order.getWarehouseId(), line.getProductId(), audit.getLocationId(),
@@ -379,7 +379,7 @@ public class ReturnService {
 
     @Transactional
     public DestructionAudit rejectDestruction(Long tenantId, Long auditId, String approver) {
-        DestructionAudit audit = auditRepository.findByTenantIdAndId(tenantId, auditId)
+        DestructionAudit audit = auditRepository.findByTenantIdAndIdLocked(tenantId, auditId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "销毁申请不存在: " + auditId));
         if (audit.getStatus() != DestructionAudit.Status.PENDING_APPROVAL) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "销毁申请已处理，不可重复审批");
@@ -410,7 +410,7 @@ public class ReturnService {
     public ReturnOrder requestReturnOutboundForCustomer(Long tenantId, String account, Long returnId,
                                                         String operator) {
         OmsAccount acc = omsAccountService.getAccount(tenantId, account);
-        ReturnOrder order = orderRepository.findByTenantIdAndId(tenantId, returnId)
+        ReturnOrder order = orderRepository.findByTenantIdAndIdLocked(tenantId, returnId)
                 .filter(o -> o.getCustomerId().equals(acc.getCustomerId()))
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "退件单不存在: " + returnId));
         return applyReturnOutbound(order, operator);
@@ -426,6 +426,12 @@ public class ReturnService {
     }
 
     // ---------------------------------------------------------------- 内部
+
+    private ReturnOrder getForUpdate(Long tenantId, Long returnId) {
+        // 深挖十轮：退件单行锁——并发双清点/双处置/双销毁审批串行化
+        return orderRepository.findByTenantIdAndIdLocked(tenantId, returnId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "退件单不存在: " + returnId));
+    }
 
     @Transactional(readOnly = true)
     public ReturnOrder get(Long tenantId, Long returnId) {

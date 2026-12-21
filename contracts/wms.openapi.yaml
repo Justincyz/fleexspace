@@ -1,8 +1,19 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · WMS 仓库作业端 API
-  version: 1.0.26
+  version: 1.0.27
   description: |
+    变更记录：1.0.27（2026-12-20，PDA 扫码面后端一期，Justin 已批准
+    开始 PDA 开发，设计 开发文档/PDA联动设计-20261220.md §5.2）新增 6 个
+    操作，WMS 操作数 109 → 115：POST /api/wms/pda/devices/register
+    （一次性绑定令牌注册设备、回设备凭证）、/devices/heartbeat（心跳+
+    强制升级标记）、/scan/resolve（条码解析三态呈现）、/scan/actions
+    （动作统一提交，clientActionId 幂等）、/sync/batch（离线批量补传
+    逐条回执）、GET /tasks/next（本仓待办任务队列）。双因子：员工令牌
+    + 设备凭证头 X-Pda-Device-Id/X-Pda-Device-Credential，设备停用 403。
+    迁移第三十八支草案待 Infra 落定。Backend 按 AGENTS.md §6 升版，
+    需知会 Frontend/移动端（Flutter 扫描端接线）与 QA（扫码腿）。
+    实现与测试见 backend/README §124。
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
     变更记录：1.0.26（2026-12-17，B16 后端小项，D0019 B16①②）无操作
     增减（109 不变）：GET /api/wms/auth/me 的 warehouses 逐仓新增
@@ -1886,6 +1897,195 @@ paths:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
         '403': {$ref: '#/components/responses/Error'}
+  /api/wms/pda/devices/register:
+    post:
+      tags: [pda]
+      summary: 设备注册（扫 OMP 绑定二维码的一次性令牌，绑定仓库）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [bindToken, deviceSerial, vendor, model, appVersion]
+              properties:
+                bindToken: {type: string, description: OMP 后台生成的一次性绑定令牌}
+                deviceSerial: {type: string}
+                vendor: {type: string, enum: [UROVO, NEWLAND, ZEBRA, HONEYWELL, PHONE, OTHER]}
+                model: {type: string}
+                appVersion: {type: string}
+      responses:
+        '200':
+          description: 注册成功，回设备凭证（仅此一次明示，端上加密存储）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deviceId: {type: integer, format: int64}
+                  warehouseId: {type: integer, format: int64}
+                  deviceCredential: {type: string}
+        '400': {description: 绑定令牌无效/过期}
+        '409': {description: 设备已注册到其他仓库}
+  /api/wms/pda/devices/heartbeat:
+    post:
+      tags: [pda]
+      summary: 设备心跳（版本/电量/待同步条数），回强制升级标记
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [appVersion]
+              properties:
+                appVersion: {type: string}
+                batteryPercent: {type: integer}
+                pendingSyncCount: {type: integer}
+      responses:
+        '200':
+          description: 心跳回执
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  forceUpgrade: {type: boolean}
+                  latestVersion: {type: string}
+        '403': {description: 设备已停用/凭证无效}
+  /api/wms/pda/scan/resolve:
+    post:
+      tags: [pda]
+      summary: 条码解析（识别码类型并回业务对象摘要与可执行动作）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [warehouseId, barcode]
+              properties:
+                warehouseId: {type: integer, format: int64}
+                barcode: {type: string}
+                symbology: {type: string, description: 码制（CODE_128/QR_CODE/...），端上通道提供}
+                context: {type: string, description: 当前作业上下文（RECEIVING/PUTAWAY/PICKING/REVIEW/STOCKTAKE），用于扫错码明示}
+      responses:
+        '200':
+          description: 解析结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  codeType: {type: string, enum: [TRACKING_NO, SKU, LOCATION, BOX, DOC_NO, DEVICE_BIND, UNKNOWN]}
+                  found: {type: boolean}
+                  summary: {type: string, description: 端上呈现摘要（如入库单号/产品名/库位编码）}
+                  refType: {type: string, description: 业务对象类型（INBOUND_ORDER/RETURN_ORDER/PRODUCT/LOCATION/...）}
+                  refId: {type: integer, format: int64}
+                  availableActions: {type: array, items: {type: string}}
+                  hint: {type: string, description: 扫错码/未匹配时的明示文案}
+  /api/wms/pda/scan/actions:
+    post:
+      tags: [pda]
+      summary: 扫码动作统一提交（clientActionId 幂等，内部转调既有服务层）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [clientActionId, action, barcode]
+              properties:
+                clientActionId: {type: string, description: 端上 UUID，(deviceId, clientActionId) 去重}
+                action:
+                  type: string
+                  enum: [ARRIVAL_SCAN, RECEIVE_BOX, PUTAWAY_LINE, PICK_CONFIRM, REVIEW_SCAN, STOCKTAKE_COUNT, TRANSFER, RETURN_COUNT]
+                barcode: {type: string}
+                refId: {type: integer, format: int64, description: 目标单据/行 id（resolve 回的 refId）}
+                qty: {type: integer}
+                locationBarcode: {type: string, description: 上架/移库的目标库位码}
+                scannedAt: {type: string, format: date-time, description: 端上扫码时刻（仓库当地时间留痕）}
+      responses:
+        '200':
+          description: 动作回执三态
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  result: {type: string, enum: [ACCEPTED, REJECTED, NEEDS_CONFIRM]}
+                  message: {type: string, description: 端上声震色反馈文案}
+                  duplicate: {type: boolean, description: 幂等命中回原回执}
+        '403': {description: 设备停用/员工无权限}
+  /api/wms/pda/sync/batch:
+    post:
+      tags: [pda]
+      summary: 离线队列批量补传（逐条回执，冲突明示不静默丢弃）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [actions]
+              properties:
+                actions:
+                  type: array
+                  maxItems: 200
+                  items:
+                    type: object
+                    required: [clientActionId, action, barcode]
+                    properties:
+                      clientActionId: {type: string}
+                      action: {type: string}
+                      barcode: {type: string}
+                      refId: {type: integer, format: int64}
+                      qty: {type: integer}
+                      locationBarcode: {type: string}
+                      scannedAt: {type: string, format: date-time}
+      responses:
+        '200':
+          description: 逐条回执（与提交同序）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  receipts:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        clientActionId: {type: string}
+                        result: {type: string, enum: [ACCEPTED, REJECTED, NEEDS_CONFIRM]}
+                        message: {type: string}
+                        duplicate: {type: boolean}
+  /api/wms/pda/tasks/next:
+    get:
+      tags: [pda]
+      summary: 本仓待办任务队列（待收货/待上架/待拣波次），端上作业列表
+      parameters:
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: limit, in: query, schema: {type: integer, default: 50, maximum: 200}}
+      responses:
+        '200':
+          description: 任务列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tasks:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        taskType: {type: string, enum: [RECEIVING, PUTAWAY, PICKING, REVIEW, STOCKTAKE]}
+                        refType: {type: string}
+                        refId: {type: integer, format: int64}
+                        docNo: {type: string}
+                        summary: {type: string}
+                        createdAt: {type: string, format: date-time}
 components:
   securitySchemes:
     BearerAuth:
