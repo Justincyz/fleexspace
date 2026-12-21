@@ -6,6 +6,7 @@ import com.fleexspace.billing.repo.RechargeOrderRepository;
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
 import com.fleexspace.masterdata.repo.CustomerRepository;
+import com.fleexspace.platform.service.AuditService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -29,12 +30,14 @@ public class RechargeService {
     private final RechargeOrderRepository rechargeRepository;
     private final BalanceLedgerService ledgerService;
     private final CustomerRepository customerRepository;
+    private final AuditService auditService;
 
     public RechargeService(RechargeOrderRepository rechargeRepository, BalanceLedgerService ledgerService,
-                           CustomerRepository customerRepository) {
+                           CustomerRepository customerRepository, AuditService auditService) {
         this.rechargeRepository = rechargeRepository;
         this.ledgerService = ledgerService;
         this.customerRepository = customerRepository;
+        this.auditService = auditService;
     }
 
     @Transactional
@@ -121,7 +124,13 @@ public class RechargeService {
             order.setSerialNo(serialNo);
         }
         order.setUpdatedBy(operator);
-        return rechargeRepository.save(order);
+        order = rechargeRepository.save(order);
+        // 深挖八轮审计完整性：修正/审核/驳回为资金动作，须留痕（detail 不落银行流水号）
+        auditService.record(tenantId, "EMPLOYEE", operator, "RECHARGE_CORRECTED",
+                "RechargeOrder", String.valueOf(order.getId()),
+                "docNo=" + order.getDocNo() + " amount=" + order.getAmount()
+                        + " currency=" + order.getCurrency());
+        return order;
     }
 
     /** OMP 审核通过：入账（余额 += 金额）并落资金流水；预警随过账后评估消退。 */
@@ -139,6 +148,10 @@ public class RechargeService {
         ledgerService.post(tenantId, order.getCustomerId(), order.getCurrency(),
                 BalanceFlow.Type.RECHARGE_CREDIT, order.getAmount(), "RECHARGE_ORDER",
                 order.getId(), order.getDocNo(), "充值审核通过入账（流水号 " + order.getSerialNo() + "）", operator);
+        auditService.record(tenantId, "EMPLOYEE", operator, "RECHARGE_APPROVED",
+                "RechargeOrder", String.valueOf(order.getId()),
+                "docNo=" + order.getDocNo() + " amount=" + order.getAmount()
+                        + " currency=" + order.getCurrency() + " customerId=" + order.getCustomerId());
         return order;
     }
 
@@ -154,7 +167,12 @@ public class RechargeService {
         order.setAuditedBy(operator);
         order.setAuditNote(note);
         order.setUpdatedBy(operator);
-        return rechargeRepository.save(order);
+        order = rechargeRepository.save(order);
+        auditService.record(tenantId, "EMPLOYEE", operator, "RECHARGE_REJECTED",
+                "RechargeOrder", String.valueOf(order.getId()),
+                "docNo=" + order.getDocNo() + " amount=" + order.getAmount()
+                        + " currency=" + order.getCurrency());
+        return order;
     }
 
     @Transactional(readOnly = true)
@@ -167,8 +185,9 @@ public class RechargeService {
         return rechargeRepository.findByTenantIdAndStatusOrderByIdAsc(tenantId, RechargeOrder.Status.PENDING);
     }
 
+    /** 资金动作统一行锁加载（深挖六轮）：修正/审核/驳回先锁单再查状态。 */
     private RechargeOrder load(Long tenantId, Long rechargeId) {
-        return rechargeRepository.findByTenantIdAndId(tenantId, rechargeId)
+        return rechargeRepository.findByTenantIdAndIdForUpdate(tenantId, rechargeId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "充值单不存在: " + rechargeId));
     }
 }

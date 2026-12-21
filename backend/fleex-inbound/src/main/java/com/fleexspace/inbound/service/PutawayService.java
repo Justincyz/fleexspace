@@ -71,7 +71,8 @@ public class PutawayService {
     @Transactional
     public PutawayOrder completeLine(Long tenantId, Long putawayOrderId, Long lineId, Long locationId, int qty,
                                      String operator) {
-        PutawayOrder po = putawayOrderRepository.findByTenantIdAndId(tenantId, putawayOrderId)
+        // 深挖十轮：上架单行锁——PDA 双扫/并发双完成恰一入账
+        PutawayOrder po = putawayOrderRepository.findByTenantIdAndIdLocked(tenantId, putawayOrderId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "上架单不存在: " + putawayOrderId));
         if (qty < 0) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "上架数量不可为负: " + qty);
@@ -87,7 +88,7 @@ public class PutawayService {
             throw new BizException(ErrorCode.VALIDATION_FAILED,
                     "上架数量超过计划: 计划 " + line.getPlannedQty() + "，已上架 " + line.getDoneQty());
         }
-        InboundOrder order = orderRepository.findByTenantIdAndId(tenantId, po.getInboundOrderId())
+        InboundOrder order = orderRepository.findByTenantIdAndIdLocked(tenantId, po.getInboundOrderId())
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "入库单不存在: " + po.getInboundOrderId()));
         LocalDate batchDate = warehouseToday(tenantId, order.getWarehouseId());
         if (line.isAsBox()) {

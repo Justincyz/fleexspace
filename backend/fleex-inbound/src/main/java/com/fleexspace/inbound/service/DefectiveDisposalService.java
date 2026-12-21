@@ -90,7 +90,7 @@ public class DefectiveDisposalService {
     /** 审批通过 → 同一事务内执行：次品出仓（DEFECTIVE_DISPOSE 流水）+ 生成弃置费用单 + 留痕闭环。 */
     @Transactional
     public DefectiveDisposal approveDisposal(Long tenantId, Long disposalId, String approver) {
-        DefectiveDisposal disposal = get(tenantId, disposalId);
+        DefectiveDisposal disposal = getForUpdate(tenantId, disposalId);
         if (disposal.getStatus() != DefectiveDisposal.Status.PENDING_APPROVAL) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "弃置单已处理，不可重复审批");
         }
@@ -108,7 +108,7 @@ public class DefectiveDisposalService {
 
     @Transactional
     public DefectiveDisposal rejectDisposal(Long tenantId, Long disposalId, String approver) {
-        DefectiveDisposal disposal = get(tenantId, disposalId);
+        DefectiveDisposal disposal = getForUpdate(tenantId, disposalId);
         if (disposal.getStatus() != DefectiveDisposal.Status.PENDING_APPROVAL) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "弃置单已处理，不可重复审批");
         }
@@ -133,6 +133,12 @@ public class DefectiveDisposalService {
             return disposalRepository.findByTenantIdAndWarehouseIdOrderByIdDesc(tenantId, warehouseId);
         }
         return disposalRepository.findByTenantIdAndWarehouseIdAndStatusOrderByIdDesc(tenantId, warehouseId, status);
+    }
+
+    private DefectiveDisposal getForUpdate(Long tenantId, Long disposalId) {
+        // 深挖十轮：弃置单行锁——并发双审批恰一执行出仓
+        return disposalRepository.findByTenantIdAndIdLocked(tenantId, disposalId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "弃置单不存在: " + disposalId));
     }
 
     // ---------------------------------------------------------------- 内部

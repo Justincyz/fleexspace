@@ -82,6 +82,11 @@ public class BalanceLedgerService {
             // 调用方须先保存费用单再过账（仓租/重算/增强三路径均已如此）。
             throw new IllegalStateException("费用单未落库不得过账（refId 将为空）: " + doc.getDocNo());
         }
+        // 深挖六轮：先锁客户行再查流水存在性——否则两事务同过 exists 检查后
+        // 在 post() 内串行双扣（客户行锁只串行化余额写，拦不住第二次过账）。
+        customerRepository.findByTenantIdAndIdForUpdate(tenantId, doc.getCustomerId())
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                        "客户不存在: " + doc.getCustomerId()));
         if (flowRepository.existsByTenantIdAndTypeAndRefDocNo(
                 tenantId, BalanceFlow.Type.FEE_CHARGE, doc.getDocNo())) {
             return;

@@ -2,6 +2,8 @@ package com.fleexspace.inbound.repo;
 
 import com.fleexspace.inbound.domain.FeeDocument;
 import org.springframework.data.jpa.repository.JpaRepository;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -11,6 +13,11 @@ import java.util.Optional;
 public interface FeeDocumentRepository extends JpaRepository<FeeDocument, Long> {
 
     Optional<FeeDocument> findByTenantIdAndId(Long tenantId, Long id);
+
+    /** 出账汇集行锁（深挖六轮）：生成账单先锁费用单再查状态，防并发双汇集重复过账。 */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select f from FeeDocument f where f.tenantId = :tenantId and f.id = :id")
+    Optional<FeeDocument> findByTenantIdAndIdForUpdate(@Param("tenantId") Long tenantId, @Param("id") Long id);
 
     /** 通用费用记录关联单据存在性校验（D0003）。 */
     Optional<FeeDocument> findByTenantIdAndDocNo(Long tenantId, String docNo);

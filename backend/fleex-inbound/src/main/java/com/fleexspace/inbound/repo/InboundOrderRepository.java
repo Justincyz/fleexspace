@@ -3,7 +3,11 @@ package com.fleexspace.inbound.repo;
 import com.fleexspace.inbound.domain.InboundOrder;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -94,4 +98,9 @@ public interface InboundOrderRepository extends JpaRepository<InboundOrder, Long
                                               @Param("warehouseIds") java.util.Collection<Long> warehouseIds,
                                               @Param("from") java.time.Instant from,
                                               @Param("toExclusive") java.time.Instant toExclusive);
+
+    /** 深挖十轮：单据状态机变更一律经悲观行锁取单串行化（查状态→改状态→落账同临界区）。 */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select e from InboundOrder e where e.tenantId = :tenantId and e.id = :id")
+    Optional<InboundOrder> findByTenantIdAndIdLocked(@Param("tenantId") Long tenantId, @Param("id") Long id);
 }

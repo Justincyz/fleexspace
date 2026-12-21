@@ -2,6 +2,8 @@ package com.fleexspace.billing.repo;
 
 import com.fleexspace.billing.domain.GenericFeeRecord;
 import org.springframework.data.jpa.repository.JpaRepository;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -11,6 +13,11 @@ import java.util.Optional;
 public interface GenericFeeRecordRepository extends JpaRepository<GenericFeeRecord, Long> {
 
     Optional<GenericFeeRecord> findByTenantIdAndId(Long tenantId, Long id);
+
+    /** 出账汇集行锁（深挖六轮）：生成账单先锁记录再查状态，防并发双汇集重复过账。 */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select r from GenericFeeRecord r where r.tenantId = :tenantId and r.id = :id")
+    Optional<GenericFeeRecord> findByTenantIdAndIdForUpdate(@Param("tenantId") Long tenantId, @Param("id") Long id);
 
     List<GenericFeeRecord> findByTenantIdAndCustomerIdOrderByIdAsc(Long tenantId, Long customerId);
 

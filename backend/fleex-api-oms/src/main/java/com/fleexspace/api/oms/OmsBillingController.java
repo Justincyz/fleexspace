@@ -4,6 +4,7 @@ import com.fleexspace.billing.domain.BalanceFlow;
 import com.fleexspace.billing.domain.Bill;
 import com.fleexspace.billing.domain.GenericFeeRecord;
 import com.fleexspace.billing.domain.RechargeOrder;
+import com.fleexspace.billing.domain.RechargeVoucherAttachment;
 import com.fleexspace.billing.freight.service.BillingTrialService;
 import com.fleexspace.billing.freight.service.FreightFacts;
 import com.fleexspace.billing.service.BalanceLedgerService;
@@ -12,6 +13,7 @@ import com.fleexspace.billing.service.BillService;
 import com.fleexspace.billing.service.FeeFacts;
 import com.fleexspace.billing.service.GenericFeeRecordService;
 import com.fleexspace.billing.service.RechargeService;
+import com.fleexspace.billing.service.RechargeVoucherService;
 import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
@@ -30,9 +32,18 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.core.io.InputStreamResource;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.multipart.MultipartFile;
 
+import java.io.IOException;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.List;
 
@@ -52,12 +63,14 @@ public class OmsBillingController {
     private final OmsOutboundAccessGuard accessGuard;
     private final BalanceWarningService balanceWarningService;
     private final GenericFeeRecordService genericFeeRecordService;
+    private final RechargeVoucherService rechargeVoucherService;
 
     public OmsBillingController(FeeDocumentService feeDocumentService, BillService billService,
                                 BalanceLedgerService ledgerService, RechargeService rechargeService,
                                 BillingTrialService trialService, OmsOutboundAccessGuard accessGuard,
                                 BalanceWarningService balanceWarningService,
-                                GenericFeeRecordService genericFeeRecordService) {
+                                GenericFeeRecordService genericFeeRecordService,
+                                RechargeVoucherService rechargeVoucherService) {
         this.feeDocumentService = feeDocumentService;
         this.billService = billService;
         this.ledgerService = ledgerService;
@@ -66,6 +79,7 @@ public class OmsBillingController {
         this.accessGuard = accessGuard;
         this.balanceWarningService = balanceWarningService;
         this.genericFeeRecordService = genericFeeRecordService;
+        this.rechargeVoucherService = rechargeVoucherService;
     }
 
     public record SubmitRechargeRequest(@NotBlank(message = "充值币种必选") String currency, @NotNull(message = "充值金额不能为空") BigDecimal amount, String serialNo,
@@ -156,6 +170,71 @@ public class OmsBillingController {
     public ApiResponse<List<RechargeOrder>> recharges(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                       @RequestParam Long customerId) {
         return ApiResponse.ok(rechargeService.listForCustomer(tenantId, customerId));
+    }
+
+
+    /** 充值凭证附件呈现（最小披露，storage_key 永不回前端）。 */
+    public record VoucherDto(Long id, Long rechargeOrderId, String fileName, String extension,
+                             String contentType, long sizeBytes, String status, String scanStatus,
+                             boolean downloadable) {
+        static VoucherDto of(RechargeVoucherAttachment att) {
+            return new VoucherDto(att.getId(), att.getRechargeOrderId(), att.getFileName(),
+                    att.getExtension(), att.getContentType(), att.getSizeBytes(),
+                    att.getStatus().name(), att.getScanStatus().name(), att.isDownloadable());
+        }
+    }
+
+    /**
+     * OMS 充值凭证上传（深挖五轮，同公告附件口径）：本客户待审充值单，
+     * multipart 单文件流式 ≤10MB + 文件头校验 + ClamAV fail-closed；
+     * 他客户单统一 404。单单最多 5 份。
+     */
+    @PostMapping(value = "/recharges/{id}/voucher", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<VoucherDto> uploadVoucher(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                 @PathVariable Long id,
+                                                 @RequestParam String account,
+                                                 @RequestPart("file") MultipartFile file)
+            throws IOException {
+        if (file == null || file.isEmpty()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "凭证附件文件为空");
+        }
+        return ApiResponse.ok(VoucherDto.of(rechargeVoucherService.uploadForOms(
+                tenantId, account, id, file.getOriginalFilename(), file.getInputStream())));
+    }
+
+    @GetMapping("/recharges/{id}/voucher")
+    public ApiResponse<List<VoucherDto>> vouchers(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                  @PathVariable Long id,
+                                                  @RequestParam String account) {
+        return ApiResponse.ok(rechargeVoucherService.listForOms(tenantId, account, id)
+                .stream().map(VoucherDto::of).toList());
+    }
+
+    /** OMS 凭证下载代理：本客户 + READY，他客户/隔离统一 404。 */
+    @GetMapping("/recharges/{id}/voucher/{attachmentId}/download")
+    public ResponseEntity<InputStreamResource> downloadVoucher(
+            @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+            @PathVariable Long attachmentId, @RequestParam String account) {
+        RechargeVoucherService.Download download =
+                rechargeVoucherService.downloadForOms(tenantId, account, id, attachmentId);
+        return voucherDownloadResponse(download);
+    }
+
+    static ResponseEntity<InputStreamResource> voucherDownloadResponse(
+            RechargeVoucherService.Download download) {
+        ContentDisposition disposition = ContentDisposition.attachment()
+                .filename(download.fileName(), StandardCharsets.UTF_8)
+                .build();
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
+                .header("X-Content-Type-Options", "nosniff")
+                .header(HttpHeaders.CACHE_CONTROL, "private, no-store")
+                .contentType(MediaType.parseMediaType(
+                        download.contentType() == null
+                                ? MediaType.APPLICATION_OCTET_STREAM_VALUE
+                                : download.contentType()))
+                .contentLength(download.sizeBytes())
+                .body(new InputStreamResource(download.body()));
     }
 
     /** 试算请求：与 OMP 试算同形态（单包裹口径），与实扣同源（BillingTrialService）。boxWeightsLb 为逐箱重量事实（lb，盘点 A12）：

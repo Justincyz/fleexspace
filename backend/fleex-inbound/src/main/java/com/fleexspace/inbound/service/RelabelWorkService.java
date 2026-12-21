@@ -62,7 +62,7 @@ public class RelabelWorkService {
 
     @Transactional
     public RelabelWorkRecord create(Long tenantId, CreateCommand cmd, String operator) {
-        ReturnOrder order = orderRepository.findByTenantIdAndId(tenantId, cmd.returnOrderId())
+        ReturnOrder order = orderRepository.findByTenantIdAndIdLocked(tenantId, cmd.returnOrderId())
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "退件单不存在: " + cmd.returnOrderId()));
         if (order.getStatus() != ReturnOrder.Status.COUNTED) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "退件单未完成清点，不可建立换标作业");
@@ -106,7 +106,7 @@ public class RelabelWorkService {
     /** 确认并开始处理：待处理 → 待拣货（UI 界面记录原文动作）。 */
     @Transactional
     public RelabelWorkRecord start(Long tenantId, Long recordId, String operator) {
-        RelabelWorkRecord record = get(tenantId, recordId);
+        RelabelWorkRecord record = getForUpdate(tenantId, recordId);
         if (record.getStatus() != RelabelWorkRecord.Status.PENDING) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "只有待处理的换标作业可开始处理");
         }
@@ -118,7 +118,7 @@ public class RelabelWorkService {
     /** 拣货确认：待拣货 → 处理中（进入装箱/换标执行）。 */
     @Transactional
     public RelabelWorkRecord pick(Long tenantId, Long recordId, String operator) {
-        RelabelWorkRecord record = get(tenantId, recordId);
+        RelabelWorkRecord record = getForUpdate(tenantId, recordId);
         if (record.getStatus() != RelabelWorkRecord.Status.TO_PICK) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "只有待拣货的换标作业可确认拣货");
         }
@@ -130,7 +130,7 @@ public class RelabelWorkService {
     /** 完成：处理中 → 已处理，录实际换标件数（计费触发量，0 为核销完成）。 */
     @Transactional
     public RelabelWorkRecord complete(Long tenantId, Long recordId, int completedQty, String operator) {
-        RelabelWorkRecord record = get(tenantId, recordId);
+        RelabelWorkRecord record = getForUpdate(tenantId, recordId);
         if (record.getStatus() != RelabelWorkRecord.Status.PROCESSING) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "只有处理中的换标作业可完成");
         }
@@ -142,6 +142,11 @@ public class RelabelWorkService {
         record.setStatus(RelabelWorkRecord.Status.COMPLETED);
         record.setUpdatedBy(operator);
         return recordRepository.save(record);
+    }
+
+    private RelabelWorkRecord getForUpdate(Long tenantId, Long recordId) {
+        return recordRepository.findByTenantIdAndIdLocked(tenantId, recordId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "换标作业记录不存在: " + recordId));
     }
 
     // ---------------------------------------------------------------- 查询面

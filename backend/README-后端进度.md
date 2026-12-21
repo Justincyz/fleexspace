@@ -3457,3 +3457,89 @@ v1.0.35（无操作增减）。新增 `FlowPaginationTest` 1 例。需知会 Fro
 - **测试**：TDD 先红后绿，新增 `OmsIdOwnershipAndRechargeIdempotencyTest` 2 例（他客户八动作面全 404 且单据状态不变、本客户状态/提交不受影响；同键同载荷回原单只落一单、同键异载荷 409、未携带两次各落一单）。后端全量回归（backend 根 `mvn -B -ntp -o -DforkCount=1 test`，跑前查无并行 surefire；首轮中途运行时重启中断已整轮重跑）`BUILD SUCCESS`、`Total time: 25:57 min`，inventory 33 / inbound 62 / outbound 60 / billing 136 / integration 7 / integration-adapters 51 / fleex-app 423 = **772 全绿，Failures 0 / Errors 0 / Skipped 0**（基线 770 只增不减，+2，surefire 求和复核一致）。
 - **未做与接续**：**Infra 接**——第三十六支迁移审核落定；**Frontend 接**——入库状态 account 接线 + 充值幂等键生成/复用；**QA 接**——跨客户 id 404 与充值幂等黑盒腿。OMP 权限节点全覆盖扩围维持 §121 登记（B16 定案外，待总控/Justin 口径）。
 - **落档证据**：本节 + 契约 OMS v1.0.36 变更注 + 迁移草案头注 + `database/migrations/README.md` 第三十六支草案条目 + `database/schema/closeout-tables.md` bl_recharge_order 节 + 各 ForCustomer 方法/`RechargeService.submit` 幂等注释，互引 backend/README §113/§121。
+
+## 123. PDA 联动挖掘与设计（2026-12-20，分支 feat/pda-linkage-design）——设计包，待 Justin 拍板
+
+- **指令与范围**：Justin 2026-12-20 要求挖掘如何与 PDA 联动（第三方手机 PDA 软件作扫描器打通）。先设计后实现：本包只产设计文档与契约草案，不写生产代码、不改正式契约、不改规格。
+- **调研结论**：三路线——工业 PDA 广播接入（优博讯 `android.intent.action.SCANRESULT`/`SCAN_BARCODE`、新大陆 `nlscan.action.SCANNER_RESULT`/`SCAN_BARCODE1`、Zebra DataWedge Intent、Honeywell Data Intent）、手机摄像头（ML Kit 免费 13 码制离线 / ZXing 维护模式 / Scandit $1,000/年起）、第三方成品（Cleverence $58–69/设备/月云版、本地 $850/$1,420 每设备，双账问题否决）。
+- **推荐方案**：自研安卓原生扫描端（否决 PWA——拿不到广播 Intent），一端双通道（四厂商广播适配层 + ML Kit 摄像头），扫描端无业务规则、每扫必有回执、clientActionId 幂等；现有 WMS 端点复用动作面（arrival-scans/receive/complete-line/pick-list/review-scan/stocktakes 等），新增扫码专用面 6 端点（设备注册/心跳、条码解析、动作统一提交、离线批量补传、任务队列）。
+- **分期**：一期到仓/收货/上架/拣货/复核，二期盘点/移库/退件，三期离线全量+设备管理后台。成本：软件零授权，国产 PDA ¥900–3,500/台。
+- **待拍板三件**：①是否按推荐路线立项；②一期作业范围；③首批硬件品牌倾向（软件全兼容，可后定）。
+- **落档证据**：`开发文档/PDA联动设计-20261220.md`（选型/架构/接口清单/分期/成本/来源）+ `contracts/pda-scan.openapi.draft.yaml`（6 端点草案，并入时 WMS v1.0.26→v1.0.27）+ 本节，三处互引。
+## 123. 深挖四轮·后端：账单审计覆盖 + 费用单生成幂等 DB 兜底（2026-12-20，分支 feat/backend-deep-sweep4）——迁移第三十七支草案
+
+- **核查面**：账单确认跨客户黑盒面（§122 已修、QA89 已黑盒六动作面，账单确认未另造景登记维持，本轮服务层复核 confirmBillForCustomer 定界无误）；调度任务幂等（十任务逐个核：认领/方案/授信到期为状态流转天然幂等，预警扫描/健康巡检/容量巡检有去重，outbox/自动确认/库存推送有状态机+退避，平台同步水位+池单 dedup，延时规则到期清留痕）；异常队列出清完整性（resolve 防重复出清、池单/预报池终态随单出清+审计，完整）；审计覆盖（逐资金动作核）。
+- **实锤一（审计缺口）**：账单审核/OMS 确认/核销/废弃四资金动作无审计留痕（仅 updatedBy），与费用调整/通用费用/异常出清口径不一致。修复：`BillService` 接 AuditService，四动作落 BILL_AUDITED/BILL_CONFIRMED（actorType CUSTOMER）/BILL_WRITTEN_OFF（含金额）/BILL_DISCARDED。
+- **实锤二（调度/生成幂等缺 DB 兜底）**：费用单生成全系先查后插去重（入库/补收/退件/次品弃置/异常件/出库/仓租日结），DB 无来源唯一约束——仓租调度与手动触发并发、完成动作并发可双单双扣。修复：实体唯一约束 + 迁移第三十七支草案 `V20261220180000` 部分唯一索引（source_ref 非空），并发输家事务回滚不双扣；存量重复来源单建索引失败明示，落定前排查。
+- **测试**：TDD 先红（2 failures：审计 0 条、同源双单落库成功）后绿，新增 `DeepSweep4AuditAndFeeDocUniqueTest` 2 例。后端全量（backend 根 `mvn -B -ntp -o -DforkCount=1 test`，跑前查无并行 surefire；首轮中途运行时重启中断已整轮重跑）`BUILD SUCCESS`、`Total time: 18:48 min`，inventory 33 / inbound 62 / outbound 60 / billing 136 / integration 7 / integration-adapters 51 / fleex-app 425 = **774 全绿，Failures 0 / Errors 0 / Skipped 0**（基线 772 只增不减，+2）。
+- **登记未做**：账单确认跨客户黑盒造景（QA 接）；OMP 权限节点全覆盖扩围维持 §121 登记；并发输家回滚后调用方重试口径（调度下轮自然重试，手动触发明示失败）登记不另造。
+- **落档证据**：本节 + 迁移草案头注 + `database/migrations/README.md` 第三十七支草案条目 + `FeeDocument` 唯一约束注释 + 测试类注释，互引 §112/§121/§122。
+
+## 124. PDA 设计 Flutter 修订（2026-12-20，分支 feat/pda-flutter-revision）——设计包，待 Justin 拍板
+
+- **指令**：Justin 追问「如果是用手机完成手持设备的开发，可以通过 Flutter 吗」。本包修订 §123 设计文档为 Flutter 路线评估，不写生产代码、不改契约/规格。
+- **结论**：可以，Flutter 为修订后推荐——一套 Dart 代码跑安卓工业 PDA + 员工安卓/iOS 手机；PDA 广播经自写 platform channel（安卓侧约百行 BroadcastReceiver→EventChannel，推荐，零第三方依赖）或现成插件（pda_scanner_plus ^1.0.0 内置厂商 profile / pda_scanner / flutter_pda_scanner_v2 / barcode_scanner_plugin 双通道，多为 0.x 单作者，不押注生产链路）；摄像头 mobile_scanner（CameraX+ML Kit / iOS Vision）首选、google_mlkit_barcode_scanning 备选，均免费离线。
+- **对比要点**：Flutter 胜在三端设备一套代码与开发速度，性能本场景绰绰有余；原生胜在广播最直接、无插件风险——自写 channel 已消除该差距。minSdk：Flutter 21+、PDA 存量安卓 8+ 无碍；iOS 分发需 Apple 账号/企业签名，登记不阻塞一期安卓。
+- **落档证据**：`开发文档/PDA联动设计-20261220.md`（一页结论修订 + §3.1 Flutter 评估 + 架构/分期/来源同步）+ 本节，互引 §123 原设计与契约草案 `contracts/pda-scan.openapi.draft.yaml`（不变）。
+## 125. 深挖五轮·后端：充值凭证文件体上传端点 + 费用单并发双单回滚腿（2026-12-20，分支 feat/backend-deep-sweep5）——迁移第三十八支草案
+
+- **① 充值凭证文件体**（承接 frontend §93/§95 登记）：新实体 `RechargeVoucherAttachment`（表 `bl_recharge_voucher_attachment`，迁移第三十八支草案 `V20261221090000`，表数 131→132）+ `RechargeVoucherService` 复用公告附件同一存储/文件头校验/ClamAV 扫描组件（流式 ≤10MB、伪装拒收、扫描不可用 fail-closed 拒收不落行、命中 QUARANTINED 不可下载、provider=clamav 时 require-scan 强制）。OMS `POST/GET /api/oms/billing/recharges/{id}/voucher` + 下载代理（账号定归属、他客户 404、仅待审单可上传、单单最多 5 份）；OMP `GET /api/omp/recharges/{id}/voucher` + 下载代理（审核面、隔离 404）。上传/下载写审计，storage_key 永不回前端。契约 OMS v1.0.36→**v1.0.37**（102→105 操作）、OMP v1.0.50→**v1.0.51**（225→227 操作），YAML 机械核对（OMS 86 paths/105 ops、OMP 191 paths/227 ops）。
+- **② 费用单并发双单回滚腿**（承接 §123/迁移 37）：两事务并发同源生成费用单，恰一成功一回滚、库内恰一单，黑盒级并发实证（此前仅顺序唯一断言）。
+- **测试**：TDD 先红（凭证上传 404；并发腿首跑即绿）后绿，新增 `DeepSweep5VoucherAndFeeDocConcurrencyTest` 2 例。后端全量（backend 根 `mvn -B -ntp -o -DforkCount=1 test`，跑前查无并行 surefire）：其余模块全绿（inventory 33 / inbound 62 / outbound 60 / billing 136 / integration 7 / integration-adapters 51），fleex-app 跑至 292 例零失败时 fork 被 OOM 杀（并行包内存竞争）；剩余 26 类分两段限堆补跑 52 + 79 全绿。分段合计 **772 全绿，Failures 0 / Errors 0 / Skipped 0**（fleex-app 423）。登记：与深挖四轮自报基线 774 差 4（本分支 main 实测口径，未定位差额来源、零失败零跳过，不冒充 776）。
+- **登记未做**：租户容量水位（§114）现只计公告附件，凭证量并入待 Infra 口径；凭证移除面未建（审核后定版、待审期传错靠审核驳回重提，登记）。
+- **落档证据**：本节 + 契约 OMS v1.0.37 / OMP v1.0.51 变更注 + 迁移草案头注 + `database/migrations/README.md` 第三十八支草案条目 + `database/schema/closeout-tables.md` bl_recharge_voucher_attachment 节 + `RechargeVoucherService` 类注释，互引 §114/§122/§123、frontend §93/§95。
+## 124. PDA 扫码面后端一期（2026-12-20，分支 feat/backend-pda-scan）——契约 WMS v1.0.27，迁移第三十八支草案
+
+- **指令**：Justin 已批准开始 PDA 开发（承接 §123 设计包）。先设计后实现：按 `开发文档/PDA联动设计-20261220.md` §5.2 与契约草案实现扫码专用面 6 端点，草案并入正式契约 WMS v1.0.26 → **v1.0.27**（+6 操作，109 → 115，108 paths，YAML 机械核对）。
+- **6 端点**（`PdaController`/`PdaDeviceService`/`PdaScanService`，fleex-api-wms pda 包）：`POST /api/wms/pda/devices/register`（一次性绑定令牌消费、凭证明文仅回一次只存 SHA-256 哈希、同序列号异仓 409）、`/devices/heartbeat`（版本/电量/待同步回写、低于 min-version 强制升级标记）、`/scan/resolve`（库位 LOC- 前缀/裸码、入库/出库/波次单号、SKU/产品条码、跟踪号、未知码明示 hint + 作业上下文扫错码提示）、`/scan/actions`（动作统一提交三态回执）、`/sync/batch`（离线补传逐条同序回执、上限 200）、`GET /tasks/next`（待收货/待上架/待拣波次，limit 钳制 1~200）。
+- **双因子与幂等**：员工令牌（TokenAuthFilter）+ 设备凭证头（X-Pda-Device-Id/X-Pda-Device-Credential），缺失/不符/停用/绑仓不一致一律 403；`(deviceId, clientActionId)` 唯一键幂等，重发/补传回原回执 duplicate=true 不重复落动作；动作留痕审计双记 employeeAccount+deviceId。
+- **动作映射（不复制业务规则）**：ARRIVAL_SCAN→ArrivalScanService（未匹配 NEEDS_CONFIRM 明示可建认领）、RECEIVE_BOX→InboundService.receiveBox（barcode=产品条码/SKU、refId=入库单、箱唛 PDA-<clientActionId>）、PUTAWAY_LINE→PutawayService.completeLine（refId=上架行、locationBarcode 解析库位）、PICK_CONFIRM→波次拣货清单核对确认（完成仍走 complete-picking）、REVIEW_SCAN→ReviewService.scanItem(SCAN)；STOCKTAKE_COUNT/TRANSFER/RETURN_COUNT 为二期范围明示 REJECTED 不静默。业务异常转 REJECTED 回执明示原因，不抛 500。
+- **迁移**：第三十九支 `V20261221120000` 三新表（wms_pda_device/wms_pda_bind_token/wms_pda_scan_action；草案原号 V20261220220000 因早于已落定第三十八支、Flyway 未开 out-of-order，Infra 落定时顺延改名，DDL 未动），表数 132 → 135，Infra 已审核落定（2026-12-21，见 database/README-Infra进度.md 第三十九支节）。
+- **登记未做**：OMP 绑定令牌签发端点/设备管理页（签发服务方法 `issueBindToken` 已备，随设备管理包接）；Flutter 扫描端（移动端包）；二期盘点/移库/退件动作；规格补丁单登记 PDA 作业面（设计 §9 建议，走 P 流程）。
+- **测试**：新增 `PdaScanEndpointsTest` 2 例（注册/心跳/凭证守卫 403/未知码解析/令牌一次性 400；动作 NEEDS_CONFIRM/幂等 duplicate/批量补传同序/任务队列）。全量数字见交付单。
+- **落档证据**：本节 + 契约 WMS v1.0.27 变更注 + 迁移草案头注 + `database/migrations/README.md` 第三十八支草案条目 + `database/schema/platform-extension-tables.md` PDA 节，互引 §123 设计包。无规格变更。
+
+## 128. OMP PDA 设备管理面（2026-12-21，分支 feat/backend-pda-device-mgmt）——契约 OMP v1.0.52
+
+- **背景**：承接 §124 登记「OMP 绑定令牌签发端点/设备管理页（签发服务方法已备，随设备管理包接）」，本包补 OMP 后台面，Frontend 设备管理页据此接线。
+- **4 端点**（`OmpPdaDeviceController`）：`POST /api/omp/pda/bind-tokens` 签发一次性绑定令牌（明文仅回一次供生成二维码、24h 过期、库内只存 SHA-256 哈希、未知仓库 404）；`GET /api/omp/pda/devices` 设备列表（warehouseId/enabled 筛选、分页 {items,total,page,size}、size 1~200 钳制、视图永不回 credentialHash，含电量/待同步/最后心跳）；`POST /api/omp/pda/devices/{id}/disable|enable` 停用/启用（停用即全扫码端点 403 同 authenticate 口径，他租户 id 一律 404 不泄露存在性）。
+- **审计**：签发/停用/启用落审计（PDA_BIND_TOKEN_ISSUED / PDA_DEVICE_DISABLED / PDA_DEVICE_ENABLED，操作者经 OmpActorResolver 解析），令牌明文永不落审计。
+- **结构**：PDA 设备/绑定令牌实体、仓储与 `PdaDeviceService` 由 fleex-api-wms 迁主数据层（masterdata domain/repo/service），OMP 管理面与 WMS 扫码面共用同一服务，杜绝 api→api 反向依赖；表结构不变、无迁移。
+- **契约**：OMP v1.0.51 → **v1.0.52**（+4 操作 227 → 231，195 paths，YAML 机械核对）。需知会 Frontend（设备管理页）与 QA（签发/列表/启停腿）。
+- **登记未做**：PDA 权限节点未在权限树登记（不臆造节点码，操作者解析+审计先行，节点口径待总控/Justin，同 B16 按钮级扩围登记）；绑定令牌列表/吊销面未建（24h 一次性过期自清）；设备删除不做（停用代删除口径）。
+- **测试**：TDD 先红（签发端点 404）后绿，新增 `OmpPdaDeviceEndpointsTest` 1 例（未知仓 404、签发→注册→列表不回哈希、停用心跳 403/筛选、他租户 404、启用恢复）；`PdaScanEndpointsTest` 2 例同跑绿（迁移无回归）。后端全量分段合计 **775 全绿，Failures 0 / Errors 0 / Skipped 0**（inventory 33 / inbound 62 / outbound 60 / billing 136 / integration 7 / integration-adapters 51 / fleex-app 426；全量整轮 fleex-app fork 跑至 318 例零失败被 OOM 杀、剩余 20 类分两段限堆补跑，1 例内嵌 PG 启动超时环境红单跑转绿，如实登记非单次一口气）。
+- **落档证据**：本节 + 契约 OMP v1.0.52 变更注 + `OmpPdaDeviceController`/`PdaDeviceService` 类注释，互引 §123 设计包、§124 扫码面。
+
+## 129. 深挖六轮·后端：资金面并发双过账修复 + 接口异常同因去重（2026-12-21，分支 feat/backend-deep-sweep6）
+
+- **深挖范围**：调度十任务幂等复核、异常队列出清完整性、资金面并发、契约-实现一致性抽查。
+- **调度十任务幂等结论（无实锤缺陷）**：认领到期/方案到期/授信清零靠状态过滤天然幂等（已流转行不再命中）；仓租日结靠迁移 37 来源唯一索引；预警扫描靠同键 PENDING 去重（WarningTimeoutScanTest 二跑 0 已钉）；对接冲刷 outbox dedupKey 唯一约束兜底（并发入队败者事务回滚、池单已 SHIPPED 下轮不重发）；平台健康巡检 marker 去重、附件容量 24h 去重、延时规则到期应用后状态流转——均顺序幂等。登记：outbox dispatchOne 无行锁，调度与手动触发并发可双发同一回调（对方 dedupKey 幂等消费承接，单机部署口径下登记不修）；预警 evaluate 去重为查后插，并发双扫理论可双落（调度单实例、登记）。
+- **契约-实现一致性抽查（无不一致）**：机械比对四契约（OMP v1.0.52 231 操作 / OMS v1.0.37 105 / WMS v1.0.27 115 / integration v1.3.8 15）与三端控制器映射（value=/consumes= 注解形态校正后）逐项对齐，466 操作无多无缺。
+- **实锤缺陷① 资金面并发双过账**：充值审核/账单废弃等动作「查状态→改状态→过账」全程无单据行锁——两事务同过 PENDING/未对账检查后，客户行锁（§118）只串行化余额写、拦不住第二次过账，并发双审核实测双成功双入账、双废弃双冲回。修复：RechargeOrder/Bill/FeeDocument/GenericFeeRecord 四仓储新增 `findByTenantIdAndIdForUpdate` 悲观行锁；充值修正/审核/驳回统一锁单加载，账单审核/确认/核销/废弃锁账单加载，生成账单汇集按 id 升序锁费用单+通用费用记录再查状态（升序防死锁）；`BalanceLedgerService.postFeeCharge` 改先锁客户行再查 FEE_CHARGE 流水存在性（同类查后插竞态一并关）。
+- **实锤缺陷② 接口异常同因刷屏**：`IntegrationSupportService.raise/raiseForForecast` 无去重——平台同步每 10 分钟库存回写失败同因重复落 OPEN 行，队列被同因行淹没、出清一轮下轮再刷。修复：同连接+同类型+同落点（订单池/预报池/仓库）+同原因的 OPEN 行已存在时复用既有行不落新行（同健康巡检 marker 口径）；异因独立落行，出清后同因再发可再落。仓储新增同连接同类型 OPEN 候选查询。
+- **测试**：TDD 先红后绿，新增 `DeepSweep6FundsConcurrencyAndExceptionDedupTest` 3 例（并发双审核恰一成功余额恰入账一次流水恰一条、并发双废弃恰一成功冲回恰一次余额归零、异常同因去重/异因独立/出清后再落）。后端全量（backend 根 `mvn -B -ntp -o -DforkCount=1 test`，跑前查无并行 surefire；首轮整跑被运行时重启中断、日志随 /tmp 清除，重启后整轮重跑）`BUILD SUCCESS`，`Total time: 19:36 min`，inventory 33 / inbound 62 / outbound 60 / billing 136 / integration 7 / integration-adapters 51 / fleex-app 433 = **782 例全绿，Failures 0 / Errors 0 / Skipped 0**（§128 自报 775 与本轮实测基线差额未定位、零失败零跳过，只增不减以实测为准，不冒充）。
+- **未做与接续**：outbox 双发/预警双落登记见上（单机口径）；**QA 接**——并发双审核/双废弃黑盒腿 + 异常同因去重腿。无契约变更、无迁移、无规格变更。
+- **落档证据**：本节 + 四仓储行锁方法注释 + `RechargeService.load`/`BillService.loadForUpdate`/`BalanceLedgerService.postFeeCharge`/`IntegrationSupportService.findOpenDuplicate` 代码注释，互引 §118 余额行锁、§123 深挖四轮费用单唯一索引、平台健康巡检去重口径。
+
+## 130. 深挖八轮·后端：审计完整性补齐 + 框架错误统一信封（2026-12-21，分支 feat/backend-deep-sweep8）
+
+- **深挖范围**：权限节点覆盖复核、审计完整性、分页/钳制一致性、错误码一致性。
+- **权限节点（无实锤缺陷）**：守卫挂点代码逐个对权限目录（1,275 节点按生成规则复算）核对——OMP-7.2.1/7.2.3/7.2.6 公告、OMP-10.1.1/10.1.5/10.1.7 通用费用、OMP-15.1.1 首页、OMP-11.7 对接/平台、OMP-6.4 物流优选、员工责任面 OMP-4.1.x/4.2.2/1.1.x 均存在且名称对位；`OmpActorResolver.covers` 祖先覆盖口径无绕过。OMP 权限节点全覆盖扩围维持 §121 登记（B16 定案外，待总控/Justin 口径），PDA 权限节点维持 §128 登记。
+- **分页/钳制（无实锤缺陷）**：全部 `PageRequest.of` 调用点均有前置校验（page≥0、size 1~200 非法回 400）或钳制（资金流水/PDA 设备列表/PDA 任务 limit，契约明示钳制）；拒绝与钳制两种口径均有契约文字钉住，登记不擅自统一（改口径须契约升版知会 Frontend/QA）。
+- **实锤缺陷① 审计缺口**：充值修正/审核/驳回（资金入账）、报价方案创建/审核/废弃/改有效期/挂费用项、费用项创建/更新、预警规则创建/更新/启停/删除（`AuditService.classify` 已预留 WARNING_RULE 分类却无写入方）、处置状态创建/更新（计费动作绑定）均无审计留痕，与账单四动作（§123 深挖四轮）、通用费用、选仓配置口径不一致。修复：五服务接 AuditService，新增动作 RECHARGE_CORRECTED/APPROVED/REJECTED、PRICING_PLAN_CREATED/APPROVED/DISCARDED/VALIDITY_UPDATED/FEE_ITEM_ATTACHED、FEE_ITEM_CREATED/UPDATED、WARNING_RULE_CREATED/UPDATED/ENABLED_CHANGED/DELETED、DISPOSITION_STATE_CREATED/UPDATED；detail 不落银行流水号与 webhook 目标原文（只记是否配置）；预警删除补 operator 入参（控制器传既有 OPERATOR）。
+- **实锤缺陷② 框架错误漏默认错误体**：未知路径/方法不支持/媒体类型不支持无处理器，回 Spring 默认错误体（无统一信封 code），与 O-21-01 缺参收口口径不一致。修复：`GlobalExceptionHandler` 新增三处理器，状态码维持 404/405/415，错误体统一信封（NOT_FOUND / VALIDATION_FAILED）。
+- **错误码登记（不改）**：运费模板/分区方案/燃油表/报价方案/处置状态「不存在」回 400 VALIDATION_FAILED 共 14 处，与其余 196 处 NOT_FOUND 口径不一致，但契约明示「不存在回 400」且 QA 场景钉住，改码须契约升版 + QA 同步，登记待总控裁定。
+- **测试**：TDD 先红后绿，新增 `DeepSweep8AuditCompletenessTest` 4 例（充值三动作审计且不落流水号、方案/费用项七动作审计、预警/处置六动作审计且不落 webhook 原文、框架三错误统一信封）。后端全量（backend 根 `mvn -B -ntp -o -DforkCount=1 test`，跑前查无并行 surefire；首轮整跑被运行时重启中断，重启后整轮重跑）`BUILD SUCCESS`，`Total time: 19:52 min`，inventory 33 / inbound 62 / outbound 60 / billing 136 / integration 7 / integration-adapters 51 / fleex-app 437 = **786 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 782 只增不减，+4 本包新例）。
+- **未做与接续**：**QA 接**——充值审核/方案废弃/预警规则审计黑盒腿 + 未知路径信封腿；错误码 400/404 统一与分页拒绝/钳制统一待总控裁定后另包。无契约变更、无迁移、无规格变更。
+- **落档证据**：本节 + 五服务审计接线注释（深挖八轮注记）+ `GlobalExceptionHandler` 三处理器注释 + 测试类注释，互引 §112 审计查询面、§121 权限登记、§123 账单审计。
+
+## 131. 深挖十轮·后端：单据状态机行锁串行化 + 异常落点出清复核（2026-12-21，分支 feat/backend-deep-sweep10）
+
+- **深挖范围**：库存/单据状态机完整性、异常落点复核、并发面复查。资金面并发已于 §129（深挖六轮）行锁收口，本轮查库存与单据层：全仓无 `@Version` 乐观锁，状态机普遍「查状态→改状态」无行锁，并发双动作可双跳。
+- **实锤缺陷① 并发双跳状态机（红测实证）**：出库并发双提交双双成功（库存双锁）；并发上架同账本行丢失更新（实收 20 落账 15）；盘点并发双提交双双成功（差异双计）；次品处置并发双批准双双执行；出库异常重复确认不拦截（同单多条 OPEN 异常）；盘点冻结行仍可 adjust 调整。修复：20 个仓储新增 `findByTenantIdAndIdLocked`（PESSIMISTIC_WRITE）及账本行/箱行/锁定行/入库行行锁查询，全部单据变更入口改行锁串行化——出库（提交/取消/改址/改渠道/称重/打包/删包裹/完成/快捷出库/截断确认，提交按 productId 升序锁库存防逆序死锁）、波次（建波查重+行锁复检、规则波次复检、完成拣货幂等、异常标记限 PICKING、解除异常有 OPEN 异常拦截）、复核扫描、拦截、转运、入库全动作、上架完成、认领（含到期扫描复检）、异常件、退货、换标、次品处置、库存（上架/移库以库位行作账本行 find-or-create 互斥、盘点开始/提交/取消、冻结守卫覆盖 adjust/上架/移库/次品出库、释放/扣减行锁锁定行）、箱库存、公告编辑/发布/废弃、报价方案审核/废弃/改期/挂项、费用单调整/重算。锁序统一：单据→库位→账本行；订单→波次；多行一律 id/productId 升序。
+- **实锤缺陷② 已发货单异常处置复活单据（异常落点）**：出库后扣费产生的 BALANCE_NEGATIVE/ORDER_LIMIT_EXCEEDED 异常挂在已 SHIPPED 单上，dispose 选 RETURN_TO_PENDING 会把已发货单打回 WAREHOUSE_PROCESSING（货已出仓、库存已扣，状态复活），选 RELEASE_AND_CANCEL 因无 ACTIVE 锁定行抛 NOT_FOUND 使异常永久 OPEN 无出清路径（孤儿状态）。修复：单已 SHIPPED 时处置只关闭异常（RESOLVED + 处置方式/备注留痕），不动单据；未发货维持原三处置。另：confirmAbnormal 同单已有 OPEN 的 ABNORMAL_CONFIRMED 异常时明确拒绝；removeAbnormal 有 OPEN 异常时拒绝（须走异常处置出清，不得绕过）；markAbnormalInWave 限 wmsStatus=PICKING（已复核/打包/发货单保留 waveId 不得打回异常挂起）；confirmTruncation 限 DRAFT/PENDING_SUBMIT；createManualWave 重复 orderId 明确拒绝（拣货行不双倍）；generateRuleWave 行锁复检后无可用单明确报错。
+- **实锤缺陷③ 行锁引入的自死锁（全量回归实证后修复）**：收货持入库单行锁时新品门拦截走 REQUIRES_NEW 独立事务更新同一单行 blockedReason，主事务等记录器、记录器等行锁，PG 无环可检、永久挂起（InboundReceivingTest 全量首跑挂住，jstack 实证）。修复：receive/receiveBox 先只读过新品门（独立事务可落痕），再行锁串行化并以行锁查询刷新入库行复检超收。转运拦截留痕为独立事务插入新行，无此冲突，复核无碍。
+- **登记不半修**：订单池/预报池 release 为分段事务（tx 模板分段提交），入口行锁覆盖不了全程，并发双放行仍靠 outboundOrderId 回填防重复建单的既有口径，彻底串行化须重构放行事务边界，登记待总控排期。称重/打包/删包裹在拦截态不拦截维持 TC-WP06-008 硬拦截清单口径，不臆造扩围。
+- **测试**：TDD 先红后绿，新增三类 9 例——`DeepSweep10OutboundStateConcurrencyTest` 3 例（并发双提交只锁一次、异常重复确认拒绝+removeAbnormal 不绕过、已发货异常处置只关异常不复活单）、`DeepSweep10InventoryConcurrencyTest` 4 例（并发上架不丢失、并发移库只入账一次、并发盘点提交差异只计一次、冻结行拒调整/上架）、`DeepSweep10InboundConcurrencyTest` 2 例（并发上架完成只入账一次、并发次品处置批准只执行一次）。后端全量（backend 根 `mvn -B -ntp -o -s ~/.m2/settings.xml -Dmaven.repo.local=~/.m2/repository -DforkCount=1 test`，跑前查无并行 surefire；首跑因缺陷③挂起终止，修复后入库模块 64 例先行全绿，再整轮重跑）`BUILD SUCCESS`，`Total time: 20:35 min`，inventory 37 / inbound 64 / outbound 63 / billing 136 / integration 7 / integration-adapters 51 / fleex-app 437 = **795 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 786 只增不减，+9 本包新例）。
+- **未做与接续**：**QA 接**——并发双提交/双上架完成黑盒腿、已发货单异常处置腿、异常重复确认拒绝腿；订单池放行事务边界重构登记待排期。无契约变更、无迁移、无规格变更。
+- **落档证据**：本节 + 各仓储行锁查询注释（深挖十轮注记）+ 各服务锁序/守卫注释 + 三测试类注释，互引 §129 资金行锁、异常必有落点原则、TC-WP06-008 拦截清单。

@@ -107,7 +107,7 @@ public class WarningRuleController {
 
     @DeleteMapping("/{id}")
     public ApiResponse<Void> delete(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id) {
-        ruleService.delete(tenantId, id);
+        ruleService.delete(tenantId, id, OPERATOR);
         return ApiResponse.ok(null);
     }
 

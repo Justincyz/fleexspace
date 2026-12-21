@@ -4,6 +4,7 @@ import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
 import com.fleexspace.inbound.domain.DispositionState;
 import com.fleexspace.inbound.repo.DispositionStateRepository;
+import com.fleexspace.platform.service.AuditService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -35,8 +36,11 @@ public class DispositionStateService {
     public static final String ACTION_REPAIR_QTY = "REPAIR_QTY";
 
     private final DispositionStateRepository stateRepository;
+    private final AuditService auditService;
 
-    public DispositionStateService(DispositionStateRepository stateRepository) {
+    public DispositionStateService(DispositionStateRepository stateRepository,
+                                   AuditService auditService) {
+        this.auditService = auditService;
         this.stateRepository = stateRepository;
     }
 
@@ -120,7 +124,13 @@ public class DispositionStateService {
         state.setSortOrder(sortOrder);
         state.setCreatedBy(operator);
         state.setUpdatedBy(operator);
-        return stateRepository.save(state);
+        DispositionState saved = stateRepository.save(state);
+        // 深挖八轮审计完整性：处置状态绑定计费动作，创建/更新为计费配置动作，须留痕
+        auditService.record(tenantId, "EMPLOYEE", operator, "DISPOSITION_STATE_CREATED",
+                "DispositionState", String.valueOf(saved.getId()),
+                "code=" + saved.getCode() + " scope=" + saved.getScope()
+                        + " billingAction=" + saved.getBillingAction());
+        return saved;
     }
 
     /** 修改可变字段（名称/计费动作/去向要求/排序/启停）；code、动作、适用部分不可变。 */
@@ -146,7 +156,12 @@ public class DispositionStateService {
             state.setEnabled(enabled);
         }
         state.setUpdatedBy(operator);
-        return stateRepository.save(state);
+        DispositionState saved = stateRepository.save(state);
+        auditService.record(tenantId, "EMPLOYEE", operator, "DISPOSITION_STATE_UPDATED",
+                "DispositionState", String.valueOf(saved.getId()),
+                "code=" + saved.getCode() + " scope=" + saved.getScope()
+                        + " billingAction=" + saved.getBillingAction() + " enabled=" + saved.isEnabled());
+        return saved;
     }
 
     /** 处置执行统一解析：状态须存在且启用，否则原文拦截（不写死枚举、按数据驱动）。 */

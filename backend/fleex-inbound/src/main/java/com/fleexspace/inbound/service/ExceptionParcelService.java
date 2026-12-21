@@ -287,12 +287,18 @@ public class ExceptionParcelService {
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "异常件不存在: " + parcelId));
     }
 
+    private ExceptionParcel getForUpdate(Long tenantId, Long parcelId) {
+        // 深挖十轮：异常件行锁——并发双处置/双销毁审批串行化，落点状态不双跳
+        return parcelRepository.findByTenantIdAndIdLocked(tenantId, parcelId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "异常件不存在: " + parcelId));
+    }
+
     // ---------------------------------------------------------------- 处理动作
 
     /** 移入异常区：落点更新为本仓系统虚拟库位（异常区），状态仍为待处理（落点变更不是出清）。 */
     @Transactional
     public ExceptionParcel moveToAbnormalZone(Long tenantId, Long parcelId, String remark, String operator) {
-        ExceptionParcel parcel = get(tenantId, parcelId);
+        ExceptionParcel parcel = getForUpdate(tenantId, parcelId);
         requirePending(parcel, "移入异常区");
         Long virtualId = virtualLocationId(tenantId, parcel.getWarehouseId());
         if (virtualId == null) {
@@ -317,7 +323,7 @@ public class ExceptionParcelService {
      */
     @Transactional
     public ExceptionParcel convertToClaim(Long tenantId, Long parcelId, String remark, String operator) {
-        ExceptionParcel parcel = get(tenantId, parcelId);
+        ExceptionParcel parcel = getForUpdate(tenantId, parcelId);
         requirePending(parcel, "转认领");
         if (parcel.getTrackingNo() == null || parcel.getTrackingNo().isBlank()) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "异常件无跟踪号，无法生成认领单");
@@ -367,7 +373,7 @@ public class ExceptionParcelService {
             throw new BizException(ErrorCode.VALIDATION_FAILED,
                     "处置状态「" + state.getName() + "」必须指定去向（处置必有落点）");
         }
-        ExceptionParcel parcel = get(tenantId, parcelId);
+        ExceptionParcel parcel = getForUpdate(tenantId, parcelId);
         requirePending(parcel, "确认处置");
         String detail = "dispositionCode=" + state.getCode();
         if (destination != null && !destination.isBlank()) {
@@ -414,7 +420,7 @@ public class ExceptionParcelService {
             throw new BizException(ErrorCode.DESTRUCTION_APPROVAL_REQUIRED,
                     "销毁为不可逆操作，须二次确认后提交审批（领星一键无确认销毁为缺陷，不复刻）");
         }
-        ExceptionParcel parcel = get(tenantId, parcelId);
+        ExceptionParcel parcel = getForUpdate(tenantId, parcelId);
         requirePending(parcel, "申请销毁");
         parcel.setStatus(ExceptionParcel.Status.DESTRUCTION_PENDING);
         parcel.setUpdatedBy(operator);
@@ -431,7 +437,7 @@ public class ExceptionParcelService {
      */
     @Transactional
     public ExceptionParcel approveDestruction(Long tenantId, Long parcelId, String remark, String operator) {
-        ExceptionParcel parcel = get(tenantId, parcelId);
+        ExceptionParcel parcel = getForUpdate(tenantId, parcelId);
         if (parcel.getStatus() != ExceptionParcel.Status.DESTRUCTION_PENDING) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "异常件不在销毁待审批状态，不可审批");
         }
@@ -449,7 +455,7 @@ public class ExceptionParcelService {
     /** 销毁审批驳回：回待处理，异常件继续留在队列（落点不变）。 */
     @Transactional
     public ExceptionParcel rejectDestruction(Long tenantId, Long parcelId, String remark, String operator) {
-        ExceptionParcel parcel = get(tenantId, parcelId);
+        ExceptionParcel parcel = getForUpdate(tenantId, parcelId);
         if (parcel.getStatus() != ExceptionParcel.Status.DESTRUCTION_PENDING) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "异常件不在销毁待审批状态，不可驳回");
         }

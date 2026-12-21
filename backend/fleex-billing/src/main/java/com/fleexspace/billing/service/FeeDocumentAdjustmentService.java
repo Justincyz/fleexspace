@@ -51,7 +51,7 @@ public class FeeDocumentAdjustmentService {
     @Transactional
     public AdjustmentResult addAdjustment(Long tenantId, Long feeDocId, Long feeItemId, String name,
                                           BigDecimal amount, String operator) {
-        FeeDocument doc = feeDocumentRepository.findByTenantIdAndId(tenantId, feeDocId)
+        FeeDocument doc = feeDocumentRepository.findByTenantIdAndIdForUpdate(tenantId, feeDocId) // 深挖十轮：费用单行锁，调整/重算 vs 出账串行化
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "费用单不存在: " + feeDocId));
         if (doc.getStatus() != FeeDocument.Status.BILLED) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,

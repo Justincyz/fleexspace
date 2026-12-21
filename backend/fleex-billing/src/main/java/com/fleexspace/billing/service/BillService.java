@@ -13,6 +13,7 @@ import com.fleexspace.inbound.domain.FeeDocumentLine;
 import com.fleexspace.inbound.repo.FeeDocumentRepository;
 import com.fleexspace.masterdata.domain.Customer;
 import com.fleexspace.masterdata.repo.CustomerRepository;
+import com.fleexspace.platform.service.AuditService;
 import com.fleexspace.platform.service.OmsAccountService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -51,6 +52,7 @@ public class BillService {
     private final BalanceLedgerService ledgerService;
     private final TaskCenterService taskCenterService;
     private final OmsAccountService omsAccountService;
+    private final AuditService auditService;
 
     public BillService(BillRepository billRepository,
                        GenericFeeRecordRepository genericFeeRecordRepository,
@@ -58,7 +60,8 @@ public class BillService {
                        CustomerRepository customerRepository,
                        BalanceLedgerService ledgerService,
                        TaskCenterService taskCenterService,
-                       OmsAccountService omsAccountService) {
+                       OmsAccountService omsAccountService,
+                       AuditService auditService) {
         this.billRepository = billRepository;
         this.genericFeeRecordRepository = genericFeeRecordRepository;
         this.feeDocumentRepository = feeDocumentRepository;
@@ -66,6 +69,7 @@ public class BillService {
         this.ledgerService = ledgerService;
         this.taskCenterService = taskCenterService;
         this.omsAccountService = omsAccountService;
+        this.auditService = auditService;
     }
 
     // ---------------------------------------------------------------- 生成
@@ -118,12 +122,13 @@ public class BillService {
         if (docIds.isEmpty() && recordIds.isEmpty()) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "生成账单须至少选择一张费用单或一条通用费用记录");
         }
-        List<FeeDocument> docs = docIds.stream()
-                .map(id -> feeDocumentRepository.findByTenantIdAndId(tenantId, id)
+        // 深挖六轮：汇集先按 id 升序锁单再查状态，防并发双汇集重复过账（升序防死锁）
+        List<FeeDocument> docs = docIds.stream().sorted()
+                .map(id -> feeDocumentRepository.findByTenantIdAndIdForUpdate(tenantId, id)
                         .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "费用单不存在: " + id)))
                 .toList();
-        List<GenericFeeRecord> records = recordIds.stream()
-                .map(id -> genericFeeRecordRepository.findByTenantIdAndId(tenantId, id)
+        List<GenericFeeRecord> records = recordIds.stream().sorted()
+                .map(id -> genericFeeRecordRepository.findByTenantIdAndIdForUpdate(tenantId, id)
                         .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "通用费用记录不存在: " + id)))
                 .toList();
         String currency = null;
@@ -230,27 +235,33 @@ public class BillService {
     /** OMP 审核：未对账 → 对账中；审核后 OMS 才可见（批次 M1）。 */
     @Transactional
     public Bill auditBill(Long tenantId, Long billId, String operator) {
-        Bill bill = load(tenantId, billId);
+        Bill bill = loadForUpdate(tenantId, billId);
         if (bill.getStatus() != Bill.Status.UNRECONCILED) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
                     "仅未对账账单可审核，当前: " + bill.getStatus());
         }
         bill.setStatus(Bill.Status.RECONCILING);
         bill.setUpdatedBy(operator);
-        return billRepository.save(bill);
+        bill = billRepository.save(bill);
+        auditService.record(tenantId, "EMPLOYEE", operator, "BILL_AUDITED",
+                "Bill", String.valueOf(billId), "docNo=" + bill.getDocNo());
+        return bill;
     }
 
     /** OMS 确认：对账中 → 已对账；确认不可撤销（无反向流转，批次 M1）。 */
     @Transactional
     public Bill confirmBill(Long tenantId, Long billId, String operator) {
-        Bill bill = load(tenantId, billId);
+        Bill bill = loadForUpdate(tenantId, billId);
         if (bill.getStatus() != Bill.Status.RECONCILING) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
                     "仅对账中账单可由 OMS 确认（须先经 OMP 审核），当前: " + bill.getStatus());
         }
         bill.setStatus(Bill.Status.RECONCILED);
         bill.setUpdatedBy(operator);
-        return billRepository.save(bill);
+        bill = billRepository.save(bill);
+        auditService.record(tenantId, "CUSTOMER", operator, "BILL_CONFIRMED",
+                "Bill", String.valueOf(billId), "docNo=" + bill.getDocNo());
+        return bill;
     }
 
     /**
@@ -269,7 +280,7 @@ public class BillService {
     /** OMP 核销：仅已对账（含部分核销后）可核；金额须为正且累计不超账单总额；核满转已核销。 */
     @Transactional
     public Bill writeOff(Long tenantId, Long billId, BigDecimal amount, String operator) {
-        Bill bill = load(tenantId, billId);
+        Bill bill = loadForUpdate(tenantId, billId);
         if (bill.getStatus() != Bill.Status.RECONCILED) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
                     "仅已对账账单可核销，当前: " + bill.getStatus());
@@ -287,13 +298,18 @@ public class BillService {
             bill.setStatus(Bill.Status.WRITTEN_OFF);
         }
         bill.setUpdatedBy(operator);
-        return billRepository.save(bill);
+        bill = billRepository.save(bill);
+        auditService.record(tenantId, "EMPLOYEE", operator, "BILL_WRITTEN_OFF",
+                "Bill", String.valueOf(billId),
+                "docNo=" + bill.getDocNo() + " amount=" + amount.toPlainString()
+                        + " writtenOff=" + bill.getWrittenOffAmount().toPlainString());
+        return bill;
     }
 
     /** 废弃：仅未对账/对账中（OMS 确认后不可撤销、不可废弃）；费用单回滚已计费，调整过账等额冲回。 */
     @Transactional
     public Bill discardBill(Long tenantId, Long billId, String operator) {
-        Bill bill = load(tenantId, billId);
+        Bill bill = loadForUpdate(tenantId, billId);
         if (bill.getStatus() != Bill.Status.UNRECONCILED && bill.getStatus() != Bill.Status.RECONCILING) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
                     "仅未对账/对账中账单可废弃（OMS 确认后不可撤销），当前: " + bill.getStatus());
@@ -326,7 +342,10 @@ public class BillService {
         }
         bill.setStatus(Bill.Status.DISCARDED);
         bill.setUpdatedBy(operator);
-        return billRepository.save(bill);
+        bill = billRepository.save(bill);
+        auditService.record(tenantId, "EMPLOYEE", operator, "BILL_DISCARDED",
+                "Bill", String.valueOf(billId), "docNo=" + bill.getDocNo());
+        return bill;
     }
 
     // ---------------------------------------------------------------- 视图与导出
@@ -388,6 +407,12 @@ public class BillService {
                     e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(),
                     null, null, operator);
         }
+    }
+
+    /** 资金动作行锁加载（深挖六轮）：审核/确认/核销/废弃先锁账单再查状态。 */
+    private Bill loadForUpdate(Long tenantId, Long billId) {
+        return billRepository.findByTenantIdAndIdForUpdate(tenantId, billId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "账单不存在: " + billId));
     }
 
     private Bill load(Long tenantId, Long billId) {

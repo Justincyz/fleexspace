@@ -3,7 +3,11 @@ package com.fleexspace.inbound.repo;
 import com.fleexspace.inbound.domain.ClaimOrder;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -43,4 +47,9 @@ public interface ClaimOrderRepository extends JpaRepository<ClaimOrder, Long> {
     /** 异常件队列汇集用（WMS 异常件处理后端包）：按仓 + 状态集取认领单。 */
     List<ClaimOrder> findByTenantIdAndWarehouseIdAndStatusIn(Long tenantId, Long warehouseId,
                                                              Collection<ClaimOrder.Status> statuses);
+
+    /** 深挖十轮：单据状态机变更一律经悲观行锁取单串行化（查状态→改状态→落账同临界区）。 */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select e from ClaimOrder e where e.tenantId = :tenantId and e.id = :id")
+    Optional<ClaimOrder> findByTenantIdAndIdLocked(@Param("tenantId") Long tenantId, @Param("id") Long id);
 }

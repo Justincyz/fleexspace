@@ -7,6 +7,7 @@ import com.fleexspace.inbound.repo.BoxInventoryRepository;
 import com.fleexspace.inventory.domain.Inventory;
 import com.fleexspace.inventory.service.InventoryService;
 import com.fleexspace.masterdata.domain.Warehouse;
+import com.fleexspace.masterdata.repo.LocationRepository;
 import com.fleexspace.masterdata.repo.WarehouseRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -29,12 +30,15 @@ public class BoxInventoryService {
     private final BoxInventoryRepository boxRepository;
     private final InventoryService inventoryService;
     private final WarehouseRepository warehouseRepository;
+    private final LocationRepository locationRepository;
 
     public BoxInventoryService(BoxInventoryRepository boxRepository, InventoryService inventoryService,
-                               WarehouseRepository warehouseRepository) {
+                               WarehouseRepository warehouseRepository,
+                               LocationRepository locationRepository) {
         this.boxRepository = boxRepository;
         this.inventoryService = inventoryService;
         this.warehouseRepository = warehouseRepository;
+        this.locationRepository = locationRepository;
     }
 
     @Transactional
@@ -53,8 +57,11 @@ public class BoxInventoryService {
         // （防重不得掩盖口径冲突）。选「并入」而非「拒绝」的理由：同箱条码分批到仓、
         // 分次上架是正常作业形态，拒绝会把合法补上架打成异常；件数冲突才是真异常。
         // DB 层唯一约束由 Infra 后续追加迁移兜底并发，本轮应用层先行。
+        // 深挖十轮：库位行锁作 grain find-or-create 互斥，既有行行锁取行防丢更新
+        locationRepository.findByTenantIdAndIdLocked(tenantId, cmd.locationId())
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "库位不存在: " + cmd.locationId()));
         BoxInventory row = boxRepository
-                .findByTenantIdAndCustomerIdAndWarehouseIdAndProductIdAndLocationIdAndBatchNoAndBoxBarcode(
+                .findByGrainLocked(
                         tenantId, cmd.customerId(), cmd.warehouseId(), cmd.productId(), cmd.locationId(),
                         batchDate, cmd.boxBarcode())
                 .orElseGet(() -> {
@@ -83,7 +90,13 @@ public class BoxInventoryService {
     /** 拆箱转产品：按整箱扣减箱库存，件数（箱数 × 每箱件数）入产品库存（同库位、同批次）。 */
     @Transactional
     public BoxInventory convertToProducts(Long tenantId, Long boxInventoryId, int boxes, String operator) {
-        BoxInventory row = boxRepository.findByTenantIdAndId(tenantId, boxInventoryId)
+        // 深挖十轮：锁序与箱上架/产品上架一致（库位→箱行→账本行），防交叉死锁；
+        // 先只读定位库位，锁库位后再行锁取箱行复检数量。
+        BoxInventory probe = boxRepository.findByTenantIdAndId(tenantId, boxInventoryId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "箱库存不存在: " + boxInventoryId));
+        locationRepository.findByTenantIdAndIdLocked(tenantId, probe.getLocationId())
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "库位不存在: " + probe.getLocationId()));
+        BoxInventory row = boxRepository.findByTenantIdAndIdLocked(tenantId, boxInventoryId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "箱库存不存在: " + boxInventoryId));
         if (boxes <= 0 || boxes > row.getQtyBoxes()) {
             throw new BizException(ErrorCode.VALIDATION_FAILED,

@@ -10,6 +10,7 @@ import com.fleexspace.billing.repo.FeeItemRuleRepository;
 import com.fleexspace.billing.repo.FeeItemTierRepository;
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.platform.service.AuditService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -44,15 +45,26 @@ public class FeeItemService {
     private final FeeItemRuleRepository ruleRepository;
     private final FeeItemConditionRepository conditionRepository;
     private final FeeItemTierRepository tierRepository;
+    private final AuditService auditService;
 
     public FeeItemService(FeeItemRepository feeItemRepository,
                           FeeItemRuleRepository ruleRepository,
                           FeeItemConditionRepository conditionRepository,
-                          FeeItemTierRepository tierRepository) {
+                          FeeItemTierRepository tierRepository,
+                          AuditService auditService) {
         this.feeItemRepository = feeItemRepository;
         this.ruleRepository = ruleRepository;
         this.conditionRepository = conditionRepository;
         this.tierRepository = tierRepository;
+        this.auditService = auditService;
+    }
+
+    /** 深挖八轮审计完整性：费用项为计费配置，创建/更新统一留痕。 */
+    private void auditFeeItem(Long tenantId, FeeItem item, String operator, String action) {
+        auditService.record(tenantId, "EMPLOYEE", operator, action,
+                "FeeItem", String.valueOf(item.getId()),
+                "name=" + item.getName() + " category=" + item.getCategory()
+                        + " calcVariable=" + item.getCalcVariable() + " enabled=" + item.isEnabled());
     }
 
     @Transactional
@@ -63,6 +75,7 @@ public class FeeItemService {
         item.setUpdatedBy(operator);
         FeeItem saved = feeItemRepository.save(item);
         persistRules(tenantId, saved.getId(), rules, operator);
+        auditFeeItem(tenantId, saved, operator, "FEE_ITEM_CREATED");
         return saved;
     }
 
@@ -93,6 +106,7 @@ public class FeeItemService {
             ruleRepository.delete(rule);
         }
         persistRules(tenantId, feeItemId, rules, operator);
+        auditFeeItem(tenantId, existing, operator, "FEE_ITEM_UPDATED");
         return existing;
     }
 

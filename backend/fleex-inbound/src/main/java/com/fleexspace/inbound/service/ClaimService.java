@@ -92,7 +92,7 @@ public class ClaimService {
 
     @Transactional
     public ClaimOrder claim(Long tenantId, Long claimId, Long customerId, String operator) {
-        ClaimOrder claim = get(tenantId, claimId);
+        ClaimOrder claim = getForUpdate(tenantId, claimId);
         if (claim.getStatus() != ClaimOrder.Status.PENDING_CLAIM) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "认领单不在待认领状态，不可认领");
         }
@@ -138,7 +138,12 @@ public class ClaimService {
     @Transactional
     public int expireClaims(Long tenantId, String operator) {
         int expired = 0;
-        for (ClaimOrder claim : claimRepository.findByTenantIdAndStatus(tenantId, ClaimOrder.Status.PENDING_CLAIM)) {
+        for (ClaimOrder candidate : claimRepository.findByTenantIdAndStatus(tenantId, ClaimOrder.Status.PENDING_CLAIM)) {
+            // 深挖十轮：逐单行锁复检——到期扫描 vs 并发认领串行化，已认领者不被误到期
+            ClaimOrder claim = getForUpdate(tenantId, candidate.getId());
+            if (claim.getStatus() != ClaimOrder.Status.PENDING_CLAIM) {
+                continue;
+            }
             LocalDate today = warehouseToday(tenantId, claim.getWarehouseId());
             if (today.isAfter(claim.getExpiryDate())) {
                 claim.setStatus(ClaimOrder.Status.EXPIRED);
@@ -164,8 +169,14 @@ public class ClaimService {
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "认领单不存在: " + claimId));
     }
 
+    private ClaimOrder getForUpdate(Long tenantId, Long claimId) {
+        // 深挖十轮：认领单行锁——并发双认领/认领 vs 到期/双转单串行化
+        return claimRepository.findByTenantIdAndIdLocked(tenantId, claimId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "认领单不存在: " + claimId));
+    }
+
     private ClaimOrder requireClaimed(Long tenantId, Long claimId) {
-        ClaimOrder claim = get(tenantId, claimId);
+        ClaimOrder claim = getForUpdate(tenantId, claimId);
         if (claim.getStatus() != ClaimOrder.Status.CLAIMED) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "认领单未被认领，不可转单");
         }

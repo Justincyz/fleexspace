@@ -263,16 +263,24 @@ public class InboundService {
 
     @Transactional
     public InboundOrder receive(Long tenantId, ReceiveCommand cmd, String operator) {
-        InboundOrder order = order(tenantId, cmd.orderId());
-        requireReceivable(order);
-        List<InboundLine> lines = lineRepository.findByTenantIdAndInboundOrderId(tenantId, order.getId());
+        // 深挖十轮：先只读过新品门（独立事务留痕更新单行），再行锁串行化收货并复检
+        InboundOrder probe = orderPlain(tenantId, cmd.orderId());
+        requireReceivable(probe);
+        List<InboundLine> probeLines = lineRepository.findByTenantIdAndInboundOrderId(tenantId, probe.getId());
         for (ReceiveLine rl : cmd.lines()) {
-            InboundLine line = lines.stream().filter(l -> l.getId().equals(rl.lineId())).findFirst()
+            InboundLine line = probeLines.stream().filter(l -> l.getId().equals(rl.lineId())).findFirst()
                     .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "入库单行不存在: " + rl.lineId()));
             if (rl.qty() <= 0) {
                 throw new BizException(ErrorCode.VALIDATION_FAILED, "收货数量必须为正: " + rl.qty());
             }
-            checkNewProductGate(order, line.getProductId(), operator);
+            checkNewProductGate(probe, line.getProductId(), operator);
+        }
+        InboundOrder order = order(tenantId, cmd.orderId());
+        requireReceivable(order);
+        List<InboundLine> lines = lineRepository.findByTenantIdAndInboundOrderIdLocked(tenantId, order.getId());
+        for (ReceiveLine rl : cmd.lines()) {
+            InboundLine line = lines.stream().filter(l -> l.getId().equals(rl.lineId())).findFirst()
+                    .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "入库单行不存在: " + rl.lineId()));
             checkOverReceipt(order, line, rl.qty(), cmd.confirmOverReceipt());
         }
         for (ReceiveLine rl : cmd.lines()) {
@@ -299,15 +307,21 @@ public class InboundService {
     @Transactional
     public InboundBox receiveBox(Long tenantId, Long orderId, String boxMarkNo, Long productId, int qtyPerBox,
                                  boolean confirmOverReceipt, String boxBarcode, boolean asBox, String operator) {
-        InboundOrder order = order(tenantId, orderId);
-        requireReceivable(order);
+        // 深挖十轮：先只读过新品门（独立事务留痕更新单行），再行锁串行化收货并复检
+        InboundOrder probe = orderPlain(tenantId, orderId);
+        requireReceivable(probe);
         if (qtyPerBox <= 0) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "箱内件数必须为正: " + qtyPerBox);
         }
-        InboundLine line = lineRepository.findByTenantIdAndInboundOrderId(tenantId, orderId).stream()
+        lineRepository.findByTenantIdAndInboundOrderId(tenantId, orderId).stream()
                 .filter(l -> l.getProductId().equals(productId)).findFirst()
                 .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "该产品不在入库单预报行内"));
-        checkNewProductGate(order, productId, operator);
+        checkNewProductGate(probe, productId, operator);
+        InboundOrder order = order(tenantId, orderId);
+        requireReceivable(order);
+        InboundLine line = lineRepository.findByTenantIdAndInboundOrderIdLocked(tenantId, orderId).stream()
+                .filter(l -> l.getProductId().equals(productId)).findFirst()
+                .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "该产品不在入库单预报行内"));
         checkOverReceipt(order, line, qtyPerBox, confirmOverReceipt);
         InboundBox box = new InboundBox();
         box.setTenantId(tenantId);
@@ -428,7 +442,7 @@ public class InboundService {
 
     @Transactional
     public InboundDiscrepancy confirmDiscrepancy(Long tenantId, Long discrepancyId, String operator) {
-        InboundDiscrepancy d = discrepancyRepository.findByTenantIdAndId(tenantId, discrepancyId)
+        InboundDiscrepancy d = discrepancyRepository.findByTenantIdAndIdLocked(tenantId, discrepancyId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "差异记录不存在: " + discrepancyId));
         if (d.getStatus() != InboundDiscrepancy.Status.PENDING_CONFIRM) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "差异记录已处理，不可重复确认");
@@ -563,8 +577,16 @@ public class InboundService {
         putawayLineRepository.save(pl);
     }
 
-    private InboundOrder order(Long tenantId, Long orderId) {
+    /** 只读定位（不持锁）：收货新品门须在持单行锁之前执行——门拦截的独立事务
+     *  留痕要更新同一单行，持锁时调用会自死锁（深挖十轮实锤）。 */
+    private InboundOrder orderPlain(Long tenantId, Long orderId) {
         return orderRepository.findByTenantIdAndId(tenantId, orderId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "入库单不存在: " + orderId));
+    }
+
+    private InboundOrder order(Long tenantId, Long orderId) {
+        // 深挖十轮：入库单状态机变更一律行锁取单（并发双收货/双完成/提交 vs 取消串行化）
+        return orderRepository.findByTenantIdAndIdLocked(tenantId, orderId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "入库单不存在: " + orderId));
     }
 

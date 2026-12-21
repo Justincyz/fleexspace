@@ -57,7 +57,7 @@ public class FeeDocumentRecalculationService {
 
     @Transactional
     public AsyncTask recalculate(Long tenantId, Long feeDocId, String operator) {
-        FeeDocument doc = feeDocumentRepository.findByTenantIdAndId(tenantId, feeDocId)
+        FeeDocument doc = feeDocumentRepository.findByTenantIdAndIdForUpdate(tenantId, feeDocId) // 深挖十轮：费用单行锁，调整/重算 vs 出账串行化
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "费用单不存在: " + feeDocId));
         String source = "费用单重新计费 " + doc.getDocNo();
         if (doc.getStatus() == FeeDocument.Status.POSTED) {

@@ -10,6 +10,7 @@ import jakarta.persistence.FetchType;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.OneToMany;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -22,7 +23,11 @@ import java.util.List;
  * 金额口径：入库占位费率见 PlaceholderInboundFeeCalculator；退件严格按方案计费项注册表，无项即 0 元空单。
  */
 @Entity
-@Table(name = "in_fee_document")
+// 深挖四轮：生成幂等键 DB 兜底——同租户同来源类型/来源单/来源引用至多一单
+// （服务层先查后插并发下可双单双扣，迁移第三十七支草案同名唯一索引）。
+@Table(name = "in_fee_document", uniqueConstraints = @UniqueConstraint(
+        name = "uq_in_fee_document_source_key",
+        columnNames = {"tenant_id", "source_type", "source_id", "source_ref"}))
 public class FeeDocument extends BaseEntity {
 
     public enum SourceType { INBOUND, RETURN, OUTBOUND, RENT, DEFECTIVE_DISPOSAL, EXCEPTION_PARCEL }

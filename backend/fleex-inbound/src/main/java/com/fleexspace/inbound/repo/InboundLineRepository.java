@@ -2,7 +2,11 @@ package com.fleexspace.inbound.repo;
 
 import com.fleexspace.inbound.domain.InboundLine;
 import com.fleexspace.inbound.domain.InboundOrder;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -15,6 +19,12 @@ public interface InboundLineRepository extends JpaRepository<InboundLine, Long> 
     Optional<InboundLine> findByTenantIdAndId(Long tenantId, Long id);
 
     List<InboundLine> findByTenantIdAndInboundOrderId(Long tenantId, Long inboundOrderId);
+
+    /** 深挖十轮：收货持单行锁后行锁取行（刷新一级缓存旧值，防实收量丢失更新）。 */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select e from InboundLine e where e.tenantId = :tenantId and e.inboundOrderId = :inboundOrderId order by e.id asc")
+    List<InboundLine> findByTenantIdAndInboundOrderIdLocked(@Param("tenantId") Long tenantId,
+                                                           @Param("inboundOrderId") Long inboundOrderId);
 
     /**
      * 在途总量聚合（D-53-01，规格 §6.1 单据口径）：逐行

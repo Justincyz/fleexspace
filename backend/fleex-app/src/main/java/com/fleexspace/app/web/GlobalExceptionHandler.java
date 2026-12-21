@@ -17,6 +17,9 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.HttpMediaTypeNotSupportedException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 /** 三端统一异常转响应：业务异常 → ApiResponse + 语义化 HTTP 状态。 */
 @RestControllerAdvice
@@ -180,6 +183,31 @@ public class GlobalExceptionHandler {
             }
         }
         return null;
+    }
+
+    /** 未知路径（深挖八轮错误码一致性）：统一信封，不得漏 Spring 默认错误体。 */
+    @ExceptionHandler(NoResourceFoundException.class)
+    public ResponseEntity<ApiResponse<Void>> handleNoResource(NoResourceFoundException ex) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(ApiResponse.error(ErrorCode.NOT_FOUND.code(), "接口不存在: " + ex.getResourcePath()));
+    }
+
+    /** 方法不支持（如无删除面 DELETE）：状态码维持 405，错误体统一信封。 */
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMethodNotSupported(
+            HttpRequestMethodNotSupportedException ex) {
+        return ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED)
+                .body(ApiResponse.error(ErrorCode.VALIDATION_FAILED.code(),
+                        "请求方法不支持: " + ex.getMethod()));
+    }
+
+    /** 媒体类型不支持：状态码维持 415，错误体统一信封。 */
+    @ExceptionHandler(HttpMediaTypeNotSupportedException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMediaTypeNotSupported(
+            HttpMediaTypeNotSupportedException ex) {
+        return ResponseEntity.status(HttpStatus.UNSUPPORTED_MEDIA_TYPE)
+                .body(ApiResponse.error(ErrorCode.VALIDATION_FAILED.code(),
+                        "媒体类型不支持: " + ex.getContentType()));
     }
 
     /** 请求体不可读（JSON 语法错误等）：统一结构。 */

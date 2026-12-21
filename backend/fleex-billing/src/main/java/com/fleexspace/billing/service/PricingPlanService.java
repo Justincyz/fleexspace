@@ -9,6 +9,7 @@ import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
 import com.fleexspace.masterdata.domain.Customer;
 import com.fleexspace.masterdata.repo.CustomerRepository;
+import com.fleexspace.platform.service.AuditService;
 import com.fleexspace.platform.service.WarningEventService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -39,17 +40,30 @@ public class PricingPlanService {
     private final FeeItemRepository feeItemRepository;
     private final CustomerRepository customerRepository;
     private final WarningEventService warningEventService;
+    private final AuditService auditService;
 
     public PricingPlanService(PricingPlanRepository planRepository,
                               PlanFeeItemRepository planFeeItemRepository,
                               FeeItemRepository feeItemRepository,
                               CustomerRepository customerRepository,
-                              WarningEventService warningEventService) {
+                              WarningEventService warningEventService,
+                              AuditService auditService) {
         this.planRepository = planRepository;
         this.planFeeItemRepository = planFeeItemRepository;
         this.feeItemRepository = feeItemRepository;
         this.customerRepository = customerRepository;
         this.warningEventService = warningEventService;
+        this.auditService = auditService;
+    }
+
+    /** 深挖八轮审计完整性：方案生命周期/内容变更为计费配置动作，统一留痕。 */
+    private PricingPlan saveWithAudit(Long tenantId, PricingPlan plan, String operator, String action) {
+        PricingPlan saved = planRepository.save(plan);
+        auditService.record(tenantId, "EMPLOYEE", operator, action,
+                "PricingPlan", String.valueOf(saved.getId()),
+                "code=" + saved.getCode() + " status=" + saved.getStatus()
+                        + " validFrom=" + saved.getValidFrom() + " validTo=" + saved.getValidTo());
+        return saved;
     }
 
     // ---------------------------------------------------------------- 方案 CRUD 与生命周期
@@ -68,12 +82,12 @@ public class PricingPlanService {
         plan.setStatus(PricingPlan.Status.DRAFT);
         plan.setCreatedBy(operator);
         plan.setUpdatedBy(operator);
-        return planRepository.save(plan);
+        return saveWithAudit(tenantId, plan, operator, "PRICING_PLAN_CREATED");
     }
 
     @Transactional
     public PricingPlan approvePlan(Long tenantId, Long planId, String operator) {
-        PricingPlan plan = getPlan(tenantId, planId);
+        PricingPlan plan = getPlanForUpdate(tenantId, planId);
         if (plan.getStatus() != PricingPlan.Status.DRAFT) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
                     "仅待审核（草稿）方案可审核，当前状态: " + plan.getStatus());
@@ -81,13 +95,13 @@ public class PricingPlanService {
         assertNoOverlap(tenantId, plan, plan.getId());
         plan.setStatus(PricingPlan.Status.APPROVED);
         plan.setUpdatedBy(operator);
-        return planRepository.save(plan);
+        return saveWithAudit(tenantId, plan, operator, "PRICING_PLAN_APPROVED");
     }
 
     /** 废弃（终态）：须先取得计费影响确认（TC-WP07-002）。 */
     @Transactional
     public PricingPlan discardPlan(Long tenantId, Long planId, boolean confirmed, String operator) {
-        PricingPlan plan = getPlan(tenantId, planId);
+        PricingPlan plan = getPlanForUpdate(tenantId, planId);
         if (!confirmed) {
             throw new BizException(ErrorCode.CONFIRMATION_REQUIRED,
                     "废弃方案「" + plan.getName() + "」将影响其有效期内未计费业务的计费（" + IMPACT_WARNING + "），须确认后执行");
@@ -97,7 +111,7 @@ public class PricingPlanService {
         }
         plan.setStatus(PricingPlan.Status.DISCARDED);
         plan.setUpdatedBy(operator);
-        return planRepository.save(plan);
+        return saveWithAudit(tenantId, plan, operator, "PRICING_PLAN_DISCARDED");
     }
 
     /**
@@ -107,7 +121,7 @@ public class PricingPlanService {
     @Transactional
     public PricingPlan updateValidity(Long tenantId, Long planId, LocalDate validFrom, LocalDate validTo,
                                       boolean confirmed, String operator) {
-        PricingPlan plan = getPlan(tenantId, planId);
+        PricingPlan plan = getPlanForUpdate(tenantId, planId);
         if (validTo.isBefore(validFrom)) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "有效期止日不得早于起日");
         }
@@ -127,7 +141,13 @@ public class PricingPlanService {
             throw e;
         }
         plan.setUpdatedBy(operator);
-        return planRepository.save(plan);
+        return saveWithAudit(tenantId, plan, operator, "PRICING_PLAN_VALIDITY_UPDATED");
+    }
+
+    private PricingPlan getPlanForUpdate(Long tenantId, Long planId) {
+        // 深挖十轮：方案审核/废弃/改期/挂项行锁串行化
+        return planRepository.findByTenantIdAndIdLocked(tenantId, planId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "报价方案不存在: " + planId));
     }
 
     @Transactional(readOnly = true)
@@ -167,7 +187,7 @@ public class PricingPlanService {
                                      PlanFeeItem.AdjustmentType adjustmentType, BigDecimal adjustmentValue,
                                      PlanFeeItem.AdjustmentInput adjustmentInput, boolean confirmed,
                                      String operator) {
-        PricingPlan plan = getPlan(tenantId, planId);
+        PricingPlan plan = getPlanForUpdate(tenantId, planId);
         if (plan.getStatus() == PricingPlan.Status.DISCARDED) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "已废弃方案不可再挂载费用项");
         }
@@ -199,7 +219,12 @@ public class PricingPlanService {
         link.setAdjustmentConfirmed(confirmed);
         link.setCreatedBy(operator);
         link.setUpdatedBy(operator);
-        return planFeeItemRepository.save(link);
+        PlanFeeItem savedLink = planFeeItemRepository.save(link);
+        auditService.record(tenantId, "EMPLOYEE", operator, "PRICING_PLAN_FEE_ITEM_ATTACHED",
+                "PricingPlan", String.valueOf(planId),
+                "code=" + plan.getCode() + " feeItemId=" + feeItemId
+                        + " adjustmentType=" + savedLink.getAdjustmentType());
+        return savedLink;
     }
 
     /** 调整换算预览（配置期明示口径，TC-WP07-005）：给定费用项单价与示例件数，返回调整后单价与示例金额。 */
