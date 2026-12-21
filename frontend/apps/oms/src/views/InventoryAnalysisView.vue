@@ -151,7 +151,7 @@ async function loadAnalysis() {
         toIso: win.to,
       })
       if (!result.ok || !result.value) {
-        pageError.value = `[${result.code}] ${result.message}`
+        pageError.value = `${pageErrorText(result)}`
         analysis.value = null
         return
       }

@@ -75,6 +75,16 @@ function download(task: AsyncTaskRecord) {
         >进入来源平台维护</el-button
       >
     </p>
+    <p class="ops-entry">
+      PDA 设备管理（绑定令牌签发 / 设备启停）在独立管理页进行：
+      <el-button
+        type="primary"
+        size="small"
+        data-testid="omp-tasks-pda-devices-entry"
+        @click="router.push('/tools/pda-devices')"
+        >进入 PDA 设备管理</el-button
+      >
+    </p>
     <el-tabs v-model="tab" data-testid="omp-tasks-tabs">
       <el-tab-pane
         :label="`成功（${success.length}）`"

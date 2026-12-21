@@ -1,0 +1,6 @@
+.dart_tool/
+build/
+android/local.properties
+ios/Pods/
+*.iml
+.idea/

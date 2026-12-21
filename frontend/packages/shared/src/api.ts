@@ -39,6 +39,7 @@ import type {
   ProductRecord,
   SourcePlatformRecord,
   StoreRecord,
+  WarehouseRecord,
 } from './masterdata'
 import type {
   BalanceFlowPage,
@@ -46,6 +47,7 @@ import type {
   BalanceFlowType,
   RechargeRecord,
   RechargeStatus,
+  RechargeVoucherAttachment,
   BillRecord,
   BillStatus,
   BillingSettingsRecord,
@@ -53,6 +55,12 @@ import type {
   FeeDocumentStatus,
   WarningMessageRecord,
 } from './billing'
+import type {
+  PdaBindTokenResult,
+  PdaDeviceFilter,
+  PdaDevicePage,
+  PdaDeviceRecord,
+} from './pda'
 import { feeItemLadderFromRules } from './pricing'
 import { beginPageRequest, endPageRequest } from './page-state'
 import type {
@@ -1597,6 +1605,228 @@ export async function listOmsRecharges(
     customerId,
   })
   return (rows ?? []).map(rechargeRecordFromDto)
+}
+
+// ---------------------------------------------------------------------------
+// 充值凭证附件（backend §125/§126，契约 OMS v1.0.37 / OMP v1.0.51）：
+// OMS 上传/清单/下载（account 定归属、他客户 404、仅待审可上传、
+// 单单最多 5 份、≤10MB 文件头校验+扫描 fail-closed）；OMP 审核面
+// 清单/下载（仅 READY，隔离件呈现状态不可下载）。
+// ---------------------------------------------------------------------------
+
+/** 与后端 VoucherDto 逐字对齐（storage_key 永不回前端） */
+export interface RechargeVoucherDto {
+  id: number
+  rechargeOrderId: number
+  fileName: string
+  extension: string
+  contentType?: string | null
+  sizeBytes: number
+  status: string
+  scanStatus: string
+  downloadable: boolean
+}
+
+export function rechargeVoucherFromDto(
+  dto: RechargeVoucherDto,
+): RechargeVoucherAttachment {
+  return {
+    id: dto.id,
+    rechargeOrderId: dto.rechargeOrderId,
+    fileName: dto.fileName,
+    extension: dto.extension,
+    contentType: dto.contentType ?? null,
+    sizeBytes: dto.sizeBytes,
+    status: dto.status as RechargeVoucherAttachment['status'],
+    scanStatus: dto.scanStatus as RechargeVoucherAttachment['scanStatus'],
+    downloadable: dto.downloadable === true,
+  }
+}
+
+/** OMS 上传凭证（multipart 单文件 file；进度由 shared XHR 客户端回传） */
+export async function uploadOmsRechargeVoucher(
+  client: ApiClient,
+  account: string,
+  rechargeId: number,
+  file: AnnouncementAttachmentUploadFile,
+  onProgress?: (progress: AnnouncementAttachmentUploadProgress) => void,
+): Promise<RechargeVoucherAttachment> {
+  const formData = new FormData()
+  formData.append('file', file as unknown as Blob, file.name)
+  const dto = await client.upload<RechargeVoucherDto>(
+    `/api/oms/billing/recharges/${rechargeId}/voucher`,
+    formData,
+    { query: { account }, onProgress },
+  )
+  return rechargeVoucherFromDto(dto)
+}
+
+/** OMS 本客户充值单凭证清单（READY/QUARANTINED 状态明示） */
+export async function listOmsRechargeVouchers(
+  client: ApiClient,
+  account: string,
+  rechargeId: number,
+): Promise<RechargeVoucherAttachment[]> {
+  const rows = await client.get<RechargeVoucherDto[]>(
+    `/api/oms/billing/recharges/${rechargeId}/voucher`,
+    { account },
+  )
+  return (rows ?? []).map(rechargeVoucherFromDto)
+}
+
+/** OMS 凭证下载代理（仅 READY，他客户/隔离 404 原文透传） */
+export function downloadOmsRechargeVoucher(
+  client: ApiClient,
+  account: string,
+  rechargeId: number,
+  attachmentId: number,
+): Promise<AnnouncementAttachmentDownload> {
+  return client.download(
+    `/api/oms/billing/recharges/${rechargeId}/voucher/${attachmentId}/download`,
+    { account },
+  )
+}
+
+/** OMP 待审充值列表（GET /api/omp/recharges/pending） */
+export async function listOmpPendingRecharges(
+  client: ApiClient,
+): Promise<RechargeRecord[]> {
+  const rows = await client.get<RechargeOrderDto[]>('/api/omp/recharges/pending')
+  return (rows ?? []).map(rechargeRecordFromDto)
+}
+
+/** OMP 审核前更正（仅待审；金额 JSON number 同后端 BigDecimal） */
+export async function correctOmpRecharge(
+  client: ApiClient,
+  id: number,
+  patch: { amount: string; serialNo?: string | null },
+): Promise<RechargeRecord> {
+  const dto = await client.post<RechargeOrderDto>(`/api/omp/recharges/${id}/correct`, {
+    amount: Number(patch.amount),
+    serialNo: patch.serialNo ?? null,
+  })
+  return rechargeRecordFromDto(dto)
+}
+
+/** OMP 审核通过入账（走余额账本唯一入口） */
+export async function approveOmpRecharge(
+  client: ApiClient,
+  id: number,
+): Promise<RechargeRecord> {
+  const dto = await client.post<RechargeOrderDto>(`/api/omp/recharges/${id}/approve`, {})
+  return rechargeRecordFromDto(dto)
+}
+
+/** OMP 驳回充值（终态、不入账） */
+export async function rejectOmpRecharge(
+  client: ApiClient,
+  id: number,
+  note?: string | null,
+): Promise<RechargeRecord> {
+  const dto = await client.post<RechargeOrderDto>(`/api/omp/recharges/${id}/reject`, {
+    note: note ?? null,
+  })
+  return rechargeRecordFromDto(dto)
+}
+
+/** OMP 审核面凭证清单（隔离件呈现状态不可下载） */
+export async function listOmpRechargeVouchers(
+  client: ApiClient,
+  rechargeId: number,
+): Promise<RechargeVoucherAttachment[]> {
+  const rows = await client.get<RechargeVoucherDto[]>(`/api/omp/recharges/${rechargeId}/voucher`)
+  return (rows ?? []).map(rechargeVoucherFromDto)
+}
+
+/** OMP 审核面凭证下载代理（仅 READY，隔离 404 原文透传） */
+export function downloadOmpRechargeVoucher(
+  client: ApiClient,
+  rechargeId: number,
+  attachmentId: number,
+): Promise<AnnouncementAttachmentDownload> {
+  return client.download(`/api/omp/recharges/${rechargeId}/voucher/${attachmentId}/download`)
+}
+
+// ---------------------------------------------------------------------------
+// OMP PDA 设备管理（backend §128，契约 OMP v1.0.52）：绑定令牌签发
+// （明文仅回一次、24h 一次性）/ 设备列表（仓库/启停筛选、分页、
+// 永不回凭证哈希）/ 停用启用（停用即全扫码端点 403，他租户 404）。
+// ---------------------------------------------------------------------------
+
+/** 与后端 DeviceView 逐字对齐（credentialHash 永不回前端） */
+export interface PdaDeviceDto {
+  id: number
+  warehouseId: number
+  deviceSerial: string
+  vendor?: string | null
+  model?: string | null
+  appVersion?: string | null
+  enabled: boolean
+  lastHeartbeatAt?: string | null
+  batteryPercent?: number | null
+  pendingSyncCount?: number | null
+  createdAt?: string | null
+  updatedAt?: string | null
+}
+
+export function pdaDeviceFromDto(dto: PdaDeviceDto): PdaDeviceRecord {
+  return {
+    id: dto.id,
+    warehouseId: dto.warehouseId,
+    deviceSerial: dto.deviceSerial,
+    vendor: dto.vendor ?? null,
+    model: dto.model ?? null,
+    appVersion: dto.appVersion ?? null,
+    enabled: dto.enabled === true,
+    lastHeartbeatAt: dto.lastHeartbeatAt ?? null,
+    batteryPercent: dto.batteryPercent ?? null,
+    pendingSyncCount: dto.pendingSyncCount ?? null,
+    createdAt: dto.createdAt ?? null,
+    updatedAt: dto.updatedAt ?? null,
+  }
+}
+
+/** 签发一次性绑定令牌（明文仅此一次回显供生成二维码，未知仓库 404 原文透传） */
+export function issueOmpPdaBindToken(
+  client: ApiClient,
+  warehouseId: number,
+): Promise<PdaBindTokenResult> {
+  return client.post<PdaBindTokenResult>('/api/omp/pda/bind-tokens', { warehouseId })
+}
+
+/** 设备列表（warehouseId/enabled 可选筛选，page 0 起、size 1~200 服务端钳制） */
+export async function listOmpPdaDevices(
+  client: ApiClient,
+  filter: PdaDeviceFilter,
+  page: number,
+  size: number,
+): Promise<PdaDevicePage> {
+  const dto = await client.get<{ items: PdaDeviceDto[]; total: number; page: number; size: number }>(
+    '/api/omp/pda/devices',
+    { warehouseId: filter.warehouseId, enabled: filter.enabled, page, size },
+  )
+  return {
+    items: (dto?.items ?? []).map(pdaDeviceFromDto),
+    total: dto?.total ?? 0,
+    page: dto?.page ?? page,
+    size: dto?.size ?? size,
+  }
+}
+
+/** 停用设备（停用即全扫码端点 403，他租户 id 404 原文透传） */
+export async function disableOmpPdaDevice(
+  client: ApiClient,
+  id: number,
+): Promise<PdaDeviceRecord> {
+  return pdaDeviceFromDto(await client.post<PdaDeviceDto>(`/api/omp/pda/devices/${id}/disable`, {}))
+}
+
+/** 启用设备（他租户 id 404 原文透传） */
+export async function enableOmpPdaDevice(
+  client: ApiClient,
+  id: number,
+): Promise<PdaDeviceRecord> {
+  return pdaDeviceFromDto(await client.post<PdaDeviceDto>(`/api/omp/pda/devices/${id}/enable`, {}))
 }
 
 /** OMS 库存汇总（契约 OMS v1.0.24 /report/stock 数据面，OMS 口径） */
@@ -3389,6 +3619,90 @@ export function listOmpWarehouses(client: ApiClient): Promise<WarehouseDto[]> {
 /** 仓库目录：数值 ID → 仓库代码 */
 export function warehouseCodeDirectory(warehouses: WarehouseDto[]): Map<number, string> {
   return new Map(warehouses.map((w) => [w.id, w.code]))
+}
+
+/**
+ * 深挖九轮：仓库管理页 real 接线（此前该页 real 模式仍纯 mock 假保存，
+ * 契约既有端点未消费）。载荷与后端 Create/UpdateWarehouseRequest 逐字对齐；
+ * type 后端一期固定 SELF_OPERATED（创建面不下发，呈现映射自营仓）。
+ */
+export interface WarehouseCreateInput {
+  code: string
+  name: string
+  currency: string
+  timezone: string
+  address?: string
+}
+
+export interface WarehouseUpdateInput {
+  code?: string
+  name?: string
+  currency?: string
+  timezone?: string
+  address?: string
+  enabled?: boolean
+}
+
+export function createOmpWarehouse(
+  client: ApiClient,
+  input: WarehouseCreateInput,
+): Promise<WarehouseDto> {
+  return client.post<WarehouseDto>('/api/omp/warehouses', input)
+}
+
+export function updateOmpWarehouse(
+  client: ApiClient,
+  id: number,
+  input: WarehouseUpdateInput,
+): Promise<WarehouseDto> {
+  return client.put<WarehouseDto>(`/api/omp/warehouses/${id}`, input)
+}
+
+/** 与后端 Zone 实体逐字对齐（GET /api/omp/warehouses/{id}/zones） */
+export interface WarehouseZoneDto {
+  id: number
+  warehouseId: number
+  code: string
+  type: string
+  enabled: boolean
+  systemVirtual: boolean
+}
+
+export function listOmpWarehouseZones(
+  client: ApiClient,
+  warehouseId: number,
+): Promise<WarehouseZoneDto[]> {
+  return client.get<WarehouseZoneDto[]>(`/api/omp/warehouses/${warehouseId}/zones`)
+}
+
+/** 与后端 Location 实体逐字对齐（GET /api/omp/zones/{zoneId}/locations） */
+export interface ZoneLocationDto {
+  id: number
+  zoneId: number
+  code: string
+  enabled: boolean
+  systemVirtual: boolean
+}
+
+export function listOmpZoneLocations(
+  client: ApiClient,
+  zoneId: number,
+): Promise<ZoneLocationDto[]> {
+  return client.get<ZoneLocationDto[]>(`/api/omp/zones/${zoneId}/locations`)
+}
+
+/** DTO → 页面记录：type 枚举呈现、timezone→timeZone、空地址防御空串 */
+export function warehouseRecordFromDto(dto: WarehouseDto): WarehouseRecord & { id: number } {
+  return {
+    id: dto.id,
+    code: dto.code,
+    name: dto.name,
+    type: dto.type === 'AGENT' || dto.type === '代理仓' ? '代理仓' : '自营仓',
+    currency: dto.currency,
+    timeZone: dto.timezone,
+    address: dto.address ?? '',
+    enabled: dto.enabled,
+  }
 }
 
 /** 产品目录·OMP（租户维度；customerId 可选筛选，不存在 / 跨租户回 404） */

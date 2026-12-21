@@ -1,0 +1,35 @@
+<?xml version='1.1' encoding='UTF-8'?>
+<!-- fleexspace-nightly-regression job 配置（B17/D0019、D0020）
+     由 jenkins-local.sh setup 把 __FLEEX_REPO_URL__ 替换后落
+     JENKINS_HOME/jobs/fleexspace-nightly-regression/config.xml。
+     本机装配 SCM = 本机仓库路径；迁独立小机时 FLEEX_REPO_URL 改
+     https://github.com/Justincyz/fleexspace.git 并在 Jenkins 凭据库
+     建源码凭据、于本文件 UserRemoteConfig 补 <credentialsId>，
+     凭据不落仓库。Pipeline 定义唯一口径为仓库内 Jenkinsfile.nightly。 -->
+<flow-definition plugin="workflow-job">
+  <description>飞思博物流管理体系夜间全量回归（含 E2E，B17）：每日 02:00 Asia/Shanghai 定时 + 手动触发即里程碑回归。失败口径：夜间红=缺陷信号，不自动回滚、不自动开单，QA 次日归因（环境/种子/真实缺陷），通知走开发日报通道。</description>
+  <keepDependencies>false</keepDependencies>
+  <properties/>
+  <definition class="org.jenkinsci.plugins.workflow.cps.CpsScmFlowDefinition" plugin="workflow-cps">
+    <scm class="hudson.plugins.git.GitSCM" plugin="git">
+      <configVersion>2</configVersion>
+      <userRemoteConfigs>
+        <hudson.plugins.git.UserRemoteConfig>
+          <url>__FLEEX_REPO_URL__</url>
+        </hudson.plugins.git.UserRemoteConfig>
+      </userRemoteConfigs>
+      <branches>
+        <hudson.plugins.git.BranchSpec>
+          <name>*/__FLEEX_REPO_BRANCH__</name>
+        </hudson.plugins.git.BranchSpec>
+      </branches>
+      <doGenerateSubmoduleConfigurations>false</doGenerateSubmoduleConfigurations>
+      <submoduleCfg class="empty-list"/>
+      <extensions/>
+    </scm>
+    <scriptPath>qa/config/jenkins/Jenkinsfile.nightly</scriptPath>
+    <lightweight>true</lightweight>
+  </definition>
+  <triggers/>
+  <disabled>false</disabled>
+</flow-definition>

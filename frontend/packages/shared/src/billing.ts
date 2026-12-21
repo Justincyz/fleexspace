@@ -4,6 +4,12 @@ import { MOCK_OUTBOUND_ORDERS } from './outbound'
 import { addMoney, moneyToMicro, sumMoney } from './money'
 import { statusLabel } from './status'
 import type { GenericFeeRecord } from './generic-fee'
+import {
+  validateAnnouncementAttachmentFile,
+  type AnnouncementAttachmentDownload,
+  type AnnouncementAttachmentUploadFile,
+  type AnnouncementAttachmentUploadProgress,
+} from './announcements'
 
 /**
  * 费用与监管共享口径（第 5 波）：费用单双面、账单全链、资金流水、充值审核、
@@ -183,6 +189,181 @@ export const RECHARGE_STATUS_LABELS: Record<RechargeStatus, string> = {
   PENDING: '待审核',
   APPROVED: '已通过',
   REJECTED: '已驳回',
+}
+
+// ---------------------------------------------------------------------------
+// 充值凭证附件（backend §125/§126，契约 OMS v1.0.37 / OMP v1.0.51）：
+// 充值单子资源，同公告附件口径——multipart 单文件流式 ≤10MB + 文件头
+// 校验 + ClamAV fail-closed，单单最多 5 份，仅待审单可上传；下载经
+// 后端鉴权代理仅 READY，隔离件 QUARANTINED 呈现状态不可下载。
+// ---------------------------------------------------------------------------
+
+export type RechargeVoucherStatus = 'READY' | 'QUARANTINED'
+export type RechargeVoucherScanStatus = 'PASSED' | 'INFECTED' | 'NOT_SCANNED'
+
+/** 凭证附件页面形（后端 VoucherDto 逐字对齐，storage_key 永不回前端） */
+export interface RechargeVoucherAttachment {
+  id: number
+  rechargeOrderId: number
+  fileName: string
+  extension: string
+  contentType: string | null
+  sizeBytes: number
+  status: RechargeVoucherStatus
+  scanStatus: RechargeVoucherScanStatus
+  /** 仅 READY 为 true；页面不得仅凭状态自行伪造下载入口 */
+  downloadable: boolean
+}
+
+export const RECHARGE_VOUCHER_MAX_COUNT = 5
+
+export const RECHARGE_VOUCHER_STATUS_LABELS: Record<RechargeVoucherStatus, string> = {
+  READY: '可下载',
+  QUARANTINED: '已隔离',
+}
+
+export const RECHARGE_VOUCHER_SCAN_LABELS: Record<RechargeVoucherScanStatus, string> = {
+  PASSED: '扫描通过',
+  INFECTED: '扫描命中',
+  NOT_SCANNED: '未扫描',
+}
+
+/**
+ * 凭证清单追加去重（同 D-89-01 口径）：上传在途合并后两路回同一
+ * attachment，按 id 去重只呈现一行；不同 id 正常追加。
+ */
+export function appendRechargeVoucher(
+  list: RechargeVoucherAttachment[],
+  attachment: RechargeVoucherAttachment,
+): RechargeVoucherAttachment[] {
+  return list.some((item) => item.id === attachment.id) ? list : [...list, attachment]
+}
+
+/**
+ * mock 本地凭证引擎（同后端 RechargeVoucherService 语义）：文件体只存
+ * 页面持有的 Blob Map；上传校验顺序——待审 → 文件名/内容（复用公告
+ * 附件同一校验组件口径）→ 数量上限在内容校验前同后端（先数量后存储）；
+ * 扫描服务 mock 未配置，如实落 NOT_SCANNED 不伪造 PASSED，因此 mock
+ * 不产生 QUARANTINED（隔离呈现由 real DTO 覆盖）。
+ */
+export interface LocalRechargeVoucherStore {
+  byRecharge: Map<number, RechargeVoucherAttachment[]>
+  bodies: Map<string, Blob>
+  nextId: number
+}
+
+const MOCK_VOUCHER_PNG_BYTES = new Uint8Array([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+  0x52,
+])
+
+function voucherBodyKey(rechargeId: number, attachmentId: number): string {
+  return `${rechargeId}:${attachmentId}`
+}
+
+/** 为 mock 页面创建凭证仓库；种子待审/已通过单各带一份 READY 演示凭证。 */
+export function createLocalRechargeVoucherStore(
+  rows: RechargeRecord[] = MOCK_RECHARGES,
+): LocalRechargeVoucherStore {
+  const byRecharge = new Map<number, RechargeVoucherAttachment[]>()
+  const bodies = new Map<string, Blob>()
+  let nextId = 9001
+  for (const row of rows) {
+    if (!row.voucherRef) continue
+    const fileName = row.voucherRef.split('/').pop() ?? row.voucherRef
+    const attachment: RechargeVoucherAttachment = {
+      id: nextId,
+      rechargeOrderId: row.id,
+      fileName,
+      extension: 'png',
+      contentType: 'image/png',
+      sizeBytes: MOCK_VOUCHER_PNG_BYTES.length,
+      status: 'READY',
+      scanStatus: 'NOT_SCANNED',
+      downloadable: true,
+    }
+    nextId += 1
+    byRecharge.set(row.id, [attachment])
+    bodies.set(
+      voucherBodyKey(row.id, attachment.id),
+      new Blob([MOCK_VOUCHER_PNG_BYTES.slice().buffer], { type: 'image/png' }),
+    )
+  }
+  return { byRecharge, bodies, nextId }
+}
+
+export function listRechargeVouchersLocal(
+  store: LocalRechargeVoucherStore,
+  rechargeId: number,
+): RechargeVoucherAttachment[] {
+  return (store.byRecharge.get(rechargeId) ?? []).map((att) => ({ ...att }))
+}
+
+/** mock 上传：仅待审、最多 5 份、文件头校验；失败抛后端同文案明示。 */
+export async function uploadRechargeVoucherLocal(
+  store: LocalRechargeVoucherStore,
+  recharge: RechargeRecord,
+  file: AnnouncementAttachmentUploadFile,
+  onProgress?: (progress: AnnouncementAttachmentUploadProgress) => void,
+): Promise<RechargeVoucherAttachment> {
+  if (recharge.status !== 'PENDING') {
+    throw new Error(`只有待审充值单可上传凭证，当前: ${recharge.status}`)
+  }
+  const existing = store.byRecharge.get(recharge.id) ?? []
+  if (existing.length >= RECHARGE_VOUCHER_MAX_COUNT) {
+    throw new Error(`凭证附件最多 ${RECHARGE_VOUCHER_MAX_COUNT} 个`)
+  }
+  onProgress?.({ loaded: 0, total: file.size, percent: 0 })
+  const validated = await validateAnnouncementAttachmentFile(file)
+  if (!validated.ok || !validated.value) {
+    // 空文件/超限文案与后端凭证面同口径（其余校验文案同公告附件组件）
+    const message = validated.message
+      .replace('附件文件为空', '凭证附件文件为空')
+      .replace('附件大小超过上限', '凭证附件大小超过上限')
+    throw new Error(message)
+  }
+  const attachment: RechargeVoucherAttachment = {
+    id: store.nextId,
+    rechargeOrderId: recharge.id,
+    fileName: validated.value.fileName,
+    extension: validated.value.extension,
+    contentType: validated.value.contentType,
+    sizeBytes: validated.value.sizeBytes,
+    status: 'READY',
+    scanStatus: 'NOT_SCANNED',
+    downloadable: true,
+  }
+  store.nextId += 1
+  store.byRecharge.set(recharge.id, [...existing, attachment])
+  store.bodies.set(
+    voucherBodyKey(recharge.id, attachment.id),
+    new Blob([validated.value.bytes.slice().buffer], {
+      type: attachment.contentType ?? undefined,
+    }),
+  )
+  onProgress?.({ loaded: attachment.sizeBytes, total: attachment.sizeBytes, percent: 100 })
+  return { ...attachment }
+}
+
+/** mock 下载：仅 READY 且文件体存在，否则统一「凭证附件不存在」同后端 404。 */
+export function downloadRechargeVoucherLocal(
+  store: LocalRechargeVoucherStore,
+  rechargeId: number,
+  attachmentId: number,
+): AnnouncementAttachmentDownload {
+  const attachment = (store.byRecharge.get(rechargeId) ?? []).find(
+    (att) => att.id === attachmentId,
+  )
+  const body = store.bodies.get(voucherBodyKey(rechargeId, attachmentId))
+  if (!attachment || !attachment.downloadable || attachment.status !== 'READY' || !body) {
+    throw new Error(`凭证附件不存在: ${attachmentId}`)
+  }
+  return {
+    fileName: attachment.fileName,
+    contentType: attachment.contentType ?? 'application/octet-stream',
+    sizeBytes: body.size,
+    blob: body,
+  }
 }
 /** 手动调整的恒定明示文案（后端 FeeDocumentAdjustmentService 同口径） */
 export const ADJUSTMENT_WARNING = '调整后不可重新计费：调整金额将在出账（账单生成）时合并过账。'
@@ -1147,6 +1328,8 @@ export function submitRecharge(input: {
   currency: string | null
   amount: string
   serialNo?: string | null
+  /** 凭证引用（深挖四轮：文件体上传后端无端点，先接引用字符串同契约 voucherRef） */
+  voucherRef?: string | null
 }): RechargeRecord {
   if (!input.currency) throw new Error('币种必选')
   if (moneyToMicro(input.amount) <= 0n) throw new Error('充值金额须大于 0')
@@ -1158,7 +1341,7 @@ export function submitRecharge(input: {
     currency: input.currency,
     amount: input.amount,
     serialNo: input.serialNo ?? null,
-    voucherRef: null,
+    voucherRef: input.voucherRef ?? null,
     status: 'PENDING',
     auditedBy: null,
     auditNote: null,

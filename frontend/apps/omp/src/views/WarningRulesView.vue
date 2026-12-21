@@ -191,7 +191,7 @@ async function saveRule() {
           },
         )
         if (!result.ok || !result.value) {
-          dialogError.value = `[${result.code}] ${result.message}`
+          dialogError.value = `${pageErrorText(result)}`
           return
         }
         rules.value = rules.value.map((r) => (r.id === id ? result.value!.rule : r))
@@ -203,7 +203,7 @@ async function saveRule() {
           nowIso,
         })
         if (!result.ok || !result.value) {
-          dialogError.value = `[${result.code}] ${result.message}`
+          dialogError.value = `${pageErrorText(result)}`
           return
         }
         mockNextRuleId += 1
@@ -234,7 +234,7 @@ async function toggleEnabled(row: WarningRuleViewDto, value: boolean | string | 
         nowIso: new Date().toISOString(),
       })
       if (!result.ok || !result.value) {
-        pageError.value = `[${result.code}] ${result.message}`
+        pageError.value = `${pageErrorText(result)}`
         return
       }
       rules.value = rules.value.map((r) => (r.id === row.id ? result.value! : r))
@@ -262,7 +262,7 @@ async function removeRule(row: WarningRuleViewDto) {
     } else {
       const result = deleteWarningRuleLocal(rules.value, row.id)
       if (!result.ok) {
-        pageError.value = `[${result.code}] ${result.message}`
+        pageError.value = `${pageErrorText(result)}`
         return
       }
       rules.value = rules.value.filter((r) => r.id !== row.id)
@@ -286,7 +286,7 @@ async function runTestPush(row: WarningRuleViewDto) {
         nowIso: new Date().toISOString(),
       })
       if (!result.ok || !result.value) {
-        testResult.value = { ok: false, text: `[${result.code}] ${result.message}` }
+        testResult.value = { ok: false, text: `${pageErrorText(result)}` }
         return
       }
       mockNextMessageId += 1

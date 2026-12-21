@@ -340,7 +340,7 @@ async function submitCreate() {
     },
   )
   if (!res.ok || !res.order) {
-    createDialog.error = `建单失败：[VALIDATION_FAILED] ${res.message}`
+    createDialog.error = `建单失败：${pageErrorText({ code: 'VALIDATION_FAILED', message: res.message })}`
     return
   }
   mockOrders.value.unshift(res.order)

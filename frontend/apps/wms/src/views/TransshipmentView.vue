@@ -235,7 +235,7 @@ async function doReceive(lineId: number) {
     atIso: new Date().toISOString(),
   })
   if (!res.ok || !res.order) {
-    detailError.value = `收货失败：[VALIDATION_FAILED] ${res.message}`
+    detailError.value = `收货失败：${pageErrorText({ code: 'VALIDATION_FAILED', message: res.message })}`
     return
   }
   replaceMockOrder(res.order)
@@ -268,7 +268,7 @@ async function doShip(lineId: number) {
   if (!res.ok) {
     // 本地拦截同源：拦截留痕已随返回 order 落账（状态不变），原文文案直显
     if (res.order) replaceMockOrder(res.order)
-    detailError.value = `出库失败：[ILLEGAL_STATE_TRANSITION] ${res.message}`
+    detailError.value = `出库失败：${pageErrorText({ code: 'ILLEGAL_STATE_TRANSITION', message: res.message })}`
     return
   }
   if (res.order) replaceMockOrder(res.order)

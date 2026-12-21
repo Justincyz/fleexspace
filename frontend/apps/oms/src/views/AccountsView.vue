@@ -29,7 +29,9 @@ import {
   type OmsRoleDto,
   type SubAccountRecord,
   pageErrorText,
+  createDirtyTracker,
 } from '@fleex/shared'
+import { useDirtyLeaveGuard } from '@fleex/ui-shell'
 import { session } from '../session'
 
 const props = defineProps<{ tab?: 'accounts' | 'roles' }>()
@@ -88,6 +90,27 @@ const form = reactive<SubAccountRecord>({
   status: '启用',
 })
 
+// 深挖九轮：子账号编辑弹窗脏守卫；D-97-01 扩 real 新建弹窗（此前仅 mock 分支）
+const createVisible = ref(false)
+const createError = ref('')
+const createForm = reactive({
+  account: '',
+  password: '',
+  roleId: null as number | null,
+  email: '',
+  phone: '',
+  scopeAll: true,
+  warehouseIds: [] as number[],
+})
+const accountDirtyTracker = createDirtyTracker(form)
+const realCreateDirtyTracker = createDirtyTracker(createForm)
+useDirtyLeaveGuard(
+  () =>
+    (dialogVisible.value && accountDirtyTracker.isDirty(form)) ||
+    (createVisible.value && realCreateDirtyTracker.isDirty(createForm)),
+  'oms-accounts-dirty-leave-dialog',
+)
+
 function openCreate() {
   editingAccount.value = null
   Object.assign(form, {
@@ -100,12 +123,14 @@ function openCreate() {
     status: '启用',
   })
   dialogVisible.value = true
+  accountDirtyTracker.markClean(form)
 }
 
 function openEdit(row: SubAccountRecord) {
   editingAccount.value = row.account
   Object.assign(form, { ...row, warehouseScope: [...row.warehouseScope] })
   dialogVisible.value = true
+  accountDirtyTracker.markClean(form)
 }
 
 function saveSubAccount() {
@@ -293,17 +318,6 @@ onMounted(() => {
 })
 
 // --- real 子账号新建 ------------------------------------------------------------
-const createVisible = ref(false)
-const createError = ref('')
-const createForm = reactive({
-  account: '',
-  password: '',
-  roleId: null as number | null,
-  email: '',
-  phone: '',
-  scopeAll: true,
-  warehouseIds: [] as number[],
-})
 
 function openRealCreate() {
   Object.assign(createForm, {
@@ -317,6 +331,7 @@ function openRealCreate() {
   })
   createError.value = ''
   createVisible.value = true
+  realCreateDirtyTracker.markClean(createForm)
 }
 
 async function submitRealCreate() {

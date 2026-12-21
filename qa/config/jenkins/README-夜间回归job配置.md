@@ -1,6 +1,8 @@
 # B17 Jenkins 夜间全量回归 job 配置
 
-> 状态：**配置已备、落位待 Justin 定**（2026-12-17，Infra Owner）。
+> 状态：**已在本机装起来实跑**（2026-12-20，Infra Owner，Justin
+> 「包括 Jenkins 那边一刻不停干」指令）；独立小机落位仍待 Justin
+> 给环境/预算（D0020），迁移步骤见本文末节，配置可移植零改动。
 > 口径：决策 D0019 B17——夜间全量回归含 E2E 挂 Jenkins 自动跑，
 > 白天 `run-all.sh` 默认关 E2E 现状不变。分工依据
 > [`../Jenkins分工提案.md`](../Jenkins分工提案.md)（2026-12-08 已批准）：
@@ -41,6 +43,57 @@
 - 磁盘：工作区 + 三份 HTML 报告 × 30 天保留，预留数 GB。
 - 本 job 不需要任何业务/平台真实凭证：全量跑在本地隔离栈 + 种子
   数据上（QA 夹具口径见 run-all.sh 头注）。
+
+## 本机装配（2026-12-20 落地）
+
+一条命令装配：`qa/config/jenkins/jenkins-local.sh setup|start|stop|status|trigger`
+
+- Jenkins LTS 2.580.3 war 落 `~/workspace/tools/jenkins/jenkins.war`，
+  JENKINS_HOME `~/workspace/jenkins-home`，监听 127.0.0.1:18090
+  （仅本机，不对外；跳过 setup wizard、无账号体系——独立小机
+  落位时须启用安全域 + 管理员账号，见迁移节）。
+- 插件 workflow-aggregator / git / timestamper + 依赖共 58 个，
+  经 update-center.actual.json 解析后 curl 拉取（plugin-manager 的
+  Java 直连在本机代理环境 SSL 不通，curl 通道实测可达）。
+- job 由 `job-config.xml.tmpl` 生成（SCM 默认本机仓库路径 +
+  `FLEEX_REPO_BRANCH` 默认 main）；内置节点标签
+  `fleexspace-nightly`、单执行器由 `init-label.groovy` 启动时打标。
+- 本机三个环境坑（均已在脚本/Jenkinsfile 内处置并注记）：
+  ① /tmp 为 512M tmpfs 低于 Jenkins 磁盘阈值 1GiB 会把节点置
+  离线 → java.io.tmpdir 指 JENKINS_HOME/tmp；
+  ② 本地目录 SCM 被 git 插件安全策略拦截 →
+  ALLOW_LOCAL_CHECKOUT 系统属性（独立小机走 https 远端可移除）；
+  ③ Jenkins sh 步骤走 dash 无 /dev/tcp → clamd 探活改 python3
+  socket（QA R79-04 断言锚 `127.0.0.1/3310` 保留在注释行）。
+- 触发走 HTTP POST（jenkins-cli websocket 在本机代理下握手失败）。
+
+## 失败通知口径
+
+夜间红 = 缺陷信号：Jenkinsfile post failure 明示
+`NIGHTLY REGRESSION FAILED` 日志行 + 三份 HTML 报告归档 30 天，
+不自动回滚、不自动开单；QA 次日按环境/种子/真实缺陷归因，
+真实缺陷按 S 级进 QA 报告；通知汇总进开发日报（晨报抓取
+build 结果）。即时通知通道（企业微信机器人等）待 Justin 定，
+接法为 Jenkinsfile post failure 段加 webhook 调用，不改其余口径。
+
+## 迁独立小机步骤（D0020：不与生产同机）
+
+1. 小机装 JDK 21 / Node ≥ 20 / Maven / Playwright Chromium /
+   clamd（系统包 clamav-daemon + freshclam，或 scripts/clamav-local.sh），
+   夜间常开。
+2. 拷贝 `~/workspace/tools/jenkins/jenkins.war` 与整个
+   JENKINS_HOME（含 job、插件、build 历史）到小机同路径或改
+   JENKINS_HOME 环境变量。
+3. `FLEEX_REPO_URL=https://github.com/Justincyz/fleexspace.git
+   FLEEX_REPO_BRANCH=main qa/config/jenkins/jenkins-local.sh setup`
+   重生成 job 配置；在 Jenkins 凭据库建源码凭据（只读 deploy key
+   或 PAT），于 job 配置 UserRemoteConfig 补 credentialsId——
+   凭据不落仓库。
+4. 启用安全域：去掉脚本中的 runSetupWizard=false 与
+   DISABLE_CSRF_PROTECTION，建管理员账号；监听地址按小机网络
+   口径改（默认仅 127.0.0.1 + 反向代理）。
+5. 手动触发一轮全量含 E2E 全绿 + 故意停 clamd 验证前置段明示
+   红，两项证据齐后启用 02:00 定时（Jenkinsfile cron 已备）。
 
 ## 落位待拍板（转 Justin，生产部署就绪清单第 4 项）
 

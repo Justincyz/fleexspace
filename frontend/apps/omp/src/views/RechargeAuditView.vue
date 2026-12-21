@@ -1,20 +1,58 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   MOCK_CUSTOMER_BALANCES,
   MOCK_RECHARGES,
   RECHARGE_STATUS_LABELS,
+  RECHARGE_VOUCHER_SCAN_LABELS,
+  RECHARGE_VOUCHER_STATUS_LABELS,
+  approveOmpRecharge,
   approveRecharge,
+  correctOmpRecharge,
   correctRecharge,
+  createLocalRechargeVoucherStore,
+  downloadOmpRechargeVoucher,
+  downloadRechargeVoucherLocal,
+  formatAttachmentSize,
   formatMoney,
+  getApiClient,
+  isRealApiMode,
+  listOmpPendingRecharges,
+  listOmpRechargeVouchers,
+  listRechargeVouchersLocal,
+  rejectOmpRecharge,
   rejectRecharge,
+  saveBlobAsDownload,
   type RechargeRecord,
+  type RechargeVoucherAttachment,
   pageErrorText,
 } from '@fleex/shared'
 
-/** 充值审核：待审更正（OCR 误读）→ 通过入账 / 驳回不入账（终态、无流水、余额不动） */
-const recharges = ref<RechargeRecord[]>(structuredClone(MOCK_RECHARGES))
+/**
+ * 充值审核：待审更正（OCR 误读）→ 通过入账 / 驳回不入账（终态、无流水、
+ * 余额不动）。real 待审列表/审核动作走 /api/omp/recharges 面；凭证附件
+ * （backend §125/§126，契约 OMP v1.0.51）行「凭证」开弹窗——清单呈现
+ * （隔离件明示不可下载）、READY 下载代理，mock 本地引擎同语义。
+ */
+const realMode = isRealApiMode()
+const recharges = ref<RechargeRecord[]>(realMode ? [] : structuredClone(MOCK_RECHARGES))
+const listError = ref('')
+
+async function loadRealPending() {
+  try {
+    const pendingRows = await listOmpPendingRecharges(getApiClient())
+    const processedRows = recharges.value.filter((r) => r.status !== 'PENDING')
+    recharges.value = [...pendingRows, ...processedRows]
+    listError.value = ''
+  } catch (error) {
+    listError.value = `待审充值加载失败：${pageErrorText(error)}`
+  }
+}
+
+onMounted(() => {
+  if (realMode) void loadRealPending()
+})
 const pending = computed(() => recharges.value.filter((r) => r.status === 'PENDING'))
 const processed = computed(() => recharges.value.filter((r) => r.status !== 'PENDING'))
 
@@ -31,14 +69,14 @@ function openCorrect(r: RechargeRecord) {
   correctForm.serialNo = r.serialNo ?? ''
   correctVisible.value = true
 }
-function runCorrect() {
+async function runCorrect() {
   if (!active.value) return
   try {
+    const patch = { amount: correctForm.amount, serialNo: correctForm.serialNo || null }
     replace(
-      correctRecharge(active.value, {
-        amount: correctForm.amount,
-        serialNo: correctForm.serialNo || null,
-      }),
+      realMode
+        ? await correctOmpRecharge(getApiClient(), active.value.id, patch)
+        : correctRecharge(active.value, patch),
     )
     correctVisible.value = false
     ElMessage.success('已更正（审核前可改金额/流水号）')
@@ -47,8 +85,13 @@ function runCorrect() {
   }
 }
 
-function runApprove(r: RechargeRecord) {
+async function runApprove(r: RechargeRecord) {
   try {
+    if (realMode) {
+      replace(await approveOmpRecharge(getApiClient(), r.id))
+      ElMessage.success('已入账')
+      return
+    }
     const tail =
       MOCK_CUSTOMER_BALANCES.find(
         (b) => b.customerCode === r.customerCode && b.currency === r.currency,
@@ -68,14 +111,53 @@ function openReject(r: RechargeRecord) {
   rejectNote.value = ''
   rejectVisible.value = true
 }
-function runReject() {
+async function runReject() {
   if (!active.value) return
   try {
-    replace(rejectRecharge(active.value, rejectNote.value))
+    replace(
+      realMode
+        ? await rejectOmpRecharge(getApiClient(), active.value.id, rejectNote.value)
+        : rejectRecharge(active.value, rejectNote.value),
+    )
     rejectVisible.value = false
     ElMessage.success('已驳回：不入账、无流水')
   } catch (e) {
     ElMessage.error(pageErrorText(e))
+  }
+}
+
+/** 审核面凭证弹窗：清单 + READY 下载，隔离件呈现状态不可下载 */
+const voucherStore = createLocalRechargeVoucherStore()
+const voucherVisible = ref(false)
+const voucherTarget = ref<RechargeRecord | null>(null)
+const vouchers = ref<RechargeVoucherAttachment[]>([])
+const voucherError = ref('')
+
+async function openVouchers(row: RechargeRecord) {
+  voucherTarget.value = row
+  voucherVisible.value = true
+  voucherError.value = ''
+  vouchers.value = []
+  try {
+    vouchers.value = realMode
+      ? await listOmpRechargeVouchers(getApiClient(), row.id)
+      : listRechargeVouchersLocal(voucherStore, row.id)
+  } catch (error) {
+    voucherError.value = `凭证清单加载失败：${pageErrorText(error)}`
+  }
+}
+
+async function runVoucherDownload(att: RechargeVoucherAttachment) {
+  const target = voucherTarget.value
+  if (!target) return
+  voucherError.value = ''
+  try {
+    const download = realMode
+      ? await downloadOmpRechargeVoucher(getApiClient(), target.id, att.id)
+      : downloadRechargeVoucherLocal(voucherStore, target.id, att.id)
+    saveBlobAsDownload(download)
+  } catch (error) {
+    voucherError.value = pageErrorText(error)
   }
 }
 </script>
@@ -83,6 +165,15 @@ function runReject() {
 <template>
   <div>
     <h2>充值审核</h2>
+    <el-alert
+      v-if="listError"
+      type="error"
+      show-icon
+      :closable="false"
+      data-testid="omp-recharge-audit-error"
+      :title="listError"
+      style="margin-bottom: 12px"
+    />
     <h3>待审核</h3>
     <el-table :data="pending" border data-testid="omp-recharge-audit-pending-table">
       <el-table-column prop="docNo" label="充值单号" min-width="140" />
@@ -95,8 +186,14 @@ function runReject() {
       </el-table-column>
       <el-table-column prop="serialNo" label="流水号" min-width="200" />
       <el-table-column prop="createdAtIso" label="提交时间" min-width="180" />
-      <el-table-column label="操作" width="240" fixed="right">
+      <el-table-column label="操作" width="310" fixed="right">
         <template #default="{ row }">
+          <el-button
+            size="small"
+            :data-testid="`omp-recharge-audit-row-voucher-${row.docNo}`"
+            @click="openVouchers(row)"
+            >凭证</el-button
+          >
           <el-button
             size="small"
             :data-testid="`omp-recharge-audit-row-correct-${row.docNo}`"
@@ -139,6 +236,16 @@ function runReject() {
       </el-table-column>
       <el-table-column prop="auditedBy" label="审核人" width="120" />
       <el-table-column prop="auditNote" label="审核备注" min-width="200" />
+      <el-table-column label="操作" width="100" fixed="right">
+        <template #default="{ row }">
+          <el-button
+            size="small"
+            :data-testid="`omp-recharge-audit-row-voucher-${row.docNo}`"
+            @click="openVouchers(row)"
+            >凭证</el-button
+          >
+        </template>
+      </el-table-column>
     </el-table>
 
     <el-dialog
@@ -193,6 +300,67 @@ function runReject() {
           @click="runReject"
           >确认驳回</el-button
         >
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="voucherVisible"
+      :title="`充值凭证 ${voucherTarget?.docNo ?? ''}`"
+      width="560px"
+      data-testid="omp-recharge-audit-voucher-dialog"
+    >
+      <el-alert
+        v-if="voucherError"
+        type="error"
+        show-icon
+        :closable="false"
+        data-testid="omp-recharge-audit-voucher-error"
+        :title="voucherError"
+        style="margin-bottom: 12px"
+      />
+      <el-table :data="vouchers" border data-testid="omp-recharge-audit-voucher-table">
+        <el-table-column prop="fileName" label="文件名" min-width="180" />
+        <el-table-column label="大小" width="100">
+          <template #default="{ row }">{{ formatAttachmentSize(row.sizeBytes) }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="150">
+          <template #default="{ row }">
+            <el-tag :type="row.status === 'READY' ? 'success' : 'danger'">
+              {{
+                RECHARGE_VOUCHER_STATUS_LABELS[
+                  row.status as keyof typeof RECHARGE_VOUCHER_STATUS_LABELS
+                ]
+              }}
+            </el-tag>
+            <span>
+              {{
+                RECHARGE_VOUCHER_SCAN_LABELS[
+                  row.scanStatus as keyof typeof RECHARGE_VOUCHER_SCAN_LABELS
+                ]
+              }}
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="90">
+          <template #default="{ row }">
+            <el-button
+              v-if="row.downloadable"
+              size="small"
+              :data-testid="`omp-recharge-audit-voucher-download-${row.id}`"
+              @click="runVoucherDownload(row)"
+              >下载</el-button
+            >
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-empty v-if="vouchers.length === 0" description="暂无凭证附件" />
+      <template #footer>
+        <el-button
+          data-testid="omp-recharge-audit-voucher-dialog-close"
+          @click="voucherVisible = false"
+        >
+          关闭
+        </el-button>
       </template>
     </el-dialog>
   </div>

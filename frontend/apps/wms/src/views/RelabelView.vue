@@ -194,7 +194,7 @@ async function submitCreate() {
     nowIso: new Date().toISOString(),
   })
   if (!result.ok || !result.record) {
-    createError.value = `[${result.code}] ${result.message}`
+    createError.value = `${pageErrorText(result)}`
     return
   }
   replaceRecord(result.record)
@@ -222,7 +222,7 @@ async function runTransition(id: number, action: 'start' | 'pick') {
       ? startRelabelWorkLocal(records.value, id, new Date().toISOString())
       : pickRelabelWorkLocal(records.value, id, new Date().toISOString())
   if (!result.ok || !result.record) {
-    ElMessage.error(`[${result.code}] ${result.message}`)
+    ElMessage.error(`${pageErrorText(result)}`)
     return
   }
   replaceRecord(result.record)
@@ -268,7 +268,7 @@ async function submitComplete() {
     new Date().toISOString(),
   )
   if (!result.ok || !result.record) {
-    completeError.value = `[${result.code}] ${result.message}`
+    completeError.value = `${pageErrorText(result)}`
     return
   }
   replaceRecord(result.record)

@@ -350,6 +350,124 @@ export class FleexClient {
     return { status: resp.status, body: parsed };
   }
 
+  // ----- 充值凭证文件体（backend §125，契约 OMS v1.0.37 / OMP v1.0.51；第 92 轮） -----
+
+  /** OMS 上传充值凭证（multipart 单文件 file，账号定归属）。 */
+  async uploadRechargeVoucher(account: string, rechargeId: number, fileName: string, bytes: Buffer) {
+    const form = new FormData();
+    form.append('file', new Blob([new Uint8Array(bytes)]), fileName);
+    const resp = await fetch(
+      `${this.base}/api/oms/billing/recharges/${rechargeId}/voucher?account=${encodeURIComponent(account)}`,
+      { method: 'POST', headers: { Authorization: `Bearer ${await omsToken(account)}` }, body: form },
+    );
+    const text = await resp.text();
+    let body: any;
+    try { body = JSON.parse(text); } catch { body = { message: text }; }
+    return { status: resp.status, body };
+  }
+
+  /** OMS 本客户凭证清单。 */
+  async listRechargeVouchersOms(account: string, rechargeId: number) {
+    return this.get(
+      `/api/oms/billing/recharges/${rechargeId}/voucher?account=${encodeURIComponent(account)}`,
+      await omsToken(account),
+    );
+  }
+
+  /** OMP 审核面凭证清单。 */
+  listRechargeVouchersOmp(rechargeId: number) {
+    return this.empGet(`/api/omp/recharges/${rechargeId}/voucher`);
+  }
+
+  /** 凭证下载原始响应（OMS 本客户面 / OMP 审核面共用，二进制不走信封）。 */
+  async downloadRechargeVoucherRaw(path: string, token: string) {
+    const resp = await fetch(`${this.base}${path}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const bytes = Buffer.from(await resp.arrayBuffer());
+    const headers: Record<string, string> = {};
+    resp.headers.forEach((v, k) => { headers[k.toLowerCase()] = v; });
+    let body: any;
+    try { body = JSON.parse(bytes.toString('utf8')); } catch { body = undefined; }
+    return { status: resp.status, headers, bytes, body };
+  }
+
+  // ----- PDA 设备与扫码面（backend §127/§128，契约 WMS v1.0.27 / OMP v1.0.52；第 93 轮） -----
+
+  /** OMP 签发一次性绑定令牌（明文仅回一次）。 */
+  issuePdaBindToken(warehouseId: number) {
+    return this.empPost('/api/omp/pda/bind-tokens', { warehouseId });
+  }
+
+  /** OMP 设备列表（仓库/启停筛选、分页）。 */
+  listPdaDevices(params: Record<string, string | number | boolean> = {}) {
+    const qs = new URLSearchParams(
+      Object.entries(params).map(([k, v]) => [k, String(v)]),
+    ).toString();
+    return this.empGet(`/api/omp/pda/devices${qs ? `?${qs}` : ''}`);
+  }
+
+  disablePdaDevice(id: number) {
+    return this.empPost(`/api/omp/pda/devices/${id}/disable`, {});
+  }
+
+  enablePdaDevice(id: number) {
+    return this.empPost(`/api/omp/pda/devices/${id}/enable`, {});
+  }
+
+  /** WMS PDA 面原始调用：员工令牌 + 可选设备双因子头（守卫探针可传错/缺凭证）。 */
+  async pdaRequest(
+    method: string,
+    path: string,
+    jsonBody?: unknown,
+    device?: { deviceId?: number; credential?: string },
+  ) {
+    const resp = await fetch(`${this.base}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${await employeeToken()}`,
+        ...(jsonBody !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...(device?.deviceId !== undefined
+          ? { 'X-Pda-Device-Id': String(device.deviceId) }
+          : {}),
+        ...(device?.credential !== undefined
+          ? { 'X-Pda-Device-Credential': device.credential }
+          : {}),
+      },
+      body: jsonBody !== undefined ? JSON.stringify(jsonBody) : undefined,
+    });
+    const text = await resp.text();
+    let body: any;
+    try { body = JSON.parse(text); } catch { body = { message: text }; }
+    return { status: resp.status, body };
+  }
+
+  /** 设备注册（一次性绑定令牌换设备凭证，凭证仅回一次）。 */
+  registerPdaDevice(body: Record<string, unknown>) {
+    return this.pdaRequest('POST', '/api/wms/pda/devices/register', body);
+  }
+
+  pdaHeartbeat(device: { deviceId?: number; credential?: string }, body: Record<string, unknown>) {
+    return this.pdaRequest('POST', '/api/wms/pda/devices/heartbeat', body, device);
+  }
+
+  pdaResolve(device: { deviceId?: number; credential?: string }, body: Record<string, unknown>) {
+    return this.pdaRequest('POST', '/api/wms/pda/scan/resolve', body, device);
+  }
+
+  pdaSubmitAction(device: { deviceId?: number; credential?: string }, body: Record<string, unknown>) {
+    return this.pdaRequest('POST', '/api/wms/pda/scan/actions', body, device);
+  }
+
+  pdaBatchSync(device: { deviceId?: number; credential?: string }, actions: unknown[]) {
+    return this.pdaRequest('POST', '/api/wms/pda/sync/batch', { actions }, device);
+  }
+
+  pdaNextTasks(device: { deviceId?: number; credential?: string }, warehouseId: number, limit?: number) {
+    const qs = limit !== undefined ? `&limit=${limit}` : '';
+    return this.pdaRequest('GET', `/api/wms/pda/tasks/next?warehouseId=${warehouseId}${qs}`, undefined, device);
+  }
+
   pendingRecharges() {
     return this.empGet('/api/omp/recharges/pending');
   }

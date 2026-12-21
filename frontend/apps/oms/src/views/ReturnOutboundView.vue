@@ -335,7 +335,7 @@ async function onRequestOutbound(record: ReturnOrderPageRecord) {
   }
   const result = requestOmsReturnOutboundLocal(mockOrders.value, customerCode.value, record.id)
   if (!result.ok || !result.order) {
-    actionError.value = `申请失败：[${result.code}] ${result.message}`
+    actionError.value = `申请失败：${pageErrorText(result)}`
     return
   }
   applyRequested(result.order)

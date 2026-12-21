@@ -33,8 +33,10 @@ import {
   type RuleApplyScope,
   type RuleConditions,
   type RuleLabelType,
+  createDirtyTracker,
   pageErrorText,
 } from '@fleex/shared'
+import { useDirtyLeaveGuard } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 import { confirmBox } from '../confirm'
 
@@ -248,6 +250,12 @@ const form = reactive({
   lists: Object.fromEntries(LIST_FIELDS.map((f) => [f.key, ''])) as Record<string, string>,
 })
 
+const dirtyTracker = createDirtyTracker(form)
+useDirtyLeaveGuard(
+  () => dialog.value && dirtyTracker.isDirty(form),
+  'oms-order-rules-dirty-leave-dialog',
+)
+
 function openCreate() {
   editingId.value = null
   dialogError.value = ''
@@ -265,6 +273,7 @@ function openCreate() {
     lists: Object.fromEntries(LIST_FIELDS.map((f) => [f.key, ''])),
   })
   dialog.value = true
+  dirtyTracker.markClean(form)
 }
 
 function openEdit(row: OrderRule) {
@@ -286,6 +295,7 @@ function openEdit(row: OrderRule) {
     ),
   })
   dialog.value = true
+  dirtyTracker.markClean(form)
 }
 
 function buildInput(): OrderRuleInput {

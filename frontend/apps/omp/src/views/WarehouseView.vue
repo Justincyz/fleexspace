@@ -1,23 +1,64 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
+  createDirtyTracker,
+  createOmpWarehouse,
+  getApiClient,
+  isRealApiMode,
   isWarehouseCodeTaken,
   listLocations,
+  listOmpWarehouseZones,
+  listOmpWarehouses,
+  listOmpZoneLocations,
   listZones,
   MOCK_WAREHOUSE_RECORDS,
+  pageErrorText,
+  updateOmpWarehouse,
   validateWarehouseEdit,
+  warehouseRecordFromDto,
   type LocationRecord,
   type WarehouseRecord,
   type ZoneRecord,
 } from '@fleex/shared'
+import { useDirtyLeaveGuard } from '@fleex/ui-shell'
 
+/**
+ * 仓库管理（深挖九轮·前端 real 接线）：此前 real 模式仍纯 mock——列表呈现
+ * 演示仓、新建/编辑/启停假成功不落服务端。现 real 走契约既有面
+ * GET/POST/PUT /api/omp/warehouses + GET zones/locations 回读；
+ * type 后端一期固定自营仓（创建不下发、编辑不改），code/currency
+ * 创建后不可改同既有校验；mock 本地同语义不变。
+ */
+const realMode = isRealApiMode()
 const props = defineProps<{ tab?: 'warehouses' | 'locations' }>()
 const activeTab = ref(props.tab ?? 'warehouses')
 
-// --- 仓库列表 ---------------------------------------------------------------
-const warehouses = ref<WarehouseRecord[]>(MOCK_WAREHOUSE_RECORDS.map((w) => ({ ...w })))
+type WarehouseRow = WarehouseRecord & { id?: number }
+const warehouses = ref<WarehouseRow[]>(
+  realMode ? [] : MOCK_WAREHOUSE_RECORDS.map((w) => ({ ...w })),
+)
+const loadError = ref('')
 
+async function loadRealWarehouses() {
+  try {
+    const dtos = await listOmpWarehouses(getApiClient())
+    warehouses.value = dtos.map(warehouseRecordFromDto)
+    if (!warehouses.value.some((w) => w.code === selectedWarehouse.value)) {
+      selectedWarehouse.value = warehouses.value[0]?.code ?? ''
+    }
+    loadError.value = ''
+    await loadRealZonesLocations()
+  } catch (error) {
+    loadError.value = `仓库列表加载失败：${pageErrorText(error)}`
+  }
+}
+
+onMounted(() => {
+  if (realMode) void loadRealWarehouses()
+})
+
+// --- 新建 / 编辑 ---------------------------------------------------------------
 const dialogVisible = ref(false)
 const editingCode = ref<string | null>(null)
 const form = reactive<WarehouseRecord>({
@@ -29,6 +70,13 @@ const form = reactive<WarehouseRecord>({
   address: '',
   enabled: true,
 })
+
+// 深挖九轮：仓库编辑弹窗脏守卫
+const warehouseDirtyTracker = createDirtyTracker(form)
+useDirtyLeaveGuard(
+  () => dialogVisible.value && warehouseDirtyTracker.isDirty(form),
+  'omp-warehouse-dirty-leave-dialog',
+)
 
 function openCreate() {
   editingCode.value = null
@@ -42,17 +90,37 @@ function openCreate() {
     enabled: true,
   })
   dialogVisible.value = true
+  warehouseDirtyTracker.markClean(form)
 }
 
-function openEdit(row: WarehouseRecord) {
+function openEdit(row: WarehouseRow) {
   editingCode.value = row.code
   Object.assign(form, { ...row })
   dialogVisible.value = true
+  warehouseDirtyTracker.markClean(form)
 }
 
-function saveWarehouse() {
+async function saveWarehouse() {
   if (editingCode.value === null) {
     if (!form.code.trim()) return ElMessage.error('仓库编码不能为空')
+    if (!form.name.trim()) return ElMessage.error('仓库名称不能为空')
+    if (realMode) {
+      try {
+        const dto = await createOmpWarehouse(getApiClient(), {
+          code: form.code.trim(),
+          name: form.name.trim(),
+          currency: form.currency,
+          timezone: form.timeZone,
+          address: form.address.trim() || undefined,
+        })
+        warehouses.value.push(warehouseRecordFromDto(dto))
+        ElMessage.success('仓库已创建')
+        dialogVisible.value = false
+      } catch (error) {
+        ElMessage.error(pageErrorText(error))
+      }
+      return
+    }
     if (isWarehouseCodeTaken(form.code.trim())) {
       return ElMessage.error('仓库编码已存在')
     }
@@ -63,21 +131,111 @@ function saveWarehouse() {
     if (!original) return
     const errors = validateWarehouseEdit(original, { ...form })
     if (errors.length) return ElMessage.error(errors[0])
+    if (realMode) {
+      if (original.id === undefined) return ElMessage.error('仓库服务端 ID 缺失，无法保存')
+      try {
+        const dto = await updateOmpWarehouse(getApiClient(), original.id, {
+          name: form.name.trim(),
+          timezone: form.timeZone,
+          address: form.address,
+          enabled: form.enabled,
+        })
+        Object.assign(original, warehouseRecordFromDto(dto))
+        ElMessage.success('仓库已保存')
+        dialogVisible.value = false
+      } catch (error) {
+        ElMessage.error(pageErrorText(error))
+      }
+      return
+    }
     Object.assign(original, { ...form })
     ElMessage.success('仓库已保存')
   }
   dialogVisible.value = false
 }
 
+/** 行启停：real 落 PUT，失败回滚开关并明示（不假成功） */
+async function toggleEnabled(row: WarehouseRow, enabled: boolean) {
+  if (!realMode) {
+    row.enabled = enabled
+    return
+  }
+  if (row.id === undefined) return
+  try {
+    const dto = await updateOmpWarehouse(getApiClient(), row.id, { enabled })
+    Object.assign(row, warehouseRecordFromDto(dto))
+  } catch (error) {
+    row.enabled = !enabled
+    ElMessage.error(pageErrorText(error))
+  }
+}
+
 // --- 库区 / 库位 --------------------------------------------------------------
 const selectedWarehouse = ref('MUSEZIYING')
-const zones = computed<ZoneRecord[]>(() => listZones(selectedWarehouse.value))
-const locations = computed<LocationRecord[]>(() => listLocations(selectedWarehouse.value))
+const realZones = ref<ZoneRecord[]>([])
+const realLocations = ref<LocationRecord[]>([])
+const zones = computed<ZoneRecord[]>(() =>
+  realMode ? realZones.value : listZones(selectedWarehouse.value),
+)
+const locations = computed<LocationRecord[]>(() =>
+  realMode ? realLocations.value : listLocations(selectedWarehouse.value),
+)
+
+async function loadRealZonesLocations() {
+  const warehouse = warehouses.value.find((w) => w.code === selectedWarehouse.value)
+  if (!warehouse?.id) {
+    realZones.value = []
+    realLocations.value = []
+    return
+  }
+  try {
+    const zoneDtos = await listOmpWarehouseZones(getApiClient(), warehouse.id)
+    realZones.value = zoneDtos.map((z) => ({
+      id: String(z.id),
+      warehouseCode: warehouse.code,
+      code: z.code,
+      // 后端库区无名称字段，名称呈现编码不臆造
+      name: z.code,
+      type: z.type === 'DEFECTIVE' ? '次品区' : '正品区',
+      enabled: z.enabled,
+      system: z.systemVirtual,
+    }))
+    const perZone = await Promise.all(
+      zoneDtos.map(async (z) => ({
+        zone: z,
+        locations: await listOmpZoneLocations(getApiClient(), z.id),
+      })),
+    )
+    realLocations.value = perZone.flatMap(({ zone, locations: locs }) =>
+      locs.map((l) => ({
+        id: String(l.id),
+        warehouseCode: warehouse.code,
+        zoneCode: zone.code,
+        code: l.code,
+        enabled: l.enabled,
+        system: l.systemVirtual,
+      })),
+    )
+  } catch (error) {
+    loadError.value = `库区/库位加载失败：${pageErrorText(error)}`
+  }
+}
+
+watch(selectedWarehouse, () => {
+  if (realMode) void loadRealZonesLocations()
+})
 </script>
 
 <template>
   <div>
     <h2 class="page-title">仓库管理</h2>
+    <el-alert
+      v-if="loadError"
+      type="error"
+      :closable="false"
+      data-testid="omp-warehouse-error"
+      :title="loadError"
+    />
     <el-tabs v-model="activeTab" data-testid="omp-warehouse-tabs">
       <el-tab-pane label="仓库列表" name="warehouses" data-testid="omp-warehouse-tab-warehouses">
         <div class="toolbar">
@@ -95,8 +253,9 @@ const locations = computed<LocationRecord[]>(() => listLocations(selectedWarehou
           <el-table-column label="启用" width="80">
             <template #default="{ row }">
               <el-switch
-                v-model="row.enabled"
+                :model-value="row.enabled"
                 :data-testid="`omp-warehouse-row-enabled-${row.code}`"
+                @change="(v: boolean) => toggleEnabled(row, v)"
               />
             </template>
           </el-table-column>

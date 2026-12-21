@@ -240,7 +240,7 @@ async function setHandled(row: WarningQueueRecord, handled: boolean) {
           )
         : unhandleWarningMessageLocal(mockMessages.value, row.id)
       if (!result.ok || !result.value) {
-        const text = `[${result.code}] ${result.message}`
+        const text = `${pageErrorText(result)}`
         if (detailVisible.value && detail.value?.id === row.id) detailError.value = text
         else pageError.value = text
         return

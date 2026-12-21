@@ -24,8 +24,10 @@ import {
   type OmsProductSavePayload,
   type ProductRecord,
   type ProductStatus,
+  createDirtyTracker,
   pageErrorText,
 } from '@fleex/shared'
+import { useDirtyLeaveGuard } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 
 /**
@@ -102,6 +104,12 @@ const form = reactive({
   type: '普货',
 })
 
+const dirtyTracker = createDirtyTracker(form)
+useDirtyLeaveGuard(
+  () => dialogVisible.value && dirtyTracker.isDirty(form),
+  'oms-products-dirty-leave-dialog',
+)
+
 function openCreate() {
   editingId.value = null
   Object.assign(form, {
@@ -117,6 +125,7 @@ function openCreate() {
     type: '普货',
   })
   dialogVisible.value = true
+  dirtyTracker.markClean(form)
 }
 
 function openEdit(row: ProductRecord) {
@@ -134,6 +143,7 @@ function openEdit(row: ProductRecord) {
     type: row.type,
   })
   dialogVisible.value = true
+  dirtyTracker.markClean(form)
 }
 
 function formPayload(): OmsProductSavePayload {

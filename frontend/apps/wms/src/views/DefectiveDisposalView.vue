@@ -209,7 +209,7 @@ async function submitStateCreate() {
     nextId: Math.max(0, ...states.value.map((s) => s.id)) + 1,
   })
   if (!res.ok || !res.value) {
-    createError.value = `[${res.code}] ${res.message}`
+    createError.value = `${pageErrorText(res)}`
     return
   }
   states.value = [...states.value, res.value].sort(
@@ -267,7 +267,7 @@ async function submitStateEdit() {
   }
   const res = updateDispositionStateLocal(states.value, target.id, patch)
   if (!res.ok || !res.value) {
-    editError.value = `[${res.code}] ${res.message}`
+    editError.value = `${pageErrorText(res)}`
     return
   }
   states.value = states.value.map((s) =>
@@ -290,7 +290,7 @@ async function toggleStateEnabled(row: DispositionStateDto, next: boolean) {
   }
   const res = updateDispositionStateLocal(states.value, row.id, { enabled: next })
   if (!res.ok || !res.value) {
-    statesError.value = `[${res.code}] ${res.message}`
+    statesError.value = `${pageErrorText(res)}`
     return
   }
   states.value = states.value.map((s) =>
@@ -426,7 +426,7 @@ async function submitApplication() {
     nowIso: new Date().toISOString(),
   })
   if (!res.ok || !res.value) {
-    applyError.value = `[${res.code}] ${res.message}`
+    applyError.value = `${pageErrorText(res)}`
     return
   }
   if (!mockDisposals.value.some((d) => d.id === res.value?.id)) {
@@ -544,7 +544,7 @@ async function decideDisposal(row: DefectiveDisposalRecord, decision: 'approve' 
       nowIso: new Date().toISOString(),
     })
     if (!res.ok || !res.value) {
-      queueError.value = `[${res.code}] ${res.message}`
+      queueError.value = `${pageErrorText(res)}`
       return
     }
     mockDisposals.value = mockDisposals.value.map((d) =>
@@ -563,7 +563,7 @@ async function decideDisposal(row: DefectiveDisposalRecord, decision: 'approve' 
   }
   const res = rejectDefectiveDisposalLocal(mockDisposals.value, row.id, { approver: '仓库主管B' })
   if (!res.ok || !res.value) {
-    queueError.value = `[${res.code}] ${res.message}`
+    queueError.value = `${pageErrorText(res)}`
     return
   }
   mockDisposals.value = mockDisposals.value.map((d) =>

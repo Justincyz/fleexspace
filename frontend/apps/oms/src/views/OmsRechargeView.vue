@@ -1,17 +1,36 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
 import { ElMessage } from 'element-plus'
+import { confirmBox } from '../confirm'
 import {
   MOCK_RECHARGES,
   RECHARGE_STATUS_LABELS,
+  RECHARGE_VOUCHER_MAX_COUNT,
+  RECHARGE_VOUCHER_SCAN_LABELS,
+  RECHARGE_VOUCHER_STATUS_LABELS,
+  appendRechargeVoucher,
+  createDirtyTracker,
+  createLocalRechargeVoucherStore,
   createSubmitIntent,
+  dirtyLeaveMessage,
+  downloadOmsRechargeVoucher,
+  downloadRechargeVoucherLocal,
+  formatAttachmentSize,
+  guardBeforeUnload,
   formatMoney,
   getApiClient,
   isRealApiMode,
+  listOmsRechargeVouchers,
   listOmsRecharges,
+  listRechargeVouchersLocal,
+  saveBlobAsDownload,
   submitOmsRecharge,
   submitRecharge,
+  uploadOmsRechargeVoucher,
+  uploadRechargeVoucherLocal,
   type RechargeRecord,
+  type RechargeVoucherAttachment,
   pageErrorText,
 } from '@fleex/shared'
 import { session, sessionContext } from '../session'
@@ -36,7 +55,31 @@ const listError = ref('')
 const submitting = ref(false)
 const intent = createSubmitIntent()
 
-const form = reactive({ currency: '', amount: '', serialNo: '' })
+const form = reactive({ currency: '', amount: '', serialNo: '', voucherRef: '' })
+
+/**
+ * 脏表单离开提示（深挖四轮）：填了未提交离开页面先确认，刷新/关页
+ * 浏览器原生提示；提交成功以当前值重设基线（同载荷再充不误报脏）。
+ */
+const dirtyTracker = createDirtyTracker({ ...form })
+const isFormDirty = () => dirtyTracker.isDirty({ ...form })
+let disposeUnloadGuard: (() => void) | undefined
+onMounted(() => {
+  disposeUnloadGuard = guardBeforeUnload(isFormDirty)
+})
+onBeforeUnmount(() => disposeUnloadGuard?.())
+onBeforeRouteLeave(async () => {
+  if (!isFormDirty()) return true
+  try {
+    await confirmBox(dirtyLeaveMessage(), '未保存修改', {
+      type: 'warning',
+      testId: 'oms-recharge-dirty-leave-dialog',
+    })
+    return true
+  } catch {
+    return false
+  }
+})
 
 async function loadReal() {
   const customerId = sessionContext().customerId
@@ -65,7 +108,8 @@ async function runSubmit() {
     currency: form.currency,
     amount: form.amount,
     serialNo: form.serialNo || null,
-    voucherRef: null,
+    // 凭证引用字符串（深挖四轮）；文件体走凭证弹窗上传（契约 v1.0.37）
+    voucherRef: form.voucherRef.trim() || null,
   }
   // 意图指纹金额规范化：100.5 与 100.50 同一笔重试不换键
   const key = intent.keyFor({ ...payload, amount: amount.toFixed(4) })
@@ -91,10 +135,12 @@ async function runSubmit() {
         currency: payload.currency,
         amount: payload.amount,
         serialNo: payload.serialNo,
+        voucherRef: payload.voucherRef,
       })
       recharges.value = [record, ...recharges.value]
     }
     intent.succeed()
+    dirtyTracker.markClean({ ...form })
     ElMessage.success('充值已提交，待 OMP 审核')
   } catch (error) {
     // 失败不清意图：同载荷重试复用同键，服务端幂等兜底
@@ -103,6 +149,72 @@ async function runSubmit() {
     submitting.value = false
   }
 }
+/**
+ * 凭证附件（backend §125/§126，契约 OMS v1.0.37）：行「凭证」开弹窗——
+ * 清单呈现（READY/已隔离状态明示）、待审单上传（≤10MB、最多 5 份）、
+ * READY 下载代理；real 走三端点，mock 本地引擎同语义。
+ */
+const voucherStore = createLocalRechargeVoucherStore()
+const voucherVisible = ref(false)
+const voucherTarget = ref<RechargeRecord | null>(null)
+const vouchers = ref<RechargeVoucherAttachment[]>([])
+const voucherError = ref('')
+const voucherUploading = ref(false)
+const voucherFile = ref<File | null>(null)
+
+async function openVouchers(row: RechargeRecord) {
+  voucherTarget.value = row
+  voucherVisible.value = true
+  voucherError.value = ''
+  voucherFile.value = null
+  vouchers.value = []
+  try {
+    vouchers.value = realMode
+      ? await listOmsRechargeVouchers(getApiClient(), account.value, row.id)
+      : listRechargeVouchersLocal(voucherStore, row.id)
+  } catch (error) {
+    voucherError.value = `凭证清单加载失败：${pageErrorText(error)}`
+  }
+}
+
+function onVoucherFileChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  voucherFile.value = input.files?.[0] ?? null
+}
+
+async function runVoucherUpload() {
+  const target = voucherTarget.value
+  if (!target || !voucherFile.value || voucherUploading.value) return
+  voucherUploading.value = true
+  voucherError.value = ''
+  try {
+    const uploaded = realMode
+      ? await uploadOmsRechargeVoucher(getApiClient(), account.value, target.id, voucherFile.value)
+      : await uploadRechargeVoucherLocal(voucherStore, target, voucherFile.value)
+    vouchers.value = appendRechargeVoucher(vouchers.value, uploaded)
+    voucherFile.value = null
+    ElMessage.success('凭证已上传')
+  } catch (error) {
+    voucherError.value = pageErrorText(error)
+  } finally {
+    voucherUploading.value = false
+  }
+}
+
+async function runVoucherDownload(att: RechargeVoucherAttachment) {
+  const target = voucherTarget.value
+  if (!target) return
+  voucherError.value = ''
+  try {
+    const download = realMode
+      ? await downloadOmsRechargeVoucher(getApiClient(), account.value, target.id, att.id)
+      : downloadRechargeVoucherLocal(voucherStore, target.id, att.id)
+    saveBlobAsDownload(download)
+  } catch (error) {
+    voucherError.value = pageErrorText(error)
+  }
+}
+
 /** 页面呈现门（D0019 B16③）：无「充值」菜单节点整页收起，直链同样收口 */
 const canAccess = useMenuGate('oms.account.recharge')
 
@@ -157,6 +269,14 @@ type="warning" show-icon :closable="false" data-testid="oms-recharge-forbidden"
           data-testid="oms-recharge-serial-input"
         />
       </el-form-item>
+      <el-form-item label="凭证引用">
+        <el-input
+          v-model="form.voucherRef"
+          placeholder="凭证文件引用（如 voucher/rc-1.png）"
+          style="width: 220px"
+          data-testid="oms-recharge-voucher-input"
+        />
+      </el-form-item>
       <el-form-item>
         <el-button
           type="primary"
@@ -183,8 +303,96 @@ type="warning" show-icon :closable="false" data-testid="oms-recharge-forbidden"
           }}</el-tag>
         </template>
       </el-table-column>
+      <el-table-column prop="voucherRef" label="凭证引用" min-width="180" />
       <el-table-column prop="auditNote" label="审核备注（驳回原因）" min-width="220" />
       <el-table-column prop="createdAtIso" label="提交时间" min-width="180" />
+      <el-table-column label="操作" width="100" fixed="right">
+        <template #default="{ row }">
+          <el-button
+            size="small"
+            :data-testid="`oms-recharge-row-voucher-${row.docNo}`"
+            @click="openVouchers(row)"
+            >凭证</el-button
+          >
+        </template>
+      </el-table-column>
     </el-table>
+
+    <el-dialog
+      v-model="voucherVisible"
+      :title="`充值凭证 ${voucherTarget?.docNo ?? ''}`"
+      width="560px"
+      data-testid="oms-recharge-voucher-dialog"
+    >
+      <el-alert
+        v-if="voucherError"
+        type="error"
+        show-icon
+        :closable="false"
+        data-testid="oms-recharge-voucher-error"
+        :title="voucherError"
+        style="margin-bottom: 12px"
+      />
+      <el-table :data="vouchers" border data-testid="oms-recharge-voucher-table">
+        <el-table-column prop="fileName" label="文件名" min-width="180" />
+        <el-table-column label="大小" width="100">
+          <template #default="{ row }">{{ formatAttachmentSize(row.sizeBytes) }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="150">
+          <template #default="{ row }">
+            <el-tag :type="row.status === 'READY' ? 'success' : 'danger'">
+              {{ RECHARGE_VOUCHER_STATUS_LABELS[row.status as keyof typeof RECHARGE_VOUCHER_STATUS_LABELS] }}
+            </el-tag>
+            <span>
+              {{
+                RECHARGE_VOUCHER_SCAN_LABELS[
+                  row.scanStatus as keyof typeof RECHARGE_VOUCHER_SCAN_LABELS
+                ]
+              }}
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="90">
+          <template #default="{ row }">
+            <el-button
+              v-if="row.downloadable"
+              size="small"
+              :data-testid="`oms-recharge-voucher-download-${row.id}`"
+              @click="runVoucherDownload(row)"
+              >下载</el-button
+            >
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-empty v-if="vouchers.length === 0" description="暂无凭证附件" />
+      <div v-if="voucherTarget?.status === 'PENDING'" style="margin-top: 16px">
+        <input
+          type="file"
+          data-testid="oms-recharge-voucher-file-input"
+          @change="onVoucherFileChange"
+        >
+        <el-button
+          type="primary"
+          data-testid="oms-recharge-voucher-upload"
+          :loading="voucherUploading"
+          :disabled="!voucherFile || voucherUploading || vouchers.length >= RECHARGE_VOUCHER_MAX_COUNT"
+          @click="runVoucherUpload"
+          >上传凭证（最多 {{ RECHARGE_VOUCHER_MAX_COUNT }} 份，单个 ≤10MB）</el-button
+        >
+      </div>
+      <el-alert
+        v-else
+        type="info"
+        show-icon
+        :closable="false"
+        title="只有待审充值单可上传凭证，审核后凭证定版。"
+        style="margin-top: 16px"
+      />
+      <template #footer>
+        <el-button data-testid="oms-recharge-voucher-dialog-close" @click="voucherVisible = false">
+          关闭
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>

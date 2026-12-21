@@ -63,13 +63,20 @@ pipeline {
             steps {
                 // 只核查不安装：缺什么明示红在这一段，次日晨报
                 // 按环境问题归因，不与产品缺陷混淆。
+                // Jenkins sh 步骤走 /bin/sh（dash）：不用 bash 专有
+                // /dev/tcp，clamd 探活走 python3 socket（2026-12-20
+                // 本机首跑实测 dash 无 /dev/tcp 明示红后修正）。
                 sh '''
                     set -e
                     java -version
                     node --version
-                    mvn --version | head -1 || ~/workspace/tools/apache-maven-3.9.9/bin/mvn --version | head -1
-                    # clamd 探活（run-all 强制 FLEEX_ANNOUNCEMENT_ATTACHMENT_SCAN_PROVIDER=clamav）
-                    (exec 3<>/dev/tcp/127.0.0.1/3310 && printf 'PING\\n' >&3 && head -c 4 <&3 | grep -q PONG) \
+                    if command -v mvn >/dev/null 2>&1; then
+                      mvn --version | head -1
+                    else
+                      ~/workspace/tools/apache-maven-3.9.9/bin/mvn --version | head -1
+                    fi
+                    # clamd 探活 127.0.0.1/3310（run-all 强制 FLEEX_ANNOUNCEMENT_ATTACHMENT_SCAN_PROVIDER=clamav）
+                    python3 -c "import socket; s=socket.create_connection(('127.0.0.1',3310),3); s.sendall(b'PING\\n'); assert s.recv(16).startswith(b'PONG')" \
                       || { echo 'clamd 127.0.0.1:3310 未响应 PING：先起 clamd（scripts/clamav-local.sh start 或系统 clamav-daemon）'; exit 1; }
                     echo 'clamd PING ok'
                 '''

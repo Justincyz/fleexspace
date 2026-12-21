@@ -109,7 +109,7 @@ async function ackAnnouncement(item: OmsAnnouncementRecord) {
           ? { ok: false, code: 'NOT_FOUND', message: `公告不存在: ${item.id}` }
           : ackOmsAnnouncementLocal(MOCK_ANNOUNCEMENTS, customerId, mockAckedIds.value, item.id)
       if (!result.ok || !result.value) {
-        popupError.value = `[${result.code}] ${result.message}`
+        popupError.value = `${pageErrorText(result)}`
         return
       }
       mockAckedIds.value = result.value.ackedIds

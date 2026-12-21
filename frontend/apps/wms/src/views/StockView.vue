@@ -341,7 +341,7 @@ async function convertBox(row: BoxInventoryRecord) {
   }
   const res = convertBoxInventoryLocal(mockBoxRows.value, row.id, boxes)
   if (!res.ok || !res.row) {
-    boxError.value = `拆箱转产品失败：[VALIDATION_FAILED] ${res.message}`
+    boxError.value = `拆箱转产品失败：${pageErrorText({ code: 'VALIDATION_FAILED', message: res.message })}`
     return
   }
   mockBoxRows.value = mockBoxRows.value.map((r) =>
@@ -610,7 +610,7 @@ async function submitAdjustment() {
     },
   )
   if (!res.ok || !res.row || !res.record) {
-    adjustError.value = `[${res.code ?? 'VALIDATION_FAILED'}] ${res.message}`
+    adjustError.value = pageErrorText({ code: res.code ?? 'VALIDATION_FAILED', message: res.message })
     return
   }
   mockAdjustRows.value = mockAdjustRows.value.map((r) => (r.id === res.row?.id ? res.row : r))
@@ -779,7 +779,7 @@ async function submitStartStocktake() {
       },
     )
     if (!res.ok || !res.order) {
-      startError.value = `[${res.code ?? 'VALIDATION_FAILED'}] ${res.message}`
+      startError.value = pageErrorText({ code: res.code ?? 'VALIDATION_FAILED', message: res.message })
       return
     }
     mockStocktakes.value = [...mockStocktakes.value, res.order]
@@ -830,7 +830,7 @@ async function submitStocktakeAction() {
   if (!realMode) {
     const res = submitStocktakeLocal(mockStocktakeRows.value, detail, countedMap)
     if (!res.ok || !res.order) {
-      stocktakeError.value = `[${res.code ?? 'VALIDATION_FAILED'}] ${res.message}`
+      stocktakeError.value = pageErrorText({ code: res.code ?? 'VALIDATION_FAILED', message: res.message })
       return
     }
     if (res.rows) mockStocktakeRows.value = res.rows
@@ -860,7 +860,7 @@ async function cancelStocktakeAction() {
   if (!realMode) {
     const res = cancelStocktakeLocal(detail)
     if (!res.ok || !res.order) {
-      stocktakeError.value = `[${res.code ?? 'ILLEGAL_STATE_TRANSITION'}] ${res.message}`
+      stocktakeError.value = pageErrorText({ code: res.code ?? 'ILLEGAL_STATE_TRANSITION', message: res.message })
       return
     }
     mockStocktakes.value = mockStocktakes.value.map((s) =>

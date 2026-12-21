@@ -212,7 +212,7 @@ async function submitTransfer() {
       },
     )
     if (!res.ok || !res.rows || !res.order) {
-      pageError.value = `[${res.code}] ${res.message}`
+      pageError.value = `${pageErrorText(res)}`
       return
     }
     mockRows.value = res.rows

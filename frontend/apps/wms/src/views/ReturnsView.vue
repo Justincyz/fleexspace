@@ -249,7 +249,7 @@ function submitMockDefective() {
     { repairDocNo: `RPR${String(Date.now()).slice(-8)}` },
   )
   if (!res.ok || !res.value) {
-    dispError.value = `[${res.code}] ${res.message}`
+    dispError.value = `${pageErrorText(res)}`
     return
   }
   line.defectiveProcessed = true

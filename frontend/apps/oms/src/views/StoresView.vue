@@ -20,7 +20,9 @@ import {
   type StoreSyncStatus,
   type StoreUpdateInput,
   pageErrorText,
+  createDirtyTracker,
 } from '@fleex/shared'
+import { useDirtyLeaveGuard } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 
 /**
@@ -77,6 +79,12 @@ const createForm = reactive({
   inventorySyncEnabled: false,
 })
 
+// 深挖九轮：店铺新建/编辑弹窗脏守卫
+const createFormDirtyTracker = createDirtyTracker(createForm)
+useDirtyLeaveGuard(
+  () => createDialog.value && createFormDirtyTracker.isDirty(createForm),
+  'oms-stores-create-dirty-leave-dialog',
+)
 function openCreate() {
   Object.assign(createForm, {
     sourceCode: '',
@@ -88,6 +96,7 @@ function openCreate() {
     inventorySyncEnabled: false,
   })
   createDialog.value = true
+  createFormDirtyTracker.markClean(createForm)
 }
 
 async function saveCreate() {
@@ -152,6 +161,12 @@ const editForm = reactive({
   credentialRefPresent: false,
 })
 
+const editDirtyTracker = createDirtyTracker(editForm)
+useDirtyLeaveGuard(
+  () => editDialog.value && editDirtyTracker.isDirty(editForm),
+  'oms-stores-edit-dirty-leave-dialog',
+)
+
 function openEdit(row: StoreRecord) {
   editingId.value = row.id
   Object.assign(editForm, {
@@ -165,6 +180,7 @@ function openEdit(row: StoreRecord) {
     credentialRefPresent: row.credentialRefPresent,
   })
   editDialog.value = true
+  editDirtyTracker.markClean(editForm)
 }
 
 async function saveEdit() {

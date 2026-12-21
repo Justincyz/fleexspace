@@ -12,6 +12,12 @@
 - **第 86 轮流水分页页面腿**（2026-12-19）：`tests/oms-round86-fund-pagination.spec.ts` 1 例（账户资产页分页控件共 N 条/每页条数选择器/真实夹具流水回显/无加载错误；frontend §91 real 取数后冒烟资产页锚同步改真实流水夹具 `seedRechargeFlowFixture`），套件 75→76 全绿零缺陷零隔离；数字见 `qa/reports/QA核验报告-第86轮-流水分页.md`。
 - **第 88 轮深挖二轮前端腿**（2026-12-19）：`tests/oms-round88-deep2.spec.ts` 2 例（新建入库预报双击提交只发一次 POST 只落一单、列表 403 错误区明示无权限并保留 [FORBIDDEN] 原文；frontend §92），套件 76→78 全绿零缺陷零隔离；数字见 `qa/reports/QA核验报告-第88轮-重复提交与403文案.md`。
 - **第 90 轮 D-89-01 去隔离**（2026-12-20）：`tests/omp-round89-deep3.spec.ts` 去 fixme 原断言复跑绿（同文件并发上传 POST 恰 1 次、只落一行附件；frontend §94 按 attachment.id 去重），套件 79+1 隔离→80 passed、零隔离；数字见 `qa/reports/QA核验报告-第90轮-D89-01去隔离.md`。
+- **第 91 轮深挖四轮页面腿**（2026-12-20）：`tests/omp-round91-deep4.spec.ts` 1 例（账单页入口进入 OMP 资金流水页、种子客户流水与分页呈现；frontend §95）+ `tests/oms-round91-deep4.spec.ts` 1 例（凭证引用 trim 提交回显、脏离开取消留页、提交后离开不提示），套件 80→82 全绿零缺陷零隔离；数字见 `qa/reports/QA核验报告-第91轮-深挖四轮腿.md`。
+- **第 92 轮凭证文件体页面腿**（2026-12-21）：`tests/oms-round92-voucher.spec.ts` 1 例（提交待审充值打开凭证弹窗、上传 PDF 清单回显文件名与下载按钮、无错误区；frontend §96/§97），套件 82→83 全绿零缺陷零隔离；数字见 `qa/reports/QA核验报告-第92轮-凭证黑盒.md`。
+- **第 93 轮 PDA 设备管理页面腿**（2026-12-21）：`tests/omp-round93-pda.spec.ts` 1 例（设备列表呈现、签发绑定令牌弹窗二维码+明文+24 小时过期明示、无错误区；backend §128），套件 83→84 全绿零缺陷零隔离；数字见 `qa/reports/QA核验报告-第93轮-PDA黑盒.md`。
+- **第 97 轮深挖九轮腿**（2026-12-21）：`tests/omp-round97-deep9.spec.ts` 2 例（客户/仓库编辑弹窗脏离开 + 仓库 real 新建落表/启停失败回滚）+ `tests/oms-round97-deep9.spec.ts` 1 例（店铺新建/编辑弹窗脏离开；frontend §100），**D-97-01** 员工/子账号 real 新建弹窗未接脏守卫 2 例 fixme 隔离，套件 87→90 passed + 2 隔离；数字见 `qa/reports/QA核验报告-第97轮-深挖九轮黑盒.md`。
+- **第 98 轮 D-97-01 去隔离**（2026-12-21）：Frontend §101 修复后 omp/oms-round97 两例去 fixme 原断言复跑，E2E 90 passed + 2 隔离 → **92 passed 零隔离**；数字见 `qa/reports/QA核验报告-第98轮-D-97-01去隔离.md`。
+- **第 95 轮脏守卫三页腿**（2026-12-21）：`tests/oms-round95-dirtyguard.spec.ts` 2 例（订单规则/产品编辑弹窗改表单脏离开确认、取消留页值保留、确认放行、未改不提示）+ `tests/omp-round95-dirtyguard.spec.ts` 1 例（计价方案编辑弹窗同口径；frontend §99），套件 84→87 全绿零缺陷零隔离；数字见 `qa/reports/QA核验报告-第95轮-脏守卫黑盒.md`。
 - **第 89 轮深挖三轮页面腿**（2026-12-20）：`tests/oms-round89-deep3.spec.ts` 1 例（充值双击只发一次 POST 只增一行、成功后再充换新键落第二单；frontend §93）+ `tests/omp-round89-deep3.spec.ts` 1 例 fixme 隔离（**D-89-01**：同文件并发上传 POST 恰 1 次但同 id 附件行重复呈现，待 Frontend 去重修复），套件 78→79 passed + 1 隔离；数字见 `qa/reports/QA核验报告-第89轮-跨客户id与幂等.md`。
 
 - **第 79 轮 B13–B17 页面腿**（2026-12-17）：`tests/omp-round79-b13-b17.spec.ts`（B13 公告详情消毒渲染注入不执行、B14 仓租费锁藏菜单不展示/直达未开放/仓租表页签保留）+ `tests/oms-round79-b13-b16.spec.ts`（B13 登录弹窗与首页公告区消毒渲染、B16③ 转运/出库异常/充值三页整页门无节点收口与管理员对照）共 4 例，套件 62→66 全绿零缺陷零隔离；数字与首跑套件口径定性见 `qa/reports/QA核验报告-第79轮-B13至B17核验.md`。
