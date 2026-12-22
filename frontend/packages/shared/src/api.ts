@@ -64,11 +64,14 @@ import type {
 import { feeItemLadderFromRules } from './pricing'
 import { beginPageRequest, endPageRequest } from './page-state'
 import type {
+  BandRow,
   FeeItem,
   FeeItemRule,
+  FuelRateSegment,
   RentInventoryType,
   RentTableRecord,
   RentTierRecord,
+  ZoneRow,
 } from './pricing'
 import type { DefectiveDisposalRecord } from './disposition'
 import type {
@@ -3573,6 +3576,27 @@ export function claimFromDto(
   }
 }
 
+/**
+ * OMS 认领面（深挖十一轮，契约 OMS 既有面此前未消费——认领页此前纯
+ * mock、认领假成功）：本客户认领单列表 + 认领无主件（customerId 与
+ * 令牌不一致后端 403、他人件口径见契约）。
+ */
+export function listOmsClaims(client: ApiClient, customerId: number): Promise<ClaimOrderDto[]> {
+  return client.get<ClaimOrderDto[]>('/api/oms/inbound-orders/claims', { customerId })
+}
+
+export function claimOmsClaim(
+  client: ApiClient,
+  claimId: number,
+  customerId: number,
+  account: string,
+): Promise<ClaimOrderDto> {
+  return client.post<ClaimOrderDto>(`/api/oms/inbound-orders/claims/${claimId}/claim`, undefined, {
+    customerId,
+    account,
+  })
+}
+
 // ---------------------------------------------------------------------------
 // 目录 / 列表端点组（目录端点接线包 2026-12-08；契约 OMP v1.0.9 /
 // WMS v1.0.12，后端 backend/README §35）：多轮接线登记的数值 ID 目录缺口
@@ -3689,6 +3713,36 @@ export function listOmpZoneLocations(
   zoneId: number,
 ): Promise<ZoneLocationDto[]> {
   return client.get<ZoneLocationDto[]>(`/api/omp/zones/${zoneId}/locations`)
+}
+
+/**
+ * 库区/库位写面（深挖十一轮，契约 OMP 既有面此前未消费）：
+ * 新建库区 type 为后端 ZoneType 枚举名（POSITIVE/DEFECTIVE，省略后端
+ * 明示拒绝）；新建库位 systemVirtual 一期业务面恒 false（系统虚拟位
+ * 只由系统流程写入）；删除系统虚拟区/位后端回 SYSTEM_OBJECT_PROTECTED。
+ */
+export function createOmpWarehouseZone(
+  client: ApiClient,
+  warehouseId: number,
+  input: { code: string; type: 'POSITIVE' | 'DEFECTIVE' },
+): Promise<WarehouseZoneDto> {
+  return client.post<WarehouseZoneDto>(`/api/omp/warehouses/${warehouseId}/zones`, input)
+}
+
+export function createOmpZoneLocation(
+  client: ApiClient,
+  zoneId: number,
+  input: { code: string; systemVirtual: boolean },
+): Promise<ZoneLocationDto> {
+  return client.post<ZoneLocationDto>(`/api/omp/zones/${zoneId}/locations`, input)
+}
+
+export function deleteOmpZone(client: ApiClient, zoneId: number): Promise<void> {
+  return client.del<void>(`/api/omp/zones/${zoneId}`)
+}
+
+export function deleteOmpLocation(client: ApiClient, locationId: number): Promise<void> {
+  return client.del<void>(`/api/omp/locations/${locationId}`)
 }
 
 /** DTO → 页面记录：type 枚举呈现、timezone→timeZone、空地址防御空串 */
@@ -8773,4 +8827,455 @@ export function applyDueOmsPlatformOrderRules(
     { customerId },
     { account },
   )
+}
+
+// ---------------------------------------------------------------------------
+// mock-only 页接线（frontend/README §103）：OMP CostReconcile/FreightSetup/
+// Roles/Trial、OMS OutboundExceptions 此前 real 呈演示数据，现消费契约
+// 既有面；无列表面的对象（分区方案/模板/燃油表）不臆造端点，页面登记。
+// ---------------------------------------------------------------------------
+
+/** 与后端 FeeDocument 实体逐字对齐（契约 OMP GET /fee-documents?customerId=） */
+export interface OmpFeeDocumentDto {
+  id: number
+  docNo: string
+  sourceType: string
+  sourceDocNo: string | null
+  customerId: number
+  warehouseId: number | null
+  totalAmount: number | string | null
+  status: string
+  supplementary?: boolean
+  businessDate: string | null
+  costStatus: string
+  costTotalAmount: number | string | null
+  costNote: string | null
+  currency: string | null
+  billId?: number | null
+  settlementAmount?: number | string | null
+  adjusted?: boolean
+  lines?: Array<{
+    side: string
+    feeItemId: number | null
+    feeItemName: string
+    qty: number
+    unitPrice: number | string | null
+    amount: number | string | null
+    calcTrace: string | null
+  }> | null
+  createdAt?: string
+}
+
+/** 客户费用单列表（成本对账 real 供数；customerId 必填为契约口径） */
+export function listOmpFeeDocuments(
+  client: ApiClient,
+  customerId: number,
+): Promise<OmpFeeDocumentDto[]> {
+  return client.get<OmpFeeDocumentDto[]>('/api/omp/fee-documents', { customerId })
+}
+
+/**
+ * 费用单 DTO → 前端记录防御映射：双面行逐字保留（应收/成本合计走
+ * billing.ts 同源求和）；未计成本 costStatus 原样保留，利润口径
+ * 由 profitOf 的 null 守卫，不在此造数。
+ */
+export function feeDocumentFromDto(
+  dto: OmpFeeDocumentDto,
+  ctx: { customerCode: string; warehouseCode: string },
+): FeeDocumentRecord {
+  return {
+    id: dto.id,
+    docNo: dto.docNo,
+    sourceType: dto.sourceType as FeeDocumentRecord['sourceType'],
+    sourceDocNo: dto.sourceDocNo ?? '',
+    customerCode: ctx.customerCode,
+    warehouseCode: ctx.warehouseCode,
+    businessDate: dto.businessDate ?? '',
+    currency: dto.currency ?? '',
+    status: dto.status as FeeDocumentRecord['status'],
+    planCode: null,
+    settlementAmount:
+      dto.settlementAmount === null || dto.settlementAmount === undefined
+        ? null
+        : moneyString(dto.settlementAmount),
+    adjusted: dto.adjusted ?? false,
+    costStatus: dto.costStatus as FeeDocumentRecord['costStatus'],
+    costTotalAmount:
+      dto.costTotalAmount === null || dto.costTotalAmount === undefined
+        ? null
+        : moneyString(dto.costTotalAmount),
+    costNote: dto.costNote,
+    billDocNo: null,
+    lines: (dto.lines ?? []).map((l) => ({
+      side: l.side as FeeDocumentRecord['lines'][number]['side'],
+      feeItemId: l.feeItemId === null ? null : String(l.feeItemId),
+      feeItemName: l.feeItemName,
+      qty: l.qty,
+      unitPrice: moneyString(l.unitPrice),
+      amount: moneyString(l.amount),
+      calcTrace: l.calcTrace,
+      adjustment: false,
+    })),
+    createdAtIso: dto.createdAt ?? '',
+  }
+}
+
+/** 新建平台角色（契约 OMP POST /roles；权限集随建下发，列表面不出权限集） */
+export function createOmpRole(
+  client: ApiClient,
+  payload: { name: string; ompPermissions: string[]; wmsPermissions: string[] },
+): Promise<{ id: number; name: string }> {
+  return client.post<{ id: number; name: string }>('/api/omp/roles', payload)
+}
+
+/** 费用试算请求（契约 OMP TrialRequest，与实扣同源、单包裹口径） */
+export interface FreightTrialRequestDto {
+  customerId: number
+  warehouseId: number
+  channelCode: string
+  businessDate: string
+  actualWeightKg: number
+  lengthCm?: number | null
+  widthCm?: number | null
+  heightCm?: number | null
+  recipientZip?: string | null
+  recipientCountry?: string | null
+  recipientState?: string | null
+  qty?: number
+  boxWeightsLb?: number[] | null
+}
+
+export function trialOmpFreight(
+  client: ApiClient,
+  req: FreightTrialRequestDto,
+): Promise<FreightTrialResultDto> {
+  return client.post<FreightTrialResultDto>('/api/omp/freight/trial', req)
+}
+
+/** 与后端 Freight 实体对齐的列表行（契约 OMP GET /freight/freights） */
+export interface OmpFreightDto {
+  id: number
+  name: string
+  channelCode: string
+  method: string
+  unitSystem: string
+  sourceTemplateId: number | null
+  sourceZoneSchemeId: number | null
+}
+
+export function listOmpFreights(client: ApiClient): Promise<OmpFreightDto[]> {
+  return client.get<OmpFreightDto[]>('/api/omp/freight/freights')
+}
+
+/** 附加费回读行（契约 OMP GET /freight/freights/{id}/surcharges，SurchargeView） */
+export interface OmpFreightSurchargeDto {
+  surcharge: {
+    id: number
+    freightId: number
+    name: string
+    category: string
+    calcType: string
+    amount: number | string | null
+    ratePct: number | string | null
+    pctBase: string | null
+    conditionType: string
+    residentialAmount: number | string | null
+    commercialAmount: number | string | null
+    calcFuel: boolean
+    mutexGroup: string | null
+    mutexSeq: number | null
+    mutexMode: string | null
+    rateSource: string | null
+    rateTableId: number | null
+    discountFactor: number | string | null
+    minBillingWeight: number | string | null
+    sortOrder: number
+    enabled: boolean
+  }
+  windows: Array<{ fromDate: string | null; toDate: string | null }>
+  provinceRates: Array<{ province: string; ratePct: number | string | null }>
+}
+
+export function listOmpFreightSurcharges(
+  client: ApiClient,
+  freightId: number,
+): Promise<OmpFreightSurchargeDto[]> {
+  return client.get<OmpFreightSurchargeDto[]>(`/api/omp/freight/freights/${freightId}/surcharges`)
+}
+
+/** OMS 异常处置：改收件邮编（契约 OMS POST /outbound-orders/{id}/change-zip） */
+export function changeOmsOutboundZip(
+  client: ApiClient,
+  account: string,
+  id: number,
+  newZip: string,
+): Promise<unknown> {
+  return client.post<unknown>(`/api/oms/outbound-orders/${id}/change-zip`, {}, { account, newZip })
+}
+
+/** OMS 异常处置：改渠道（契约 OMS POST /outbound-orders/{id}/change-channel） */
+export function changeOmsOutboundChannel(
+  client: ApiClient,
+  account: string,
+  id: number,
+  input: { channelCode: string; channelType: string; labelFileRef?: string },
+): Promise<unknown> {
+  return client.post<unknown>(`/api/oms/outbound-orders/${id}/change-channel`, {}, {
+    account,
+    channelCode: input.channelCode,
+    channelType: input.channelType,
+    labelFileRef: input.labelFileRef,
+  })
+}
+
+/** OMS 取消出库单（契约 OMS POST /outbound-orders/{id}/cancel，account 定归属） */
+export function cancelOmsOutboundOrder(
+  client: ApiClient,
+  account: string,
+  id: number,
+): Promise<unknown> {
+  return client.post<unknown>(`/api/oms/outbound-orders/${id}/cancel`, {}, { account })
+}
+
+/**
+ * 契约缺口三面前端接线（backend §135，OMP v1.0.53 / OMS v1.0.38）：
+ * 角色详情回读/更新、分区方案/运费模板/燃油表列表、逐产品全量库存行。
+ * 承接 frontend §103 三处登记，mock 本地同语义不变。
+ */
+
+/** 平台角色详情（契约 OMP GET /roles/{id}，权限集排序回读供勾选树） */
+export interface OmpRoleDetailDto {
+  id: number
+  name: string
+  ompPermissions: string[]
+  wmsPermissions: string[]
+}
+
+export function getOmpRole(client: ApiClient, id: number): Promise<OmpRoleDetailDto> {
+  return client.get<OmpRoleDetailDto>(`/api/omp/roles/${id}`)
+}
+
+/** 更新平台角色（契约 OMP POST /roles/{id}；传 null 不改该项，权限集全量替换） */
+export function updateOmpRole(
+  client: ApiClient,
+  id: number,
+  payload: {
+    name?: string | null
+    ompPermissions?: string[] | null
+    wmsPermissions?: string[] | null
+  },
+): Promise<OmpRoleDetailDto> {
+  return client.post<OmpRoleDetailDto>(`/api/omp/roles/${id}`, payload)
+}
+
+/** 分区方案列表行（契约 OMP GET /freight/zone-schemes，实体直出） */
+export interface OmpZoneSchemeDto {
+  id: number
+  name: string
+  country: string | null
+}
+
+export function listOmpZoneSchemes(client: ApiClient): Promise<OmpZoneSchemeDto[]> {
+  return client.get<OmpZoneSchemeDto[]>('/api/omp/freight/zone-schemes')
+}
+
+/** 分区行（契约 OMP GET /freight/zone-schemes/{id}/rows，实体直出） */
+export interface OmpZoneRowDto {
+  id: number
+  schemeId: number
+  zoneCode: string
+  zipFrom: string | null
+  zipTo: string | null
+  matchType: string
+  matchValues: string | null
+}
+
+export function listOmpZoneSchemeRows(
+  client: ApiClient,
+  schemeId: number,
+): Promise<OmpZoneRowDto[]> {
+  return client.get<OmpZoneRowDto[]>(`/api/omp/freight/zone-schemes/${schemeId}/rows`)
+}
+
+/** 分区行 DTO → 编辑器行（国家取方案口径；清单 matchValues 逗号拆分） */
+export function zoneRowFromDto(dto: OmpZoneRowDto, country: string): ZoneRow {
+  const matchType =
+    dto.matchType === 'PREFIX' ? '前缀' : dto.matchType === 'LIST' ? '清单' : '区间'
+  const row: ZoneRow = {
+    zone: dto.zoneCode,
+    country,
+    zipFrom: dto.zipFrom,
+    zipTo: dto.zipTo,
+    matchType,
+  }
+  if (matchType === '清单') {
+    row.listValues = (dto.matchValues ?? '')
+      .split(',')
+      .map((v) => v.trim())
+      .filter(Boolean)
+  }
+  return row
+}
+
+/** 运费模板列表行（契约 OMP GET /freight/templates，实体直出；段表走 /{id}/bands 回读） */
+export interface OmpFreightTemplateDto {
+  id: number
+  name: string
+  method: string
+  unitSystem: string
+  divisor: number
+  zoneSchemeId: number | null
+}
+
+export function listOmpFreightTemplates(
+  client: ApiClient,
+): Promise<OmpFreightTemplateDto[]> {
+  return client.get<OmpFreightTemplateDto[]>('/api/omp/freight/templates')
+}
+
+/** 燃油费率表列表行（契约 OMP GET /freight/fuel-rate-tables，实体直出） */
+export interface OmpFuelRateTableDto {
+  id: number
+  name: string
+  sourceCode: string | null
+}
+
+export function listOmpFuelRateTables(client: ApiClient): Promise<OmpFuelRateTableDto[]> {
+  return client.get<OmpFuelRateTableDto[]>('/api/omp/freight/fuel-rate-tables')
+}
+
+/**
+ * 剩余契约面前端接线（backend §136，OMP v1.0.54）：模板段表回读、
+ * 燃油费率段回读、附加费按 id 回读/编辑。承接 frontend §104 登记。
+ */
+
+/** 段表行（契约 OMP GET /freight/templates/{id}/bands，FreightBand 实体直出） */
+export interface OmpFreightBandDto {
+  id: number
+  ownerType: string
+  ownerId: number
+  zoneCode: string
+  endWeight: number | string
+  price: number | string
+}
+
+/** 模板段表回读（按分区聚合 Map<zoneCode, FreightBand[]>；不存在/他租户回 400） */
+export function getOmpFreightTemplateBands(
+  client: ApiClient,
+  templateId: number,
+): Promise<Record<string, OmpFreightBandDto[]>> {
+  return client.get<Record<string, OmpFreightBandDto[]>>(
+    `/api/omp/freight/templates/${templateId}/bands`,
+  )
+}
+
+/** 段表聚合 DTO → 段表行（分区升序、段内结束重量升序；非对象防御为空） */
+export function templateBandsFromDto(dto: Record<string, OmpFreightBandDto[]>): BandRow[] {
+  if (!dto || typeof dto !== 'object' || Array.isArray(dto)) return []
+  return Object.keys(dto)
+    .sort()
+    .flatMap((zone) =>
+      (Array.isArray(dto[zone]) ? dto[zone] : [])
+        .map((b) => ({
+          zone: b.zoneCode ?? zone,
+          endWeight: Number(b.endWeight),
+          price: Number(b.price),
+        }))
+        .sort((a, b) => a.endWeight - b.endWeight),
+    )
+}
+
+/** 燃油费率段行（契约 OMP GET /freight/fuel-rate-tables/{id}/rows，FuelRateRow 直出） */
+export interface OmpFuelRateRowDto {
+  id: number
+  tableId: number
+  periodFrom: string
+  periodTo: string
+  ratePct: number | string
+}
+
+/** 燃油费率段回读（periodFrom 升序；费率表不存在/他租户回 400 明示） */
+export function listOmpFuelRateRows(
+  client: ApiClient,
+  tableId: number,
+): Promise<OmpFuelRateRowDto[]> {
+  return client.get<OmpFuelRateRowDto[]>(`/api/omp/freight/fuel-rate-tables/${tableId}/rows`)
+}
+
+/** 燃油行 DTO → 费率段（起始日升序） */
+export function fuelSegmentsFromRows(rows: OmpFuelRateRowDto[]): FuelRateSegment[] {
+  return (Array.isArray(rows) ? rows : [])
+    .map((r) => ({ from: r.periodFrom, to: r.periodTo, rate: Number(r.ratePct) }))
+    .sort((a, b) => a.from.localeCompare(b.from))
+}
+
+/** 附加费按 id 回读（本体 + 生效窗口 + 省州费率装配；不存在/他租户回 400） */
+export function getOmpSurcharge(client: ApiClient, id: number): Promise<OmpFreightSurchargeDto> {
+  return client.get<OmpFreightSurchargeDto>(`/api/omp/freight/surcharges/${id}`)
+}
+
+/** 附加费保存载荷（契约 SurchargeSave；编辑时 freightId 须与原挂载一致） */
+export interface OmpSurchargeSavePayload {
+  freightId: number
+  name: string
+  category?: string
+  calcType?: string
+  amount?: number | null
+  ratePct?: number | null
+  pctBase?: string | null
+  conditionType?: string
+  residentialAmount?: number | null
+  commercialAmount?: number | null
+  calcFuel?: boolean
+  mutexGroup?: string | null
+  mutexSeq?: number | null
+  mutexMode?: string | null
+  rateSource?: string | null
+  rateTableId?: number | null
+  discountFactor?: number | null
+  minBillingWeight?: number | null
+  sortOrder?: number
+  enabled?: boolean
+  windows?: Array<{ fromDate: string | null; toDate: string | null }>
+  provinceRates?: Array<{ province: string; ratePct: number }>
+}
+
+/** 附加费按 id 编辑（原地更新不新建；窗口/省州子行全量替换） */
+export function updateOmpSurcharge(
+  client: ApiClient,
+  id: number,
+  payload: OmpSurchargeSavePayload,
+): Promise<unknown> {
+  return client.post<unknown>(`/api/omp/freight/surcharges/${id}`, payload)
+}
+
+/**
+ * 逐产品全量库存行（契约 OMS GET /report/stock/products，仓 × 产品粒度：
+ * 正品可用/锁定/总、次品分列、在途单列、主库位；account 定界）。
+ */
+export interface OmsProductStockRowDto {
+  warehouseId: number
+  productId: number
+  sku: string
+  productName: string
+  availableQty: number
+  lockedQty: number
+  totalQty: number
+  defectiveQty: number
+  defectiveAvailableQty: number
+  defectiveLockedQty: number
+  inTransitQty: number
+  locationId: number | null
+  locationCode: string | null
+}
+
+export function listOmsProductStockRows(
+  client: ApiClient,
+  account: string,
+  warehouseId?: number,
+): Promise<OmsProductStockRowDto[]> {
+  return client.get<OmsProductStockRowDto[]>('/api/oms/report/stock/products', {
+    account,
+    warehouseId,
+  })
 }

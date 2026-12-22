@@ -66,23 +66,12 @@ test.describe('第 62 轮 · OMP A14/A15/A17/A19/A20 页面腿', () => {
   });
 
   test('A17 分区行添加行内补齐与删除', async ({ page }) => {
+    // §103 口径：分区方案契约无列表面，real 清空演示并明示登记，不呈演示行
     await page.goto('/#/freight/zones');
-    await expect(page.getByTestId('omp-freight-setup-zones-table')).toBeVisible();
-    const zoneInputs = page.locator('[data-testid^="omp-freight-setup-zone-row-zone-"]');
-    const before = await zoneInputs.count();
-    expect(before).toBeGreaterThan(0);
-
-    await page.getByTestId('omp-freight-setup-zone-row-add').click();
-    await expect(zoneInputs).toHaveCount(before + 1);
-    const idx = before;
-    await fillByTestId(page, `omp-freight-setup-zone-row-zone-${idx}`, 'Z9');
-    await fillByTestId(page, `omp-freight-setup-zone-row-country-${idx}`, 'US');
-    await fillByTestId(page, `omp-freight-setup-zone-row-from-${idx}`, '10000');
-    await fillByTestId(page, `omp-freight-setup-zone-row-to-${idx}`, '19999');
-    await expect(page.getByTestId(`omp-freight-setup-zone-row-zone-${idx}`)).toHaveValue('Z9');
-
-    await page.getByTestId(`omp-freight-setup-zone-row-delete-${idx}`).click();
-    await expect(zoneInputs).toHaveCount(before);
+    await expect(page.getByTestId('omp-freight-setup-real-note')).toBeVisible();
+    await expect(page.getByTestId('omp-freight-setup-real-note')).toContainText('不呈演示数据');
+    await expect(page.getByTestId('omp-freight-setup-zones-table')).toHaveCount(0);
+    await expect(page.getByTestId('omp-freight-setup-error')).toHaveCount(0);
   });
 
   test('A19 箱库存与退货库存页查询呈现', async ({ page }) => {

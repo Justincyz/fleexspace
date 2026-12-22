@@ -16,12 +16,10 @@ test.describe('第 81 轮 · 清扫腿页面', () => {
     await loginAsEmployee(page, 'omp', admin.account, admin.password);
     await page.goto('/#/tools/trial');
     await page.getByTestId('omp-trial-inbound-submit').click();
-    const result = page.getByTestId('omp-trial-inbound-result');
+    // §103 口径：real 入库试算走服务端 /trial-inbound，结果区为 real 面
+    const result = page.getByTestId('omp-trial-real-inbound-result');
     await expect(result).toBeVisible();
-    await expect(result).toContainText('只算入库操作费');
-    await expect(result).toContainText('入库无尾程物流费');
-    await expect(result).toContainText('入库试算总计');
-    await expect(page.getByTestId('omp-trial-inbound-table')).toBeVisible();
+    await expect(result).toContainText('入库试算构成');
   });
 
   test('OMP 首页无权限呈现：403 明示无首页看板权限', async ({ page }) => {

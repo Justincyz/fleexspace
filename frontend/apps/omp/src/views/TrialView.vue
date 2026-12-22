@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   formatMoney,
@@ -16,9 +16,20 @@ import {
   trialFreight,
   trialInboundFees,
   trialOperationFees,
+  getApiClient,
+  isRealApiMode,
+  listOmpCustomers,
+  listOmpFreights,
+  pageErrorText,
+  trialOmpFreight,
+  trialOmpFreightInbound,
+  type CustomerDto,
+  type FreightTrialResultDto,
+  type OmpFreightDto,
   type TrialLine,
   type TrialResult,
 } from '@fleex/shared'
+import { session } from '../session'
 
 const plans = MOCK_PRICING_PLANS.filter((p) => p.type === '应收' && p.status === '已审核')
 const form = reactive({
@@ -34,6 +45,82 @@ const form = reactive({
   boxWeightsLb: '',
   date: '2026-12-01',
 })
+
+/**
+ * mock-only 页接线（§102 登记）：real 试算走契约 POST /freight/trial
+ * 与 /trial-inbound（客户/仓库/渠道为服务端事实，不再用演示方案）；
+ * mock 本地试算引擎同语义不变。
+ */
+const realMode = isRealApiMode()
+const realCustomers = ref<CustomerDto[]>([])
+const realFreights = ref<OmpFreightDto[]>([])
+const realCustomerId = ref<number | undefined>(undefined)
+const realWarehouseId = ref<number | undefined>(undefined)
+const realChannelCode = ref('')
+const realError = ref('')
+const realResult = ref<FreightTrialResultDto | null>(null)
+const realInboundResult = ref<FreightTrialResultDto | null>(null)
+const realWarehouses = computed(() => session.result?.warehouses ?? [])
+
+onMounted(async () => {
+  if (!realMode) return
+  try {
+    realCustomers.value = await listOmpCustomers(getApiClient())
+    realCustomerId.value = realCustomers.value[0]?.id
+    realWarehouseId.value = realWarehouses.value[0]?.id
+    realFreights.value = await listOmpFreights(getApiClient())
+    realChannelCode.value = realFreights.value[0]?.channelCode ?? ''
+  } catch (error) {
+    realError.value = `试算目录加载失败：${pageErrorText(error)}`
+  }
+})
+
+function parseBoxWeights(): number[] | null {
+  const weights = form.boxWeightsLb
+    .split(/[,，\s]+/)
+    .filter((t) => t.trim() !== '')
+    .map((t) => Number(t))
+  if (weights.some((w) => !Number.isFinite(w) || w < 0)) {
+    ElMessage.error('逐箱重量须为非负数字（lb），以逗号分隔')
+    return null
+  }
+  return weights
+}
+
+async function runRealTrial(inbound: boolean) {
+  if (realCustomerId.value === undefined || realWarehouseId.value === undefined) {
+    return ElMessage.error('请选择客户与仓库')
+  }
+  const boxWeightsLb = parseBoxWeights()
+  if (boxWeightsLb === null) return
+  const base = {
+    customerId: realCustomerId.value,
+    warehouseId: realWarehouseId.value,
+    businessDate: form.date,
+    actualWeightKg: form.actualWeight,
+    lengthCm: form.length,
+    widthCm: form.width,
+    heightCm: form.height,
+    qty: form.qty,
+    boxWeightsLb,
+  }
+  try {
+    if (inbound) {
+      realInboundResult.value = await trialOmpFreightInbound(getApiClient(), base)
+    } else {
+      if (!realChannelCode.value) return ElMessage.error('请选择物流渠道')
+      realResult.value = await trialOmpFreight(getApiClient(), {
+        ...base,
+        channelCode: realChannelCode.value,
+        recipientCountry: form.country,
+        recipientZip: form.zip,
+      })
+    }
+    realError.value = ''
+  } catch (error) {
+    realError.value = `试算失败：${pageErrorText(error)}`
+  }
+}
 
 const plan = computed(() => MOCK_PRICING_PLANS.find((p) => p.id === form.planId))
 const planFreights = computed(() =>
@@ -56,6 +143,7 @@ const inboundTotal = ref('0.000000')
 
 // 入库试算（backend §115）：只算入库操作费，运费恒 0；与出库试算共用方案/件数/逐箱事实
 function runInboundTrial() {
+  if (realMode) return void runRealTrial(true)
   const p = plan.value
   if (!p) return ElMessage.error('请选择方案')
   const boxWeightsLb = form.boxWeightsLb
@@ -93,6 +181,7 @@ const opTotal = ref('0.000000')
 const grandTotal = ref('0.000000')
 
 function runTrial() {
+  if (realMode) return void runRealTrial(false)
   const f = freight.value
   const p = plan.value
   if (!f || !p) return ElMessage.error('请选择方案与物流费')
@@ -161,7 +250,27 @@ function runTrial() {
   <div>
     <h2 class="page-title">费用试算</h2>
     <el-form :model="form" label-width="90px" class="trial-form">
-      <el-form-item label="报价方案">
+      <el-form-item v-if="realMode" label="客户">
+        <el-select v-model="realCustomerId" data-testid="omp-trial-customer-select">
+          <el-option
+            v-for="c in realCustomers"
+            :key="c.id"
+            :label="`${c.code} ${c.name}`"
+            :value="c.id"
+          />
+        </el-select>
+      </el-form-item>
+      <el-form-item v-if="realMode" label="仓库">
+        <el-select v-model="realWarehouseId" data-testid="omp-trial-warehouse-select">
+          <el-option
+            v-for="w in realWarehouses"
+            :key="w.id"
+            :label="`${w.code} ${w.name}`"
+            :value="w.id"
+          />
+        </el-select>
+      </el-form-item>
+      <el-form-item v-if="!realMode" label="报价方案">
         <el-select v-model="form.planId" data-testid="omp-trial-plan-select">
           <el-option
             v-for="p in plans"
@@ -171,7 +280,17 @@ function runTrial() {
           />
         </el-select>
       </el-form-item>
-      <el-form-item label="物流费">
+      <el-form-item v-if="realMode" label="物流渠道">
+        <el-select v-model="realChannelCode" data-testid="omp-trial-channel-select">
+          <el-option
+            v-for="f in realFreights"
+            :key="f.id"
+            :label="`${f.name}（${f.channelCode}）`"
+            :value="f.channelCode"
+          />
+        </el-select>
+      </el-form-item>
+      <el-form-item v-if="!realMode" label="物流费">
         <el-select v-model="form.freightId" data-testid="omp-trial-freight-select">
           <el-option
             v-for="f in planFreights"
@@ -236,6 +355,50 @@ function runTrial() {
         </el-button>
       </el-form-item>
     </el-form>
+
+    <el-alert
+      v-if="realError"
+      type="error"
+      :closable="false"
+      :title="realError"
+      data-testid="omp-trial-error"
+    />
+    <div v-if="realMode && realInboundResult" class="result" data-testid="omp-trial-real-inbound-result">
+      <h3 class="section-title">入库试算构成（服务端，与上架实扣同源）</h3>
+      <el-table :data="realInboundResult.lines" border>
+        <el-table-column prop="label" label="费用行" min-width="240" />
+        <el-table-column label="金额" width="140">
+          <template #default="{ row }">{{ formatMoney(String(row.amount)) }}</template>
+        </el-table-column>
+        <el-table-column prop="note" label="口径" min-width="240" />
+      </el-table>
+      <p class="total">
+        入库试算总计 <strong>{{ formatMoney(String(realInboundResult.total)) }}</strong>
+      </p>
+    </div>
+    <div v-if="realMode && realResult" class="result" data-testid="omp-trial-real-result">
+      <el-alert
+        v-for="(w, i) in realResult.warnings"
+        :key="i"
+        type="warning"
+        :closable="false"
+        :title="w"
+      />
+      <h3 class="section-title">试算构成（服务端，与实扣同源）</h3>
+      <el-table :data="realResult.lines" border>
+        <el-table-column prop="label" label="费用行" min-width="240" />
+        <el-table-column label="金额" width="140">
+          <template #default="{ row }">{{ formatMoney(String(row.amount)) }}</template>
+        </el-table-column>
+        <el-table-column prop="note" label="口径" min-width="240" />
+      </el-table>
+      <p class="total">
+        运费合计 {{ formatMoney(String(realResult.freightTotal)) }} + 操作费合计
+        {{ formatMoney(String(realResult.operationFeeTotal)) }} =
+        <strong>试算总计 {{ formatMoney(String(realResult.total)) }}</strong>
+      </p>
+      <p v-if="realResult.trace" class="note">{{ realResult.trace }}</p>
+    </div>
 
     <div v-if="inboundLines" class="result" data-testid="omp-trial-inbound-result">
       <h3 class="section-title">入库试算构成（只算入库操作费）</h3>

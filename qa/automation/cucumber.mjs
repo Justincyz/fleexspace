@@ -13,6 +13,8 @@ export default {
   // D-71-01 已修复（backend §109），第 72 轮去 @d71-01 隔离转绿。
   // D-84-01 已修复（backend §119 三仓储 JPQL 补 ESCAPE），
   // 第 85 轮去 @d84-01 隔离转绿。
+  // D-99-01 已修复（backend §132 行锁查询刷新托管实例），
+  // 第 100 轮去 @d99-01 隔离转绿。当前无隔离标签。
   // ts-node 注册走 npm script 的 NODE_OPTIONS=--require ./regression/ts-bootstrap.cjs
   // （requireModule 按模块名解析、不吃相对路径；进程级钩子先于 step 文件加载）
   require: [

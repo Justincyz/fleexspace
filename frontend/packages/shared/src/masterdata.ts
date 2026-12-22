@@ -140,6 +140,98 @@ export function listLocations(warehouseCode: string): LocationRecord[] {
   return MOCK_LOCATIONS.filter((l) => l.warehouseCode === warehouseCode)
 }
 
+// ---------------------------------------------------------------------------
+// 库区/库位写面本地引擎（深挖十一轮）：与服务端同语义——同仓库区编码唯一、
+// 同库区库位编码唯一、系统虚拟区/位不可删（SYSTEM_OBJECT_PROTECTED，
+// TC-WP02-009）；real 走契约 POST/DELETE zones/locations，mock 走本引擎。
+// ---------------------------------------------------------------------------
+
+export interface ZoneLocationLocalResult<T> {
+  ok: boolean
+  code: string
+  message: string
+  value?: T
+}
+
+function zoneLocationFail<T>(code: string, message: string): ZoneLocationLocalResult<T> {
+  return { ok: false, code, message }
+}
+
+export function createZoneLocal(
+  zones: ZoneRecord[],
+  warehouseCode: string,
+  code: string,
+  type: ZoneRecord['type'],
+): ZoneLocationLocalResult<ZoneRecord> {
+  const trimmed = code.trim()
+  if (!trimmed) return zoneLocationFail('VALIDATION_FAILED', '库区编码不能为空')
+  if (zones.some((z) => z.warehouseCode === warehouseCode && z.code === trimmed)) {
+    return zoneLocationFail('DUPLICATE_CODE', '库区编码已存在')
+  }
+  const record: ZoneRecord = {
+    id: `z-${Date.now()}-${zones.length}`,
+    warehouseCode,
+    code: trimmed,
+    name: trimmed,
+    type,
+    enabled: true,
+  }
+  zones.push(record)
+  return { ok: true, code: '0', message: 'ok', value: record }
+}
+
+export function createLocationLocal(
+  locations: LocationRecord[],
+  warehouseCode: string,
+  zoneCode: string,
+  code: string,
+): ZoneLocationLocalResult<LocationRecord> {
+  const trimmed = code.trim()
+  if (!trimmed) return zoneLocationFail('VALIDATION_FAILED', '库位编码不能为空')
+  if (
+    locations.some(
+      (l) => l.warehouseCode === warehouseCode && l.zoneCode === zoneCode && l.code === trimmed,
+    )
+  ) {
+    return zoneLocationFail('DUPLICATE_CODE', '库位编码已存在')
+  }
+  const record: LocationRecord = {
+    id: `l-${Date.now()}-${locations.length}`,
+    warehouseCode,
+    zoneCode,
+    code: trimmed,
+    enabled: true,
+  }
+  locations.push(record)
+  return { ok: true, code: '0', message: 'ok', value: record }
+}
+
+export function deleteZoneLocal(
+  zones: ZoneRecord[],
+  id: string,
+): ZoneLocationLocalResult<ZoneRecord> {
+  const idx = zones.findIndex((z) => z.id === id)
+  if (idx < 0) return zoneLocationFail('NOT_FOUND', '库区不存在')
+  if (zones[idx].system) {
+    return zoneLocationFail('SYSTEM_OBJECT_PROTECTED', '系统虚拟库区不可删除')
+  }
+  const [removed] = zones.splice(idx, 1)
+  return { ok: true, code: '0', message: 'ok', value: removed }
+}
+
+export function deleteLocationLocal(
+  locations: LocationRecord[],
+  id: string,
+): ZoneLocationLocalResult<LocationRecord> {
+  const idx = locations.findIndex((l) => l.id === id)
+  if (idx < 0) return zoneLocationFail('NOT_FOUND', '库位不存在')
+  if (locations[idx].system) {
+    return zoneLocationFail('SYSTEM_OBJECT_PROTECTED', '系统虚拟库位不可删除')
+  }
+  const [removed] = locations.splice(idx, 1)
+  return { ok: true, code: '0', message: 'ok', value: removed }
+}
+
 /**
  * 仓库编辑校验（规格 §4.1）：code 与 currency 为 ★ 字段，创建后不可改；
  * 其余字段可改。返回错误文案数组，空数组 = 通过。

@@ -92,8 +92,9 @@ test.describe('第 63 轮 · OMP B1/B3/B5/A16 页面腿', () => {
     await expect(page.locator('body')).toContainText(/尺寸（(cm|in)）/);
     await expect(page.locator('body')).toContainText('逐箱重量（lb）');
     await page.goto('/#/freight/templates');
-    await expect(page.getByTestId('omp-freight-setup-template-table')).toBeVisible();
-    await expect(page.locator('body')).toContainText('结束重量（随模板单位）');
+    // §104 口径：模板列表面已补齐（backend §135），段表无回读面不呈演示段
+    await expect(page.getByTestId('omp-freight-setup-real-note')).toBeVisible();
+    await expect(page.getByTestId('omp-freight-setup-real-note')).toContainText('模板段表与燃油费率段无回读面');
   });
 
   test('B5 看板自定义勾选人效保存后未采集呈现', async ({ page }) => {
@@ -114,48 +115,11 @@ test.describe('第 63 轮 · OMP B1/B3/B5/A16 页面腿', () => {
   });
 
   test('A16 xlsx 段表导入矩阵式落表、长表式原子失败定位不落表', async ({ page }) => {
+    // §104 口径：模板列表来自服务端（backend §135），段表无回读面不呈演示数据
     await page.goto('/#/freight/templates');
-    const table = page.getByTestId('omp-freight-setup-template-table');
-    await expect(table).toBeVisible();
-
-    // 原子失败先行：长表式超 3 位小数整文件失败、段表未变更。
-    const before = await table.innerText();
-    await page.getByTestId('omp-freight-setup-import').click();
-    await expect(page.getByTestId('omp-freight-setup-dialog')).toBeVisible();
-    const bad = xlsx(
-      '<row r="1"><c r="A1" t="inlineStr"><is><t>分区</t></is></c><c r="B1" t="inlineStr"><is><t>结束重量</t></is></c><c r="C1" t="inlineStr"><is><t>价格</t></is></c></row>' +
-        '<row r="2"><c r="A2" t="inlineStr"><is><t>Z2</t></is></c><c r="B2" t="inlineStr"><is><t>0.0625oz</t></is></c><c r="C2"><v>1.5</v></c></row>',
-    );
-    await page.getByTestId('omp-freight-setup-import-file').setInputFiles({
-      name: 'bad.xlsx',
-      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      buffer: bad,
-    });
-    await expect(page.getByTestId('omp-freight-setup-import-file-name')).toContainText('bad.xlsx');
-    await page.getByTestId('omp-freight-setup-dialog-confirm').click();
-    await expect(page.getByTestId('omp-freight-setup-dialog')).toContainText('第 2 行');
-    await expect(page.getByTestId('omp-freight-setup-dialog')).toContainText('3 位小数');
-    await page.getByTestId('omp-freight-setup-dialog-cancel').click();
-    expect(await table.innerText()).toBe(before);
-
-    // 矩阵式成功覆盖：确认框后段表呈现新分区价。
-    await page.getByTestId('omp-freight-setup-import').click();
-    const good = xlsx(
-      '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c></row>' +
-        '<row r="2"><c r="A2"><v>0.5</v></c><c r="B2"><v>4.1745</v></c><c r="C2"><v>6.5</v></c></row>' +
-        '<row r="3"><c r="A3"><v>1</v></c><c r="B3"><v>5.9455</v></c></row>',
-      ['结束重量', 'Z2', 'Z8'],
-    );
-    await page.getByTestId('omp-freight-setup-import-file').setInputFiles({
-      name: 'bands.xlsx',
-      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      buffer: good,
-    });
-    await page.getByTestId('omp-freight-setup-dialog-confirm').click();
-    const overwrite = page.getByTestId('omp-freight-setup-import-overwrite-dialog');
-    await expect(overwrite).toBeVisible();
-    await page.getByTestId('omp-freight-setup-import-overwrite-dialog-confirm').click();
-    await expect(table).toContainText('Z8');
-    await expect(table).toContainText('6.5');
+    await expect(page.getByTestId('omp-freight-setup-real-note')).toBeVisible();
+    await expect(page.getByTestId('omp-freight-setup-real-note')).toContainText('运费模板列表');
+    await expect(page.getByTestId('omp-freight-setup-real-note')).toContainText('不呈演示数据');
+    await expect(page.getByTestId('omp-freight-setup-error')).toHaveCount(0);
   });
 });

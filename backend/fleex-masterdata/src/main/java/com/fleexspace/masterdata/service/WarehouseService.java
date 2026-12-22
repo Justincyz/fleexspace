@@ -9,6 +9,7 @@ import com.fleexspace.masterdata.repo.LocationRepository;
 import com.fleexspace.masterdata.repo.WarehouseRepository;
 import com.fleexspace.masterdata.repo.ZoneRepository;
 import com.fleexspace.platform.service.AuditService;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -22,15 +23,18 @@ public class WarehouseService {
     private final ZoneRepository zoneRepository;
     private final LocationRepository locationRepository;
     private final AuditService auditService;
+    private final ObjectProvider<LocationReferenceChecker> locationReferenceChecker;
 
     public WarehouseService(WarehouseRepository warehouseRepository,
                             ZoneRepository zoneRepository,
                             LocationRepository locationRepository,
-                            AuditService auditService) {
+                            AuditService auditService,
+                            ObjectProvider<LocationReferenceChecker> locationReferenceChecker) {
         this.warehouseRepository = warehouseRepository;
         this.zoneRepository = zoneRepository;
         this.locationRepository = locationRepository;
         this.auditService = auditService;
+        this.locationReferenceChecker = locationReferenceChecker;
     }
 
     @Transactional
@@ -157,7 +161,11 @@ public class WarehouseService {
                 .toList();
     }
 
-    /** 删除库区：系统虚拟库区受保护、不可删（TC-WP02-009）。 */
+    /**
+     * 删除库区：系统虚拟库区受保护、不可删（TC-WP02-009）；
+     * 下有库位须先清空（D-102-01，与 UI 删除确认文案「库区下库位须先清空」一致）——
+     * md_location 无 FK，直删会孤儿化库位（按区回读不再呈现，无落点无队列），明示拦截。
+     */
     @Transactional
     public void deleteZone(Long tenantId, Long zoneId, String operator) {
         Zone zone = zoneRepository.findByTenantIdAndId(tenantId, zoneId)
@@ -166,12 +174,22 @@ public class WarehouseService {
             throw new BizException(ErrorCode.SYSTEM_OBJECT_PROTECTED,
                     "系统虚拟库区不可删除: " + zone.getCode());
         }
+        long locationCount = locationRepository.countByTenantIdAndZoneId(tenantId, zoneId);
+        if (locationCount > 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "库区下尚有库位，须先清空库位再删除库区: " + zone.getCode()
+                            + "（" + locationCount + " 个库位）");
+        }
         zoneRepository.delete(zone);
         auditService.record(tenantId, "EMPLOYEE", operator, "ZONE_DELETED",
                 "Zone", String.valueOf(zoneId), "code=" + zone.getCode());
     }
 
-    /** 删除库位：系统虚拟库位受保护、不可删（TC-WP02-009）。 */
+    /**
+     * 删除库位：系统虚拟库位受保护、不可删（TC-WP02-009）；
+     * 已被库存账本引用不可删（D-102-01 同类删除面排查，SPI 判定同产品/箱型口径）——
+     * 直删会孤儿化账本行（location_id 无 FK），明示拦截。
+     */
     @Transactional
     public void deleteLocation(Long tenantId, Long locationId, String operator) {
         Location loc = locationRepository.findByTenantIdAndId(tenantId, locationId)
@@ -179,6 +197,11 @@ public class WarehouseService {
         if (loc.isSystemVirtual()) {
             throw new BizException(ErrorCode.SYSTEM_OBJECT_PROTECTED,
                     "系统虚拟库位不可删除: " + loc.getCode());
+        }
+        LocationReferenceChecker checker = locationReferenceChecker.getIfAvailable();
+        if (checker != null && checker.isReferenced(tenantId, locationId)) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "库位已被库存账本引用，不可删除: " + loc.getCode());
         }
         locationRepository.delete(loc);
         auditService.record(tenantId, "EMPLOYEE", operator, "LOCATION_DELETED",

@@ -1,9 +1,33 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMP 管理后台 API
-  version: 1.0.52
+  version: 1.0.54
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.54（2026-12-22，剩余契约面补齐，backend/README
+    §136，承接 frontend/README §104 登记）新增 3 个操作（236 → 239）：
+    GET /api/omp/freight/templates/{id}/bands 模板段表回读（按分区
+    聚合、与物流费段表面同形，模板不存在/他租户回 400 明示；物流费
+    段表面同步补不存在 400，不再空集冒充）；GET
+    /api/omp/freight/surcharges/{id} 附加费按 id 回读（本体 + 生效
+    窗口 + 省州费率装配、不存在/他租户回 400）；POST 同路径附加费
+    按 id 编辑（原地更新不新建、freightId 不可迁挂异物流费回 400、
+    窗口/省州子行全量替换、calcFuel 前置校验排除自身，TC-WP08-025
+    口径不变）。燃油费率段回读 GET /fuel-rate-tables/{id}/rows 既有
+    面补口径：费率表不存在/他租户回 400 明示（此前空列冒充），
+    periodFrom 升序不变。需知会 Frontend（运费设置模板段表/燃油
+    费率段回读、附加费编辑接线，去掉登记/拒绝文案）与 QA（三面腿）。
+    变更记录：1.0.53（2026-12-22，契约缺口三面，backend/README §135，
+    承接 frontend/README §103 登记）新增 5 个操作（231 → 236）：
+    GET /api/omp/roles/{id} 平台角色详情（权限集排序回读供勾选树，
+    列表候选面仍 id+name）、POST 同路径角色更新（name/ompPermissions/
+    wmsPermissions null 维不改、非 null 全量替换并级联展开、改名重名
+    409、他租户 404、审计 PLATFORM_ROLE_UPDATED 不落权限集原文）；
+    GET /api/omp/freight/zone-schemes 分区方案列表、GET
+    /api/omp/freight/templates 运费模板列表、GET
+    /api/omp/freight/fuel-rate-tables 燃油费率表列表（三面均租户维度
+    id 升序，行/段明细走既有子面）。需知会 Frontend（角色页勾选回读
+    与保存、运费设置三页签接线）与 QA（角色改权/三列表腿）。
     变更记录：1.0.52（2026-12-21，OMP PDA 设备管理面，backend/README
     §128）新增 4 个操作（227 → 231）：POST /api/omp/pda/bind-tokens
     绑定令牌签发（明文仅回一次、24h 一次性、审计留痕不落明文）、GET
@@ -1304,6 +1328,41 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+  /api/omp/roles/{id}:
+    get:
+      tags: [masterdata]
+      summary: 平台角色详情（权限集排序回读供勾选树呈现；他租户/不存在回 404；v1.0.53 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200':
+          description: '{id, name, ompPermissions[], wmsPermissions[]}'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '404': {$ref: '#/components/responses/Error'}
+    post:
+      tags: [masterdata]
+      summary: 平台角色更新（name/ompPermissions/wmsPermissions null 维不改、非 null 权限集全量替换并级联展开；改名重名回 409、他租户回 404；审计留痕不落权限集原文；v1.0.53 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string, nullable: true}
+                ompPermissions: {type: array, items: {type: string}, nullable: true}
+                wmsPermissions: {type: array, items: {type: string}, nullable: true}
+      responses:
+        '200':
+          description: '{id, name, ompPermissions[], wmsPermissions[]}'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
   /api/omp/employees:
     get:
       tags: [masterdata]
@@ -1876,6 +1935,12 @@ paths:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
   /api/omp/freight/zone-schemes:
+    get:
+      tags: [freight]
+      summary: 分区方案列表（租户维度、id 升序；分区行走 /{id}/rows；v1.0.53 新增）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
     post:
       tags: [freight]
       summary: 保存分区方案（全量替换分区行；空邮编段不得作全域兜底）
@@ -1909,6 +1974,12 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
   /api/omp/freight/templates:
+    get:
+      tags: [freight]
+      summary: 运费模板列表（租户维度、id 升序；段表/分区参数走既有子面；v1.0.53 新增）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
     post:
       tags: [freight]
       summary: 保存运费模板
@@ -1948,6 +2019,18 @@ paths:
       parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
       responses:
         '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/freight/templates/{id}/bands:
+    get:
+      tags: [freight]
+      summary: 模板段表回读（按分区聚合，与物流费段表面同形；模板不存在/他租户回 400 明示；v1.0.54 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200':
+          description: Map<zoneCode, FreightBand[]>
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
         '400': {$ref: '#/components/responses/Error'}
   /api/omp/freight/templates/{id}/bands/import:
     post:
@@ -2058,7 +2141,7 @@ paths:
   /api/omp/freight/freights/{id}/bands:
     get:
       tags: [freight]
-      summary: 物流费段表（按分区聚合）
+      summary: 物流费段表（按分区聚合；物流费不存在/他租户回 400 明示，v1.0.54 补口径）
       parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
       responses:
         '200': {$ref: '#/components/responses/Ok'}
@@ -2102,7 +2185,37 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+  /api/omp/freight/surcharges/{id}:
+    get:
+      tags: [freight]
+      summary: 附加费按 id 回读（本体 + 生效窗口 + 省州费率装配；不存在/他租户回 400 明示；v1.0.54 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200':
+          description: SurchargeView{surcharge, windows[], provinceRates[]}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+    post:
+      tags: [freight]
+      summary: 附加费按 id 编辑（原地更新不新建；freightId 须与原挂载一致、迁挂回 400；窗口/省州子行全量替换；calcFuel 前置校验排除自身；v1.0.54 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SurchargeSave'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
   /api/omp/freight/fuel-rate-tables:
+    get:
+      tags: [freight]
+      summary: 燃油费率表列表（租户维度、id 升序；费率行走 /{id}/rows；v1.0.53 新增）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
     post:
       tags: [freight]
       summary: 新建外挂燃油费率表
@@ -2140,7 +2253,7 @@ paths:
         '400': {$ref: '#/components/responses/Error'}
     get:
       tags: [freight]
-      summary: 费率行列表
+      summary: 燃油费率段回读（periodFrom 升序；费率表不存在/他租户回 400 明示，v1.0.54 补口径）
       parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
       responses:
         '200': {$ref: '#/components/responses/Ok'}

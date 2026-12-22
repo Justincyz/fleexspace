@@ -1125,3 +1125,44 @@ export async function seedRechargeFlowFixture(
   );
   return { serialNo, docNo: approved.docNo ?? order.docNo };
 }
+
+/**
+ * 第 105 轮契约缺口三面夹具：经 OMP REST 建唯一分区方案+运费
+ * 模板（挂该方案）+燃油表，运费设置三页签列表呈现断言全走
+ * 页面（E2E 种子无方案/模板/燃油表，空态表不呈现）。
+ */
+export async function createFreightSetupFixture(): Promise<{
+  schemeName: string;
+  templateName: string;
+  fuelName: string;
+}> {
+  const token = await employeeToken();
+  const suffix = Date.now().toString(36).toUpperCase();
+  const schemeName = `R105分区${suffix}`;
+  const templateName = `R105模板${suffix}`;
+  const fuelName = `R105燃油${suffix}`;
+  const scheme = await api<{ scheme: { id: number } }>('POST', '/api/omp/freight/zone-schemes', {
+    token,
+    body: {
+      name: schemeName,
+      country: 'US',
+      rows: [{ zoneCode: 'Z2', matchType: 'RANGE', zipFrom: '90000', zipTo: '96199' }],
+    },
+  });
+  await api('POST', '/api/omp/freight/templates', {
+    token,
+    body: {
+      name: templateName,
+      zoneSchemeId: scheme.scheme.id,
+      method: 'BAND_TOTAL',
+      unitSystem: 'KG',
+      divisor: 5000,
+      weightCarry: false,
+    },
+  });
+  await api('POST', '/api/omp/freight/fuel-rate-tables', {
+    token,
+    body: { sourceCode: `R105-${suffix}`, name: fuelName },
+  });
+  return { schemeName, templateName, fuelName };
+}

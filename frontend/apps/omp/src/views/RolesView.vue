@@ -1,22 +1,79 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { ElTree } from 'element-plus'
 import {
   collectMenuCodes,
+  createOmpRole,
+  getApiClient,
+  getOmpRole,
+  updateOmpRole,
+  isRealApiMode,
+  listOmpRoles,
   MOCK_PLATFORM_ROLES,
   OMP_PERMISSION_TREE,
+  pageErrorText,
   WMS_PERMISSION_TREE,
   type PlatformRole,
 } from '@fleex/shared'
 
+/**
+ * 契约缺口三面前端接线（backend §135）：real 角色列表走 GET /roles，
+ * 选中回读 GET /roles/{id} 权限集落勾选树，保存走 POST /roles/{id}
+ * 全量替换；新建走 POST /roles（权限集随建下发）。mock 本地同语义。
+ */
+const realMode = isRealApiMode()
 const roles = ref<PlatformRole[]>(
-  MOCK_PLATFORM_ROLES.map((r) => ({
-    ...r,
-    ompPermissions: [...r.ompPermissions],
-    wmsPermissions: [...r.wmsPermissions],
-  })),
+  realMode
+    ? []
+    : MOCK_PLATFORM_ROLES.map((r) => ({
+        ...r,
+        ompPermissions: [...r.ompPermissions],
+        wmsPermissions: [...r.wmsPermissions],
+      })),
 )
+const loadError = ref('')
+const newRoleName = ref('')
+
+async function loadRealRoles() {
+  try {
+    const dtos = await listOmpRoles(getApiClient())
+    roles.value = dtos.map((d) => ({
+      id: String(d.id),
+      name: d.name,
+      ompPermissions: [],
+      wmsPermissions: [],
+    }))
+    if (!roles.value.some((r) => r.id === selectedId.value)) {
+      selectedId.value = roles.value[0]?.id ?? ''
+    }
+    loadError.value = ''
+    await loadRealDetail()
+  } catch (error) {
+    loadError.value = `角色列表加载失败：${pageErrorText(error)}`
+  }
+}
+
+onMounted(() => {
+  if (realMode) void loadRealRoles()
+})
+
+async function createRole() {
+  const name = newRoleName.value.trim()
+  if (!name) return ElMessage.error('请输入角色名称')
+  try {
+    await createOmpRole(getApiClient(), {
+      name,
+      ompPermissions: [...ompChecked.value],
+      wmsPermissions: [...wmsChecked.value],
+    })
+    newRoleName.value = ''
+    ElMessage.success(`角色「${name}」已新建（权限集随建下发）`)
+    await loadRealRoles()
+  } catch (error) {
+    ElMessage.error(pageErrorText(error))
+  }
+}
 const selectedId = ref(roles.value[0]?.id ?? '')
 const selected = computed(() => roles.value.find((r) => r.id === selectedId.value))
 
@@ -42,7 +99,24 @@ void syncChecked()
 
 function selectRole(id: string) {
   selectedId.value = id
-  void syncChecked()
+  if (realMode) void loadRealDetail()
+  else void syncChecked()
+}
+
+/** real 选中角色回读权限集（GET /roles/{id}）落勾选树与计数 */
+async function loadRealDetail() {
+  const role = selected.value
+  if (!role) return
+  try {
+    const detail = await getOmpRole(getApiClient(), Number(role.id))
+    role.name = detail.name ?? role.name
+    role.ompPermissions = [...(detail.ompPermissions ?? [])]
+    role.wmsPermissions = [...(detail.wmsPermissions ?? [])]
+    loadError.value = ''
+  } catch (error) {
+    loadError.value = `角色权限回读失败：${pageErrorText(error)}`
+  }
+  await syncChecked()
 }
 
 interface TreeCheckState {
@@ -61,8 +135,23 @@ function permissionCount(role: PlatformRole): string {
   return `OMP ${omp} · WMS ${wms}`
 }
 
-function saveRole() {
+async function saveRole() {
   if (!selected.value) return
+  if (realMode) {
+    try {
+      const detail = await updateOmpRole(getApiClient(), Number(selected.value.id), {
+        ompPermissions: [...ompChecked.value],
+        wmsPermissions: [...wmsChecked.value],
+      })
+      selected.value.ompPermissions = [...(detail.ompPermissions ?? [])]
+      selected.value.wmsPermissions = [...(detail.wmsPermissions ?? [])]
+      await syncChecked()
+      ElMessage.success(`角色「${selected.value.name}」权限已保存`)
+    } catch (error) {
+      ElMessage.error(pageErrorText(error))
+    }
+    return
+  }
   selected.value.ompPermissions = [...ompChecked.value]
   selected.value.wmsPermissions = [...wmsChecked.value]
   ElMessage.success(`角色「${selected.value.name}」权限已保存（Mock）`)
@@ -72,6 +161,33 @@ function saveRole() {
 <template>
   <div>
     <h2 class="page-title">角色管理</h2>
+    <el-alert
+      v-if="realMode"
+      type="info"
+      :closable="false"
+      style="margin-bottom: 12px"
+      data-testid="omp-roles-real-note"
+      title="真实数据：角色列表与选中角色权限集来自服务端，保存全量替换权限集；新建权限随建下发。"
+    />
+    <el-alert
+      v-if="loadError"
+      type="error"
+      :closable="false"
+      style="margin-bottom: 12px"
+      :title="loadError"
+      data-testid="omp-roles-error"
+    />
+    <div v-if="realMode" class="create-bar">
+      <el-input
+        v-model="newRoleName"
+        placeholder="新角色名称（权限按右侧勾选随建下发）"
+        style="width: 320px"
+        data-testid="omp-roles-create-name"
+      />
+      <el-button type="primary" data-testid="omp-roles-create" @click="createRole">
+        新建角色
+      </el-button>
+    </div>
     <el-row :gutter="16">
       <el-col :span="7">
         <el-card>
@@ -142,6 +258,11 @@ function saveRole() {
 .page-title {
   margin: 0 0 16px;
   font-size: 20px;
+}
+.create-bar {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
 }
 .tree-title {
   font-size: 14px;

@@ -3,16 +3,24 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   createDirtyTracker,
+  createLocationLocal,
   createOmpWarehouse,
+  createOmpWarehouseZone,
+  createOmpZoneLocation,
+  createZoneLocal,
+  deleteLocationLocal,
+  deleteOmpLocation,
+  deleteOmpZone,
+  deleteZoneLocal,
   getApiClient,
   isRealApiMode,
   isWarehouseCodeTaken,
-  listLocations,
   listOmpWarehouseZones,
   listOmpWarehouses,
   listOmpZoneLocations,
-  listZones,
+  MOCK_LOCATIONS,
   MOCK_WAREHOUSE_RECORDS,
+  MOCK_ZONES,
   pageErrorText,
   updateOmpWarehouse,
   validateWarehouseEdit,
@@ -22,6 +30,7 @@ import {
   type ZoneRecord,
 } from '@fleex/shared'
 import { useDirtyLeaveGuard } from '@fleex/ui-shell'
+import { confirmBox } from '../confirm'
 
 /**
  * 仓库管理（深挖九轮·前端 real 接线）：此前 real 模式仍纯 mock——列表呈现
@@ -174,11 +183,18 @@ async function toggleEnabled(row: WarehouseRow, enabled: boolean) {
 const selectedWarehouse = ref('MUSEZIYING')
 const realZones = ref<ZoneRecord[]>([])
 const realLocations = ref<LocationRecord[]>([])
+// mock 写面本地状态（深挖十一轮）：种子拷贝，写引擎同服务端语义
+const mockZones = ref<ZoneRecord[]>(MOCK_ZONES.map((z) => ({ ...z })))
+const mockLocations = ref<LocationRecord[]>(MOCK_LOCATIONS.map((l) => ({ ...l })))
 const zones = computed<ZoneRecord[]>(() =>
-  realMode ? realZones.value : listZones(selectedWarehouse.value),
+  realMode
+    ? realZones.value
+    : mockZones.value.filter((z) => z.warehouseCode === selectedWarehouse.value),
 )
 const locations = computed<LocationRecord[]>(() =>
-  realMode ? realLocations.value : listLocations(selectedWarehouse.value),
+  realMode
+    ? realLocations.value
+    : mockLocations.value.filter((l) => l.warehouseCode === selectedWarehouse.value),
 )
 
 async function loadRealZonesLocations() {
@@ -224,6 +240,133 @@ async function loadRealZonesLocations() {
 watch(selectedWarehouse, () => {
   if (realMode) void loadRealZonesLocations()
 })
+
+// --- 库区/库位写面（深挖十一轮） ---------------------------------------------
+const zoneDialogVisible = ref(false)
+const zoneForm = reactive({ code: '', type: '正品区' as ZoneRecord['type'] })
+const locationDialogVisible = ref(false)
+const locationForm = reactive({ zoneCode: '', code: '' })
+
+function openCreateZone() {
+  Object.assign(zoneForm, { code: '', type: '正品区' })
+  zoneDialogVisible.value = true
+}
+
+async function saveZone() {
+  if (!zoneForm.code.trim()) return ElMessage.error('库区编码不能为空')
+  if (realMode) {
+    const warehouse = warehouses.value.find((w) => w.code === selectedWarehouse.value)
+    if (!warehouse?.id) return ElMessage.error('仓库服务端 ID 缺失，无法保存')
+    try {
+      await createOmpWarehouseZone(getApiClient(), warehouse.id, {
+        code: zoneForm.code.trim(),
+        type: zoneForm.type === '次品区' ? 'DEFECTIVE' : 'POSITIVE',
+      })
+      ElMessage.success('库区已创建')
+      zoneDialogVisible.value = false
+      await loadRealZonesLocations()
+    } catch (error) {
+      ElMessage.error(pageErrorText(error))
+    }
+    return
+  }
+  const result = createZoneLocal(
+    mockZones.value,
+    selectedWarehouse.value,
+    zoneForm.code,
+    zoneForm.type,
+  )
+  if (!result.ok) return ElMessage.error(pageErrorText(result))
+  mockZones.value = [...mockZones.value]
+  ElMessage.success('库区已创建')
+  zoneDialogVisible.value = false
+}
+
+function openCreateLocation() {
+  Object.assign(locationForm, { zoneCode: zones.value[0]?.code ?? '', code: '' })
+  locationDialogVisible.value = true
+}
+
+async function saveLocation() {
+  if (!locationForm.zoneCode) return ElMessage.error('请选择所属库区')
+  if (!locationForm.code.trim()) return ElMessage.error('库位编码不能为空')
+  if (realMode) {
+    const zone = realZones.value.find((z) => z.code === locationForm.zoneCode)
+    if (!zone) return ElMessage.error('库区不存在，请刷新后重试')
+    try {
+      await createOmpZoneLocation(getApiClient(), Number(zone.id), {
+        code: locationForm.code.trim(),
+        systemVirtual: false,
+      })
+      ElMessage.success('库位已创建')
+      locationDialogVisible.value = false
+      await loadRealZonesLocations()
+    } catch (error) {
+      ElMessage.error(pageErrorText(error))
+    }
+    return
+  }
+  const result = createLocationLocal(
+    mockLocations.value,
+    selectedWarehouse.value,
+    locationForm.zoneCode,
+    locationForm.code,
+  )
+  if (!result.ok) return ElMessage.error(pageErrorText(result))
+  mockLocations.value = [...mockLocations.value]
+  ElMessage.success('库位已创建')
+  locationDialogVisible.value = false
+}
+
+async function deleteZone(row: ZoneRecord) {
+  try {
+    await confirmBox(`删除库区「${row.code}」？库区下库位须先清空，删除后不可恢复。`, '删除库区', {
+      type: 'warning',
+      testId: 'omp-warehouse-zone-delete-dialog',
+    })
+  } catch {
+    return
+  }
+  if (realMode) {
+    try {
+      await deleteOmpZone(getApiClient(), Number(row.id))
+      ElMessage.success('库区已删除')
+      await loadRealZonesLocations()
+    } catch (error) {
+      ElMessage.error(pageErrorText(error))
+    }
+    return
+  }
+  const result = deleteZoneLocal(mockZones.value, row.id)
+  if (!result.ok) return ElMessage.error(pageErrorText(result))
+  mockZones.value = [...mockZones.value]
+  ElMessage.success('库区已删除')
+}
+
+async function deleteLocation(row: LocationRecord) {
+  try {
+    await confirmBox(`删除库位「${row.code}」？删除后不可恢复。`, '删除库位', {
+      type: 'warning',
+      testId: 'omp-warehouse-location-delete-dialog',
+    })
+  } catch {
+    return
+  }
+  if (realMode) {
+    try {
+      await deleteOmpLocation(getApiClient(), Number(row.id))
+      ElMessage.success('库位已删除')
+      await loadRealZonesLocations()
+    } catch (error) {
+      ElMessage.error(pageErrorText(error))
+    }
+    return
+  }
+  const result = deleteLocationLocal(mockLocations.value, row.id)
+  if (!result.ok) return ElMessage.error(pageErrorText(result))
+  mockLocations.value = [...mockLocations.value]
+  ElMessage.success('库位已删除')
+}
 </script>
 
 <template>
@@ -289,6 +432,15 @@ watch(selectedWarehouse, () => {
               :value="w.code"
             />
           </el-select>
+          <el-button type="primary" data-testid="omp-warehouse-zone-create" @click="openCreateZone"
+            >新建库区</el-button
+          >
+          <el-button
+            type="primary"
+            data-testid="omp-warehouse-location-create"
+            @click="openCreateLocation"
+            >新建库位</el-button
+          >
         </div>
         <h3 class="section-title">库区</h3>
         <el-table :data="zones" border data-testid="omp-warehouse-zones-table">
@@ -309,6 +461,18 @@ watch(selectedWarehouse, () => {
               />
             </template>
           </el-table-column>
+          <el-table-column label="操作" width="80">
+            <template #default="{ row }">
+              <el-button
+                link
+                type="danger"
+                :disabled="row.system"
+                :data-testid="`omp-warehouse-zone-row-delete-${row.code}`"
+                @click="deleteZone(row)"
+                >删除</el-button
+              >
+            </template>
+          </el-table-column>
         </el-table>
         <h3 class="section-title">库位</h3>
         <el-table :data="locations" border data-testid="omp-warehouse-locations-table">
@@ -326,6 +490,18 @@ watch(selectedWarehouse, () => {
                 :disabled="row.system"
                 :data-testid="`omp-warehouse-location-row-enabled-${row.code}`"
               />
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="80">
+            <template #default="{ row }">
+              <el-button
+                link
+                type="danger"
+                :disabled="row.system"
+                :data-testid="`omp-warehouse-location-row-delete-${row.code}`"
+                @click="deleteLocation(row)"
+                >删除</el-button
+              >
             </template>
           </el-table-column>
         </el-table>
@@ -387,6 +563,68 @@ watch(selectedWarehouse, () => {
           >取消</el-button
         >
         <el-button type="primary" data-testid="omp-warehouse-dialog-confirm" @click="saveWarehouse"
+          >保存</el-button
+        >
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="zoneDialogVisible"
+      data-testid="omp-warehouse-zone-dialog"
+      title="新建库区"
+      width="460px"
+    >
+      <el-form :model="zoneForm" label-width="90px">
+        <el-form-item label="库区编码">
+          <el-input v-model="zoneForm.code" data-testid="omp-warehouse-zone-code-input" />
+        </el-form-item>
+        <el-form-item label="类型">
+          <el-select v-model="zoneForm.type" data-testid="omp-warehouse-zone-type-select">
+            <el-option label="正品区" value="正品区" />
+            <el-option label="次品区" value="次品区" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button data-testid="omp-warehouse-zone-dialog-cancel" @click="zoneDialogVisible = false"
+          >取消</el-button
+        >
+        <el-button type="primary" data-testid="omp-warehouse-zone-dialog-confirm" @click="saveZone"
+          >保存</el-button
+        >
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="locationDialogVisible"
+      data-testid="omp-warehouse-location-dialog"
+      title="新建库位"
+      width="460px"
+    >
+      <el-form :model="locationForm" label-width="90px">
+        <el-form-item label="所属库区">
+          <el-select
+            v-model="locationForm.zoneCode"
+            data-testid="omp-warehouse-location-zone-select"
+            style="width: 100%"
+          >
+            <el-option v-for="z in zones" :key="z.code" :label="z.code" :value="z.code" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="库位编码">
+          <el-input v-model="locationForm.code" data-testid="omp-warehouse-location-code-input" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button
+          data-testid="omp-warehouse-location-dialog-cancel"
+          @click="locationDialogVisible = false"
+          >取消</el-button
+        >
+        <el-button
+          type="primary"
+          data-testid="omp-warehouse-location-dialog-confirm"
+          @click="saveLocation"
           >保存</el-button
         >
       </template>

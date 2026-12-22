@@ -174,6 +174,10 @@ public class AuditService {
         if (a.startsWith("BATCH_") || a.contains("_BATCH_") || t.contains("BATCH")) {
             return CATEGORY_BATCH;
         }
+        if (a.contains("ROLE")) {
+            // 角色权限变更属配置变更；须先于 PLATFORM_ 连接判定（PLATFORM_ROLE_* 非平台连接）
+            return CATEGORY_CONFIGURATION;
+        }
         if (a.contains("CONNECTION") || a.startsWith("PLATFORM_")
                 || t.contains("CONNECTION")) {
             return CATEGORY_CONNECTION;

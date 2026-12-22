@@ -1,29 +1,78 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   claimEffectiveStatus,
+  claimFromDto,
   claimLandingLocation,
+  claimOmsClaim,
+  getApiClient,
+  isRealApiMode,
+  listOmsClaims,
   MOCK_CLAIMS,
   MOCK_WAREHOUSE_RECORDS,
+  pageErrorText,
   type ClaimRecord,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
 import { useMenuGate } from '../menu-gate'
 
 /**
  * 入库认领（OMS 客户视图）：与 WMS 到仓扫描页同源。
  * 失效日期单字段呈现（仓库时区，不双标）；到期件落点为异常区且客户可见；
- * 已认领/已转单不再到期。
+ * 已认领/已转单不再到期。深挖十一轮 real 接线：此前纯 mock（real 呈现
+ * 演示认领单、认领假成功），现列表/认领走契约 OMS claims 面；
+ * mock 本地同语义不变。
  */
 const customerCode = computed(() => session.result?.profile.customerCode ?? '')
 /** 页面呈现门（D-48-01 收口）：无「入库认领」菜单节点整页收起（见 menu-gate.ts 口径） */
 const canAccess = useMenuGate('oms.warehouse-service.claims')
-const claims = ref<ClaimRecord[]>(MOCK_CLAIMS.map((c) => ({ ...c })))
-const myClaims = computed(() => claims.value.filter((c) => c.customerCode === customerCode.value))
+const realMode = isRealApiMode()
+const claims = ref<ClaimRecord[]>(realMode ? [] : MOCK_CLAIMS.map((c) => ({ ...c })))
+const loadError = ref('')
+const myClaims = computed(() =>
+  realMode ? claims.value : claims.value.filter((c) => c.customerCode === customerCode.value),
+)
+
+function claimCtx() {
+  return {
+    customerCodeById: new Map(
+      (session.result?.customers ?? [])
+        .filter((c) => c.id !== undefined)
+        .map((c) => [c.id as number, c.code] as const),
+    ),
+    warehouseCodeById: new Map(
+      (session.result?.warehouses ?? [])
+        .filter((w) => w.id !== undefined)
+        .map((w) => [w.id as number, w.code] as const),
+    ),
+  }
+}
+
+async function loadRealClaims() {
+  const customerId = sessionContext().customerId
+  if (customerId === undefined) {
+    loadError.value = '会话上下文缺失：会话装配无 customerId（请重新登录），无法加载认领单'
+    return
+  }
+  try {
+    const dtos = await listOmsClaims(getApiClient(), customerId)
+    claims.value = dtos.map((dto) => claimFromDto(dto, claimCtx()))
+    loadError.value = ''
+  } catch (error) {
+    loadError.value = `认领单加载失败：${pageErrorText(error)}`
+  }
+}
+
+onMounted(() => {
+  if (realMode && canAccess.value) void loadRealClaims()
+})
 
 function warehouseTzOf(c: ClaimRecord): string {
-  return MOCK_WAREHOUSE_RECORDS.find((w) => w.code === c.warehouseCode)?.timeZone ?? 'UTC'
+  const fromSession = session.result?.warehouses.find((w) => w.code === c.warehouseCode)?.timeZone
+  return (
+    fromSession ?? MOCK_WAREHOUSE_RECORDS.find((w) => w.code === c.warehouseCode)?.timeZone ?? 'UTC'
+  )
 }
 function effectiveStatus(c: ClaimRecord) {
   return claimEffectiveStatus(c, new Date().toISOString(), warehouseTzOf(c))
@@ -32,7 +81,22 @@ function landing(c: ClaimRecord) {
   return claimLandingLocation(c, effectiveStatus(c))
 }
 
-function claimIt(row: ClaimRecord) {
+async function claimIt(row: ClaimRecord) {
+  if (realMode) {
+    const customerId = sessionContext().customerId
+    const account = session.result?.profile.account ?? ''
+    if (customerId === undefined || row.id === undefined) {
+      return ElMessage.error('会话上下文缺失，无法认领（请重新登录）')
+    }
+    try {
+      const dto = await claimOmsClaim(getApiClient(), row.id, customerId, account)
+      Object.assign(row, claimFromDto(dto, claimCtx()))
+      ElMessage.success('认领成功：包裹将转入库单处理；已认领件不再到期')
+    } catch (error) {
+      ElMessage.error(pageErrorText(error))
+    }
+    return
+  }
   row.status = 'claimed'
   ElMessage.success('认领成功：包裹将转入库单处理；已认领件不再到期')
 }
@@ -56,6 +120,14 @@ function claimIt(row: ClaimRecord) {
       </p>
     </template>
     <template v-else>
+      <el-alert
+        v-if="loadError"
+        type="error"
+        :closable="false"
+        :title="loadError"
+        data-testid="oms-claims-error"
+        class="load-error"
+      />
       <el-table :data="myClaims" border data-testid="oms-claims-table">
         <el-table-column prop="code" label="认领单号" width="150" />
         <el-table-column prop="trackingNo" label="跟踪号" min-width="170" />
@@ -110,6 +182,9 @@ function claimIt(row: ClaimRecord) {
 .page-title {
   margin: 0 0 16px;
   font-size: 20px;
+}
+.load-error {
+  margin-bottom: 12px;
 }
 .note {
   color: #8492a6;

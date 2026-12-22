@@ -72,6 +72,47 @@ public class EmployeeService {
         return roleRepository.findByTenantIdOrderByIdAsc(tenantId);
     }
 
+    /** 平台角色详情（契约缺口三面，frontend §103）：权限集回读供勾选树呈现；他租户按不存在处理。 */
+    @Transactional(readOnly = true)
+    public PlatformRole getRole(Long tenantId, Long roleId) {
+        return roleRepository.findByTenantIdAndId(tenantId, roleId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "角色不存在: " + roleId));
+    }
+
+    /**
+     * 平台角色更新（契约缺口三面，frontend §103）：name / ompPermissions / wmsPermissions
+     * 传 null 表示不改该项，非 null 权限集全量替换并按目录级联展开（与建角色同口径，
+     * TC-WP01-001）；改名校验租户内重名（排除自身）。变更写审计，detail 不落权限集原文。
+     */
+    @Transactional
+    public PlatformRole updateRole(Long tenantId, Long roleId, String name,
+                                   Set<String> ompPermissions, Set<String> wmsPermissions,
+                                   String operator) {
+        PlatformRole role = getRole(tenantId, roleId);
+        if (name != null) {
+            if (name.isBlank()) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED, "角色名称不能为空");
+            }
+            if (!name.equals(role.getName())
+                    && roleRepository.existsByTenantIdAndName(tenantId, name)) {
+                throw new BizException(ErrorCode.DUPLICATE_CODE, "角色名已存在: " + name);
+            }
+            role.setName(name);
+        }
+        if (ompPermissions != null) {
+            role.setOmpPermissions(new HashSet<>(permissionCatalog.expandSelection(ompPermissions)));
+        }
+        if (wmsPermissions != null) {
+            role.setWmsPermissions(new HashSet<>(permissionCatalog.expandSelection(wmsPermissions)));
+        }
+        PlatformRole saved = roleRepository.save(role);
+        auditService.record(tenantId, "EMPLOYEE", operator, "PLATFORM_ROLE_UPDATED",
+                "PlatformRole", String.valueOf(saved.getId()),
+                "ompPermissionCount=" + saved.getOmpPermissions().size()
+                        + ",wmsPermissionCount=" + saved.getWmsPermissions().size());
+        return saved;
+    }
+
     /** 设置员工数据范围三维（规格 §8.2）：三维分别落值、互不影响，变更写审计。 */
     @Transactional
     public void updateDataScope(Long tenantId, Long employeeId,

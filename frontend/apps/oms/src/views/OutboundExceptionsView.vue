@@ -1,20 +1,27 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   cancelExceptionOrder,
+  cancelOmsOutboundOrder,
   changeExceptionChannel,
   changeExceptionZip,
+  changeOmsOutboundChannel,
+  changeOmsOutboundZip,
   channelName,
+  getApiClient,
+  isRealApiMode,
+  listOmsOutboundExceptions,
   MOCK_CHANNELS,
   MOCK_OUTBOUND_EXCEPTIONS,
   MOCK_OUTBOUND_ORDERS,
   omsExceptionQueue,
+  pageErrorText,
   type ChannelTypeCode,
   type OutboundExceptionRecord,
   type OutboundOrderRecord,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
 import { useMenuGate } from '../menu-gate'
 
 /**
@@ -23,11 +30,63 @@ import { useMenuGate } from '../menu-gate'
  * OMS 只见 omsVisible 异常（仓库内部异常不在此）。
  */
 const customerCode = computed(() => session.result?.profile.customerCode ?? '')
+/**
+ * mock-only 页接线（§102 登记）：real 异常队列走契约
+ * GET /outbound-orders/exceptions（仅 OPEN），处置走改址/改渠道/
+ * 取消端点（account 定归属）后回读刷新，不再呈演示异常；
+ * mock 本地引擎同语义不变。真实行 outboundCode 呈现异常单号，
+ * 处置以 outboundOrderId 为准（orderIdByException 映射）。
+ */
+const realMode = isRealApiMode()
 const orders = ref<OutboundOrderRecord[]>(
-  MOCK_OUTBOUND_ORDERS.map((o) => ({ ...o, lines: o.lines.map((l) => ({ ...l })) })),
+  realMode ? [] : MOCK_OUTBOUND_ORDERS.map((o) => ({ ...o, lines: o.lines.map((l) => ({ ...l })) })),
 )
-const exceptions = ref<OutboundExceptionRecord[]>(MOCK_OUTBOUND_EXCEPTIONS.map((e) => ({ ...e })))
-const queue = computed(() => omsExceptionQueue(exceptions.value, customerCode.value))
+const exceptions = ref<OutboundExceptionRecord[]>(
+  realMode ? [] : MOCK_OUTBOUND_EXCEPTIONS.map((e) => ({ ...e })),
+)
+const orderIdByException = ref(new Map<string, number>())
+const loadError = ref('')
+const queue = computed(() =>
+  realMode ? exceptions.value : omsExceptionQueue(exceptions.value, customerCode.value),
+)
+
+async function loadRealExceptions() {
+  const customerId = sessionContext().customerId
+  if (customerId === undefined) {
+    loadError.value = '会话上下文缺失：会话装配无 customerId（请重新登录），无法加载异常队列'
+    return
+  }
+  try {
+    const dtos = await listOmsOutboundExceptions(getApiClient(), customerId)
+    orderIdByException.value = new Map(dtos.map((d) => [String(d.id), d.outboundOrderId]))
+    exceptions.value = dtos.map((d) => ({
+      id: String(d.id),
+      outboundCode: d.docNo ?? String(d.outboundOrderId),
+      customerCode: customerCode.value,
+      type: d.type,
+      reason: d.reason,
+      status: (d.status === 'OPEN' ? 'OPEN' : 'RESOLVED') as OutboundExceptionRecord['status'],
+      omsVisible: d.omsVisible,
+      createdAtIso: d.createdAt ?? '',
+    }))
+    loadError.value = ''
+  } catch (error) {
+    loadError.value = `异常队列加载失败：${pageErrorText(error)}`
+  }
+}
+
+onMounted(() => {
+  if (realMode) void loadRealExceptions()
+})
+
+function realOrderId(exceptionId: string): number | null {
+  const id = orderIdByException.value.get(exceptionId)
+  if (id === undefined) {
+    ElMessage.error('异常行缺出库单映射，请刷新后重试')
+    return null
+  }
+  return id
+}
 
 function replaceException(next: OutboundExceptionRecord) {
   const idx = exceptions.value.findIndex((e) => e.id === next.id)
@@ -44,7 +103,25 @@ function openZip(row: OutboundExceptionRecord) {
   zipDialog.newZip = ''
   zipDialog.visible = true
 }
-function submitZip() {
+async function submitZip() {
+  if (realMode) {
+    const orderId = realOrderId(zipDialog.exceptionId)
+    if (orderId === null) return
+    try {
+      await changeOmsOutboundZip(
+        getApiClient(),
+        session.result?.profile.account ?? '',
+        orderId,
+        zipDialog.newZip.trim(),
+      )
+      zipDialog.visible = false
+      ElMessage.success('已改址重提校验，异常队列已刷新')
+      await loadRealExceptions()
+    } catch (error) {
+      ElMessage.error(pageErrorText(error))
+    }
+    return
+  }
   const ex = exceptions.value.find((e) => e.id === zipDialog.exceptionId)
   const order = orders.value.find((o) => o.code === ex?.outboundCode)
   if (!ex || !order) return
@@ -69,7 +146,24 @@ function openChannel(row: OutboundExceptionRecord) {
   channelDialog.labelFileRef = ''
   channelDialog.visible = true
 }
-function submitChannel() {
+async function submitChannel() {
+  if (realMode) {
+    const orderId = realOrderId(channelDialog.exceptionId)
+    if (orderId === null) return
+    try {
+      await changeOmsOutboundChannel(getApiClient(), session.result?.profile.account ?? '', orderId, {
+        channelCode: channelDialog.channelCode,
+        channelType: channelDialog.channelType,
+        labelFileRef: channelDialog.labelFileRef.trim() || undefined,
+      })
+      channelDialog.visible = false
+      ElMessage.success('已改渠道重提校验，异常队列已刷新')
+      await loadRealExceptions()
+    } catch (error) {
+      ElMessage.error(pageErrorText(error))
+    }
+    return
+  }
   const ex = exceptions.value.find((e) => e.id === channelDialog.exceptionId)
   const order = orders.value.find((o) => o.code === ex?.outboundCode)
   if (!ex || !order) return
@@ -85,7 +179,19 @@ function submitChannel() {
   else ElMessage.error(res.message)
 }
 
-function doCancel(row: OutboundExceptionRecord) {
+async function doCancel(row: OutboundExceptionRecord) {
+  if (realMode) {
+    const orderId = realOrderId(row.id)
+    if (orderId === null) return
+    try {
+      await cancelOmsOutboundOrder(getApiClient(), session.result?.profile.account ?? '', orderId)
+      ElMessage.success('异常订单已取消，异常队列已刷新')
+      await loadRealExceptions()
+    } catch (error) {
+      ElMessage.error(pageErrorText(error))
+    }
+    return
+  }
   const order = orders.value.find((o) => o.code === row.outboundCode)
   if (!order) return
   const res = cancelExceptionOrder(order, row)
@@ -110,6 +216,14 @@ type="warning" show-icon :closable="false" data-testid="oms-outbound-exceptions-
       校验失败的出库单落在此（F1：落异常、不锁定，修正后可重提）；分区称重校验 =
       收件邮编超出物流渠道的分区范围，订单不进 WMS、无费用单、不锁库存。
     </p>
+    <el-alert
+      v-if="loadError"
+      type="error"
+      :closable="false"
+      style="margin-bottom: 12px"
+      :title="loadError"
+      data-testid="oms-outbound-exceptions-error"
+    />
     <el-table :data="queue" border data-testid="oms-outbound-exceptions-table">
       <el-table-column prop="outboundCode" label="出库单号" width="160" />
       <el-table-column prop="type" label="异常类型" width="150" />

@@ -1727,6 +1727,21 @@ export class FleexClient {
     return this.empGet(`/api/omp/freight/zone-schemes/${schemeId}/rows`);
   }
 
+  /** 分区方案列表（契约缺口三面 backend §135，OMP v1.0.53：租户维度 id 升序）。 */
+  listZoneSchemes() {
+    return this.empGet('/api/omp/freight/zone-schemes');
+  }
+
+  /** 运费模板列表（契约缺口三面 backend §135：租户维度 id 升序）。 */
+  listFreightTemplates() {
+    return this.empGet('/api/omp/freight/templates');
+  }
+
+  /** 燃油费率表列表（契约缺口三面 backend §135：租户维度 id 升序）。 */
+  listFuelRateTables() {
+    return this.empGet('/api/omp/freight/fuel-rate-tables');
+  }
+
   /** 保存运费模板（templateId 空 = 新建）→ 模板实体。 */
   saveFreightTemplate(body: Record<string, unknown>) {
     return this.empPost('/api/omp/freight/templates', body);
@@ -2054,6 +2069,16 @@ export class FleexClient {
     return this.empPost('/api/omp/roles', body);
   }
 
+  /** OMP 角色详情回读（契约缺口三面 backend §135：{id,name,ompPermissions[],wmsPermissions[]} 级联展开集）。 */
+  getPlatformRole(id: number) {
+    return this.empGet(`/api/omp/roles/${id}`);
+  }
+
+  /** OMP 角色更新（backend §135：null 维不改、非 null 权限集全量替换级联展开；重名 409/他租户 404 原文返回）。 */
+  updatePlatformRole(id: number, body: Record<string, unknown>) {
+    return this.empPost(`/api/omp/roles/${id}`, body);
+  }
+
   /** OMP 建客户：系统生成代码 + 同步建 OMS 管理员账号；管理员账号重复等拦截原文返回。 */
   createCustomer(body: Record<string, unknown>) {
     return this.empPost('/api/omp/customers', body);
@@ -2281,6 +2306,16 @@ export class FleexClient {
   async omsReportStock(account: string) {
     const token = await omsToken(account);
     return this.get(`/api/oms/report/stock?account=${encodeURIComponent(account)}`, token);
+  }
+
+  /** OMS 逐产品全量库存行（契约缺口三面 backend §135，OMS v1.0.38：仓×产品可用/锁定/总/在途/次品/主库位；warehouseId 可选收窄）。 */
+  async omsProductStockRows(account: string, warehouseId?: number) {
+    const token = await omsToken(account);
+    const wh = warehouseId === undefined ? '' : `&warehouseId=${warehouseId}`;
+    return this.get(
+      `/api/oms/report/stock/products?account=${encodeURIComponent(account)}${wh}`,
+      token,
+    );
   }
 
   /** OMS 会话装配（GET /api/oms/auth/me）：账号本人 + 角色菜单权限 + 有效仓库范围 + 客户视图。 */

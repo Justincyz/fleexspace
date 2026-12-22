@@ -1,22 +1,75 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import {
   MOCK_FEE_DOCUMENTS,
   feeDocumentCostTotal,
+  feeDocumentFromDto,
   feeDocumentReceivableTotal,
   formatMoney,
+  getApiClient,
+  isRealApiMode,
+  listOmpCustomers,
+  listOmpFeeDocuments,
+  pageErrorText,
   profitOf,
   profitRateOf,
   sumMoney,
+  type CustomerDto,
+  type FeeDocumentRecord,
 } from '@fleex/shared'
+import { session } from '../session'
 
 /**
  * 成本对账：费用单双面（应收/成本）对照。
  * 未计成本单据恒标「未计成本」、利润不可用——不学领星以收入充利润（批次 M3 修正）；
  * 汇总利润只统计已计成本单据并注明口径。
+ * mock-only 页接线（§102 登记）：real 按客户走契约 GET /fee-documents
+ * 回读（customerId 必填为契约口径），不再呈演示单据；mock 本地同语义。
  */
-const docs = MOCK_FEE_DOCUMENTS
-const calculated = computed(() => docs.filter((d) => d.costStatus === 'CALCULATED'))
+const realMode = isRealApiMode()
+const docs = ref<FeeDocumentRecord[]>(realMode ? [] : MOCK_FEE_DOCUMENTS)
+const realCustomers = ref<CustomerDto[]>([])
+const selectedCustomerId = ref<number | undefined>(undefined)
+const loadError = ref('')
+
+async function loadRealDocs() {
+  const customer = realCustomers.value.find((c) => c.id === selectedCustomerId.value)
+  if (!customer) {
+    docs.value = []
+    return
+  }
+  try {
+    const dtos = await listOmpFeeDocuments(getApiClient(), customer.id)
+    const warehouseCodeById = new Map(
+      (session.result?.warehouses ?? [])
+        .filter((w) => w.id !== undefined)
+        .map((w) => [w.id as number, w.code] as const),
+    )
+    docs.value = dtos.map((dto) =>
+      feeDocumentFromDto(dto, {
+        customerCode: customer.code,
+        warehouseCode:
+          dto.warehouseId === null ? '' : (warehouseCodeById.get(dto.warehouseId) ?? String(dto.warehouseId)),
+      }),
+    )
+    loadError.value = ''
+  } catch (error) {
+    loadError.value = `费用单加载失败：${pageErrorText(error)}`
+  }
+}
+
+onMounted(async () => {
+  if (!realMode) return
+  try {
+    realCustomers.value = await listOmpCustomers(getApiClient())
+    selectedCustomerId.value = realCustomers.value[0]?.id
+    await loadRealDocs()
+  } catch (error) {
+    loadError.value = `客户目录加载失败：${pageErrorText(error)}`
+  }
+})
+
+const calculated = computed(() => docs.value.filter((d) => d.costStatus === 'CALCULATED'))
 const totals = computed(() => ({
   receivable: sumMoney(calculated.value.map((d) => feeDocumentReceivableTotal(d))),
   cost: sumMoney(calculated.value.map((d) => feeDocumentCostTotal(d))),
@@ -27,6 +80,30 @@ const totals = computed(() => ({
 <template>
   <div>
     <h2>成本对账</h2>
+    <div v-if="realMode" class="toolbar">
+      <span class="muted">客户</span>
+      <el-select
+        v-model="selectedCustomerId"
+        style="width: 260px"
+        data-testid="omp-cost-reconcile-customer-select"
+        @change="loadRealDocs"
+      >
+        <el-option
+          v-for="c in realCustomers"
+          :key="c.id"
+          :label="`${c.code} ${c.name}`"
+          :value="c.id"
+        />
+      </el-select>
+    </div>
+    <el-alert
+      v-if="loadError"
+      type="error"
+      :closable="false"
+      style="margin-bottom: 12px"
+      :title="loadError"
+      data-testid="omp-cost-reconcile-error"
+    />
     <el-alert
       type="info"
       :closable="false"
@@ -62,6 +139,16 @@ const totals = computed(() => ({
 </template>
 
 <style scoped>
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.muted {
+  color: #8492a6;
+  font-size: 13px;
+}
 .na {
   color: var(--el-text-color-secondary);
 }

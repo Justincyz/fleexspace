@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { confirmBox } from '../confirm'
 import {
@@ -12,6 +12,22 @@ import {
   parseBandXlsx,
   readAnnouncementAttachmentFileBytes,
   parseZoneListImport,
+  getApiClient,
+  isRealApiMode,
+  fuelSegmentsFromRows,
+  getOmpFreightTemplateBands,
+  getOmpSurcharge,
+  listOmpFreightSurcharges,
+  listOmpFreightTemplates,
+  listOmpFreights,
+  listOmpFuelRateRows,
+  listOmpFuelRateTables,
+  listOmpZoneSchemeRows,
+  listOmpZoneSchemes,
+  templateBandsFromDto,
+  updateOmpSurcharge,
+  zoneRowFromDto,
+  pageErrorText,
   validateZoneScheme,
   zoneRowMatchType,
   type BillingWeightParams,
@@ -20,6 +36,8 @@ import {
   type SurchargeDef,
   type ZoneMatchType,
   type ZoneRow,
+  type OmpFreightDto,
+  type OmpFreightSurchargeDto,
   type ZoneScheme,
 } from '@fleex/shared'
 import BillingWeightPipelineForm from '../components/BillingWeightPipelineForm.vue'
@@ -29,6 +47,98 @@ import { useMenuGate } from '../menu-gate'
 const canHighRisk = useMenuGate('omp.freight-setup.zones')
 
 const props = defineProps<{ tab?: 'fuel' | 'zones' | 'surcharges' | 'templates' }>()
+
+/**
+ * 契约缺口三面 + 剩余契约面前端接线（backend §135/§136）：real
+ * 三页签列表回读——燃油表（含费率段回读）/分区方案（行走
+ * /{id}/rows 子面）/运费模板（含段表回读）；附加费按物流费回读，
+ * 编辑走按 id 回读 + 原地更新（全字段保留、子行全量替换）。
+ * mock 本地同语义。
+ */
+const realMode = isRealApiMode()
+const realFreights = ref<OmpFreightDto[]>([])
+const realFreightId = ref<number | undefined>(undefined)
+const realError = ref('')
+
+async function loadRealSurcharges() {
+  if (realFreightId.value === undefined) {
+    surcharges.value = []
+    return
+  }
+  try {
+    const rows = await listOmpFreightSurcharges(getApiClient(), realFreightId.value)
+    surcharges.value = rows.map((r) => ({
+      id: String(r.surcharge.id),
+      name: r.surcharge.name,
+      category: r.surcharge.category as SurchargeDef['category'],
+      calcType: (r.surcharge.calcType === 'FIXED'
+        ? '固定金额'
+        : r.surcharge.calcType) as SurchargeDef['calcType'],
+      amount: r.surcharge.amount === null ? undefined : Number(r.surcharge.amount),
+      percent: r.surcharge.ratePct === null ? undefined : Number(r.surcharge.ratePct),
+      condition: '全部',
+      dateWindows: r.windows.map((w) => ({ from: w.fromDate ?? '', to: w.toDate ?? '' })),
+      minBillingWeight:
+        r.surcharge.minBillingWeight === null ? null : Number(r.surcharge.minBillingWeight),
+    }))
+    realError.value = ''
+  } catch (error) {
+    realError.value = `附加费加载失败：${pageErrorText(error)}`
+  }
+}
+
+onMounted(async () => {
+  if (!realMode) return
+  fuelRules.value = []
+  schemes.value = []
+  selectedSchemeId.value = ''
+  templates.value = []
+  selectedTemplateId.value = ''
+  surcharges.value = []
+  try {
+    const client = getApiClient()
+    const [fuelTables, zoneSchemes, freightTemplates] = await Promise.all([
+      listOmpFuelRateTables(client),
+      listOmpZoneSchemes(client),
+      listOmpFreightTemplates(client),
+    ])
+    fuelRules.value = await Promise.all(
+      fuelTables.map(async (t) => ({
+        id: String(t.id),
+        name: t.name,
+        source: '外挂费率' as const,
+        base: '仅运费' as const,
+        segments: fuelSegmentsFromRows(await listOmpFuelRateRows(client, t.id)),
+      })),
+    )
+    schemes.value = await Promise.all(
+      zoneSchemes.map(async (scheme) => ({
+        id: String(scheme.id),
+        name: scheme.name,
+        rows: (await listOmpZoneSchemeRows(client, scheme.id)).map((r) =>
+          zoneRowFromDto(r, scheme.country ?? ''),
+        ),
+      })),
+    )
+    selectedSchemeId.value = schemes.value[0]?.id ?? ''
+    templates.value = await Promise.all(
+      freightTemplates.map(async (t) => ({
+        id: String(t.id),
+        name: t.name,
+        unit: t.unitSystem === 'LB' ? ('lb' as const) : ('kg' as const),
+        divisor: t.divisor,
+        bands: templateBandsFromDto(await getOmpFreightTemplateBands(client, t.id)),
+        updatedAt: '',
+      })),
+    )
+    selectedTemplateId.value = templates.value[0]?.id ?? ''
+    realFreights.value = await listOmpFreights(client)
+    realFreightId.value = realFreights.value[0]?.id
+    await loadRealSurcharges()
+  } catch (error) {
+    realError.value = `运费设置加载失败：${pageErrorText(error)}`
+  }
+})
 const activeTab = ref(props.tab ?? 'fuel')
 
 // --- 燃油规则 -----------------------------------------------------------------
@@ -106,15 +216,71 @@ const windowText = (s: SurchargeDef) =>
 const surchargeDialog = ref(false)
 const surchargeTarget = ref<SurchargeDef | null>(null)
 const surchargeMinWeight = ref<number | undefined>(undefined)
+/** real 编辑的按 id 回读装配（保存时全字段保留、子行全量替换，backend §136） */
+const surchargeRealView = ref<OmpFreightSurchargeDto | null>(null)
+const surchargeSaving = ref(false)
 
-function openSurchargeEdit(row: SurchargeDef) {
+async function openSurchargeEdit(row: SurchargeDef) {
   surchargeTarget.value = row
   surchargeMinWeight.value = row.minBillingWeight ?? undefined
+  surchargeRealView.value = null
   surchargeDialog.value = true
+  if (!realMode) return
+  try {
+    surchargeRealView.value = await getOmpSurcharge(getApiClient(), Number(row.id))
+    const min = surchargeRealView.value.surcharge.minBillingWeight
+    surchargeMinWeight.value = min === null ? undefined : Number(min)
+  } catch (error) {
+    realError.value = `附加费回读失败：${pageErrorText(error)}`
+  }
 }
 
-function saveSurchargeMinWeight() {
+async function saveSurchargeMinWeight() {
   if (!surchargeTarget.value) return
+  if (realMode) {
+    const view = surchargeRealView.value
+    if (!view) return ElMessage.warning('附加费尚未回读完成，请稍候再保存')
+    const s = view.surcharge
+    const num = (v: number | string | null) => (v === null ? null : Number(v))
+    surchargeSaving.value = true
+    try {
+      await updateOmpSurcharge(getApiClient(), s.id, {
+        freightId: s.freightId,
+        name: s.name,
+        category: s.category,
+        calcType: s.calcType,
+        amount: num(s.amount),
+        ratePct: num(s.ratePct),
+        pctBase: s.pctBase,
+        conditionType: s.conditionType,
+        residentialAmount: num(s.residentialAmount),
+        commercialAmount: num(s.commercialAmount),
+        calcFuel: s.calcFuel,
+        mutexGroup: s.mutexGroup,
+        mutexSeq: s.mutexSeq,
+        mutexMode: s.mutexMode,
+        rateSource: s.rateSource,
+        rateTableId: s.rateTableId,
+        discountFactor: num(s.discountFactor),
+        minBillingWeight: surchargeMinWeight.value ?? null,
+        sortOrder: s.sortOrder,
+        enabled: s.enabled,
+        windows: view.windows.map((w) => ({ fromDate: w.fromDate, toDate: w.toDate })),
+        provinceRates: view.provinceRates.map((r) => ({
+          province: r.province,
+          ratePct: Number(r.ratePct),
+        })),
+      })
+      surchargeDialog.value = false
+      ElMessage.success('附加费携带最低计费重已保存')
+      await loadRealSurcharges()
+    } catch (error) {
+      realError.value = `附加费保存失败：${pageErrorText(error)}`
+    } finally {
+      surchargeSaving.value = false
+    }
+    return
+  }
   surchargeTarget.value.minBillingWeight = surchargeMinWeight.value ?? null
   surchargeDialog.value = false
   ElMessage.success('附加费携带最低计费重已保存')
@@ -188,6 +354,22 @@ async function runImport() {
 <template>
   <div>
     <h2 class="page-title">运费设置</h2>
+    <el-alert
+      v-if="realMode"
+      type="info"
+      :closable="false"
+      style="margin-bottom: 12px"
+      data-testid="omp-freight-setup-real-note"
+      title="真实数据：燃油表/分区方案（含分区行）/运费模板列表与附加费均来自服务端；模板段表与燃油费率段均回读呈现。"
+    />
+    <el-alert
+      v-if="realError"
+      type="error"
+      :closable="false"
+      style="margin-bottom: 12px"
+      :title="realError"
+      data-testid="omp-freight-setup-error"
+    />
     <el-tabs v-model="activeTab" data-testid="omp-freight-setup-tabs">
       <el-tab-pane label="燃油规则" name="fuel" data-testid="omp-freight-setup-tab-fuel">
         <el-table :data="fuelRules" border data-testid="omp-freight-setup-fuel-table">
@@ -334,6 +516,22 @@ async function runImport() {
         name="surcharges"
         data-testid="omp-freight-setup-tab-surcharges"
       >
+        <div v-if="realMode" class="toolbar">
+          <span class="muted">物流费</span>
+          <el-select
+            v-model="realFreightId"
+            class="scheme-select"
+            data-testid="omp-freight-setup-freight-select"
+            @change="loadRealSurcharges"
+          >
+            <el-option
+              v-for="f in realFreights"
+              :key="f.id"
+              :label="`${f.name}（${f.channelCode}）`"
+              :value="f.id"
+            />
+          </el-select>
+        </div>
         <el-table :data="surcharges" border data-testid="omp-freight-setup-surcharges-table">
           <el-table-column prop="name" label="附加费名称" min-width="200" />
           <el-table-column prop="category" label="类目" width="80" />
@@ -491,6 +689,7 @@ async function runImport() {
         >
         <el-button
           type="primary"
+          :loading="surchargeSaving"
           data-testid="omp-freight-setup-surcharge-dialog-confirm"
           @click="saveSurchargeMinWeight"
           >保存</el-button

@@ -1,9 +1,18 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMS 客户端 API
-  version: 1.0.37
+  version: 1.0.38
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.38（2026-12-22，契约缺口三面，backend/README §135，
+    承接 frontend/README §103 登记）新增 1 个操作（105 → 106）：GET
+    /api/oms/report/stock/products 逐产品全量库存行（仓 × 产品粒度：
+    availableQty/lockedQty/totalQty 正品口径 total=available+locked、
+    defectiveQty 次品分列、inTransitQty 入库单据口径、locationCode
+    主库位；只有在途无账本行亦出面；客户由账号定界、仓库范围按账号
+    生效集合收窄，warehouseId 可选指定单仓、范围外回空集；菜单守卫
+    同 /report/stock）。需知会 Frontend（产品库存页全量行接线）与
+    QA（逐产品库存行腿）。
     变更记录：1.0.37（2026-12-20，深挖五轮充值凭证文件体，
     backend/README §125）新增 3 个操作（102 → 105）：POST
     /api/oms/billing/recharges/{id}/voucher 本客户待审充值单凭证上传
@@ -795,6 +804,21 @@ paths:
         - $ref: '#/components/parameters/Account'
       responses:
         '200': {$ref: '#/components/responses/Ok'}
+        '403': {$ref: '#/components/responses/Error'}
+  /api/oms/report/stock/products:
+    get:
+      tags: [product]
+      summary: 逐产品全量库存行（仓 × 产品：可用/锁定/总正品口径、次品分列、在途单据口径、主库位；只有在途亦出面；账号定界 + 仓库范围收窄、warehouseId 可选、范围外回空集；无产品库存菜单回 403；v1.0.38 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Account'
+        - {name: warehouseId, in: query, required: false, schema: {type: integer, format: int64}}
+      responses:
+        '200':
+          description: '{warehouseId, productId, sku, productName, availableQty, lockedQty, totalQty, defectiveQty, defectiveAvailableQty, defectiveLockedQty, inTransitQty, locationId, locationCode}[]'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
         '403': {$ref: '#/components/responses/Error'}
   /api/oms/report/inventory-analysis:
     get:
