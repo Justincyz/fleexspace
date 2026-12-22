@@ -47,6 +47,9 @@ public interface InventoryRepository extends JpaRepository<Inventory, Long> {
     /** 产品是否已有库存账本行（产品删除引用判定，TC-WP02-003） */
     boolean existsByTenantIdAndProductId(Long tenantId, Long productId);
 
+    /** 库位是否已有库存账本行（库位删除引用判定，D-102-01 同类排查） */
+    boolean existsByTenantIdAndLocationId(Long tenantId, Long locationId);
+
     /** 客户全部仓库的在库总量（OMS 子账号仓库范围收窄的对照基线，TC-WP01-004） */
     @Query("select coalesce(sum(i.qtyTotal), 0) from Inventory i"
             + " where i.tenantId = :tenantId and i.customerId = :customerId")
@@ -115,7 +118,7 @@ public interface InventoryRepository extends JpaRepository<Inventory, Long> {
             + " and i.warehouseId = :warehouseId and i.productId = :productId"
             + " and i.quality = :quality and i.qtyAvailable > 0 and i.stocktakeId is null"
             + " order by i.expiryDate asc nulls last, i.batchNo asc, i.qtyAvailable asc, l.code asc")
-    List<Inventory> findLockCandidates(@Param("tenantId") Long tenantId,
+    List<Inventory> findLockCandidatesLocked(@Param("tenantId") Long tenantId,
                                        @Param("customerId") Long customerId,
                                        @Param("warehouseId") Long warehouseId,
                                        @Param("productId") Long productId,

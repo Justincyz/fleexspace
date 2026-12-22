@@ -184,6 +184,12 @@ public class ZoneSchemeService {
         return saveScheme(tenantId, schemeId, scheme.getName(), scheme.getCountry(), rows, operator);
     }
 
+    /** 分区方案列表（契约缺口三面，frontend §103）：租户维度、id 升序，行明细走 rows 面。 */
+    @Transactional(readOnly = true)
+    public List<ZoneScheme> listSchemes(Long tenantId) {
+        return schemeRepository.findByTenantIdOrderByIdAsc(tenantId);
+    }
+
     @Transactional(readOnly = true)
     public List<ZoneRow> rows(Long tenantId, Long schemeId) {
         return rowRepository.findByTenantIdAndSchemeIdOrderBySortOrderAsc(tenantId, schemeId);

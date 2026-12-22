@@ -76,6 +76,12 @@ public class FreightTemplateService {
         return templateRepository.save(template);
     }
 
+    /** 运费模板列表（契约缺口三面，frontend §103）：租户维度、id 升序，段表/分区参数走既有子面。 */
+    @Transactional(readOnly = true)
+    public java.util.List<FreightTemplate> listTemplates(Long tenantId) {
+        return templateRepository.findByTenantIdOrderByIdAsc(tenantId);
+    }
+
     @Transactional(readOnly = true)
     public FreightTemplate get(Long tenantId, Long templateId) {
         return templateRepository.findByTenantIdAndId(tenantId, templateId)

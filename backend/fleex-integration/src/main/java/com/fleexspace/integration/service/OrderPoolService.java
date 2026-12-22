@@ -28,6 +28,8 @@ import com.fleexspace.outbound.repo.OutboundParcelRepository;
 import com.fleexspace.outbound.service.OutboundDocNoGenerator;
 import com.fleexspace.outbound.service.OutboundService;
 import com.fleexspace.platform.service.AuditService;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
@@ -145,6 +147,8 @@ public class OrderPoolService {
     private final AuditService auditService;
     private final PlatformOrderRuleService ruleService;
     private final TransactionTemplate tx;
+    @PersistenceContext
+    private EntityManager entityManager;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public OrderPoolService(OrderPoolEntryRepository poolRepository,
@@ -565,11 +569,27 @@ public class OrderPoolService {
     // ------------------------------------------------------------ 放行
 
     /**
-     * 放行转出库：复检 SKU 审核态 → 建出库单（外部来源入口）→ 提交（校验不绕过）。
+     * 放行转出库（池放行事务边界重构，承接 §131 登记）：单事务持池单行锁覆盖全程——
+     * 复检 SKU 审核态 → 建出库单（外部来源入口）→ 提交（校验不绕过）→ 状态/事件/审计
+     * 同事务落定，并发双放行串行化、后到者见 RELEASED 幂等返回，不重复建单/双锁库存。
+     * 建单/提交为内层 savepoint 步骤：步骤失败只回滚该步，外层仍提交 RELEASE_HELD +
+     * 异常落点 + 已建草稿回填（异常必有落点），随后把原异常抛回调用方。
      * 截断待确认/校验异常/金额不足落 RELEASE_HELD 明示，不假报已提交仓库。
      */
     public OrderPoolEntry release(Long tenantId, Long poolEntryId, String operator) {
-        OrderPoolEntry pool = getEntry(tenantId, poolEntryId);
+        BizException[] pending = new BizException[1];
+        OrderPoolEntry result = tx.execute(s -> releaseInTx(tenantId, poolEntryId, operator, pending));
+        if (pending[0] != null) {
+            throw pending[0];
+        }
+        return result;
+    }
+
+    private OrderPoolEntry releaseInTx(Long tenantId, Long poolEntryId, String operator,
+                                       BizException[] pending) {
+        OrderPoolEntry pool = poolRepository.findByTenantIdAndIdLocked(tenantId, poolEntryId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                        "订单池条目不存在: " + poolEntryId));
         if (pool.getStatus() == OrderPoolEntry.Status.RELEASED
                 || pool.getStatus() == OrderPoolEntry.Status.SHIPPED) {
             return pool;
@@ -591,100 +611,116 @@ public class OrderPoolService {
             if (!orderable) {
                 blocked.add(line.getExternalSku() + " 产品未审核通过或已废弃");
             } else if (line.getSkuStatus() != OrderPoolLine.SkuStatus.KNOWN) {
-                tx.executeWithoutResult(s -> {
-                    OrderPoolLine fresh = lineRepository.findById(line.getId()).orElseThrow();
-                    fresh.setSkuStatus(OrderPoolLine.SkuStatus.KNOWN);
-                    fresh.setUpdatedBy(operator);
-                    lineRepository.save(fresh);
-                });
+                line.setSkuStatus(OrderPoolLine.SkuStatus.KNOWN);
+                line.setUpdatedBy(operator);
+                lineRepository.save(line);
             }
         }
         if (!blocked.isEmpty()) {
-            markHeld(tenantId, poolEntryId, OrderPoolEntry.Status.HELD_SKU_REVIEW,
-                    "SKU 待审核挂起: " + String.join("；", blocked), operator);
-            throw new BizException(ErrorCode.VALIDATION_FAILED,
+            pool.setStatus(OrderPoolEntry.Status.HELD_SKU_REVIEW);
+            pool.setHoldReason("SKU 待审核挂起: " + String.join("；", blocked));
+            pool.setUpdatedBy(operator);
+            poolRepository.save(pool);
+            pending[0] = new BizException(ErrorCode.VALIDATION_FAILED,
                     "SKU 待审核挂起，不可放行: " + String.join("；", blocked));
+            return pool;
         }
 
-        // 建出库单（已有则复用，防重复建单）
+        // 建出库单（已有则复用，防重复建单）；savepoint 隔离建单失败
         Long outboundId = pool.getOutboundOrderId();
         if (outboundId == null) {
-            OutboundOrder order = outboundService.createOrderForExternalSource(tenantId,
-                    new OutboundService.CreateOutboundCommand(pool.getCustomerId(),
-                            pool.getWarehouseId(), pool.getChannelCode(),
-                            // 规则面单类型映射：自上传面单→UPLOAD_LABEL；平台面单
-                            // 取单链未建（§11.1.7 登记），池单 labelType 留痕，
-                            // 出库暂按仓库面单作业不冒充平台面单已取
-                            "UPLOADED_LABEL".equals(pool.getLabelType())
-                                    ? OutboundOrder.ChannelType.UPLOAD_LABEL
-                                    : OutboundOrder.ChannelType.WAREHOUSE_LABEL,
-                            pool.getRecipientName(), pool.getRecipientCountry(),
-                            pool.getRecipientState(), pool.getRecipientCity(),
-                            pool.getRecipientAddress(), pool.getRecipientZip(),
-                            pool.getSettlementCurrency(), null,
-                            lines.stream().map(l -> new OutboundService.LineSpec(
-                                    l.getProductId(), l.getQty())).toList()),
-                    operator);
-            // 单据双标记回填（§1.3）：来源连接/外部单号/执行类型/结算模式快照
-            order.setSourceType(pool.getSourceType().name());
-            order.setSourceConnectionId(pool.getConnectionId());
-            order.setExternalOrderNo(pool.getExternalOrderNo());
-            order.setExecutionType(pool.getExecutionType().name());
-            order.setSettlementMode(pool.getSettlementMode().name());
-            order.setUpdatedBy(operator);
-            outboundOrderRepository.save(order);
-            outboundId = order.getId();
-            Long linkedId = outboundId;
-            tx.executeWithoutResult(s -> {
-                OrderPoolEntry fresh = poolRepository.findByTenantIdAndId(tenantId, poolEntryId)
+            entityManager.flush();
+            OutboundOrder order;
+            OrderPoolEntry poolSnapshot = pool;
+            try {
+                order = inSavepoint(() -> {
+                    OutboundOrder created = outboundService.createOrderForExternalSourceInPoolTx(tenantId,
+                            new OutboundService.CreateOutboundCommand(poolSnapshot.getCustomerId(),
+                                    poolSnapshot.getWarehouseId(), poolSnapshot.getChannelCode(),
+                                    // 规则面单类型映射：自上传面单→UPLOAD_LABEL；平台面单
+                                    // 取单链未建（§11.1.7 登记），池单 labelType 留痕，
+                                    // 出库暂按仓库面单作业不冒充平台面单已取
+                                    "UPLOADED_LABEL".equals(poolSnapshot.getLabelType())
+                                            ? OutboundOrder.ChannelType.UPLOAD_LABEL
+                                            : OutboundOrder.ChannelType.WAREHOUSE_LABEL,
+                                    poolSnapshot.getRecipientName(), poolSnapshot.getRecipientCountry(),
+                                    poolSnapshot.getRecipientState(), poolSnapshot.getRecipientCity(),
+                                    poolSnapshot.getRecipientAddress(), poolSnapshot.getRecipientZip(),
+                                    poolSnapshot.getSettlementCurrency(), null,
+                                    lines.stream().map(l -> new OutboundService.LineSpec(
+                                            l.getProductId(), l.getQty())).toList()),
+                            operator);
+                    // 单据双标记回填（§1.3）：来源连接/外部单号/执行类型/结算模式快照
+                    created.setSourceType(poolSnapshot.getSourceType().name());
+                    created.setSourceConnectionId(poolSnapshot.getConnectionId());
+                    created.setExternalOrderNo(poolSnapshot.getExternalOrderNo());
+                    created.setExecutionType(poolSnapshot.getExecutionType().name());
+                    created.setSettlementMode(poolSnapshot.getSettlementMode().name());
+                    created.setUpdatedBy(operator);
+                    return outboundOrderRepository.save(created);
+                });
+            } catch (BizException e) {
+                // savepoint 已回滚建单步；清持久化上下文防失败步脏实体随外层提交落库
+                entityManager.clear();
+                pool = poolRepository.findByTenantIdAndIdLocked(tenantId, poolEntryId)
                         .orElseThrow();
-                fresh.setOutboundOrderId(linkedId);
-                fresh.setOutboundDocNo(order.getDocNo());
-                fresh.setUpdatedBy(operator);
-                poolRepository.save(fresh);
-            });
+                pending[0] = e;
+                return pool;
+            }
+            outboundId = order.getId();
+            pool.setOutboundOrderId(outboundId);
+            pool.setOutboundDocNo(order.getDocNo());
+            pool.setUpdatedBy(operator);
+            poolRepository.save(pool);
         }
 
-        // 提交（独立事务：失败回滚提交动作，池单落 RELEASE_HELD 明示）
+        // 提交（savepoint 隔离：失败只回滚提交步，草稿回填与 RELEASE_HELD 随外层提交）
+        entityManager.flush();
         OutboundService.SubmitResult result;
+        Long submitId = outboundId;
         try {
-            result = outboundService.submit(tenantId, outboundId, operator);
+            result = inSavepoint(() -> outboundService.submitInPoolTx(tenantId, submitId, operator));
         } catch (BizException e) {
-            markHeld(tenantId, poolEntryId, OrderPoolEntry.Status.RELEASE_HELD,
-                    "提交受阻: " + e.getMessage(), operator);
+            entityManager.clear();
+            pool = poolRepository.findByTenantIdAndIdLocked(tenantId, poolEntryId).orElseThrow();
+            pool.setStatus(OrderPoolEntry.Status.RELEASE_HELD);
+            pool.setHoldReason("提交受阻: " + e.getMessage());
+            pool.setUpdatedBy(operator);
+            poolRepository.save(pool);
             IntegrationConnection conn = connectionService.get(tenantId, pool.getConnectionId());
             supportService.raise(tenantId, pool.getConnectionId(), poolEntryId,
                     pool.getWarehouseId(), IntegrationExceptionRecord.Type.RELEASE_BLOCKED,
                     "放行提交受阻（" + pool.getExternalOrderNo() + "）: " + e.getMessage(),
                     ownerOf(conn, operator));
-            throw e;
+            pending[0] = e;
+            return pool;
         }
         if (result.outcome() == OutboundService.SubmitOutcome.SUBMITTED) {
-            OrderPoolEntry released = tx.execute(s -> {
-                OrderPoolEntry fresh = poolRepository.findByTenantIdAndId(tenantId, poolEntryId)
-                        .orElseThrow();
-                fresh.setStatus(OrderPoolEntry.Status.RELEASED);
-                fresh.setHoldReason(null);
-                fresh.setReleasedAt(Instant.now());
-                fresh.setUpdatedBy(operator);
-                return poolRepository.save(fresh);
-            });
+            pool.setStatus(OrderPoolEntry.Status.RELEASED);
+            pool.setHoldReason(null);
+            pool.setReleasedAt(Instant.now());
+            pool.setUpdatedBy(operator);
+            poolRepository.save(pool);
             IntegrationConnection conn = connectionService.get(tenantId, pool.getConnectionId());
-            enqueuePoolEvent(conn, released,
+            enqueuePoolEvent(conn, pool,
                     IntegrationCanonical.IntegrationEventType.ORDER_RELEASED, operator);
             auditService.record(tenantId, "EMPLOYEE", operator, "INTEGRATION_POOL_RELEASED",
                     "OrderPoolEntry", String.valueOf(poolEntryId),
-                    "poolDocNo=" + released.getDocNo() + " outbound=" + released.getOutboundDocNo());
-            return released;
+                    "poolDocNo=" + pool.getDocNo() + " outbound=" + pool.getOutboundDocNo());
+            return pool;
         }
         String reason = result.outcome() == OutboundService.SubmitOutcome.TRUNCATION_CONFIRMATION_REQUIRED
                 ? "超量截断待确认: " + result.message()
                 : "提交校验异常: " + result.message();
-        markHeld(tenantId, poolEntryId, OrderPoolEntry.Status.RELEASE_HELD, reason, operator);
+        pool.setStatus(OrderPoolEntry.Status.RELEASE_HELD);
+        pool.setHoldReason(reason);
+        pool.setUpdatedBy(operator);
+        poolRepository.save(pool);
         IntegrationConnection conn = connectionService.get(tenantId, pool.getConnectionId());
-        enqueuePoolEvent(conn, getEntry(tenantId, poolEntryId),
+        enqueuePoolEvent(conn, pool,
                 IntegrationCanonical.IntegrationEventType.ORDER_HELD, operator);
-        throw new BizException(ErrorCode.VALIDATION_FAILED, reason);
+        pending[0] = new BizException(ErrorCode.VALIDATION_FAILED, reason);
+        return pool;
     }
 
     /**
@@ -700,36 +736,46 @@ public class OrderPoolService {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "拒绝原因不能为空");
         }
         String trimmed = reason.trim();
-        OrderPoolEntry pool = getEntry(tenantId, poolEntryId);
-        requireRejectable(pool);
-        if (pool.getOutboundOrderId() != null) {
-            try {
-                outboundService.cancelDraft(tenantId, pool.getOutboundOrderId(), operator);
-            } catch (BizException e) {
-                throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
-                        "关联出库单不可取消，不可拒绝: " + e.getMessage());
+        BizException[] pending = new BizException[1];
+        OrderPoolEntry result = tx.execute(s -> {
+            // 与放行同一行锁串行化：拒绝/放行并发只一方推进状态机
+            OrderPoolEntry pool = poolRepository.findByTenantIdAndIdLocked(tenantId, poolEntryId)
+                    .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                            "订单池条目不存在: " + poolEntryId));
+            requireRejectable(pool);
+            if (pool.getOutboundOrderId() != null) {
+                entityManager.flush();
+                Long outboundId = pool.getOutboundOrderId();
+                try {
+                    runInSavepoint(() -> outboundService.cancelDraftInPoolTx(tenantId, outboundId, operator));
+                } catch (BizException e) {
+                    entityManager.clear();
+                    pending[0] = new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                            "关联出库单不可取消，不可拒绝: " + e.getMessage());
+                    return poolRepository.findByTenantIdAndIdLocked(tenantId, poolEntryId)
+                            .orElseThrow();
+                }
             }
-        }
-        String fromStatus = pool.getStatus().name();
-        OrderPoolEntry rejected = tx.execute(s -> {
-            OrderPoolEntry fresh = poolRepository.findByTenantIdAndId(tenantId, poolEntryId)
-                    .orElseThrow();
-            requireRejectable(fresh);
-            fresh.setStatus(OrderPoolEntry.Status.REJECTED);
-            fresh.setHoldReason("运营拒绝: " + trimmed);
-            fresh.setUpdatedBy(operator);
-            return poolRepository.save(fresh);
+            String fromStatus = pool.getStatus().name();
+            pool.setStatus(OrderPoolEntry.Status.REJECTED);
+            pool.setHoldReason("运营拒绝: " + trimmed);
+            pool.setUpdatedBy(operator);
+            poolRepository.save(pool);
+            supportService.resolveOpenForPoolEntry(tenantId, poolEntryId,
+                    "订单池运营拒绝出清: " + trimmed, operator);
+            IntegrationConnection conn = connectionService.get(tenantId, pool.getConnectionId());
+            enqueuePoolEvent(conn, pool,
+                    IntegrationCanonical.IntegrationEventType.ORDER_REJECTED, operator);
+            auditService.record(tenantId, "EMPLOYEE", operator, "INTEGRATION_POOL_REJECTED",
+                    "OrderPoolEntry", String.valueOf(poolEntryId),
+                    "poolDocNo=" + pool.getDocNo() + " from=" + fromStatus
+                            + " reason=" + trimmed);
+            return pool;
         });
-        supportService.resolveOpenForPoolEntry(tenantId, poolEntryId,
-                "订单池运营拒绝出清: " + trimmed, operator);
-        IntegrationConnection conn = connectionService.get(tenantId, pool.getConnectionId());
-        enqueuePoolEvent(conn, rejected,
-                IntegrationCanonical.IntegrationEventType.ORDER_REJECTED, operator);
-        auditService.record(tenantId, "EMPLOYEE", operator, "INTEGRATION_POOL_REJECTED",
-                "OrderPoolEntry", String.valueOf(poolEntryId),
-                "poolDocNo=" + rejected.getDocNo() + " from=" + fromStatus
-                        + " reason=" + trimmed);
-        return rejected;
+        if (pending[0] != null) {
+            throw pending[0];
+        }
+        return result;
     }
 
     private static void requireRejectable(OrderPoolEntry pool) {
@@ -745,35 +791,41 @@ public class OrderPoolService {
     /** 取消请求：池内未放行直接取消；已建出库未提交连带取消；已提交拒绝（走截单）。 */
     public PushReceipt cancel(IntegrationConnection conn, String externalOrderNo, String operator) {
         Long tenantId = conn.getTenantId();
-        OrderPoolEntry pool = poolRepository.findByTenantIdAndConnectionIdAndExternalOrderNo(
+        Long poolEntryId = poolRepository.findByTenantIdAndConnectionIdAndExternalOrderNo(
                         tenantId, conn.getId(), externalOrderNo)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
-                        "订单不存在: " + externalOrderNo));
-        if (pool.getStatus() == OrderPoolEntry.Status.CANCELLED) {
-            return receiptOf(pool, "CANCELLED", true, List.of("已取消，重复取消返回原状态"));
-        }
-        if (pool.getStatus() == OrderPoolEntry.Status.SHIPPED
-                || pool.getStatus() == OrderPoolEntry.Status.RELEASED) {
-            return receiptOf(pool, "CANCEL_REJECTED", false,
-                    List.of("订单已提交仓库，无直接取消路径，请走截单流程"));
-        }
-        if (pool.getOutboundOrderId() != null) {
-            try {
-                outboundService.cancelDraft(tenantId, pool.getOutboundOrderId(), operator);
-            } catch (BizException e) {
-                return receiptOf(pool, "CANCEL_REJECTED", false, List.of(e.getMessage()));
-            }
-        }
-        OrderPoolEntry cancelled = tx.execute(s -> {
-            OrderPoolEntry fresh = poolRepository.findByTenantIdAndId(tenantId, pool.getId())
+                        "订单不存在: " + externalOrderNo)).getId();
+        return tx.execute(s -> {
+            // 与放行同一行锁串行化：取消/放行并发只一方推进状态机
+            OrderPoolEntry pool = poolRepository.findByTenantIdAndIdLocked(tenantId, poolEntryId)
                     .orElseThrow();
-            fresh.setStatus(OrderPoolEntry.Status.CANCELLED);
-            fresh.setUpdatedBy(operator);
-            return poolRepository.save(fresh);
+            if (pool.getStatus() == OrderPoolEntry.Status.CANCELLED) {
+                return receiptOf(pool, "CANCELLED", true, List.of("已取消，重复取消返回原状态"));
+            }
+            if (pool.getStatus() == OrderPoolEntry.Status.SHIPPED
+                    || pool.getStatus() == OrderPoolEntry.Status.RELEASED) {
+                return receiptOf(pool, "CANCEL_REJECTED", false,
+                        List.of("订单已提交仓库，无直接取消路径，请走截单流程"));
+            }
+            if (pool.getOutboundOrderId() != null) {
+                entityManager.flush();
+                Long outboundId = pool.getOutboundOrderId();
+                try {
+                    runInSavepoint(() -> outboundService.cancelDraftInPoolTx(tenantId, outboundId, operator));
+                } catch (BizException e) {
+                    entityManager.clear();
+                    OrderPoolEntry fresh = poolRepository
+                            .findByTenantIdAndIdLocked(tenantId, poolEntryId).orElseThrow();
+                    return receiptOf(fresh, "CANCEL_REJECTED", false, List.of(e.getMessage()));
+                }
+            }
+            pool.setStatus(OrderPoolEntry.Status.CANCELLED);
+            pool.setUpdatedBy(operator);
+            poolRepository.save(pool);
+            enqueuePoolEvent(conn, pool,
+                    IntegrationCanonical.IntegrationEventType.ORDER_CANCELLED, operator);
+            return receiptOf(pool, "CANCELLED", false, List.of());
         });
-        enqueuePoolEvent(conn, cancelled,
-                IntegrationCanonical.IntegrationEventType.ORDER_CANCELLED, operator);
-        return receiptOf(cancelled, "CANCELLED", false, List.of());
     }
 
     // ------------------------------------------------------------ 回查/同步
@@ -1097,18 +1149,6 @@ public class OrderPoolService {
 
     // ------------------------------------------------------------ 内部
 
-    private void markHeld(Long tenantId, Long poolEntryId, OrderPoolEntry.Status status,
-                          String reason, String operator) {
-        tx.executeWithoutResult(s -> {
-            OrderPoolEntry fresh = poolRepository.findByTenantIdAndId(tenantId, poolEntryId)
-                    .orElseThrow();
-            fresh.setStatus(status);
-            fresh.setHoldReason(reason);
-            fresh.setUpdatedBy(operator);
-            poolRepository.save(fresh);
-        });
-    }
-
     private void finishInbox(IntegrationMessage inbox, OrderPoolEntry pool, String outcome,
                              String operator) {
         inbox.setStatus(IntegrationMessage.Status.PROCESSED);
@@ -1146,6 +1186,35 @@ public class OrderPoolService {
         } catch (Exception e) {
             throw new IllegalStateException("回传载荷序列化失败", e);
         }
+    }
+
+/**
+     * 内层步骤 JDBC savepoint 隔离（JPA 方言不支持 PROPAGATION_NESTED，手工 savepoint）：
+     * 先 flush 外层待写（防 savepoint 回滚误伤外层已写事实），步骤 BizException 时
+     * 回滚至 savepoint 只撤销该步部分写入；核心步走 InPoolTx 包装（noRollbackFor）
+     * 不毒化外层事务。调用方 catch 后须 entityManager.clear() 并行锁重读池单。
+     */
+    private <T> T inSavepoint(java.util.function.Supplier<T> step) {
+        entityManager.flush();
+        java.sql.Savepoint savepoint = entityManager.unwrap(org.hibernate.Session.class)
+                .doReturningWork(conn -> conn.setSavepoint());
+        try {
+            T result = step.get();
+            entityManager.unwrap(org.hibernate.Session.class)
+                    .doWork(conn -> conn.releaseSavepoint(savepoint));
+            return result;
+        } catch (BizException e) {
+            entityManager.unwrap(org.hibernate.Session.class)
+                    .doWork(conn -> conn.rollback(savepoint));
+            throw e;
+        }
+    }
+
+    private void runInSavepoint(Runnable step) {
+        inSavepoint(() -> {
+            step.run();
+            return null;
+        });
     }
 
     private PushReceipt receiptOf(OrderPoolEntry pool, String outcome, boolean duplicate,

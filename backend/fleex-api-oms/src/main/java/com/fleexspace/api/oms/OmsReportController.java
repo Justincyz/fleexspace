@@ -76,6 +76,21 @@ public class OmsReportController {
     }
 
     /**
+     * 逐产品全量库存行（契约缺口三面，frontend §103）：仓 × 产品粒度
+     * （可用/锁定/总/在途/次品/主库位），客户由账号定界、仓库范围按账号
+     * 生效集合收窄，warehouseId 可选指定单仓；菜单守卫同 /stock 口径。
+     */
+    @GetMapping("/stock/products")
+    public ApiResponse<java.util.List<OmsScopedStockService.ProductStockRow>> stockProducts(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestParam String account,
+            @RequestParam(required = false) Long warehouseId) {
+        OmsAccount acc = accountService.getAccount(tenantId, account);
+        assertHasMenu(tenantId, acc, "产品库存", "仓储服务", "产品库存");
+        return ApiResponse.ok(scopedStockService.productStockRows(tenantId, acc, warehouseId));
+    }
+
+    /**
      * 库存分析（期间统计，报表 F4 口径补全）：客户范围由账号定界（不接受自报 customerId），
      * 窗口 [from, to] 必填。响应含明细行（正品/次品分行）、合计行（= 明细逐列之和）
      * 与 anomalies 异常清单（负统计值行，页面标记的后端落点）。

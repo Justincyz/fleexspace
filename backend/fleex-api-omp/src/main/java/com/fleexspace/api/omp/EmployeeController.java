@@ -122,6 +122,39 @@ public class EmployeeController {
                 req.ompPermissions(), req.wmsPermissions()));
     }
 
+    /** 平台角色详情视图（契约缺口三面）：权限集排序回读供勾选树呈现，列表候选面仍 id+name。 */
+    public record RoleDetailView(Long id, String name,
+                                 List<String> ompPermissions, List<String> wmsPermissions) {
+        static RoleDetailView of(PlatformRole role) {
+            return new RoleDetailView(role.getId(), role.getName(),
+                    role.getOmpPermissions().stream().sorted().toList(),
+                    role.getWmsPermissions().stream().sorted().toList());
+        }
+    }
+
+    /** 角色更新入参：null 维 = 不改该项，非 null 权限集全量替换（级联展开同建角色口径）。 */
+    public record UpdateRoleRequest(String name, Set<String> ompPermissions,
+                                    Set<String> wmsPermissions) {
+    }
+
+    @GetMapping("/roles/{id}")
+    public ApiResponse<RoleDetailView> getRole(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                               @PathVariable Long id) {
+        return ApiResponse.ok(RoleDetailView.of(employeeService.getRole(tenantId, id)));
+    }
+
+    @PostMapping("/roles/{id}")
+    public ApiResponse<RoleDetailView> updateRole(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                  @PathVariable Long id,
+                                                  @RequestHeader(value = "Authorization", required = false) String authorization,
+                                                  @Valid @RequestBody(required = false) UpdateRoleRequest req) {
+        return ApiResponse.ok(RoleDetailView.of(employeeService.updateRole(tenantId, id,
+                req == null ? null : req.name(),
+                req == null ? null : req.ompPermissions(),
+                req == null ? null : req.wmsPermissions(),
+                actor(tenantId, authorization).account())));
+    }
+
     /** 新建员工：响应 EmployeeView（不含 passwordHash）；superiorEmployeeId 可选。 */
     @PostMapping("/employees")
     public ApiResponse<EmployeeResponsibilityService.EmployeeView> createEmployee(

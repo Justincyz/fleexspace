@@ -77,8 +77,17 @@ public class FuelRateTableService {
         return rowRepository.save(row);
     }
 
+    /** 燃油费率表列表（契约缺口三面，frontend §103）：租户维度、id 升序，费率行走 rows 面。 */
+    @Transactional(readOnly = true)
+    public List<FuelRateTable> listTables(Long tenantId) {
+        return tableRepository.findByTenantIdOrderByIdAsc(tenantId);
+    }
+
+    /** 燃油费率段回读（剩余契约面补齐）：periodFrom 升序；费率表不存在/他租户回 400 明示，不以空列冒充无段。 */
     @Transactional(readOnly = true)
     public List<FuelRateRow> rows(Long tenantId, Long tableId) {
+        tableRepository.findByTenantIdAndId(tenantId, tableId)
+                .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "燃油费率表不存在"));
         return rowRepository.findByTenantIdAndTableIdOrderByPeriodFromAsc(tenantId, tableId);
     }
 

@@ -16,6 +16,9 @@ public interface LocationRepository extends JpaRepository<Location, Long> {
     boolean existsByTenantIdAndZoneIdAndCode(Long tenantId, Long zoneId, String code);
     List<Location> findByTenantIdAndZoneId(Long tenantId, Long zoneId);
 
+    /** 库区下库位数（删区前校验，D-102-01） */
+    long countByTenantIdAndZoneId(Long tenantId, Long zoneId);
+
     // 首页汇总计数（WP-10 盘点 #4）
     long countByTenantId(Long tenantId);
     long countByTenantIdAndEnabledTrue(Long tenantId);

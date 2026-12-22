@@ -599,4 +599,36 @@ public class InboundService {
         return new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
                 "入库单处于「" + STATUS_LABEL.get(order.getStatus()) + "」状态，不可" + action);
     }
+
+    // ---- 池放行事务边界重构（承接 backend/README §131 登记）----
+    // 以下 InPoolTx 包装供订单池/预报池放行在外层持锁事务内以 JDBC savepoint
+    // 隔离单步失败：noRollbackFor 使 BizException 不毒化外层事务，失败步的
+    // 部分写入由调用方回滚 savepoint 清除，外层仍可提交 RELEASE_HELD 落点。
+    // 禁止在无 savepoint 的事务中调用（失败步部分写入会随提交落库）。
+
+    @Transactional(noRollbackFor = BizException.class)
+    public InboundOrder createOrderInPoolTx(Long tenantId, CreateInboundCommand cmd,
+                                            String operator) {
+        return createOrder(tenantId, cmd, operator);
+    }
+
+    @Transactional(noRollbackFor = BizException.class)
+    public InboundOrder submitInPoolTx(Long tenantId, Long orderId, String operator) {
+        return submit(tenantId, orderId, operator);
+    }
+
+    @Transactional(noRollbackFor = BizException.class)
+    public InboundOrder approveInPoolTx(Long tenantId, Long orderId, String operator) {
+        return approve(tenantId, orderId, operator);
+    }
+
+    @Transactional(noRollbackFor = BizException.class)
+    public InboundOrder cancelInPoolTx(Long tenantId, Long orderId, String operator) {
+        return cancel(tenantId, orderId, operator);
+    }
+
+    @Transactional(noRollbackFor = BizException.class)
+    public InboundOrder completeCancelInPoolTx(Long tenantId, Long orderId, String operator) {
+        return completeCancel(tenantId, orderId, operator);
+    }
 }

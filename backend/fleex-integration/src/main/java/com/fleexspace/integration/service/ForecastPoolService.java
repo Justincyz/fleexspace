@@ -28,6 +28,8 @@ import com.fleexspace.masterdata.repo.ProductRepository;
 import com.fleexspace.masterdata.repo.WarehouseRepository;
 import com.fleexspace.outbound.service.OutboundDocNoGenerator;
 import com.fleexspace.platform.service.AuditService;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
@@ -108,6 +110,8 @@ public class ForecastPoolService {
     private final AuditService auditService;
     private final FeeDocumentRepository feeDocumentRepository;
     private final TransactionTemplate tx;
+    @PersistenceContext
+    private EntityManager entityManager;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     public ForecastPoolService(ForecastPoolEntryRepository poolRepository,
@@ -520,13 +524,29 @@ public class ForecastPoolService {
     // ------------------------------------------------------------ 放行
 
     /**
-     * 放行转核心单据：复检 SKU 审核态 → 建单（已有则复用续推，防重复建单）。
+     * 放行转核心单据（池放行事务边界重构，承接 §131 登记）：单事务持池单行锁覆盖全程——
+     * 复检 SKU 审核态 → 建单（已有则复用续推，防重复建单）→ 推进 → 状态/事件/审计
+     * 同事务落定，并发双放行串行化、后到者见 RELEASED 幂等返回。
      * 入库预报推进至待入库 SUBMITTED（草稿→待审核→待入库，收货面可见）；
-     * 退件预报建单即 FORECAST 未到仓。核心校验受阻落 RELEASE_HELD 明示
-     * + 异常队列，不假报已建单。
+     * 退件预报建单即 FORECAST 未到仓。建单/提交/审核为内层 savepoint 步骤：
+     * 步骤失败只回滚该步，外层仍提交 RELEASE_HELD + 异常落点 + 已建单回填
+     * （异常必有落点），随后把原异常抛回调用方，不假报已建单。
      */
     public ForecastPoolEntry release(Long tenantId, Long poolEntryId, String operator) {
-        ForecastPoolEntry pool = getEntry(tenantId, poolEntryId);
+        BizException[] pending = new BizException[1];
+        ForecastPoolEntry result = tx.execute(
+                s -> releaseInTx(tenantId, poolEntryId, operator, pending));
+        if (pending[0] != null) {
+            throw pending[0];
+        }
+        return result;
+    }
+
+    private ForecastPoolEntry releaseInTx(Long tenantId, Long poolEntryId, String operator,
+                                          BizException[] pending) {
+        ForecastPoolEntry pool = poolRepository.findByTenantIdAndIdLocked(tenantId, poolEntryId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                        "预报池条目不存在: " + poolEntryId));
         if (pool.getStatus() == ForecastPoolEntry.Status.RELEASED) {
             return pool;
         }
@@ -547,19 +567,19 @@ public class ForecastPoolService {
             if (!orderable) {
                 blocked.add(line.getExternalSku() + " 产品未审核通过或已废弃");
             } else if (line.getSkuStatus() != ForecastPoolLine.SkuStatus.KNOWN) {
-                tx.executeWithoutResult(s -> {
-                    ForecastPoolLine fresh = lineRepository.findById(line.getId()).orElseThrow();
-                    fresh.setSkuStatus(ForecastPoolLine.SkuStatus.KNOWN);
-                    fresh.setUpdatedBy(operator);
-                    lineRepository.save(fresh);
-                });
+                line.setSkuStatus(ForecastPoolLine.SkuStatus.KNOWN);
+                line.setUpdatedBy(operator);
+                lineRepository.save(line);
             }
         }
         if (!blocked.isEmpty()) {
-            markHeld(tenantId, poolEntryId, ForecastPoolEntry.Status.HELD_SKU_REVIEW,
-                    "SKU 待审核挂起: " + String.join("；", blocked), operator);
-            throw new BizException(ErrorCode.VALIDATION_FAILED,
+            pool.setStatus(ForecastPoolEntry.Status.HELD_SKU_REVIEW);
+            pool.setHoldReason("SKU 待审核挂起: " + String.join("；", blocked));
+            pool.setUpdatedBy(operator);
+            poolRepository.save(pool);
+            pending[0] = new BizException(ErrorCode.VALIDATION_FAILED,
                     "SKU 待审核挂起，不可放行: " + String.join("；", blocked));
+            return pool;
         }
 
         try {
@@ -569,40 +589,44 @@ public class ForecastPoolService {
                 releaseReturn(tenantId, pool, lines, operator);
             }
         } catch (BizException e) {
-            markHeld(tenantId, poolEntryId, ForecastPoolEntry.Status.RELEASE_HELD,
-                    "放行受阻: " + e.getMessage(), operator);
+            // 内层步骤 savepoint 已回滚该步；清持久化上下文防失败步脏实体随外层提交落库，
+            // 已建单回填在 savepoint 外、随外层提交保留，续放行复用不重复建单
+            entityManager.clear();
+            pool = poolRepository.findByTenantIdAndIdLocked(tenantId, poolEntryId).orElseThrow();
+            pool.setStatus(ForecastPoolEntry.Status.RELEASE_HELD);
+            pool.setHoldReason("放行受阻: " + e.getMessage());
+            pool.setUpdatedBy(operator);
+            poolRepository.save(pool);
             IntegrationConnection conn = connectionService.get(tenantId, pool.getConnectionId());
             supportService.raiseForForecast(tenantId, pool.getConnectionId(), poolEntryId,
                     pool.getWarehouseId(),
                     IntegrationExceptionRecord.Type.RELEASE_BLOCKED,
                     "预报放行受阻（" + pool.getExternalForecastNo() + "）: " + e.getMessage(),
                     ownerOf(conn, operator));
-            throw e;
+            pending[0] = e;
+            return pool;
         }
 
-        ForecastPoolEntry released = tx.execute(s -> {
-            ForecastPoolEntry fresh = poolRepository.findByTenantIdAndId(tenantId, poolEntryId)
-                    .orElseThrow();
-            fresh.setStatus(ForecastPoolEntry.Status.RELEASED);
-            fresh.setHoldReason(null);
-            fresh.setReleasedAt(java.time.Instant.now());
-            fresh.setUpdatedBy(operator);
-            return poolRepository.save(fresh);
-        });
+        pool.setStatus(ForecastPoolEntry.Status.RELEASED);
+        pool.setHoldReason(null);
+        pool.setReleasedAt(java.time.Instant.now());
+        pool.setUpdatedBy(operator);
+        poolRepository.save(pool);
         IntegrationConnection conn = connectionService.get(tenantId, pool.getConnectionId());
-        enqueuePoolEvent(conn, released,
+        enqueuePoolEvent(conn, pool,
                 IntegrationCanonical.IntegrationEventType.FORECAST_RELEASED, operator);
         auditService.record(tenantId, "EMPLOYEE", operator, "INTEGRATION_FORECAST_RELEASED",
                 "ForecastPoolEntry", String.valueOf(poolEntryId),
-                "poolDocNo=" + released.getDocNo() + " document=" + released.getDocumentDocNo());
-        return released;
+                "poolDocNo=" + pool.getDocNo() + " document=" + pool.getDocumentDocNo());
+        return pool;
     }
 
     private void releaseInbound(Long tenantId, ForecastPoolEntry pool,
                                 List<ForecastPoolLine> lines, String operator) {
         Long documentId = pool.getDocumentId();
         if (documentId == null) {
-            InboundOrder order = inboundService.createOrder(tenantId,
+            entityManager.flush();
+            InboundOrder order = inSavepoint(() -> inboundService.createOrderInPoolTx(tenantId,
                     new InboundService.CreateInboundCommand(pool.getCustomerId(),
                             pool.getWarehouseId(),
                             pool.getArrivalType() == null ? null
@@ -613,20 +637,30 @@ public class ForecastPoolService {
                             pool.getLoadingType() == null ? null
                                     : InboundOrder.LoadingType.valueOf(pool.getLoadingType()),
                             pool.getExpectedArrivalDate()),
-                    operator);
+                    operator));
             documentId = order.getId();
-            linkDocument(tenantId, pool.getId(), order.getId(), order.getDocNo(), operator);
+            pool.setDocumentId(documentId);
+            pool.setDocumentDocNo(order.getDocNo());
+            pool.setUpdatedBy(operator);
+            poolRepository.save(pool);
         }
-        // 续推推进：草稿→提交→审核至待入库；已收货后状态视为已放行事实不回退
+        // 续推推进：草稿→提交→审核至待入库；已收货后状态视为已放行事实不回退。
+        // 提交/审核各为 savepoint 步：审核失败只回滚审核步，提交事实随外层保留可续推
         InboundOrder order = inboundOrderRepository.findByTenantIdAndId(tenantId, documentId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
                         "关联入库单不存在: " + pool.getDocumentDocNo()));
+        Long docId = documentId;
         switch (order.getStatus()) {
             case DRAFT -> {
-                inboundService.submit(tenantId, documentId, operator);
-                inboundService.approve(tenantId, documentId, operator);
+                entityManager.flush();
+                runInSavepoint(() -> inboundService.submitInPoolTx(tenantId, docId, operator));
+                entityManager.flush();
+                runInSavepoint(() -> inboundService.approveInPoolTx(tenantId, docId, operator));
             }
-            case PENDING_REVIEW -> inboundService.approve(tenantId, documentId, operator);
+            case PENDING_REVIEW -> {
+                entityManager.flush();
+                runInSavepoint(() -> inboundService.approveInPoolTx(tenantId, docId, operator));
+            }
             case SUBMITTED, RECEIVING, RECEIVED, PUTAWAY_IN_PROGRESS, COMPLETED -> {
                 // 已达待入库或更后，放行事实成立
             }
@@ -640,27 +674,19 @@ public class ForecastPoolService {
         if (pool.getDocumentId() != null) {
             return;
         }
-        ReturnOrder order = returnService.createReturn(tenantId,
+        entityManager.flush();
+        ReturnOrder order = inSavepoint(() -> returnService.createReturnInPoolTx(tenantId,
                 new ReturnService.CreateReturnCommand(
                         ReturnOrder.Type.valueOf(pool.getReturnType()),
                         pool.getCustomerId(), pool.getWarehouseId(), pool.getTrackingNo(),
                         pool.getRemovalOrderNo(), pool.isFba(),
                         lines.stream().map(l -> new ReturnService.LineSpec(
                                 l.getProductId(), l.getQty())).toList()),
-                operator);
-        linkDocument(tenantId, pool.getId(), order.getId(), order.getDocNo(), operator);
-    }
-
-    private void linkDocument(Long tenantId, Long poolEntryId, Long documentId,
-                              String documentDocNo, String operator) {
-        tx.executeWithoutResult(s -> {
-            ForecastPoolEntry fresh = poolRepository.findByTenantIdAndId(tenantId, poolEntryId)
-                    .orElseThrow();
-            fresh.setDocumentId(documentId);
-            fresh.setDocumentDocNo(documentDocNo);
-            fresh.setUpdatedBy(operator);
-            poolRepository.save(fresh);
-        });
+                operator));
+        pool.setDocumentId(order.getId());
+        pool.setDocumentDocNo(order.getDocNo());
+        pool.setUpdatedBy(operator);
+        poolRepository.save(pool);
     }
 
     /**
@@ -676,31 +702,43 @@ public class ForecastPoolService {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "拒绝原因不能为空");
         }
         String trimmed = reason.trim();
-        ForecastPoolEntry pool = getEntry(tenantId, poolEntryId);
-        requireRejectable(pool);
-        if (pool.getDocumentId() != null) {
-            cancelLinkedInbound(tenantId, pool, operator, true);
-        }
-        String fromStatus = pool.getStatus().name();
-        ForecastPoolEntry rejected = tx.execute(s -> {
-            ForecastPoolEntry fresh = poolRepository.findByTenantIdAndId(tenantId, poolEntryId)
-                    .orElseThrow();
-            requireRejectable(fresh);
-            fresh.setStatus(ForecastPoolEntry.Status.REJECTED);
-            fresh.setHoldReason("运营拒绝: " + trimmed);
-            fresh.setUpdatedBy(operator);
-            return poolRepository.save(fresh);
+        BizException[] pending = new BizException[1];
+        ForecastPoolEntry result = tx.execute(s -> {
+            // 与放行同一行锁串行化：拒绝/放行并发只一方推进状态机
+            ForecastPoolEntry pool = poolRepository.findByTenantIdAndIdLocked(tenantId, poolEntryId)
+                    .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                            "预报池条目不存在: " + poolEntryId));
+            requireRejectable(pool);
+            if (pool.getDocumentId() != null) {
+                try {
+                    cancelLinkedInbound(tenantId, pool, operator, true);
+                } catch (BizException e) {
+                    entityManager.clear();
+                    pending[0] = e;
+                    return poolRepository.findByTenantIdAndIdLocked(tenantId, poolEntryId)
+                            .orElseThrow();
+                }
+            }
+            String fromStatus = pool.getStatus().name();
+            pool.setStatus(ForecastPoolEntry.Status.REJECTED);
+            pool.setHoldReason("运营拒绝: " + trimmed);
+            pool.setUpdatedBy(operator);
+            poolRepository.save(pool);
+            supportService.resolveOpenForForecastEntry(tenantId, poolEntryId,
+                    "预报池运营拒绝出清: " + trimmed, operator);
+            IntegrationConnection conn = connectionService.get(tenantId, pool.getConnectionId());
+            enqueuePoolEvent(conn, pool,
+                    IntegrationCanonical.IntegrationEventType.FORECAST_REJECTED, operator);
+            auditService.record(tenantId, "EMPLOYEE", operator, "INTEGRATION_FORECAST_REJECTED",
+                    "ForecastPoolEntry", String.valueOf(poolEntryId),
+                    "poolDocNo=" + pool.getDocNo() + " from=" + fromStatus
+                            + " reason=" + trimmed);
+            return pool;
         });
-        supportService.resolveOpenForForecastEntry(tenantId, poolEntryId,
-                "预报池运营拒绝出清: " + trimmed, operator);
-        IntegrationConnection conn = connectionService.get(tenantId, pool.getConnectionId());
-        enqueuePoolEvent(conn, rejected,
-                IntegrationCanonical.IntegrationEventType.FORECAST_REJECTED, operator);
-        auditService.record(tenantId, "EMPLOYEE", operator, "INTEGRATION_FORECAST_REJECTED",
-                "ForecastPoolEntry", String.valueOf(poolEntryId),
-                "poolDocNo=" + rejected.getDocNo() + " from=" + fromStatus
-                        + " reason=" + trimmed);
-        return rejected;
+        if (pending[0] != null) {
+            throw pending[0];
+        }
+        return result;
     }
 
     private static void requireRejectable(ForecastPoolEntry pool) {
@@ -722,41 +760,45 @@ public class ForecastPoolService {
                                   ForecastPoolEntry.ForecastType type,
                                   String externalForecastNo, String operator) {
         Long tenantId = conn.getTenantId();
-        ForecastPoolEntry pool = poolRepository
+        Long poolEntryId = poolRepository
                 .findByTenantIdAndConnectionIdAndForecastTypeAndExternalForecastNo(
                         tenantId, conn.getId(), type, externalForecastNo)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
-                        "预报不存在: " + externalForecastNo));
-        if (pool.getStatus() == ForecastPoolEntry.Status.CANCELLED) {
-            return receiptOf(pool, "CANCELLED", true, List.of("已取消，重复取消返回原状态"));
-        }
-        if (pool.getStatus() == ForecastPoolEntry.Status.REJECTED) {
-            return receiptOf(pool, "CANCEL_REJECTED", false,
-                    List.of("预报已被拒绝（终态），不可取消"));
-        }
-        if (pool.getDocumentId() != null) {
-            if (pool.getForecastType() == ForecastPoolEntry.ForecastType.RETURN) {
-                return receiptOf(pool, "CANCEL_REJECTED", false,
-                        List.of("退件单已建单，无直接取消路径，请联系运营处置"));
-            }
-            try {
-                cancelLinkedInbound(tenantId, pool, operator, false);
-            } catch (BizException e) {
-                return receiptOf(pool, "CANCEL_REJECTED", false, List.of(e.getMessage()));
-            }
-        }
-        ForecastPoolEntry cancelled = tx.execute(s -> {
-            ForecastPoolEntry fresh = poolRepository.findByTenantIdAndId(tenantId, pool.getId())
+                        "预报不存在: " + externalForecastNo)).getId();
+        return tx.execute(s -> {
+            // 与放行同一行锁串行化：取消/放行并发只一方推进状态机
+            ForecastPoolEntry pool = poolRepository.findByTenantIdAndIdLocked(tenantId, poolEntryId)
                     .orElseThrow();
-            fresh.setStatus(ForecastPoolEntry.Status.CANCELLED);
-            fresh.setUpdatedBy(operator);
-            return poolRepository.save(fresh);
+            if (pool.getStatus() == ForecastPoolEntry.Status.CANCELLED) {
+                return receiptOf(pool, "CANCELLED", true, List.of("已取消，重复取消返回原状态"));
+            }
+            if (pool.getStatus() == ForecastPoolEntry.Status.REJECTED) {
+                return receiptOf(pool, "CANCEL_REJECTED", false,
+                        List.of("预报已被拒绝（终态），不可取消"));
+            }
+            if (pool.getDocumentId() != null) {
+                if (pool.getForecastType() == ForecastPoolEntry.ForecastType.RETURN) {
+                    return receiptOf(pool, "CANCEL_REJECTED", false,
+                            List.of("退件单已建单，无直接取消路径，请联系运营处置"));
+                }
+                try {
+                    cancelLinkedInbound(tenantId, pool, operator, false);
+                } catch (BizException e) {
+                    entityManager.clear();
+                    ForecastPoolEntry fresh = poolRepository
+                            .findByTenantIdAndIdLocked(tenantId, poolEntryId).orElseThrow();
+                    return receiptOf(fresh, "CANCEL_REJECTED", false, List.of(e.getMessage()));
+                }
+            }
+            pool.setStatus(ForecastPoolEntry.Status.CANCELLED);
+            pool.setUpdatedBy(operator);
+            poolRepository.save(pool);
+            supportService.resolveOpenForForecastEntry(tenantId, pool.getId(),
+                    "预报取消出清", operator);
+            enqueuePoolEvent(conn, pool,
+                    IntegrationCanonical.IntegrationEventType.FORECAST_CANCELLED, operator);
+            return receiptOf(pool, "CANCELLED", false, List.of());
         });
-        supportService.resolveOpenForForecastEntry(tenantId, pool.getId(),
-                "预报取消出清", operator);
-        enqueuePoolEvent(conn, cancelled,
-                IntegrationCanonical.IntegrationEventType.FORECAST_CANCELLED, operator);
-        return receiptOf(cancelled, "CANCELLED", false, List.of());
     }
 
     /** 连带取消已建入库单（核心两段式取消收口）；不可取消按 strict 抛错或明示。 */
@@ -776,11 +818,14 @@ public class ForecastPoolService {
             return;
         }
         try {
+            // 核心取消两步各为 savepoint：后步失败只回滚该步，前步事实保留可续推
+            entityManager.flush();
             if (order.getStatus() == InboundOrder.Status.CANCELLING) {
-                inboundService.completeCancel(tenantId, order.getId(), operator);
+                runInSavepoint(() -> inboundService.completeCancelInPoolTx(tenantId, order.getId(), operator));
             } else {
-                inboundService.cancel(tenantId, order.getId(), operator);
-                inboundService.completeCancel(tenantId, order.getId(), operator);
+                runInSavepoint(() -> inboundService.cancelInPoolTx(tenantId, order.getId(), operator));
+                entityManager.flush();
+                runInSavepoint(() -> inboundService.completeCancelInPoolTx(tenantId, order.getId(), operator));
             }
         } catch (BizException e) {
             if (strict) {
@@ -950,18 +995,6 @@ public class ForecastPoolService {
 
     // ------------------------------------------------------------ 内部
 
-    private void markHeld(Long tenantId, Long poolEntryId, ForecastPoolEntry.Status status,
-                          String reason, String operator) {
-        tx.executeWithoutResult(s -> {
-            ForecastPoolEntry fresh = poolRepository.findByTenantIdAndId(tenantId, poolEntryId)
-                    .orElseThrow();
-            fresh.setStatus(status);
-            fresh.setHoldReason(reason);
-            fresh.setUpdatedBy(operator);
-            poolRepository.save(fresh);
-        });
-    }
-
     private void finishInbox(IntegrationMessage inbox, ForecastPoolEntry pool, String outcome,
                              String operator) {
         inbox.setStatus(IntegrationMessage.Status.PROCESSED);
@@ -991,6 +1024,35 @@ public class ForecastPoolService {
         } catch (Exception e) {
             throw new IllegalStateException("回传载荷序列化失败", e);
         }
+    }
+
+/**
+     * 内层步骤 JDBC savepoint 隔离（JPA 方言不支持 PROPAGATION_NESTED，手工 savepoint）：
+     * 先 flush 外层待写（防 savepoint 回滚误伤外层已写事实），步骤 BizException 时
+     * 回滚至 savepoint 只撤销该步部分写入；核心步走 InPoolTx 包装（noRollbackFor）
+     * 不毒化外层事务。调用方 catch 后须 entityManager.clear() 并行锁重读池单。
+     */
+    private <T> T inSavepoint(java.util.function.Supplier<T> step) {
+        entityManager.flush();
+        java.sql.Savepoint savepoint = entityManager.unwrap(org.hibernate.Session.class)
+                .doReturningWork(conn -> conn.setSavepoint());
+        try {
+            T result = step.get();
+            entityManager.unwrap(org.hibernate.Session.class)
+                    .doWork(conn -> conn.releaseSavepoint(savepoint));
+            return result;
+        } catch (BizException e) {
+            entityManager.unwrap(org.hibernate.Session.class)
+                    .doWork(conn -> conn.rollback(savepoint));
+            throw e;
+        }
+    }
+
+    private void runInSavepoint(Runnable step) {
+        inSavepoint(() -> {
+            step.run();
+            return null;
+        });
     }
 
     private ForecastReceipt receiptOf(ForecastPoolEntry pool, String outcome, boolean duplicate,

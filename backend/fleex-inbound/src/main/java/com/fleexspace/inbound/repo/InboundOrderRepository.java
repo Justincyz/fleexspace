@@ -34,6 +34,9 @@ public interface InboundOrderRepository extends JpaRepository<InboundOrder, Long
     List<InboundOrder> findByTenantIdAndCustomerIdAndWarehouseIdAndStatusIn(
             Long tenantId, Long customerId, Long warehouseId, Collection<InboundOrder.Status> statuses);
 
+    List<InboundOrder> findByTenantIdAndCustomerIdAndStatusIn(
+            Long tenantId, Long customerId, Collection<InboundOrder.Status> statuses);
+
     /**
      * OMP 入库单列表（租户维度监管）：status / customerId / warehouseId 均为可选筛选
      * （null = 不过滤），按 id 降序（最新在前）服务端分页。

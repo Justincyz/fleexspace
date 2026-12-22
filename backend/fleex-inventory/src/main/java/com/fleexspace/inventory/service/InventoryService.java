@@ -203,7 +203,7 @@ public class InventoryService {
         if (cmd.qty() <= 0) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "锁定数量必须为正: " + cmd.qty());
         }
-        List<Inventory> candidates = inventoryRepository.findLockCandidates(
+        List<Inventory> candidates = inventoryRepository.findLockCandidatesLocked(
                 tenantId, cmd.customerId(), cmd.warehouseId(), cmd.productId(), Inventory.Quality.POSITIVE);
         int remaining = cmd.qty();
         List<InventoryLock> result = new ArrayList<>();

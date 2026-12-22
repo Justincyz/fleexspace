@@ -1,6 +1,7 @@
 package com.fleexspace.inventory.service;
 
 import java.util.Collection;
+import java.util.Map;
 
 /**
  * 在途数量接缝（D-53-01，QA 第 53 轮）：在途口径以入库单据为源（规格 §6.1：
@@ -22,4 +23,19 @@ public interface InTransitQtyPort {
 
     /** 客户 × 仓 × 产品在途量（OMP/WMS 库存汇总 inTransit，与 OMS 首页同源）。 */
     long inTransitQty(Long tenantId, Long customerId, Long warehouseId, Long productId);
+
+    /** 在途聚合粒度键：仓 × 产品。 */
+    record WarehouseProduct(Long warehouseId, Long productId) {
+    }
+
+    /**
+     * 客户在途逐仓 × 产品聚合（契约缺口三面，frontend §103：OMS 逐产品全量库存行
+     * 须含只有在途、无账本行的产品）：warehouseIds 口径同
+     * {@link #inTransitQtyForCustomer}，只回在途 > 0 的粒度。默认空集 =
+     * 未装配入库域时无在途单据（模块隔离上下文）。
+     */
+    default Map<WarehouseProduct, Long> inTransitByWarehouseProduct(
+            Long tenantId, Long customerId, Collection<Long> warehouseIds) {
+        return Map.of();
+    }
 }

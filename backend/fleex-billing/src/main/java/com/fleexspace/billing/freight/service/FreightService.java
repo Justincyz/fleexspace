@@ -252,6 +252,74 @@ public class FreightService {
                                      List<com.fleexspace.billing.freight.domain.SurchargeProvinceRate> provinceRates,
                                      String operator) {
         Freight freight = get(tenantId, surcharge.getFreightId());
+        validateSurcharge(tenantId, freight, surcharge, windows, provinceRates, null);
+        surcharge.setTenantId(tenantId);
+        surcharge.setCreatedBy(operator);
+        surcharge.setUpdatedBy(operator);
+        surcharge = surchargeRepository.save(surcharge);
+        replaceSurchargeSubRows(tenantId, surcharge.getId(), windows, provinceRates, operator);
+        return outcome(freight);
+    }
+
+    /** 附加费按 id 回读（剩余契约面补齐）：本体 + 窗口 + 省州费率装配，不存在/他租户回 400 明示。 */
+    @Transactional(readOnly = true)
+    public SurchargeView surchargeView(Long tenantId, Long surchargeId) {
+        FreightSurcharge surcharge = surchargeRepository.findByTenantIdAndId(tenantId, surchargeId)
+                .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "附加费不存在"));
+        return new SurchargeView(surcharge,
+                windowRepository.findByTenantIdAndSurchargeId(tenantId, surcharge.getId()),
+                provinceRateRepository.findByTenantIdAndSurchargeId(tenantId, surcharge.getId()));
+    }
+
+    /**
+     * 附加费按 id 编辑（剩余契约面补齐，frontend §104 登记）：原地更新不新建，
+     * freightId 须与原挂载一致（迁挂异物流费明示拒绝、原行不动）；窗口/省州
+     * 子行全量替换；calcFuel 前置校验排除自身（TC-WP08-025 口径不变）；
+     * 行锁串行化并发编辑（§131 口径，Locked 命名纳入行锁刷新切面）。
+     */
+    @Transactional
+    public SaveOutcome updateSurcharge(Long tenantId, Long surchargeId, FreightSurcharge input,
+                                       List<com.fleexspace.billing.freight.domain.SurchargeWindow> windows,
+                                       List<com.fleexspace.billing.freight.domain.SurchargeProvinceRate> provinceRates,
+                                       String operator) {
+        FreightSurcharge surcharge = surchargeRepository.findByTenantIdAndIdLocked(tenantId, surchargeId)
+                .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "附加费不存在"));
+        if (!surcharge.getFreightId().equals(input.getFreightId())) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "附加费「" + surcharge.getName() + "」已挂载物流费不可迁挂，编辑的 freightId 须与原挂载一致");
+        }
+        Freight freight = get(tenantId, surcharge.getFreightId());
+        validateSurcharge(tenantId, freight, input, windows, provinceRates, surchargeId);
+        surcharge.setName(input.getName());
+        surcharge.setCategory(input.getCategory());
+        surcharge.setCalcType(input.getCalcType());
+        surcharge.setAmount(input.getAmount());
+        surcharge.setRatePct(input.getRatePct());
+        surcharge.setPctBase(input.getPctBase());
+        surcharge.setConditionType(input.getConditionType());
+        surcharge.setResidentialAmount(input.getResidentialAmount());
+        surcharge.setCommercialAmount(input.getCommercialAmount());
+        surcharge.setCalcFuel(input.isCalcFuel());
+        surcharge.setMutexGroup(input.getMutexGroup());
+        surcharge.setMutexSeq(input.getMutexSeq());
+        surcharge.setMutexMode(input.getMutexMode());
+        surcharge.setRateSource(input.getRateSource());
+        surcharge.setRateTableId(input.getRateTableId());
+        surcharge.setDiscountFactor(input.getDiscountFactor());
+        surcharge.setMinBillingWeight(input.getMinBillingWeight());
+        surcharge.setSortOrder(input.getSortOrder());
+        surcharge.setEnabled(input.isEnabled());
+        surcharge.setUpdatedBy(operator);
+        surchargeRepository.save(surcharge);
+        replaceSurchargeSubRows(tenantId, surcharge.getId(), windows, provinceRates, operator);
+        return outcome(freight);
+    }
+
+    /** 附加费保存/编辑共用校验：子行必填与省州重复、calcFuel 前置（excludeId 为编辑自身，校验时不计）。 */
+    private void validateSurcharge(Long tenantId, Freight freight, FreightSurcharge surcharge,
+                                   List<com.fleexspace.billing.freight.domain.SurchargeWindow> windows,
+                                   List<com.fleexspace.billing.freight.domain.SurchargeProvinceRate> provinceRates,
+                                   Long excludeId) {
         // D-20-01 同类排查：生效窗口起止、省州费率的省份/费率均落 NOT NULL 列且无自然
         // 缺省——省略须明示拦截（400），不许直传 null 落库回 500。
         for (var w : windows == null ? List.<com.fleexspace.billing.freight.domain.SurchargeWindow>of() : windows) {
@@ -278,38 +346,41 @@ public class FreightService {
         if (surcharge.isCalcFuel()) {
             boolean hasFuelRule = surchargeRepository
                     .findByTenantIdAndFreightIdOrderBySortOrderAsc(tenantId, freight.getId()).stream()
-                    .anyMatch(s -> s.getCategory() == FreightSurcharge.Category.FUEL && s.isEnabled());
+                    .anyMatch(s -> s.getCategory() == FreightSurcharge.Category.FUEL && s.isEnabled()
+                            && !s.getId().equals(excludeId));
             if (!hasFuelRule) {
                 throw new BizException(ErrorCode.VALIDATION_FAILED,
                         "附加费勾选了「计算燃油」但物流费「" + freight.getName()
                                 + "」尚无燃油附加费规则，保存失败：请先为该物流费添加燃油规则（TC-WP08-025）");
             }
         }
-        surcharge.setTenantId(tenantId);
-        surcharge.setCreatedBy(operator);
-        surcharge.setUpdatedBy(operator);
-        surcharge = surchargeRepository.save(surcharge);
-        windowRepository.deleteByTenantIdAndSurchargeId(tenantId, surcharge.getId());
-        provinceRateRepository.deleteByTenantIdAndSurchargeId(tenantId, surcharge.getId());
+    }
+
+    /** 窗口/省州子行全量替换（保存与按 id 编辑共用）：先删 flush 再写，防唯一约束撞序（D-45-01）。 */
+    private void replaceSurchargeSubRows(Long tenantId, Long surchargeId,
+                                         List<com.fleexspace.billing.freight.domain.SurchargeWindow> windows,
+                                         List<com.fleexspace.billing.freight.domain.SurchargeProvinceRate> provinceRates,
+                                         String operator) {
+        windowRepository.deleteByTenantIdAndSurchargeId(tenantId, surchargeId);
+        provinceRateRepository.deleteByTenantIdAndSurchargeId(tenantId, surchargeId);
         // D-45-01 同族：REST 现恒新建附加费、删除面为空集，但服务层接受既有
         // 附加费时同省州替换也会因 INSERT 先于 DELETE 撞唯一约束；统一先删并
         // flush，再写窗口与省州行。窗口无业务唯一键，一并保持同一替换顺序。
         provinceRateRepository.flush();
         for (var w : windows == null ? List.<com.fleexspace.billing.freight.domain.SurchargeWindow>of() : windows) {
             w.setTenantId(tenantId);
-            w.setSurchargeId(surcharge.getId());
+            w.setSurchargeId(surchargeId);
             w.setCreatedBy(operator);
             w.setUpdatedBy(operator);
             windowRepository.save(w);
         }
         for (var r : provinceRates == null ? List.<com.fleexspace.billing.freight.domain.SurchargeProvinceRate>of() : provinceRates) {
             r.setTenantId(tenantId);
-            r.setSurchargeId(surcharge.getId());
+            r.setSurchargeId(surchargeId);
             r.setCreatedBy(operator);
             r.setUpdatedBy(operator);
             provinceRateRepository.save(r);
         }
-        return outcome(freight);
     }
 
     /** 方案挂载物流费（一个方案可挂多条，一渠道一条；同渠道重复挂载拦截；同一物流费重复挂载亦拦截——
@@ -531,9 +602,18 @@ public class FreightService {
         paramRepository.save(param);
     }
 
+    /**
+     * 段表回读（剩余契约面补齐，frontend §104 登记）：模板/物流费同面按分区聚合，
+     * 组内按段末重量升序、分区键升序确定性输出；归属不存在/他租户回 400 明示
+     * （与分区参数回读同口径），不以空聚合冒充无段。
+     */
     @Transactional(readOnly = true)
     public Map<String, List<FreightBand>> bandsOf(Long tenantId, FreightBand.OwnerType type, Long ownerId) {
+        assertParamOwner(tenantId, type, ownerId);
         return bandRepository.findByTenantIdAndOwnerTypeAndOwnerId(tenantId, type, ownerId).stream()
-                .collect(Collectors.groupingBy(FreightBand::getZoneCode));
+                .sorted(java.util.Comparator.comparing(FreightBand::getZoneCode)
+                        .thenComparing(FreightBand::getEndWeight))
+                .collect(Collectors.groupingBy(FreightBand::getZoneCode,
+                        java.util.LinkedHashMap::new, Collectors.toList()));
     }
 }

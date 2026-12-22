@@ -28,4 +28,10 @@ public class InboundInTransitQtyAdapter implements InTransitQtyPort {
     public long inTransitQty(Long tenantId, Long customerId, Long warehouseId, Long productId) {
         return queryService.inTransitQty(tenantId, customerId, warehouseId, productId);
     }
+
+    @Override
+    public java.util.Map<WarehouseProduct, Long> inTransitByWarehouseProduct(
+            Long tenantId, Long customerId, Collection<Long> warehouseIds) {
+        return queryService.inTransitByWarehouseProduct(tenantId, customerId, warehouseIds);
+    }
 }

@@ -477,4 +477,16 @@ public class ReturnService {
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "仓库不存在: " + warehouseId));
         return LocalDate.now(ZoneId.of(warehouse.getTimezone()));
     }
+
+    // ---- 池放行事务边界重构（承接 backend/README §131 登记）----
+    // 以下 InPoolTx 包装供订单池/预报池放行在外层持锁事务内以 JDBC savepoint
+    // 隔离单步失败：noRollbackFor 使 BizException 不毒化外层事务，失败步的
+    // 部分写入由调用方回滚 savepoint 清除，外层仍可提交 RELEASE_HELD 落点。
+    // 禁止在无 savepoint 的事务中调用（失败步部分写入会随提交落库）。
+
+    @Transactional(noRollbackFor = BizException.class)
+    public ReturnOrder createReturnInPoolTx(Long tenantId, CreateReturnCommand cmd,
+                                            String operator) {
+        return createReturn(tenantId, cmd, operator);
+    }
 }

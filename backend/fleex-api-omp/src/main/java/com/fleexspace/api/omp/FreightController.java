@@ -77,6 +77,13 @@ public class FreightController {
                                         List<ZoneRowRequest> rows) {
     }
 
+    /** 分区方案列表（契约缺口三面，frontend §103）：租户维度、id 升序。 */
+    @GetMapping("/zone-schemes")
+    public ApiResponse<List<com.fleexspace.billing.freight.domain.ZoneScheme>> listZoneSchemes(
+            @RequestHeader("X-Tenant-Id") Long tenantId) {
+        return ApiResponse.ok(zoneSchemeService.listSchemes(tenantId));
+    }
+
     @PostMapping("/zone-schemes")
     public ApiResponse<ZoneSchemeService.SaveResult> saveZoneScheme(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                                     @Valid @RequestBody SaveZoneSchemeRequest req) {
@@ -109,6 +116,12 @@ public class FreightController {
                                       BigDecimal volumetricVolumeThreshold, BigDecimal volumetricMultipleThreshold,
                                       BigDecimal volumetricActualThreshold,
                                       BigDecimal carryStep, BigDecimal minBillingWeight) {
+    }
+
+    /** 运费模板列表（契约缺口三面，frontend §103）：租户维度、id 升序。 */
+    @GetMapping("/templates")
+    public ApiResponse<List<FreightTemplate>> listTemplates(@RequestHeader("X-Tenant-Id") Long tenantId) {
+        return ApiResponse.ok(templateService.listTemplates(tenantId));
     }
 
     @PostMapping("/templates")
@@ -225,6 +238,13 @@ public class FreightController {
         return ApiResponse.ok(freightService.bandsOf(tenantId, FreightBand.OwnerType.FREIGHT, id));
     }
 
+    /** 模板段表回读（剩余契约面补齐，frontend §104 登记）：与物流费段表面同形，模板不存在回 400 明示。 */
+    @GetMapping("/templates/{id}/bands")
+    public ApiResponse<Map<String, List<FreightBand>>> templateBands(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                                     @PathVariable Long id) {
+        return ApiResponse.ok(freightService.bandsOf(tenantId, FreightBand.OwnerType.TEMPLATE, id));
+    }
+
     // ---------------------------------------------------------- 分区参数（公式型 / 首续重，QA B6 缺口②）
 
     /**
@@ -326,6 +346,27 @@ public class FreightController {
     @PostMapping("/surcharges")
     public ApiResponse<FreightService.SaveOutcome> saveSurcharge(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                                  @Valid @RequestBody SaveSurchargeRequest req) {
+        return ApiResponse.ok(freightService.saveSurcharge(tenantId, toSurcharge(req),
+                toWindows(req), toProvinceRates(req), "omp-admin"));
+    }
+
+    /** 附加费按 id 回读（剩余契约面补齐）：本体 + 窗口 + 省州费率装配，不存在/他租户回 400 明示。 */
+    @GetMapping("/surcharges/{id}")
+    public ApiResponse<FreightService.SurchargeView> getSurcharge(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                                  @PathVariable Long id) {
+        return ApiResponse.ok(freightService.surchargeView(tenantId, id));
+    }
+
+    /** 附加费按 id 编辑（剩余契约面补齐）：原地更新不新建，freightId 不可迁挂，子行全量替换。 */
+    @PostMapping("/surcharges/{id}")
+    public ApiResponse<FreightService.SaveOutcome> updateSurcharge(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                                   @PathVariable Long id,
+                                                                   @Valid @RequestBody SaveSurchargeRequest req) {
+        return ApiResponse.ok(freightService.updateSurcharge(tenantId, id, toSurcharge(req),
+                toWindows(req), toProvinceRates(req), "omp-admin"));
+    }
+
+    private FreightSurcharge toSurcharge(SaveSurchargeRequest req) {
         FreightSurcharge surcharge = new FreightSurcharge();
         surcharge.setFreightId(req.freightId());
         surcharge.setName(req.name());
@@ -355,21 +396,27 @@ public class FreightController {
         if (req.enabled() != null) {
             surcharge.setEnabled(req.enabled());
         }
-        List<SurchargeWindow> windows = req.windows() == null ? List.of() : req.windows().stream()
+        return surcharge;
+    }
+
+    private List<SurchargeWindow> toWindows(SaveSurchargeRequest req) {
+        return req.windows() == null ? List.of() : req.windows().stream()
                 .map(w -> {
                     SurchargeWindow window = new SurchargeWindow();
                     window.setFromDate(w.fromDate());
                     window.setToDate(w.toDate());
                     return window;
                 }).toList();
-        List<SurchargeProvinceRate> rates = req.provinceRates() == null ? List.of() : req.provinceRates().stream()
+    }
+
+    private List<SurchargeProvinceRate> toProvinceRates(SaveSurchargeRequest req) {
+        return req.provinceRates() == null ? List.of() : req.provinceRates().stream()
                 .map(r -> {
                     SurchargeProvinceRate rate = new SurchargeProvinceRate();
                     rate.setProvince(r.province());
                     rate.setRatePct(r.ratePct());
                     return rate;
                 }).toList();
-        return ApiResponse.ok(freightService.saveSurcharge(tenantId, surcharge, windows, rates, "omp-admin"));
     }
 
     // ---------------------------------------------------------- 外挂燃油费率表
@@ -379,6 +426,13 @@ public class FreightController {
 
     public record AppendFuelRowRequest(@NotNull(message = "生效起始日期不能为空") LocalDate periodFrom, LocalDate periodTo,
                                        @NotNull(message = "燃油费率不能为空") BigDecimal ratePct) {
+    }
+
+    /** 燃油费率表列表（契约缺口三面，frontend §103）：租户维度、id 升序。 */
+    @GetMapping("/fuel-rate-tables")
+    public ApiResponse<List<com.fleexspace.billing.freight.domain.FuelRateTable>> listFuelTables(
+            @RequestHeader("X-Tenant-Id") Long tenantId) {
+        return ApiResponse.ok(fuelRateTableService.listTables(tenantId));
     }
 
     @PostMapping("/fuel-rate-tables")

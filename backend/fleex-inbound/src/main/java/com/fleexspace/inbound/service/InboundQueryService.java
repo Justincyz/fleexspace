@@ -222,6 +222,37 @@ public class InboundQueryService {
         return total;
     }
 
+    /**
+     * 客户在途逐仓 × 产品聚合（契约缺口三面，frontend §103）：与
+     * {@link #inTransitQty} 同状态集同逐行钳制，只回在途 > 0 的粒度；
+     * warehouseIds null = 不限、空集 = 空结果（账号仓库范围收窄同汇总口径）。
+     */
+    @Transactional(readOnly = true)
+    public java.util.Map<com.fleexspace.inventory.service.InTransitQtyPort.WarehouseProduct, Long>
+            inTransitByWarehouseProduct(Long tenantId, Long customerId,
+                                        java.util.Collection<Long> warehouseIds) {
+        if (warehouseIds != null && warehouseIds.isEmpty()) {
+            return java.util.Map.of();
+        }
+        java.util.Map<com.fleexspace.inventory.service.InTransitQtyPort.WarehouseProduct, Long> out =
+                new java.util.HashMap<>();
+        for (InboundOrder order : orderRepository.findByTenantIdAndCustomerIdAndStatusIn(
+                tenantId, customerId, IN_TRANSIT_STATUSES)) {
+            if (warehouseIds != null && !warehouseIds.contains(order.getWarehouseId())) {
+                continue;
+            }
+            for (var line : lineRepository.findByTenantIdAndInboundOrderId(tenantId, order.getId())) {
+                long qty = Math.max(0, line.getForecastQty() - line.getReceivedQty())
+                        + (line.getReceivedQty() - line.getPutawayQty());
+                if (qty > 0) {
+                    out.merge(new com.fleexspace.inventory.service.InTransitQtyPort.WarehouseProduct(
+                            order.getWarehouseId(), line.getProductId()), qty, Long::sum);
+                }
+            }
+        }
+        return out;
+    }
+
     /** LIKE 通配符转义（深挖 §118，同 AuditService 口径）：%/_/\ 按字面匹配。 */
     private static String escapeLike(String value) {
         return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
