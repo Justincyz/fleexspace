@@ -156,6 +156,8 @@ export interface WaveRecord {
   /** 手工波次规则名为 null 属正常（TC-WP05-004） */
   ruleName: string | null
   orderCodes: string[]
+  /** real 服务端波内订单数（真列表面 orderCount，空波次 0；mock 缺省以 orderCodes 计） */
+  orderCount?: number
   status: 'picking' | 'picking_done' | 'dissolved'
   picker: string | null
 }

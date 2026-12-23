@@ -42,6 +42,7 @@ import type {
   WarehouseRecord,
 } from './masterdata'
 import type {
+  AsyncTaskRecord,
   BalanceFlowPage,
   BalanceFlowRecord,
   BalanceFlowType,
@@ -164,6 +165,8 @@ import type {
   InboundLine,
   InboundOrderRecord,
   LocationStockRecord,
+  PutawayLine,
+  PutawayOrderRecord,
   ReturnOrderPageRecord,
   StockSummaryRecord,
   StockTransactionRecord,
@@ -183,6 +186,10 @@ import type {
   OutboundLineRecord,
   OutboundOrderRecord,
   OutboundParcelRecord,
+  PickLine,
+  WaveRecord,
+  InterceptionRequestRecord,
+  ReturnToStockRecord,
   WmsOutboundStatus,
   WmsQueueRow,
 } from './outbound'
@@ -3550,6 +3557,7 @@ export function claimFromDto(
   ctx: {
     customerCodeById?: ReadonlyMap<number, string>
     warehouseCodeById?: ReadonlyMap<number, string>
+    locationCodeById?: ReadonlyMap<number, string>
   } = {},
 ): ClaimRecord {
   return {
@@ -3562,7 +3570,10 @@ export function claimFromDto(
         ? null
         : (ctx.customerCodeById?.get(dto.customerId) ?? String(dto.customerId)),
     expiryDate: dto.expiryDate,
-    stagingLocationCode: dto.stagingLocationId === null ? '—' : `库位ID:${dto.stagingLocationId}`,
+    stagingLocationCode:
+      dto.stagingLocationId === null
+        ? '—'
+        : (ctx.locationCodeById?.get(dto.stagingLocationId) ?? `库位ID:${dto.stagingLocationId}`),
     status: CLAIM_STATUS_FROM_API[dto.status] ?? 'pending',
     createdDate: (dto.createdAt ?? '').slice(0, 10),
     remark: dto.remark ?? '',
@@ -3570,7 +3581,10 @@ export function claimFromDto(
     warehouseCode: ctx.warehouseCodeById?.get(dto.warehouseId) ?? String(dto.warehouseId),
     convertedDocNo: dto.convertedDocNo,
     abnormalLocationCode:
-      dto.abnormalLocationId === null ? null : `异常区库位ID:${dto.abnormalLocationId}`,
+      dto.abnormalLocationId === null
+        ? null
+        : (ctx.locationCodeById?.get(dto.abnormalLocationId) ??
+          `异常区库位ID:${dto.abnormalLocationId}`),
     expiredAtIso: dto.expiredAt,
     imageUrls: dto.imageUrls ?? [],
   }
@@ -3620,6 +3634,11 @@ export interface ProductDirectoryEntryDto {
   kind: string
   retired: boolean
   newPending: boolean
+  /** backend §139 目录尺寸重量（BigDecimal；未维护回 null 不造数） */
+  lengthCm: number | string | null
+  widthCm: number | string | null
+  heightCm: number | string | null
+  weightKg: number | string | null
 }
 
 /** 与后端 Warehouse 实体逐字对齐（GET /api/omp/warehouses 既有契约端点） */
@@ -9240,6 +9259,98 @@ export interface OmpSurchargeSavePayload {
   provinceRates?: Array<{ province: string; ratePct: number }>
 }
 
+/** 附加费编辑表单（全字段；undefined = 未填，保存时收口为 null 不臆造 0） */
+export interface OmpSurchargeForm {
+  name: string
+  category: string
+  calcType: string
+  amount?: number
+  ratePct?: number
+  pctBase?: string
+  conditionType: string
+  residentialAmount?: number
+  commercialAmount?: number
+  calcFuel: boolean
+  mutexGroup: string
+  mutexSeq?: number
+  mutexMode?: string
+  rateSource?: string
+  rateTableId?: number
+  discountFactor?: number
+  minBillingWeight?: number
+  sortOrder: number
+  enabled: boolean
+  windows: Array<{ fromDate: string; toDate: string }>
+  provinceRates: Array<{ province: string; ratePct?: number }>
+}
+
+/** 附加费回读 DTO → 编辑表单（数字字符串转 number、子行深拷贝） */
+export function surchargeFormFromDto(view: OmpFreightSurchargeDto): OmpSurchargeForm {
+  const s = view.surcharge
+  const num = (v: number | string | null) => (v === null ? undefined : Number(v))
+  return {
+    name: s.name,
+    category: s.category,
+    calcType: s.calcType,
+    amount: num(s.amount),
+    ratePct: num(s.ratePct),
+    pctBase: s.pctBase ?? undefined,
+    conditionType: s.conditionType,
+    residentialAmount: num(s.residentialAmount),
+    commercialAmount: num(s.commercialAmount),
+    calcFuel: s.calcFuel,
+    mutexGroup: s.mutexGroup ?? '',
+    mutexSeq: s.mutexSeq ?? undefined,
+    mutexMode: s.mutexMode ?? undefined,
+    rateSource: s.rateSource ?? undefined,
+    rateTableId: s.rateTableId ?? undefined,
+    discountFactor: num(s.discountFactor),
+    minBillingWeight: num(s.minBillingWeight),
+    sortOrder: s.sortOrder,
+    enabled: s.enabled,
+    windows: view.windows.map((w) => ({ fromDate: w.fromDate ?? '', toDate: w.toDate ?? '' })),
+    provinceRates: view.provinceRates.map((r) => ({
+      province: r.province,
+      ratePct: num(r.ratePct),
+    })),
+  }
+}
+
+/** 编辑表单 → 保存载荷（全字段下发；空互斥组收口 null、空子行剔除） */
+export function surchargePayloadFromForm(
+  freightId: number,
+  form: OmpSurchargeForm,
+): OmpSurchargeSavePayload {
+  return {
+    freightId,
+    name: form.name.trim(),
+    category: form.category,
+    calcType: form.calcType,
+    amount: form.amount ?? null,
+    ratePct: form.ratePct ?? null,
+    pctBase: form.pctBase ?? null,
+    conditionType: form.conditionType,
+    residentialAmount: form.residentialAmount ?? null,
+    commercialAmount: form.commercialAmount ?? null,
+    calcFuel: form.calcFuel,
+    mutexGroup: form.mutexGroup.trim() || null,
+    mutexSeq: form.mutexSeq ?? null,
+    mutexMode: form.mutexMode ?? null,
+    rateSource: form.rateSource ?? null,
+    rateTableId: form.rateTableId ?? null,
+    discountFactor: form.discountFactor ?? null,
+    minBillingWeight: form.minBillingWeight ?? null,
+    sortOrder: form.sortOrder,
+    enabled: form.enabled,
+    windows: form.windows
+      .filter((w) => w.fromDate || w.toDate)
+      .map((w) => ({ fromDate: w.fromDate || null, toDate: w.toDate || null })),
+    provinceRates: form.provinceRates
+      .filter((r) => r.province.trim())
+      .map((r) => ({ province: r.province.trim(), ratePct: r.ratePct ?? 0 })),
+  }
+}
+
 /** 附加费按 id 编辑（原地更新不新建；窗口/省州子行全量替换） */
 export function updateOmpSurcharge(
   client: ApiClient,
@@ -9278,4 +9389,645 @@ export function listOmsProductStockRows(
     account,
     warehouseId,
   })
+}
+
+// ---------------------------------------------------------------------------
+// WMS 工作站页接线一（frontend §107）：到仓扫描/认领创建、上架单/明细/完成行、
+// 新品待维护/维护、截单队列/确认/拒绝/回库单、快捷出库。全部为 WMS 契约既有面；
+// 页面不消费 DTO，映射在此收口。认领单 WMS 侧无列表端点（只有创建与详情），
+// 到仓页 real 只呈现本次会话创建回读，既有认领台账登记待契约补面，不借 OMP 面冒充。
+// ---------------------------------------------------------------------------
+
+export interface WmsArrivalScanDto {
+  found: boolean
+  matchType: string
+  inboundOrderId: number | null
+  returnOrderId: number | null
+  canCreateClaim: boolean
+}
+
+export function scanWmsArrival(
+  client: ApiClient,
+  warehouseId: number,
+  barcode: string,
+): Promise<WmsArrivalScanDto> {
+  return client.post<WmsArrivalScanDto>('/api/wms/arrival-scans', undefined, {
+    warehouseId,
+    barcode,
+  })
+}
+
+export interface WmsClaimCreatePayload {
+  warehouseId: number
+  trackingNo: string
+  operationType?: 'DIRECT_CREATE' | 'UNPACK_COUNT'
+  customerId?: number
+  stagingLocationId?: number
+  remark?: string
+  imageUrls?: string[]
+  expiryDate?: string
+}
+
+export function createWmsClaim(
+  client: ApiClient,
+  payload: WmsClaimCreatePayload,
+): Promise<ClaimOrderDto> {
+  return client.post<ClaimOrderDto>('/api/wms/claims', payload)
+}
+
+/** WMS 认领单列表查询（backend §139，契约 WMS v1.0.28：本仓定界、分页同 OMP 认领读面） */
+export interface WmsClaimListQuery {
+  warehouseId: number
+  status?: string
+  /** 单号或跟踪号子串（大小写不敏感） */
+  keyword?: string
+  /** 0 起 */
+  page?: number
+  /** 1~200 */
+  size?: number
+}
+
+export function listWmsClaims(
+  client: ApiClient,
+  query: WmsClaimListQuery,
+): Promise<PageDto<ClaimOrderDto>> {
+  return client.get<PageDto<ClaimOrderDto>>('/api/wms/claims', { ...query })
+}
+
+export interface WmsPutawayOrderDto {
+  id: number
+  docNo: string
+  inboundOrderId: number
+  inboundBoxId: number | null
+  topup: boolean
+  status: string
+}
+
+export interface WmsPutawayLineDto {
+  id: number
+  putawayOrderId: number
+  productId: number
+  plannedQty: number
+  doneQty: number
+  locationId: number | null
+  asBox: boolean
+  qtyPerBox: number | null
+  boxBarcode: string | null
+}
+
+export function listWmsPutawayOrders(
+  client: ApiClient,
+  inboundOrderId: number,
+): Promise<WmsPutawayOrderDto[]> {
+  return client.get<WmsPutawayOrderDto[]>(
+    `/api/wms/inbound-orders/${inboundOrderId}/putaway-orders`,
+  )
+}
+
+/** 与后端 PutawayService.PutawayOrderListView 逐字对齐（backend §139） */
+export interface WmsPutawayOrderListViewDto {
+  putawayOrder: WmsPutawayOrderDto
+  inboundDocNo: string
+  customerId: number
+}
+
+/** 按仓上架单列表（经入库单定界当前仓库；status 可选筛选，id 降序） */
+export function listWmsPutawayOrdersByWarehouse(
+  client: ApiClient,
+  warehouseId: number,
+  status?: string,
+): Promise<WmsPutawayOrderListViewDto[]> {
+  return client.get<WmsPutawayOrderListViewDto[]>('/api/wms/putaway-orders', {
+    warehouseId,
+    status,
+  })
+}
+
+export function listWmsPutawayLines(
+  client: ApiClient,
+  putawayOrderId: number,
+): Promise<WmsPutawayLineDto[]> {
+  return client.get<WmsPutawayLineDto[]>(`/api/wms/putaway-orders/${putawayOrderId}/lines`)
+}
+
+export function completeWmsPutawayLine(
+  client: ApiClient,
+  putawayOrderId: number,
+  payload: { lineId: number; locationId: number; qty: number },
+): Promise<WmsPutawayLineDto> {
+  return client.post<WmsPutawayLineDto>(
+    `/api/wms/putaway-orders/${putawayOrderId}/complete-line`,
+    payload,
+  )
+}
+
+const PUTAWAY_STATUS_FROM_API: Record<string, PutawayOrderRecord['status']> = {
+  PENDING: 'pending',
+  IN_PROGRESS: 'in_progress',
+  COMPLETED: 'done',
+}
+
+export function putawayOrderFromDto(
+  dto: WmsPutawayOrderDto,
+  ctx: { inboundOrderCode: string; warehouseCode: string; customerId?: number },
+): PutawayOrderRecord {
+  return {
+    id: dto.id,
+    inboundOrderId: dto.inboundOrderId,
+    customerId: ctx.customerId,
+    code: dto.docNo,
+    inboundOrderCode: ctx.inboundOrderCode,
+    warehouseCode: ctx.warehouseCode,
+    status: PUTAWAY_STATUS_FROM_API[dto.status] ?? 'pending',
+    lines: [],
+  }
+}
+
+export function putawayLineFromDto(
+  dto: WmsPutawayLineDto,
+  ctx: {
+    skuByProductId?: ReadonlyMap<number, string>
+    locationCodeById?: ReadonlyMap<number, string>
+  } = {},
+): PutawayLine {
+  return {
+    id: dto.id,
+    productId: dto.productId,
+    locationId: dto.locationId,
+    sku: ctx.skuByProductId?.get(dto.productId) ?? `产品ID:${dto.productId}`,
+    qty: dto.plannedQty,
+    putawayQty: dto.doneQty,
+    locationCode:
+      dto.locationId === null
+        ? ''
+        : (ctx.locationCodeById?.get(dto.locationId) ?? `库位ID:${dto.locationId}`),
+  }
+}
+
+/** 新品待维护回全量 Product 实体（与轻量产品目录不同，含申报尺寸/重量） */
+export interface WmsNewProductDto extends Omit<
+  OmsProductDto,
+  'lengthCm' | 'widthCm' | 'heightCm' | 'weightKg' | 'declaredPrice'
+> {
+  lengthCm: number | string | null
+  widthCm: number | string | null
+  heightCm: number | string | null
+  weightKg: number | string | null
+  declaredPrice: number | string | null
+}
+
+export function listWmsPendingNewProducts(
+  client: ApiClient,
+  warehouseId: number,
+): Promise<WmsNewProductDto[]> {
+  return client.get<WmsNewProductDto[]>('/api/wms/new-products/pending', { warehouseId })
+}
+
+export function maintainWmsNewProduct(
+  client: ApiClient,
+  productId: number,
+  payload: { lengthCm: number; widthCm: number; heightCm: number; weightKg: number },
+): Promise<WmsNewProductDto> {
+  return client.post<WmsNewProductDto>(`/api/wms/new-products/${productId}/maintain`, payload)
+}
+
+export function newProductFromDto(
+  dto: WmsNewProductDto,
+  ctx: { customerCodeById?: ReadonlyMap<number, string> } = {},
+): ProductRecord {
+  const num = (v: number | string | null | undefined) =>
+    v === null || v === undefined ? 0 : Number(v)
+  return {
+    id: String(dto.id),
+    customerCode: ctx.customerCodeById?.get(dto.customerId) ?? String(dto.customerId),
+    sku: dto.sku,
+    barcode: dto.barcode ?? '',
+    name: dto.name,
+    lengthCm: num(dto.lengthCm),
+    widthCm: num(dto.widthCm),
+    heightCm: num(dto.heightCm),
+    weightKg: num(dto.weightKg),
+    declaredPrice: num(dto.declaredPrice).toFixed(4),
+    origin: dto.origin ?? '',
+    type: dto.type ?? '',
+    status: OMS_PRODUCT_STATUS_FROM_API[dto.status] ?? '待审核',
+    isNewPending: dto.newPending,
+    reviewRejectReason: dto.reviewReason ?? undefined,
+    retired: dto.retired,
+    combo: dto.kind === 'COMBO',
+  }
+}
+
+export interface WmsInterceptionDto {
+  id: number
+  docNo?: string
+  outboundOrderId: number
+  customerId: number
+  warehouseId: number
+  stage: string
+  status: string
+  completionMode: string | null
+  returnToStockDocNo: string | null
+  reason?: string | null
+  rejectReason: string | null
+  createdAt?: string
+}
+
+export interface WmsReturnToStockDto {
+  order: {
+    id: number
+    docNo: string
+    interceptionRequestId: number
+    interceptionDocNo: string
+    outboundOrderId: number
+    warehouseId: number
+    status: string
+  }
+  lines: Array<{
+    id: number
+    returnOrderId: number
+    productId: number
+    sku: string
+    qty: number
+    locationId: number
+    inventoryId: number
+  }>
+}
+
+export function listWmsInterceptionQueue(
+  client: ApiClient,
+  warehouseId: number,
+): Promise<WmsInterceptionDto[]> {
+  return client.get<WmsInterceptionDto[]>('/api/wms/interceptions/queue', { warehouseId })
+}
+
+export function confirmWmsInterception(
+  client: ApiClient,
+  requestId: number,
+): Promise<WmsInterceptionDto> {
+  return client.post<WmsInterceptionDto>(`/api/wms/interceptions/${requestId}/confirm`)
+}
+
+export function rejectWmsInterception(
+  client: ApiClient,
+  requestId: number,
+  rejectReason: string,
+): Promise<WmsInterceptionDto> {
+  return client.post<WmsInterceptionDto>(`/api/wms/interceptions/${requestId}/reject`, undefined, {
+    rejectReason,
+  })
+}
+
+export function getWmsReturnToStock(
+  client: ApiClient,
+  requestId: number,
+): Promise<WmsReturnToStockDto> {
+  return client.get<WmsReturnToStockDto>(`/api/wms/interceptions/${requestId}/return-to-stock`)
+}
+
+export function interceptionFromDto(
+  dto: WmsInterceptionDto,
+  ctx: {
+    outboundCodeById?: ReadonlyMap<number, string>
+    customerCodeById?: ReadonlyMap<number, string>
+    warehouseCode: string
+  },
+): InterceptionRequestRecord {
+  return {
+    id: String(dto.id),
+    outboundCode:
+      ctx.outboundCodeById?.get(dto.outboundOrderId) ?? `出库单ID:${dto.outboundOrderId}`,
+    customerCode: ctx.customerCodeById?.get(dto.customerId) ?? String(dto.customerId),
+    warehouseCode: ctx.warehouseCode,
+    stage: dto.stage as InterceptionRequestRecord['stage'],
+    status: (['REQUESTED', 'COMPLETED', 'REJECTED'].includes(dto.status)
+      ? dto.status
+      : 'REQUESTED') as InterceptionRequestRecord['status'],
+    completionMode:
+      dto.completionMode === 'DIRECT_CANCEL' || dto.completionMode === 'RETURN_TO_STOCK'
+        ? dto.completionMode
+        : null,
+    rejectReason: dto.rejectReason,
+    returnToStockDocNo: dto.returnToStockDocNo,
+    createdAtIso: dto.createdAt ?? '',
+  }
+}
+
+export function returnToStockFromDto(
+  dto: WmsReturnToStockDto,
+  ctx: { outboundCode: string; locationCodeById?: ReadonlyMap<number, string> },
+): ReturnToStockRecord {
+  return {
+    code: dto.order.docNo,
+    interceptionId: String(dto.order.interceptionRequestId),
+    outboundCode: ctx.outboundCode,
+    lines: dto.lines.map((l) => ({
+      sku: l.sku,
+      qty: l.qty,
+      locationCode: ctx.locationCodeById?.get(l.locationId) ?? `库位ID:${l.locationId}`,
+    })),
+    status: 'COMPLETED',
+  }
+}
+
+export function quickCompleteWmsOutbound(
+  client: ApiClient,
+  outboundOrderId: number,
+): Promise<OutboundOrderDto> {
+  return client.post<OutboundOrderDto>(`/api/wms/outbound-orders/${outboundOrderId}/quick-complete`)
+}
+
+// ---------------------------------------------------------------------------
+// WMS 工作站页接线二（frontend §108）：波次/拣货/复核/称重打包 + OMP 任务中心。
+// 契约既有面：wave-rules 新建/生成、waves 详情/拣货清单/完成拣货/标记与解除
+// 异常、outbound-orders 确认异常/复核扫码/整单验货/称重/打包/移除包裹、
+// omp/tasks 列表/详情。波次台账 §139 起改走真列表面 listWmsWaves（含空
+// 波次、orderCount 如实），去出库单派生口径；订单代码仍由出库单列表回填
+// （波次列表行不含订单明细，异常标记/拣货订单列消费）。
+// ---------------------------------------------------------------------------
+
+/** 与后端 WaveOrder 实体逐字对齐（status：OPEN/PICKING_DONE/COMPLETED/DISSOLVED） */
+export interface WmsWaveDto {
+  id: number
+  tenantId?: number
+  docNo: string
+  warehouseId: number
+  type: string
+  ruleName: string | null
+  status: string
+  createdAt?: string
+  updatedAt?: string
+}
+
+/** 与后端 WaveRule 实体逐字对齐 */
+export interface WmsWaveRuleDto {
+  id: number
+  tenantId?: number
+  name: string
+  warehouseId: number
+  maxOrdersPerWave: number
+  allowPartialWave: boolean
+  enabled: boolean
+}
+
+export interface CreateWmsWaveRulePayload {
+  name: string
+  warehouseId: number
+  maxOrdersPerWave: number
+  allowPartialWave: boolean
+}
+
+/** 与后端 WavePickLine 实体逐字对齐（SUMMARY 行 outboundOrderId 为 null） */
+export interface WmsPickLineDto {
+  id: number
+  tenantId?: number
+  waveId: number
+  viewType: string
+  outboundOrderId: number | null
+  productId: number
+  sku: string
+  locationId: number | null
+  qty: number
+}
+
+/** 新建波次规则：名称/仓库必填，容量与不足量成波开关随建下发 */
+export function createWmsWaveRule(
+  client: ApiClient,
+  payload: CreateWmsWaveRulePayload,
+): Promise<WmsWaveRuleDto> {
+  return client.post<WmsWaveRuleDto>('/api/wms/wave-rules', payload)
+}
+
+/** 按规则生成波次：截单处理中订单硬排除，候选不足等失败回后端明示原文 */
+export function generateWmsRuleWave(client: ApiClient, ruleId: number): Promise<WmsWaveDto> {
+  return client.post<WmsWaveDto>(`/api/wms/wave-rules/${ruleId}/generate`)
+}
+
+/** 波次详情：不存在/跨租户回 404 NOT_FOUND 原文 */
+export function getWmsWave(client: ApiClient, id: number): Promise<WmsWaveDto> {
+  return client.get<WmsWaveDto>(`/api/wms/waves/${id}`)
+}
+
+/** 与后端 WaveService.WaveListView 逐字对齐（backend §139：空波次 orderCount 如实 0） */
+export interface WmsWaveListViewDto {
+  wave: WmsWaveDto
+  orderCount: number
+}
+
+/** 波次列表（按仓全量台账含空波次；status 可选筛选，id 降序） */
+export function listWmsWaves(
+  client: ApiClient,
+  warehouseId: number,
+  status?: string,
+): Promise<WmsWaveListViewDto[]> {
+  return client.get<WmsWaveListViewDto[]>('/api/wms/waves', { warehouseId, status })
+}
+
+/** 拣货清单：viewType 决定聚合视图（SUMMARY 合并 / PER_ORDER 逐单） */
+export function listWmsPickList(
+  client: ApiClient,
+  waveId: number,
+  viewType: 'SUMMARY' | 'PER_ORDER',
+): Promise<WmsPickLineDto[]> {
+  return client.get<WmsPickLineDto[]>(`/api/wms/waves/${waveId}/pick-list`, { viewType })
+}
+
+/** 完成拣货：截单确认中的波次在此被守卫拦截，失败回后端明示原文 */
+export function completeWmsPicking(client: ApiClient, waveId: number): Promise<WmsWaveDto> {
+  return client.post<WmsWaveDto>(`/api/wms/waves/${waveId}/complete-picking`)
+}
+
+/** 波次内标记异常：订单移出波次回待处理（移除异常口径） */
+export function markWmsWaveAbnormal(
+  client: ApiClient,
+  orderId: number,
+): Promise<OutboundOrderDto> {
+  return client.post<OutboundOrderDto>('/api/wms/waves/mark-abnormal', undefined, { orderId })
+}
+
+/** 解除波次异常标记 */
+export function removeWmsWaveAbnormal(
+  client: ApiClient,
+  orderId: number,
+): Promise<OutboundOrderDto> {
+  return client.post<OutboundOrderDto>('/api/wms/waves/remove-abnormal', undefined, { orderId })
+}
+
+/** 确认异常：落 OMS 可见异常单，reason 必填（确认异常口径） */
+export function confirmWmsOutboundAbnormal(
+  client: ApiClient,
+  outboundOrderId: number,
+  reason: string,
+): Promise<OutboundOrderDto> {
+  return client.post<OutboundOrderDto>(
+    `/api/wms/outbound-orders/${outboundOrderId}/confirm-abnormal`,
+    undefined,
+    { reason },
+  )
+}
+
+/** 复核扫码/手工录入双通道：channel 缺省 SCAN，未命中/截单等回后端明示原文 */
+export function reviewScanWmsOutbound(
+  client: ApiClient,
+  outboundOrderId: number,
+  code: string,
+  channel: 'SCAN' | 'MANUAL' = 'SCAN',
+): Promise<OutboundOrderDto> {
+  return client.post<OutboundOrderDto>(`/api/wms/outbound-orders/${outboundOrderId}/review-scan`, {
+    code,
+    channel,
+  })
+}
+
+/** 整单复核通过（验货完成，与扫码复核共用同一标记） */
+export function inspectWmsOutbound(
+  client: ApiClient,
+  outboundOrderId: number,
+): Promise<OutboundOrderDto> {
+  return client.post<OutboundOrderDto>(`/api/wms/outbound-orders/${outboundOrderId}/inspect`)
+}
+
+/** 称重：actualWeightKg 值域由后端校验，失败回明示原文 */
+export function weighWmsOutbound(
+  client: ApiClient,
+  outboundOrderId: number,
+  actualWeightKg: number,
+): Promise<OutboundOrderDto> {
+  return client.post<OutboundOrderDto>(`/api/wms/outbound-orders/${outboundOrderId}/weigh`, {
+    actualWeightKg,
+  })
+}
+
+export interface WmsParcelPayload {
+  weightKg: number
+  lengthCm?: number | null
+  widthCm?: number | null
+  heightCm?: number | null
+  trackingNo?: string | null
+}
+
+/** 打包（多包裹）：逐箱重量必填，包裹序号在既有包裹后续排 */
+export function packWmsOutbound(
+  client: ApiClient,
+  outboundOrderId: number,
+  parcels: WmsParcelPayload[],
+): Promise<OutboundParcelDto[]> {
+  return client.post<OutboundParcelDto[]>(
+    `/api/wms/outbound-orders/${outboundOrderId}/pack`,
+    parcels,
+  )
+}
+
+/** 移除包裹：已出库包裹等不可移除情形回后端明示原文 */
+export function removeWmsParcel(
+  client: ApiClient,
+  outboundOrderId: number,
+  parcelNo: number,
+): Promise<OutboundParcelDto> {
+  return client.post<OutboundParcelDto>(
+    `/api/wms/outbound-orders/${outboundOrderId}/parcels/${parcelNo}/remove`,
+  )
+}
+
+const WAVE_STATUS_FROM_API: Record<string, WaveRecord['status']> = {
+  OPEN: 'picking',
+  PICKING_DONE: 'picking_done',
+  COMPLETED: 'picking_done',
+  DISSOLVED: 'dissolved',
+}
+
+/**
+ * 波次 DTO → 页面记录：台账走真列表面（§139），orderCount 为服务端波内
+ * 订单数（空波次 0）；订单代码由出库单列表回填（列表行不含订单明细）；
+ * 后端无拣货员字段，picker 如实 null 不造数。
+ */
+export function waveFromDto(
+  dto: WmsWaveDto,
+  ctx: { warehouseCode: string; orderCodes: string[]; orderCount?: number },
+): WaveRecord & { id: number } {
+  return {
+    id: dto.id,
+    code: dto.docNo,
+    warehouseCode: ctx.warehouseCode,
+    ruleName: dto.ruleName,
+    orderCodes: [...ctx.orderCodes],
+    orderCount: ctx.orderCount,
+    status: WAVE_STATUS_FROM_API[dto.status] ?? 'picking',
+    picker: null,
+  }
+}
+
+/**
+ * 拣货行 DTO → 页面行：库位代码经目录回填（未命中回落数值 ID）；
+ * SUMMARY 行无单订单归属，订单列以波内订单全集呈现（聚合口径）。
+ */
+export function pickLineFromDto(
+  dto: WmsPickLineDto,
+  ctx: {
+    orderCodeById?: ReadonlyMap<number, string>
+    locationCodeById?: ReadonlyMap<number, string>
+    waveOrderCodes?: string[]
+  },
+): PickLine {
+  const orderCodes =
+    dto.outboundOrderId === null || dto.outboundOrderId === undefined
+      ? [...(ctx.waveOrderCodes ?? [])]
+      : [ctx.orderCodeById?.get(dto.outboundOrderId) ?? `出库单ID:${dto.outboundOrderId}`]
+  return {
+    sku: dto.sku,
+    locationCode:
+      dto.locationId === null || dto.locationId === undefined
+        ? ''
+        : (ctx.locationCodeById?.get(dto.locationId) ?? `库位ID:${dto.locationId}`),
+    qty: dto.qty,
+    orderCodes,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// OMP 任务中心（GET /api/omp/tasks、GET /api/omp/tasks/{id}）
+// ---------------------------------------------------------------------------
+
+/** 与后端 AsyncTask 实体逐字对齐（fileContent 为 base64 字节，列表行可为 null） */
+export interface AsyncTaskDto {
+  id: number
+  tenantId?: number
+  type: string
+  status: string
+  dataSource: string
+  docCount: number
+  successCount: number
+  failureCount: number
+  failureReason: string | null
+  fileName: string | null
+  fileContent: string | null
+  createdAt?: string
+  updatedAt?: string
+}
+
+/** 任务中心列表：可按 type 过滤（BILL_EXPORT / RECALCULATION） */
+export function listOmpTasks(client: ApiClient, type?: string): Promise<AsyncTaskDto[]> {
+  return client.get<AsyncTaskDto[]>('/api/omp/tasks', { type })
+}
+
+/** 任务详情：失败原因在 failureReason，成功文件字节在 fileContent */
+export function getOmpTask(client: ApiClient, id: number): Promise<AsyncTaskDto> {
+  return client.get<AsyncTaskDto>(`/api/omp/tasks/${id}`)
+}
+
+/** 任务 DTO → 页面记录：未知 type/status 如实回落既有枚举首值不丢行 */
+export function asyncTaskFromDto(dto: AsyncTaskDto): AsyncTaskRecord {
+  return {
+    id: dto.id,
+    type: dto.type === 'RECALCULATION' ? 'RECALCULATION' : 'BILL_EXPORT',
+    status: dto.status === 'FAILED' ? 'FAILED' : 'SUCCESS',
+    dataSource: dto.dataSource,
+    docCount: dto.docCount,
+    successCount: dto.successCount,
+    failureCount: dto.failureCount,
+    failureReason: dto.failureReason,
+    fileName: dto.fileName,
+    fileContent: dto.fileContent,
+    createdAtIso: dto.createdAt ?? '',
+  }
 }

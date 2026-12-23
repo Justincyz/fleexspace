@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { confirmBox } from '../confirm'
 import {
@@ -7,8 +7,19 @@ import {
   MOCK_OUTBOUND_ORDERS,
   shipBlockers,
   type OutboundOrderRecord,
+  customerCodeDirectory,
+  getApiClient,
+  isRealApiMode,
+  listWmsCustomers,
+  listWmsOutboundOrders,
+  pageErrorText,
+  quickCompleteWmsOutbound,
+  wmsQueueRowFromDto,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
+
+/** §107 接线一：real 候选单/快捷出库走服务端，逐单失败明示不静默跳过 */
+const realMode = isRealApiMode()
 
 /**
  * WMS 快捷出库（第 4 波 #32）：列表批量动作 + 确认弹窗；
@@ -16,11 +27,44 @@ import { session } from '../session'
  */
 const warehouseCode = computed(() => session.currentWarehouseCode)
 const orders = ref<OutboundOrderRecord[]>(
-  MOCK_OUTBOUND_ORDERS.map((o) => ({
-    ...o,
-    lines: o.lines.map((l) => ({ ...l })),
-    parcels: o.parcels.map((p) => ({ ...p })),
-  })),
+  realMode
+    ? []
+    : MOCK_OUTBOUND_ORDERS.map((o) => ({
+        ...o,
+        lines: o.lines.map((l) => ({ ...l })),
+        parcels: o.parcels.map((p) => ({ ...p })),
+      })),
+)
+const loadError = ref('')
+async function loadOrders() {
+  const warehouseId = sessionContext().warehouseId
+  if (warehouseId === undefined) {
+    loadError.value = '会话上下文缺失：无当前仓 warehouseId，无法加载快捷出库候选单'
+    return
+  }
+  try {
+    const client = getApiClient()
+    const [rows, customers] = await Promise.all([
+      listWmsOutboundOrders(client, warehouseId),
+      listWmsCustomers(client),
+    ])
+    const directory = customerCodeDirectory(customers)
+    orders.value = rows.map((r) =>
+      wmsQueueRowFromDto(r, { warehouseCode: warehouseCode.value, customerCodeById: directory }),
+    )
+    loadError.value = ''
+  } catch (error) {
+    loadError.value = `快捷出库候选单加载失败：${pageErrorText(error)}`
+  }
+}
+onMounted(() => {
+  if (realMode) void loadOrders()
+})
+watch(
+  () => session.currentWarehouseCode,
+  () => {
+    if (realMode) void loadOrders()
+  },
 )
 const candidates = computed(() =>
   orders.value.filter(
@@ -59,11 +103,25 @@ async function runQuick(codes: string[]) {
   for (const code of codes) {
     const order = orders.value.find((o) => o.code === code)
     if (!order) continue
+    if (realMode) {
+      try {
+        await quickCompleteWmsOutbound(getApiClient(), order.id)
+        ElMessage.success(`${code}：快捷出库已落服务端`)
+      } catch (error) {
+        loadError.value = `${code} 快捷出库失败：${pageErrorText(error)}`
+        ElMessage.error(loadError.value)
+      }
+      continue
+    }
     const res = completeOutbound(order)
     const idx = orders.value.findIndex((o) => o.code === code)
     if (idx >= 0) orders.value[idx] = res.order
     if (res.ok) ElMessage.success(`${code}：${res.message}`)
     else ElMessage.error(`${code}：${res.message}`)
+  }
+  if (realMode) {
+    selectedCodes.value = []
+    await loadOrders()
   }
 }
 </script>
@@ -71,6 +129,14 @@ async function runQuick(codes: string[]) {
 <template>
   <div>
     <h2 class="page-title">快捷出库</h2>
+    <el-alert
+      v-if="loadError"
+      type="error"
+      :closable="false"
+      style="margin-bottom: 12px"
+      data-testid="wms-quick-outbound-error"
+      :title="loadError"
+    />
     <el-button
       type="primary"
       data-testid="wms-quick-outbound-batch-submit"

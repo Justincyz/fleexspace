@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { confirmBox } from '../confirm'
 import {
@@ -10,8 +10,24 @@ import {
   MOCK_PUTAWAY_ORDERS,
   putawayProgress,
   type PutawayOrderRecord,
+  completeWmsPutawayLine,
+  getApiClient,
+  isRealApiMode,
+  listWmsLocations,
+  listWmsProducts,
+  listWmsPutawayLines,
+  listWmsPutawayOrdersByWarehouse,
+  locationCodeDirectory,
+  pageErrorText,
+  productSkuDirectory,
+  putawayLineFromDto,
+  putawayOrderFromDto,
+  type LocationDirectoryEntryDto,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
+
+/** §109 真列表：real 上架台账走 GET /api/wms/putaway-orders 按仓列表面，明细/完成行落服务端 */
+const realMode = isRealApiMode()
 
 /**
  * 上架页（第 3 波 #21）：上架单列表 → 明细。
@@ -19,17 +35,62 @@ import { session } from '../session'
  * 部分上架不生成费用单（提示口径在 shared feeDocState，页面只呈现）。
  */
 const putaways = ref<PutawayOrderRecord[]>(
-  MOCK_PUTAWAY_ORDERS.map((p) => ({ ...p, lines: p.lines.map((l) => ({ ...l })) })),
+  realMode ? [] : MOCK_PUTAWAY_ORDERS.map((p) => ({ ...p, lines: p.lines.map((l) => ({ ...l })) })),
+)
+const loadError = ref('')
+const realLocations = ref<LocationDirectoryEntryDto[]>([])
+const skuDirectory = ref<Map<number, string>>(new Map())
+async function loadPutaways() {
+  const warehouseId = sessionContext().warehouseId
+  if (warehouseId === undefined) {
+    loadError.value = '会话上下文缺失：无当前仓 warehouseId，无法加载上架单'
+    return
+  }
+  try {
+    const client = getApiClient()
+    const [rows, locations, products] = await Promise.all([
+      listWmsPutawayOrdersByWarehouse(client, warehouseId),
+      listWmsLocations(client, warehouseId),
+      listWmsProducts(client, warehouseId),
+    ])
+    realLocations.value = locations.filter((l) => l.enabled && !l.systemVirtual)
+    skuDirectory.value = productSkuDirectory(products)
+    putaways.value = rows.map((r) =>
+      putawayOrderFromDto(r.putawayOrder, {
+        inboundOrderCode: r.inboundDocNo,
+        warehouseCode: session.currentWarehouseCode,
+        customerId: r.customerId,
+      }),
+    )
+    loadError.value = ''
+  } catch (error) {
+    loadError.value = `上架单加载失败：${pageErrorText(error)}`
+  }
+}
+onMounted(() => {
+  if (realMode) void loadPutaways()
+})
+watch(
+  () => session.currentWarehouseCode,
+  () => {
+    if (realMode) {
+      selectedCode.value = ''
+      void loadPutaways()
+    }
+  },
 )
 const selectedCode = ref('')
 const selected = computed(() => putaways.value.find((p) => p.code === selectedCode.value))
 const locations = computed(() =>
-  listLocations(session.currentWarehouseCode).filter((l) => !l.system),
+  realMode
+    ? realLocations.value.map((l) => ({ id: String(l.id), code: l.code }))
+    : listLocations(session.currentWarehouseCode).filter((l) => !l.system),
 )
 const inputs = reactive<Record<string, number>>({})
 
 /** 费用单口径按「上架单实时进度合并回入库单」计算，页面不散写口径 */
 const inboundOrder = computed(() => {
+  if (realMode) return undefined
   const base = MOCK_INBOUND_ORDERS.find((o) => o.code === selected.value?.inboundOrderCode)
   if (!base || !selected.value) return base
   const po = selected.value
@@ -44,9 +105,27 @@ const inboundOrder = computed(() => {
 const fee = computed(() => (inboundOrder.value ? feeDocState(inboundOrder.value) : null))
 const progress = computed(() => (selected.value ? putawayProgress(selected.value) : null))
 
-function pick(code: string) {
+async function pick(code: string) {
   selectedCode.value = code
   for (const k of Object.keys(inputs)) delete inputs[k]
+  if (realMode && selected.value?.id !== undefined) {
+    try {
+      const lines = await listWmsPutawayLines(getApiClient(), selected.value.id)
+      selected.value.lines = lines.map((dto) =>
+        putawayLineFromDto(dto, {
+          skuByProductId: skuDirectory.value,
+          locationCodeById: locationCodeDirectory(realLocations.value),
+        }),
+      )
+      // 服务端未预置库位时默认首个真实库位，提交前可改选
+      for (const line of selected.value.lines) {
+        if (!line.locationCode) line.locationCode = realLocations.value[0]?.code ?? ''
+      }
+      loadError.value = ''
+    } catch (error) {
+      loadError.value = `上架明细加载失败：${pageErrorText(error)}`
+    }
+  }
   for (const line of selected.value?.lines ?? []) inputs[line.sku] = line.qty - line.putawayQty
 }
 
@@ -58,6 +137,30 @@ async function submitLine(sku: string) {
   const qty = inputs[sku] ?? 0
   if (qty <= 0) return ElMessage.error('上架数量必须大于 0')
   if (line.putawayQty + qty > line.qty) return ElMessage.error('上架数量超过待上架量')
+  if (realMode) {
+    const location = realLocations.value.find((l) => l.code === line.locationCode)
+    if (po.id === undefined || line.id === undefined || !location)
+      return ElMessage.error('上架行或目标库位缺服务端 id，无法提交')
+    try {
+      await completeWmsPutawayLine(getApiClient(), po.id, {
+        lineId: line.id,
+        locationId: location.id,
+        qty,
+      })
+      await pick(po.code)
+      await loadPutaways()
+      const refreshed = putaways.value.find((p) => p.code === po.code)
+      if (refreshed) {
+        selectedCode.value = refreshed.code
+        await pick(refreshed.code)
+      }
+      loadError.value = ''
+      ElMessage.success('上架已落服务端')
+    } catch (error) {
+      loadError.value = `上架提交失败：${pageErrorText(error)}`
+    }
+    return
+  }
   const mixed = mixedSkusAtLocation(line.locationCode, sku)
   if (mixed.length) {
     try {
@@ -99,6 +202,14 @@ function addLine() {
 <template>
   <div>
     <h2 class="page-title">上架（{{ session.currentWarehouseCode }}）</h2>
+    <el-alert
+      v-if="loadError"
+      type="error"
+      :closable="false"
+      style="margin-bottom: 12px"
+      data-testid="wms-putaway-error"
+      :title="loadError"
+    />
     <el-table
       data-testid="wms-putaway-table"
       :data="putaways"
@@ -175,7 +286,11 @@ function addLine() {
           </template>
         </el-table-column>
       </el-table>
-      <el-button class="add-btn" data-testid="wms-putaway-add-line" @click="addLine"
+      <el-button
+        v-if="!realMode"
+        class="add-btn"
+        data-testid="wms-putaway-add-line"
+        @click="addLine"
         >添加一行</el-button
       >
       <el-alert

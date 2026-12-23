@@ -391,6 +391,10 @@ export function confirmOverageByCustomer(disc: DiscrepancyRecord): DiscrepancyRe
 // ---------------------------------------------------------------------------
 
 export interface PutawayLine {
+  /** real 服务端行 id（complete-line 寻址；mock 缺省） */
+  id?: number
+  productId?: number
+  locationId?: number | null
   sku: string
   /** 待上架量 = 实收 − 已上架 */
   qty: number
@@ -399,6 +403,11 @@ export interface PutawayLine {
 }
 
 export interface PutawayOrderRecord {
+  /** real 服务端 id（明细/complete-line 寻址；mock 缺省） */
+  id?: number
+  inboundOrderId?: number
+  /** real 按仓列表面回填客户 id（§139；mock 缺省） */
+  customerId?: number
   code: string
   inboundOrderCode: string
   warehouseCode: string

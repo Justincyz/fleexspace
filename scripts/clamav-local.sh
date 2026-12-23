@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # clamav-local.sh — 本地自建 ClamAV 装配（D0014 §6、D0017 B4）
 #
-# 口径：公告附件病毒扫描自建 ClamAV，clamd 同机/内网 TCP 3310，
-# 应用以 FLEEX_ANNOUNCEMENT_ATTACHMENT_SCAN_PROVIDER=clamav 装配
+# 口径：公告附件病毒扫描自建 ClamAV，clamd 同机 Unix socket
+# （$CLAM_HOME/run/clamd.sock，D-TE-01 单机优先路）+ TCP 3310 兼容路，
+# 应用以 FLEEX_ANNOUNCEMENT_ATTACHMENT_SCAN_PROVIDER=clamav 装配、
+# FLEEX_CLAMAV_SOCKET_PATH 指向 Unix socket 时不经 TCP。
 # ClamAvAttachmentVirusScanner（INSTREAM 流式扫描、命中 QUARANTINED
 # 隔离、扫描器不可用 fail-closed 拒收、require-scan 强制生效）。
 # 生产部署：系统包 clamav-daemon + clamav-freshclam（freshclam 定时
@@ -38,6 +40,8 @@ LogFile $CLAM_HOME/run/clamd.log
 PidFile $CLAM_HOME/run/clamd.pid
 TCPSocket 3310
 TCPAddr 127.0.0.1
+LocalSocket $CLAM_HOME/run/clamd.sock
+LocalSocketMode 666
 Foreground false
 User root
 StreamMaxLength 25M

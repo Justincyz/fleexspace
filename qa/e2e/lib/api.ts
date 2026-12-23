@@ -1166,3 +1166,217 @@ export async function createFreightSetupFixture(): Promise<{
   });
   return { schemeName, templateName, fuelName };
 }
+
+/**
+ * 第 106 轮剩余契约面夹具：经 OMP REST 建唯一分区方案+运费
+ * 模板（导入两分区两段段表）+燃油表（乱序追加两段）+物流费
+ * +附加费（携带最低计费重 10、窗口/省州子行），运费设置
+ * 段表/燃油段回读呈现与附加费编辑断言全走页面。
+ */
+export async function createFreightGaps2Fixture(): Promise<{
+  templateName: string;
+  fuelName: string;
+  freightName: string;
+  surchargeId: number;
+  surchargeName: string;
+}> {
+  const token = await employeeToken();
+  const suffix = `${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`.toUpperCase();
+  const schemeName = `R106分区${suffix}`;
+  const templateName = `R106模板${suffix}`;
+  const fuelName = `R106燃油${suffix}`;
+  const freightName = `R106物流费${suffix}`;
+  const surchargeName = `R106附加费${suffix}`;
+  const scheme = await api<{ scheme: { id: number } }>('POST', '/api/omp/freight/zone-schemes', {
+    token,
+    body: {
+      name: schemeName,
+      country: 'US',
+      rows: [
+        { zoneCode: 'Z2', matchType: 'RANGE', zipFrom: '90000', zipTo: '96199' },
+        { zoneCode: 'Z3', matchType: 'RANGE', zipFrom: '97000', zipTo: '97999' },
+      ],
+    },
+  });
+  const template = await api<{ id: number }>('POST', '/api/omp/freight/templates', {
+    token,
+    body: {
+      name: templateName,
+      zoneSchemeId: scheme.scheme.id,
+      method: 'BAND_TOTAL',
+      unitSystem: 'KG',
+      divisor: 5000,
+      weightCarry: false,
+    },
+  });
+  await api('POST', `/api/omp/freight/templates/${template.id}/bands/import`, {
+    token,
+    body: {
+      targetUnit: 'KG',
+      overwriteConfirmed: false,
+      rows: [
+        { rowNo: 1, endWeight: 2, unit: 'KG', priceByZone: { Z3: 8.5, Z2: 7.25 } },
+        { rowNo: 2, endWeight: 1, unit: 'KG', priceByZone: { Z3: 6.5, Z2: 5.25 } },
+      ],
+    },
+  });
+  const fuel = await api<{ id: number }>('POST', '/api/omp/freight/fuel-rate-tables', {
+    token,
+    body: { sourceCode: `R106-${suffix}`, name: fuelName },
+  });
+  await api('POST', `/api/omp/freight/fuel-rate-tables/${fuel.id}/rows`, {
+    token,
+    body: { periodFrom: '2026-02-01', periodTo: '2026-02-28', ratePct: 31.5 },
+  });
+  await api('POST', `/api/omp/freight/fuel-rate-tables/${fuel.id}/rows`, {
+    token,
+    body: { periodFrom: '2026-01-01', periodTo: '2026-01-31', ratePct: 29.25 },
+  });
+  const freight = await api<{ id: number }>('POST', '/api/omp/freight/freights', {
+    token,
+    body: {
+      name: freightName,
+      channelCode: `R106-${suffix}`,
+      method: 'BAND_TOTAL',
+      unitSystem: 'KG',
+      divisor: 5000,
+      weightCarry: false,
+    },
+  });
+  await api('POST', '/api/omp/freight/surcharges', {
+    token,
+    body: {
+      freightId: freight.id,
+      name: surchargeName,
+      category: 'GENERAL',
+      calcType: 'FIXED',
+      amount: 5.5,
+      minBillingWeight: 10,
+      sortOrder: 3,
+      windows: [{ fromDate: '2026-11-01', toDate: '2026-12-31' }],
+      provinceRates: [{ province: 'CA', ratePct: 2.5 }],
+    },
+  });
+  const views = await api<Array<{ surcharge: { id: number; name: string } }>>(
+    'GET',
+    `/api/omp/freight/freights/${freight.id}/surcharges`,
+    { token },
+  );
+  const view = views.find((v) => v.surcharge.name === surchargeName);
+  if (!view) throw new Error(`R106 夹具附加费回读缺失：${JSON.stringify(views)}`);
+  return { templateName, fuelName, freightName, surchargeId: view.surcharge.id, surchargeName };
+}
+
+/**
+ * 第 109 轮夹具：种子仓预置一单认领（跟踪号带时间戳），到仓扫描页
+ * 真列表（backend §139）应回读呈现既有台账，非本次会话创建。
+ */
+export async function createClaimFixture(): Promise<{ trackingNo: string }> {
+  const token = await employeeToken();
+  const locations = await api<Array<{ id: number; code: string }>>(
+    'GET',
+    `/api/wms/locations?warehouseId=${SEED_WAREHOUSE_ID}`,
+    { token },
+  );
+  if (!locations.length) throw new Error('种子仓无库位，认领夹具不可建');
+  const trackingNo = `R109-E2E-${Date.now().toString(36).toUpperCase()}`;
+  await api('POST', '/api/wms/claims', {
+    token,
+    body: {
+      warehouseId: SEED_WAREHOUSE_ID,
+      trackingNo,
+      stagingLocationId: locations[0].id,
+    },
+  });
+  return { trackingNo };
+}
+
+/**
+ * 第 110 轮夹具：种子仓预置 12 单认领（跟踪号同前缀），到仓扫描页
+ * 分页控件（frontend §110）总数应 ≥12、翻第二页换行呈现。
+ */
+export async function createClaimPageFixture(): Promise<{ prefix: string }> {
+  const token = await employeeToken();
+  const locations = await api<Array<{ id: number; code: string }>>(
+    'GET',
+    `/api/wms/locations?warehouseId=${SEED_WAREHOUSE_ID}`,
+    { token },
+  );
+  if (!locations.length) throw new Error('种子仓无库位，认领分页夹具不可建');
+  const prefix = `R110-E2E-${Date.now().toString(36).toUpperCase()}`;
+  for (let i = 1; i <= 12; i += 1) {
+    await api('POST', '/api/wms/claims', {
+      token,
+      body: {
+        warehouseId: SEED_WAREHOUSE_ID,
+        trackingNo: `${prefix}-${String(i).padStart(2, '0')}`,
+        stagingLocationId: locations[0].id,
+      },
+    });
+  }
+  return { prefix };
+}
+
+/**
+ * 第 110 轮夹具：新建非免审客户 → 设备信任补行（同子账号夹具写例外）
+ * → OMS 登录建带尺寸产品（PENDING_REVIEW 入 OMP 产品审核队列，
+ * frontend §110 尺寸/重量/体积重列消费目录字段）。
+ */
+export async function createPendingProductFixture(): Promise<{ sku: string }> {
+  const empToken = await employeeToken();
+  const suffix = `${Date.now().toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`.toLowerCase();
+  const account = `r110c${suffix}`.slice(0, 32);
+  const customer = await api<{ id: number }>('POST', '/api/omp/customers', {
+    token: empToken,
+    body: {
+      name: `R110非免审客户-${suffix}`,
+      adminAccount: account,
+      adminPassword: OMS_CUSTOMER.password,
+      email: `${account}@example.com`,
+      phone: '13900000000',
+      productReviewExempt: false,
+      overseasWarehouseCustomer: true,
+      usableWarehouseIds: [SEED_WAREHOUSE_ID],
+    },
+  });
+  await api('POST', `/api/omp/customers/${customer.id}/status`, {
+    token: empToken,
+    body: { target: 'ACTIVE' },
+  });
+  await runSql(
+    `INSERT INTO oms_trusted_device (tenant_id, created_at, updated_at, created_by, account_id, device_id) ` +
+      `SELECT ${SEED_TENANT_ID}, now(), now(), 'qa-e2e-fixture', id, ${sqlStr(OMS_TRUSTED_DEVICE_ID)} ` +
+      `FROM oms_account WHERE tenant_id=${SEED_TENANT_ID} AND account=${sqlStr(account)} ` +
+      `AND NOT EXISTS (SELECT 1 FROM oms_trusted_device d WHERE d.account_id=oms_account.id AND d.device_id=${sqlStr(OMS_TRUSTED_DEVICE_ID)}) ` +
+      `RETURNING id`,
+  );
+  const login = await api<{ stage: string; token?: string }>('POST', '/api/oms/auth/login', {
+    body: { account, password: OMS_CUSTOMER.password, deviceId: OMS_TRUSTED_DEVICE_ID },
+  });
+  if (login.stage !== 'SUCCESS' || !login.token) {
+    throw new Error(`R110 非免审客户登录未直达：stage=${login.stage}`);
+  }
+  const sku = `R110-DIM-${suffix.toUpperCase()}`.slice(0, 48);
+  const created = await api<{ id: number; sku: string; status: string }>(
+    'POST',
+    `/api/oms/products?customerId=${customer.id}&account=${encodeURIComponent(account)}`,
+    {
+      token: login.token,
+      body: {
+        sku,
+        name: `R110 尺寸产品 ${suffix}`,
+        lengthCm: 30,
+        widthCm: 20,
+        heightCm: 10,
+        weightKg: 1.5,
+        declaredPrice: 9.9,
+        origin: 'CN',
+        type: 'GENERAL',
+      },
+    },
+  );
+  if (created.status !== 'PENDING_REVIEW') {
+    throw new Error(`R110 产品应待审核入队，实际 ${created.status}`);
+  }
+  return { sku };
+}

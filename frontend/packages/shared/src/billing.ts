@@ -119,6 +119,8 @@ export interface AsyncTaskRecord {
   failureCount: number
   failureReason: string | null
   fileName: string | null
+  /** 任务详情回读的文件字节（base64）；列表行不载，缺省 undefined */
+  fileContent?: string | null
   createdAtIso: string
 }
 

@@ -66,10 +66,12 @@ test.describe('第 62 轮 · OMP A14/A15/A17/A19/A20 页面腿', () => {
   });
 
   test('A17 分区行添加行内补齐与删除', async ({ page }) => {
-    // §103 口径：分区方案契约无列表面，real 清空演示并明示登记，不呈演示行
+    // §105 口径：分区方案/模板/燃油均 real 回读（backend §135/§136），
+    // 本例时点种子无方案，分区表不呈现演示行
     await page.goto('/#/freight/zones');
     await expect(page.getByTestId('omp-freight-setup-real-note')).toBeVisible();
-    await expect(page.getByTestId('omp-freight-setup-real-note')).toContainText('不呈演示数据');
+    await expect(page.getByTestId('omp-freight-setup-real-note')).toContainText('分区方案（含分区行）');
+    await expect(page.getByTestId('omp-freight-setup-real-note')).toContainText('模板段表与燃油费率段均回读呈现');
     await expect(page.getByTestId('omp-freight-setup-zones-table')).toHaveCount(0);
     await expect(page.getByTestId('omp-freight-setup-error')).toHaveCount(0);
   });

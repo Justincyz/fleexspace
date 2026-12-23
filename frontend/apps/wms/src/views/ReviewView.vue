@@ -1,13 +1,27 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
+  customerCodeDirectory,
+  getApiClient,
+  getWmsOutboundOrderDetail,
   inspectOrder,
+  inspectWmsOutbound,
+  listWmsCustomers,
+  listWmsOutboundOrders,
   MOCK_OUTBOUND_ORDERS,
+  pageErrorText,
   reviewScan,
+  reviewScanWmsOutbound,
+  wmsOutboundDetailToRow,
+  wmsQueueRowFromDto,
   type OutboundOrderRecord,
+  isRealApiMode,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
+
+/** §108 接线二：real 待复核单/详情回读，扫码·验货走服务端，mock 本地同语义 */
+const realMode = isRealApiMode()
 
 /**
  * WMS 复核 / 验货工作站（第 4 波 #31，双通道）：
@@ -18,11 +32,13 @@ import { session } from '../session'
 const props = defineProps<{ mode: 'order' | 'package' }>()
 const warehouseCode = computed(() => session.currentWarehouseCode)
 const orders = ref<OutboundOrderRecord[]>(
-  MOCK_OUTBOUND_ORDERS.map((o) => ({
-    ...o,
-    lines: o.lines.map((l) => ({ ...l })),
-    parcels: o.parcels.map((p) => ({ ...p })),
-  })),
+  realMode
+    ? []
+    : MOCK_OUTBOUND_ORDERS.map((o) => ({
+        ...o,
+        lines: o.lines.map((l) => ({ ...l })),
+        parcels: o.parcels.map((p) => ({ ...p })),
+      })),
 )
 const candidates = computed(() =>
   orders.value.filter(
@@ -32,14 +48,93 @@ const candidates = computed(() =>
 const selectedCode = ref('')
 const selected = computed(() => orders.value.find((o) => o.code === selectedCode.value))
 const scanInput = ref('')
+const loadError = ref('')
+
+async function loadRealDetail(code: string) {
+  const row = orders.value.find((o) => o.code === code)
+  if (!row) return
+  try {
+    const warehouseId = sessionContext().warehouseId
+    if (warehouseId === undefined) {
+      loadError.value = '会话上下文缺失：无当前仓 warehouseId，无法加载订单详情'
+      return
+    }
+    const detail = await getWmsOutboundOrderDetail(getApiClient(), row.id, warehouseId)
+    const idx = orders.value.findIndex((o) => o.id === row.id)
+    if (idx >= 0) {
+      orders.value[idx] = wmsOutboundDetailToRow(detail, {
+        warehouseCode: session.currentWarehouseCode,
+        customerCodeById: new Map([[detail.order.customerId, row.customerCode]]),
+      })
+    }
+  } catch (error) {
+    loadError.value = `订单详情加载失败：${pageErrorText(error)}`
+  }
+}
+
+async function loadReal() {
+  const warehouseId = sessionContext().warehouseId
+  if (warehouseId === undefined) {
+    loadError.value = '会话上下文缺失：无当前仓 warehouseId，无法加载出库单'
+    return
+  }
+  try {
+    const client = getApiClient()
+    const [rows, customers] = await Promise.all([
+      listWmsOutboundOrders(client, warehouseId),
+      listWmsCustomers(client),
+    ])
+    const directory = customerCodeDirectory(customers)
+    orders.value = rows.map((r) =>
+      wmsQueueRowFromDto(r, {
+        warehouseCode: session.currentWarehouseCode,
+        customerCodeById: directory,
+      }),
+    )
+    loadError.value = ''
+    if (selectedCode.value) await loadRealDetail(selectedCode.value)
+  } catch (error) {
+    loadError.value = `出库单加载失败：${pageErrorText(error)}`
+  }
+}
+onMounted(() => {
+  if (realMode) void loadReal()
+})
+watch(
+  () => session.currentWarehouseCode,
+  () => {
+    if (realMode) void loadReal()
+  },
+)
+watch(selectedCode, (code) => {
+  if (realMode && code) void loadRealDetail(code)
+})
+
 
 function replace(next: OutboundOrderRecord) {
   const idx = orders.value.findIndex((o) => o.code === next.code)
   if (idx >= 0) orders.value[idx] = next
 }
 
-function doScan(channel: 'scan' | 'manual') {
+async function doScan(channel: 'scan' | 'manual') {
   if (!selected.value) return ElMessage.error('请先选择待复核订单')
+  if (realMode) {
+    try {
+      await reviewScanWmsOutbound(
+        getApiClient(),
+        selected.value.id,
+        scanInput.value.trim(),
+        channel === 'scan' ? 'SCAN' : 'MANUAL',
+      )
+      ElMessage.success(`${channel === 'scan' ? '扫码枪' : '人工录入'}：复核 +1`)
+      scanInput.value = ''
+      await loadRealDetail(selected.value.code)
+    } catch (error) {
+      loadError.value = `复核扫码失败：${pageErrorText(error)}`
+      ElMessage.error(loadError.value)
+    }
+    return
+  }
   const res = reviewScan(selected.value, scanInput.value.trim())
   replace(res.order)
   scanInput.value = ''
@@ -47,8 +142,19 @@ function doScan(channel: 'scan' | 'manual') {
   else ElMessage.error(res.message)
 }
 
-function doInspect() {
+async function doInspect() {
   if (!selected.value) return ElMessage.error('请先选择订单')
+  if (realMode) {
+    try {
+      await inspectWmsOutbound(getApiClient(), selected.value.id)
+      ElMessage.success('验货完成：已转待出库')
+      await loadReal()
+    } catch (error) {
+      loadError.value = `整单验货失败：${pageErrorText(error)}`
+      ElMessage.error(loadError.value)
+    }
+    return
+  }
   const res = inspectOrder(selected.value)
   replace(res.order)
   if (res.ok) ElMessage.success(res.message)
@@ -59,6 +165,14 @@ function doInspect() {
 <template>
   <div>
     <h2 class="page-title">{{ props.mode === 'package' ? '包裹验货' : '复核' }}工作站</h2>
+    <el-alert
+      v-if="loadError"
+      type="error"
+      :closable="false"
+      style="margin-bottom: 12px"
+      data-testid="wms-review-error"
+      :title="loadError"
+    />
     <el-select
       v-model="selectedCode"
       placeholder="选择待复核订单"

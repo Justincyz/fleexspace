@@ -92,9 +92,9 @@ test.describe('第 63 轮 · OMP B1/B3/B5/A16 页面腿', () => {
     await expect(page.locator('body')).toContainText(/尺寸（(cm|in)）/);
     await expect(page.locator('body')).toContainText('逐箱重量（lb）');
     await page.goto('/#/freight/templates');
-    // §104 口径：模板列表面已补齐（backend §135），段表无回读面不呈演示段
+    // §105 口径：模板段表回读面已补齐（backend §136），段表回读呈现
     await expect(page.getByTestId('omp-freight-setup-real-note')).toBeVisible();
-    await expect(page.getByTestId('omp-freight-setup-real-note')).toContainText('模板段表与燃油费率段无回读面');
+    await expect(page.getByTestId('omp-freight-setup-real-note')).toContainText('模板段表与燃油费率段均回读呈现');
   });
 
   test('B5 看板自定义勾选人效保存后未采集呈现', async ({ page }) => {
@@ -115,11 +115,11 @@ test.describe('第 63 轮 · OMP B1/B3/B5/A16 页面腿', () => {
   });
 
   test('A16 xlsx 段表导入矩阵式落表、长表式原子失败定位不落表', async ({ page }) => {
-    // §104 口径：模板列表来自服务端（backend §135），段表无回读面不呈演示数据
+    // §105 口径：模板列表与段表均来自服务端（backend §135/§136）
     await page.goto('/#/freight/templates');
     await expect(page.getByTestId('omp-freight-setup-real-note')).toBeVisible();
     await expect(page.getByTestId('omp-freight-setup-real-note')).toContainText('运费模板列表');
-    await expect(page.getByTestId('omp-freight-setup-real-note')).toContainText('不呈演示数据');
+    await expect(page.getByTestId('omp-freight-setup-real-note')).toContainText('模板段表与燃油费率段均回读呈现');
     await expect(page.getByTestId('omp-freight-setup-error')).toHaveCount(0);
   });
 });

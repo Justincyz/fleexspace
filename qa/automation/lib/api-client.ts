@@ -556,6 +556,40 @@ export class FleexClient {
     return this.empPost('/api/wms/waves/manual', orderIds);
   }
 
+  /** WMS 波次真列表（backend §139，含空波次，行 {wave, orderCount}）。 */
+  async listWmsWaves(warehouseId: number, status?: string) {
+    const qs = status ? `&status=${encodeURIComponent(status)}` : '';
+    return this.empGet(`/api/wms/waves?warehouseId=${warehouseId}${qs}`);
+  }
+
+  /** WMS 认领单真列表（backend §139，本仓定界分页）。 */
+  async listWmsClaims(params: {
+    warehouseId: number;
+    status?: string;
+    keyword?: string;
+    page?: number;
+    size?: number;
+  }) {
+    const qs = new URLSearchParams(
+      Object.entries(params)
+        .filter(([, v]) => v !== undefined)
+        .map(([k, v]) => [k, String(v)]),
+    ).toString();
+    return this.empGet(`/api/wms/claims?${qs}`);
+  }
+
+  /** WMS 按仓上架单真列表（backend §139，行含 inboundDocNo/customerId）。 */
+  async listWmsPutawayOrdersByWarehouse(warehouseId: number, status?: string) {
+    const qs = status ? `&status=${encodeURIComponent(status)}` : '';
+    return this.empGet(`/api/wms/putaway-orders?warehouseId=${warehouseId}${qs}`);
+  }
+
+  /** WMS 产品目录（backend §139 增尺寸重量四字段，未维护 null）。 */
+  async wmsProductDirectory(warehouseId: number, customerId?: number) {
+    const qs = customerId !== undefined ? `&customerId=${customerId}` : '';
+    return this.empGet(`/api/wms/products?warehouseId=${warehouseId}${qs}`);
+  }
+
   async getWave(waveId: number) {
     return this.empGet(`/api/wms/waves/${waveId}`);
   }
@@ -1757,6 +1791,11 @@ export class FleexClient {
     return this.empPost(`/api/omp/freight/templates/${id}/bands/import`, body);
   }
 
+  /** 模板段表回读（剩余契约面 backend §136：按分区聚合；不存在/他租户回 400）。 */
+  getTemplateBands(id: number) {
+    return this.empGet(`/api/omp/freight/templates/${id}/bands`);
+  }
+
   /** 从模板生成物流费（深拷贝快照）→ 物流费实体（含 sourceTemplateId）。 */
   createFreightFromTemplate(body: Record<string, unknown>) {
     return this.empPost('/api/omp/freight/freights/from-template', body);
@@ -1800,6 +1839,16 @@ export class FleexClient {
   /** 保存附加费（每次新建；含日期窗/省州表/互斥组/外挂燃油字段）→ { freight, affectedPlanCodes }。 */
   saveSurcharge(body: Record<string, unknown>) {
     return this.empPost('/api/omp/freight/surcharges', body);
+  }
+
+  /** 附加费按 id 回读（剩余契约面 backend §136：本体 + 窗口 + 省州费率；不存在/他租户回 400）。 */
+  getSurcharge(id: number) {
+    return this.empGet(`/api/omp/freight/surcharges/${id}`);
+  }
+
+  /** 附加费按 id 编辑（原地更新不新建；freightId 不可迁挂、子行全量替换）。 */
+  updateSurcharge(id: number, body: Record<string, unknown>) {
+    return this.empPost(`/api/omp/freight/surcharges/${id}`, body);
   }
 
   /** 新建外挂燃油费率表 → 费率表实体。 */

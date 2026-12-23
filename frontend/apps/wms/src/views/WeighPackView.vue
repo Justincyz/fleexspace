@@ -1,15 +1,30 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
+  customerCodeDirectory,
+  getApiClient,
+  getWmsOutboundOrderDetail,
+  listWmsCustomers,
+  listWmsOutboundOrders,
   MOCK_OUTBOUND_ORDERS,
   orderBillingWeightKg,
   packOrder,
+  packWmsOutbound,
+  pageErrorText,
   removeParcel,
+  removeWmsParcel,
   weighOrder,
+  weighWmsOutbound,
+  wmsOutboundDetailToRow,
+  wmsQueueRowFromDto,
   type OutboundOrderRecord,
+  isRealApiMode,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
+
+/** §108 接线二：real 待出库单/详情回读，称重·打包·移除包裹走服务端，mock 本地同语义 */
+const realMode = isRealApiMode()
 
 /**
  * WMS 称重打包（第 4 波称重打包呈现）：
@@ -19,11 +34,13 @@ import { session } from '../session'
 const props = defineProps<{ mode: 'weigh' | 'split' }>()
 const warehouseCode = computed(() => session.currentWarehouseCode)
 const orders = ref<OutboundOrderRecord[]>(
-  MOCK_OUTBOUND_ORDERS.map((o) => ({
-    ...o,
-    lines: o.lines.map((l) => ({ ...l })),
-    parcels: o.parcels.map((p) => ({ ...p })),
-  })),
+  realMode
+    ? []
+    : MOCK_OUTBOUND_ORDERS.map((o) => ({
+        ...o,
+        lines: o.lines.map((l) => ({ ...l })),
+        parcels: o.parcels.map((p) => ({ ...p })),
+      })),
 )
 const candidates = computed(() =>
   orders.value.filter(
@@ -38,30 +55,129 @@ const weightInput = ref<number>(0.5)
 const boxes = reactive<
   Array<{ weightKg: number; lengthCm: number; widthCm: number; heightCm: number }>
 >([{ weightKg: 0.5, lengthCm: 10, widthCm: 8, heightCm: 5 }])
+const loadError = ref('')
+
+async function loadRealDetail(code: string) {
+  const row = orders.value.find((o) => o.code === code)
+  if (!row) return
+  try {
+    const warehouseId = sessionContext().warehouseId
+    if (warehouseId === undefined) {
+      loadError.value = '会话上下文缺失：无当前仓 warehouseId，无法加载订单详情'
+      return
+    }
+    const detail = await getWmsOutboundOrderDetail(getApiClient(), row.id, warehouseId)
+    const idx = orders.value.findIndex((o) => o.id === row.id)
+    if (idx >= 0) {
+      orders.value[idx] = wmsOutboundDetailToRow(detail, {
+        warehouseCode: session.currentWarehouseCode,
+        customerCodeById: new Map([[detail.order.customerId, row.customerCode]]),
+      })
+    }
+  } catch (error) {
+    loadError.value = `订单详情加载失败：${pageErrorText(error)}`
+  }
+}
+
+async function loadReal() {
+  const warehouseId = sessionContext().warehouseId
+  if (warehouseId === undefined) {
+    loadError.value = '会话上下文缺失：无当前仓 warehouseId，无法加载出库单'
+    return
+  }
+  try {
+    const client = getApiClient()
+    const [rows, customers] = await Promise.all([
+      listWmsOutboundOrders(client, warehouseId),
+      listWmsCustomers(client),
+    ])
+    const directory = customerCodeDirectory(customers)
+    orders.value = rows.map((r) =>
+      wmsQueueRowFromDto(r, {
+        warehouseCode: session.currentWarehouseCode,
+        customerCodeById: directory,
+      }),
+    )
+    loadError.value = ''
+    if (selectedCode.value) await loadRealDetail(selectedCode.value)
+  } catch (error) {
+    loadError.value = `出库单加载失败：${pageErrorText(error)}`
+  }
+}
+onMounted(() => {
+  if (realMode) void loadReal()
+})
+watch(
+  () => session.currentWarehouseCode,
+  () => {
+    if (realMode) void loadReal()
+  },
+)
+watch(selectedCode, (code) => {
+  if (realMode && code) void loadRealDetail(code)
+})
+
 
 function replace(next: OutboundOrderRecord) {
   const idx = orders.value.findIndex((o) => o.code === next.code)
   if (idx >= 0) orders.value[idx] = next
 }
 
-function doWeigh() {
+async function doWeigh() {
   if (!selected.value) return ElMessage.error('请先选择订单')
+  if (realMode) {
+    try {
+      await weighWmsOutbound(getApiClient(), selected.value.id, weightInput.value)
+      ElMessage.success(`称重完成：${weightInput.value} kg`)
+      await loadRealDetail(selected.value.code)
+    } catch (error) {
+      loadError.value = `称重失败：${pageErrorText(error)}`
+      ElMessage.error(loadError.value)
+    }
+    return
+  }
   const res = weighOrder(selected.value, weightInput.value)
   replace(res.order)
   if (res.ok) ElMessage.success(res.message)
   else ElMessage.error(res.message)
 }
 
-function doPack() {
+async function doPack() {
   if (!selected.value) return ElMessage.error('请先选择订单')
+  if (realMode) {
+    try {
+      await packWmsOutbound(
+        getApiClient(),
+        selected.value.id,
+        boxes.map((b) => ({ ...b })),
+      )
+      ElMessage.success(`打包完成：共 ${boxes.length} 箱`)
+      await loadRealDetail(selected.value.code)
+    } catch (error) {
+      loadError.value = `打包失败：${pageErrorText(error)}`
+      ElMessage.error(loadError.value)
+    }
+    return
+  }
   const res = packOrder(selected.value, boxes)
   replace(res.order)
   if (res.ok) ElMessage.success(res.message)
   else ElMessage.error(res.message)
 }
 
-function doRemoveParcel(parcelNo: number) {
+async function doRemoveParcel(parcelNo: number) {
   if (!selected.value) return
+  if (realMode) {
+    try {
+      await removeWmsParcel(getApiClient(), selected.value.id, parcelNo)
+      ElMessage.success('包裹已移除')
+      await loadRealDetail(selected.value.code)
+    } catch (error) {
+      loadError.value = `移除包裹失败：${pageErrorText(error)}`
+      ElMessage.error(loadError.value)
+    }
+    return
+  }
   const res = removeParcel(selected.value, parcelNo)
   replace(res.order)
   if (res.ok) ElMessage.success(res.message)
@@ -72,6 +188,14 @@ function doRemoveParcel(parcelNo: number) {
 <template>
   <div>
     <h2 class="page-title">{{ props.mode === 'split' ? '拆包打包' : '称重打包' }}</h2>
+    <el-alert
+      v-if="loadError"
+      type="error"
+      :closable="false"
+      style="margin-bottom: 12px"
+      data-testid="wms-weigh-pack-error"
+      :title="loadError"
+    />
     <el-select
       v-model="selectedCode"
       placeholder="选择待称重/打包订单"
@@ -155,7 +279,7 @@ function doRemoveParcel(parcelNo: number) {
         <el-table-column label="操作" width="110">
           <template #default="{ row }">
             <el-button
-              v-if="row.status === 'packed'"
+              v-if="row.status === 'pending'"
               :data-testid="`wms-weigh-pack-row-remove-${row.parcelNo}`"
               size="small"
               type="danger"

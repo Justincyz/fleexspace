@@ -1,29 +1,142 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   buildPickLines,
   completePicking,
+  completeWmsPicking,
+  customerCodeDirectory,
+  getApiClient,
+  listWmsWaves,
+  listWmsCustomers,
+  listWmsLocations,
+  listWmsOutboundOrders,
+  listWmsPickList,
+  locationCodeDirectory,
   MOCK_OUTBOUND_ORDERS,
   MOCK_WAVES,
+  pageErrorText,
+  pickLineFromDto,
+  waveFromDto,
+  wmsQueueRowFromDto,
   type OutboundOrderRecord,
+  type PickLine,
   type WaveRecord,
+  isRealApiMode,
 } from '@fleex/shared'
+import { session, sessionContext } from '../session'
+
+/** §109 真列表：real 波次走 GET /api/wms/waves（含空波次），清单/完成走服务端 */
+const realMode = isRealApiMode()
 
 /**
  * WMS 拣货工作站（第 4 波 #30）：按波次出拣货单（库位与数量预填）、逐行勾选确认、
  * 底部固定操作栏完成拣货；截单处理中订单不被推进。
  */
+type WaveRow = WaveRecord & { id?: number }
 const orders = ref<OutboundOrderRecord[]>(
-  MOCK_OUTBOUND_ORDERS.map((o) => ({ ...o, lines: o.lines.map((l) => ({ ...l })) })),
+  realMode
+    ? []
+    : MOCK_OUTBOUND_ORDERS.map((o) => ({ ...o, lines: o.lines.map((l) => ({ ...l })) })),
 )
-const waves = ref<WaveRecord[]>(MOCK_WAVES.map((w) => ({ ...w, orderCodes: [...w.orderCodes] })))
+const waves = ref<WaveRow[]>(
+  realMode ? [] : MOCK_WAVES.map((w) => ({ ...w, orderCodes: [...w.orderCodes] })),
+)
+const loadError = ref('')
+const realLines = ref<PickLine[]>([])
+const locationDirectory = ref<Map<number, string>>(new Map())
+
+async function loadRealLines() {
+  const current = wave.value
+  if (!current || current.id === undefined) {
+    realLines.value = []
+    return
+  }
+  try {
+    const rows = await listWmsPickList(getApiClient(), current.id, mode.value)
+    const orderCodeById = new Map(orders.value.map((o) => [o.id, o.code]))
+    realLines.value = rows.map((r) =>
+      pickLineFromDto(r, {
+        orderCodeById,
+        locationCodeById: locationDirectory.value,
+        waveOrderCodes: current.orderCodes,
+      }),
+    )
+    checked.value = []
+  } catch (error) {
+    loadError.value = `拣货清单加载失败：${pageErrorText(error)}`
+  }
+}
+
+async function loadReal() {
+  const warehouseId = sessionContext().warehouseId
+  if (warehouseId === undefined) {
+    loadError.value = '会话上下文缺失：无当前仓 warehouseId，无法加载拣货波次'
+    return
+  }
+  try {
+    const client = getApiClient()
+    const [rows, waveRows, customers, locations] = await Promise.all([
+      listWmsOutboundOrders(client, warehouseId),
+      listWmsWaves(client, warehouseId),
+      listWmsCustomers(client),
+      listWmsLocations(client, warehouseId),
+    ])
+    locationDirectory.value = locationCodeDirectory(locations)
+    const directory = customerCodeDirectory(customers)
+    orders.value = rows.map((r) =>
+      wmsQueueRowFromDto(r, {
+        warehouseCode: session.currentWarehouseCode,
+        customerCodeById: directory,
+      }),
+    )
+    // §109 真列表面：台账含空波次、orderCount 服务端如实；订单代码由出库单回填
+    const orderCodesByWave = new Map<number, string[]>()
+    for (const row of rows) {
+      if (row.order.waveId === null) continue
+      orderCodesByWave.set(row.order.waveId, [
+        ...(orderCodesByWave.get(row.order.waveId) ?? []),
+        row.order.docNo,
+      ])
+    }
+    waves.value = waveRows.map((r) =>
+      waveFromDto(r.wave, {
+        warehouseCode: session.currentWarehouseCode,
+        orderCodes: orderCodesByWave.get(r.wave.id) ?? [],
+        orderCount: r.orderCount,
+      }),
+    )
+    if (!waves.value.some((w) => w.code === waveCode.value)) {
+      waveCode.value = waves.value[0]?.code ?? ''
+    }
+    loadError.value = ''
+    await loadRealLines()
+  } catch (error) {
+    loadError.value = `拣货波次加载失败：${pageErrorText(error)}`
+  }
+}
+onMounted(() => {
+  if (realMode) void loadReal()
+})
+watch(
+  () => session.currentWarehouseCode,
+  () => {
+    if (realMode) void loadReal()
+  },
+)
 const waveCode = ref(waves.value[0]?.code ?? '')
 const wave = computed(() => waves.value.find((w) => w.code === waveCode.value))
 const mode = ref<'SUMMARY' | 'PER_ORDER'>('SUMMARY')
 const lines = computed(() =>
-  wave.value ? buildPickLines(wave.value, orders.value, mode.value) : [],
+  realMode
+    ? realLines.value
+    : wave.value
+      ? buildPickLines(wave.value, orders.value, mode.value)
+      : [],
 )
+watch([waveCode, mode], () => {
+  if (realMode) void loadRealLines()
+})
 const checked = ref<boolean[]>([])
 const allChecked = computed(
   () => lines.value.length > 0 && lines.value.every((_, i) => checked.value[i]),
@@ -33,9 +146,21 @@ function toggle(i: number, v: boolean) {
   checked.value[i] = v
 }
 
-function doComplete() {
+async function doComplete() {
   if (!wave.value) return
   if (!allChecked.value) return ElMessage.error('请先逐行勾选确认全部拣货行')
+  if (realMode) {
+    if (wave.value.id === undefined) return ElMessage.error('波次缺服务端 id，无法完成拣货')
+    try {
+      await completeWmsPicking(getApiClient(), wave.value.id)
+      ElMessage.success('拣货完成：非截单订单已转待复核（截单中订单不推进）')
+      await loadReal()
+    } catch (error) {
+      loadError.value = `完成拣货失败：${pageErrorText(error)}`
+      ElMessage.error(loadError.value)
+    }
+    return
+  }
   const res = completePicking(wave.value, orders.value)
   const idx = waves.value.findIndex((w) => w.code === res.wave.code)
   if (idx >= 0) waves.value[idx] = res.wave
@@ -47,6 +172,14 @@ function doComplete() {
 <template>
   <div class="picking">
     <h2 class="page-title">拣货</h2>
+    <el-alert
+      v-if="loadError"
+      type="error"
+      :closable="false"
+      style="margin-bottom: 12px"
+      data-testid="wms-picking-error"
+      :title="loadError"
+    />
     <el-select v-model="waveCode" style="width: 220px" data-testid="wms-picking-wave-select">
       <el-option v-for="w in waves" :key="w.code" :label="w.code" :value="w.code" />
     </el-select>

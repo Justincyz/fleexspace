@@ -1,27 +1,132 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   buildPickLines,
   completePicking,
+  completeWmsPicking,
+  confirmWmsOutboundAbnormal,
+  createWmsWaveRule,
+  customerCodeDirectory,
   generateRuleWave,
+  generateWmsRuleWave,
+  getApiClient,
+  listWmsWaves,
+  listWmsCustomers,
+  listWmsLocations,
+  listWmsOutboundOrders,
+  listWmsPickList,
+  locationCodeDirectory,
   markWaveOrderAbnormal,
+  markWmsWaveAbnormal,
   MOCK_OUTBOUND_ORDERS,
   MOCK_WAVES,
+  pageErrorText,
+  pickLineFromDto,
+  waveFromDto,
+  wmsQueueRowFromDto,
   type OutboundOrderRecord,
+  type PickLine,
   type WaveRecord,
+  isRealApiMode,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
+
+/** §109 真列表：real 波次台账走 GET /api/wms/waves（含空波次），生成/完成/异常标记走服务端 */
+const realMode = isRealApiMode()
 
 /**
  * WMS 波次管理（第 4 波 #29）：波次列表 + 生成波次弹窗（规则：容量/部分锁定/拣货员分配）+
  * 波次详情（两种拣货单、完成拣货、标记异常两处置）；截单中订单在候选集硬排除。
  */
 const warehouseCode = computed(() => session.currentWarehouseCode)
+type WaveRow = WaveRecord & { id?: number }
 const orders = ref<OutboundOrderRecord[]>(
-  MOCK_OUTBOUND_ORDERS.map((o) => ({ ...o, lines: o.lines.map((l) => ({ ...l })) })),
+  realMode
+    ? []
+    : MOCK_OUTBOUND_ORDERS.map((o) => ({ ...o, lines: o.lines.map((l) => ({ ...l })) })),
 )
-const waves = ref<WaveRecord[]>(MOCK_WAVES.map((w) => ({ ...w, orderCodes: [...w.orderCodes] })))
+const waves = ref<WaveRow[]>(
+  realMode ? [] : MOCK_WAVES.map((w) => ({ ...w, orderCodes: [...w.orderCodes] })),
+)
+const loadError = ref('')
+const realLines = ref<PickLine[]>([])
+const locationDirectory = ref<Map<number, string>>(new Map())
+
+async function loadRealLines() {
+  const current = selectedWave.value
+  if (!current || current.id === undefined) {
+    realLines.value = []
+    return
+  }
+  try {
+    const rows = await listWmsPickList(getApiClient(), current.id, pickMode.value)
+    const orderCodeById = new Map(orders.value.map((o) => [o.id, o.code]))
+    realLines.value = rows.map((r) =>
+      pickLineFromDto(r, {
+        orderCodeById,
+        locationCodeById: locationDirectory.value,
+        waveOrderCodes: current.orderCodes,
+      }),
+    )
+  } catch (error) {
+    loadError.value = `拣货清单加载失败：${pageErrorText(error)}`
+  }
+}
+
+async function loadReal() {
+  const warehouseId = sessionContext().warehouseId
+  if (warehouseId === undefined) {
+    loadError.value = '会话上下文缺失：无当前仓 warehouseId，无法加载波次'
+    return
+  }
+  try {
+    const client = getApiClient()
+    const [rows, waveRows, customers, locations] = await Promise.all([
+      listWmsOutboundOrders(client, warehouseId),
+      listWmsWaves(client, warehouseId),
+      listWmsCustomers(client),
+      listWmsLocations(client, warehouseId),
+    ])
+    locationDirectory.value = locationCodeDirectory(locations)
+    const directory = customerCodeDirectory(customers)
+    orders.value = rows.map((r) =>
+      wmsQueueRowFromDto(r, {
+        warehouseCode: session.currentWarehouseCode,
+        customerCodeById: directory,
+      }),
+    )
+    // §109 真列表面：台账含空波次、orderCount 服务端如实；订单代码由出库单回填
+    const orderCodesByWave = new Map<number, string[]>()
+    for (const row of rows) {
+      if (row.order.waveId === null) continue
+      orderCodesByWave.set(row.order.waveId, [
+        ...(orderCodesByWave.get(row.order.waveId) ?? []),
+        row.order.docNo,
+      ])
+    }
+    waves.value = waveRows.map((r) =>
+      waveFromDto(r.wave, {
+        warehouseCode: session.currentWarehouseCode,
+        orderCodes: orderCodesByWave.get(r.wave.id) ?? [],
+        orderCount: r.orderCount,
+      }),
+    )
+    loadError.value = ''
+    await loadRealLines()
+  } catch (error) {
+    loadError.value = `波次加载失败：${pageErrorText(error)}`
+  }
+}
+onMounted(() => {
+  if (realMode) void loadReal()
+})
+watch(
+  () => session.currentWarehouseCode,
+  () => {
+    if (realMode) void loadReal()
+  },
+)
 const myWaves = computed(() => waves.value.filter((w) => w.warehouseCode === warehouseCode.value))
 
 const dialog = reactive({
@@ -33,7 +138,29 @@ const dialog = reactive({
 function openGenerate() {
   dialog.visible = true
 }
-function submitGenerate() {
+async function submitGenerate() {
+  if (realMode) {
+    const warehouseId = sessionContext().warehouseId
+    if (warehouseId === undefined) return ElMessage.error('会话上下文缺失：无当前仓 warehouseId')
+    try {
+      const client = getApiClient()
+      const rule = await createWmsWaveRule(client, {
+        name: `规则波次-${dialog.capacity}单`,
+        warehouseId,
+        maxOrdersPerWave: dialog.capacity,
+        allowPartialWave: dialog.allowPartial,
+      })
+      const wave = await generateWmsRuleWave(client, rule.id)
+      dialog.visible = false
+      ElMessage.success(`已生成波次 ${wave.docNo}（截单处理中订单已硬排除）`)
+      await loadReal()
+      selectedWaveCode.value = wave.docNo
+    } catch (error) {
+      loadError.value = `规则生成波次失败：${pageErrorText(error)}`
+      ElMessage.error(loadError.value)
+    }
+    return
+  }
   const res = generateRuleWave(
     orders.value,
     {
@@ -59,16 +186,35 @@ const selectedWaveCode = ref('')
 const selectedWave = computed(() => waves.value.find((w) => w.code === selectedWaveCode.value))
 const pickMode = ref<'SUMMARY' | 'PER_ORDER'>('SUMMARY')
 const pickLines = computed(() =>
-  selectedWave.value ? buildPickLines(selectedWave.value, orders.value, pickMode.value) : [],
+  realMode
+    ? realLines.value
+    : selectedWave.value
+      ? buildPickLines(selectedWave.value, orders.value, pickMode.value)
+      : [],
 )
+watch([selectedWaveCode, pickMode], () => {
+  if (realMode) void loadRealLines()
+})
 const waveOrders = computed(() =>
   selectedWave.value
     ? orders.value.filter((o) => selectedWave.value!.orderCodes.includes(o.code))
     : [],
 )
 
-function doCompletePicking() {
+async function doCompletePicking() {
   if (!selectedWave.value) return
+  if (realMode) {
+    if (selectedWave.value.id === undefined) return ElMessage.error('波次缺服务端 id，无法完成拣货')
+    try {
+      await completeWmsPicking(getApiClient(), selectedWave.value.id)
+      ElMessage.success('拣货完成：非截单订单已转待复核（截单中订单不推进）')
+      await loadReal()
+    } catch (error) {
+      loadError.value = `完成拣货失败：${pageErrorText(error)}`
+      ElMessage.error(loadError.value)
+    }
+    return
+  }
   const res = completePicking(selectedWave.value, orders.value)
   const idx = waves.value.findIndex((w) => w.code === res.wave.code)
   if (idx >= 0) waves.value[idx] = res.wave
@@ -77,8 +223,31 @@ function doCompletePicking() {
 }
 
 const abnormal = reactive({ orderCode: '', action: 'remove' as 'remove' | 'confirm', reason: '' })
-function doMarkAbnormal() {
+async function doMarkAbnormal() {
   if (!selectedWave.value || !abnormal.orderCode) return ElMessage.error('请选择订单')
+  if (realMode) {
+    const order = orders.value.find((o) => o.code === abnormal.orderCode)
+    if (!order) return ElMessage.error(`订单 ${abnormal.orderCode} 不在当前列表，无法标记异常`)
+    try {
+      const client = getApiClient()
+      if (abnormal.action === 'confirm') {
+        if (!abnormal.reason.trim()) return ElMessage.error('确认异常时原因必填（落 OMS 异常队列）')
+        await confirmWmsOutboundAbnormal(client, order.id, abnormal.reason.trim())
+      } else {
+        await markWmsWaveAbnormal(client, order.id)
+      }
+      ElMessage.success(
+        abnormal.action === 'confirm'
+          ? '已确认异常：落 OMS 可见异常单（确认异常口径）'
+          : '已标记异常并移出波次（移除异常口径），订单回待处理',
+      )
+      await loadReal()
+    } catch (error) {
+      loadError.value = `标记异常失败：${pageErrorText(error)}`
+      ElMessage.error(loadError.value)
+    }
+    return
+  }
   const res = markWaveOrderAbnormal(
     selectedWave.value,
     orders.value,
@@ -97,6 +266,14 @@ function doMarkAbnormal() {
 <template>
   <div>
     <h2 class="page-title">波次管理</h2>
+    <el-alert
+      v-if="loadError"
+      type="error"
+      :closable="false"
+      style="margin-bottom: 12px"
+      data-testid="wms-waves-error"
+      :title="loadError"
+    />
     <el-button type="primary" data-testid="wms-wave-create" @click="openGenerate"
       >生成波次（规则）</el-button
     >
@@ -113,7 +290,7 @@ function doMarkAbnormal() {
         <template #default="{ row }">{{ row.ruleName ?? '手工波次' }}</template>
       </el-table-column>
       <el-table-column label="订单数" width="90">
-        <template #default="{ row }">{{ row.orderCodes.length }}</template>
+        <template #default="{ row }">{{ row.orderCount ?? row.orderCodes.length }}</template>
       </el-table-column>
       <el-table-column prop="picker" label="拣货员" width="130" />
       <el-table-column label="状态" width="110">

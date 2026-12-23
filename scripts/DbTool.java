@@ -30,7 +30,7 @@ public class DbTool {
         switch (args[0]) {
             case "createdb" -> {
                 String db = System.getenv().getOrDefault("DEV_PG_DB", "fleex_dev");
-                try (Connection c = DriverManager.getConnection(url("postgres"), "postgres", "");
+                try (Connection c = DriverManager.getConnection(url("postgres"), "postgres", System.getenv().getOrDefault("DEV_PG_PASSWORD", ""));
                      Statement st = c.createStatement()) {
                     ResultSet rs = st.executeQuery("SELECT 1 FROM pg_database WHERE datname='" + db + "'");
                     if (!rs.next()) {
@@ -43,7 +43,7 @@ public class DbTool {
             }
             case "sql" -> {
                 String db = System.getenv().getOrDefault("DEV_PG_DB", "fleex_dev");
-                try (Connection c = DriverManager.getConnection(url(db), "postgres", "");
+                try (Connection c = DriverManager.getConnection(url(db), "postgres", System.getenv().getOrDefault("DEV_PG_PASSWORD", ""));
                      Statement st = c.createStatement();
                      ResultSet rs = st.executeQuery(args[1])) {
                     ResultSetMetaData md = rs.getMetaData();

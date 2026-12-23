@@ -53,6 +53,10 @@ const PRODUCT_ENTRIES: ProductDirectoryEntryDto[] = [
     kind: 'NORMAL',
     retired: false,
     newPending: false,
+    lengthCm: 10,
+    widthCm: 8,
+    heightCm: 5,
+    weightKg: 0.5,
   },
   {
     id: 62,
@@ -64,6 +68,10 @@ const PRODUCT_ENTRIES: ProductDirectoryEntryDto[] = [
     kind: 'NORMAL',
     retired: false,
     newPending: true,
+    lengthCm: null,
+    widthCm: null,
+    heightCm: null,
+    weightKg: null,
   },
 ]
 
