@@ -14,6 +14,7 @@ import {
   MOCK_PRODUCTS,
   omsProductFromDto,
   productVolumetricWeightKg,
+  volumetricWeightKg,
   rejectOmpProduct,
   type ProductRecord,
   pageErrorText,
@@ -24,8 +25,9 @@ import {
  * 审核是运营侧动作（服务层审计主体 EMPLOYEE），归 OMP 面——通过
  * POST /api/omp/products/{id}/approve、驳回 POST .../reject（原因必填、空回
  * 400 原文；仅待审核可流转、其余回 409 原文）。real 模式待审队列走产品目录
- * 面 GET /api/omp/products（轻量字段：尺寸/重量/申报价不在目录面内、如实
- * 以「—」呈现不臆造），客户代码经客户目录回填；审核动作回读完整产品实体，
+ * 面 GET /api/omp/products（§110 消费 backend §139 目录尺寸重量，未维护
+ * null 如实以「—」呈现不臆造；申报价不在目录面内仍「—」），客户代码经
+ * 客户目录回填；审核动作回读完整产品实体，
  * 「本次已处理」以实体口径呈现。mock 模式沿既有种子与本地流转。
  */
 const realMode = isRealApiMode()
@@ -62,19 +64,24 @@ async function loadRealPending() {
       listOmpCustomers(getApiClient()),
     ])
     const codeById = customerCodeDirectory(customers)
+    const dim = (v: number | string | null) => (v === null ? null : Number(v))
     realRows.value = entries
       .filter((e) => e.status === 'PENDING_REVIEW')
-      .map((e) => ({
-        id: String(e.id),
-        sku: e.sku,
-        name: e.name,
-        customerCode: codeById.get(e.customerId) ?? String(e.customerId),
-        sizeText: '—',
-        weightText: '—',
-        volumeText: '—',
-        priceText: '—',
-        record: null,
-      }))
+      .map((e) => {
+        const [l, w, h, kg] = [dim(e.lengthCm), dim(e.widthCm), dim(e.heightCm), dim(e.weightKg)]
+        return {
+          id: String(e.id),
+          sku: e.sku,
+          name: e.name,
+          customerCode: codeById.get(e.customerId) ?? String(e.customerId),
+          sizeText: l !== null && w !== null && h !== null ? `${l}×${w}×${h}` : '—',
+          weightText: kg !== null ? String(kg) : '—',
+          volumeText:
+            l !== null && w !== null && h !== null ? volumetricWeightKg(l, w, h).toFixed(2) : '—',
+          priceText: '—',
+          record: null,
+        }
+      })
     loadError.value = ''
   } catch (error) {
     const text = pageErrorText(error)
@@ -233,7 +240,7 @@ async function confirmApprove(row: ReviewRow) {
       </p>
       <p v-if="realMode" class="note">
         real
-        模式队列走产品目录面（轻量字段）：尺寸/重量/申报价不在目录面内、以「—」呈现；审核动作回读完整实体后在下方「本次已处理」呈现。
+        模式队列走产品目录面：尺寸/重量/体积重由目录字段呈现（未维护以「—」呈现），申报价不在目录面内以「—」呈现；审核动作回读完整实体后在下方「本次已处理」呈现。
       </p>
     </el-card>
 

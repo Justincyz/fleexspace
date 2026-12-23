@@ -1,8 +1,20 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · WMS 仓库作业端 API
-  version: 1.0.27
+  version: 1.0.28
   description: |
+    变更记录：1.0.28（2026-12-22，WMS 契约缺口补面，frontend/README
+    §107/§108 登记）新增 3 个操作，WMS 操作数 115 → 118：GET
+    /api/wms/waves?warehouseId=&status= 波次列表（行 {wave, orderCount}，
+    空波次可见、orderCount 如实 0，id 降序）；GET /api/wms/claims?
+    warehouseId=&status=&keyword=&page=&size= 认领单列表（本仓定界，
+    分页口径同 OMP 认领读面）；GET /api/wms/putaway-orders?warehouseId=
+    &status= 按仓上架单列表（行 {putawayOrder, inboundDocNo,
+    customerId}，经入库单定界，id 降序）。另产品目录 GET
+    /api/wms/products 行新增 lengthCm/widthCm/heightCm/weightKg
+    （未维护回 null 不造数；OMP 目录同源同增）。Backend 按
+    AGENTS.md §6 升版，需知会 Frontend（四页改走真列表/目录三列）
+    与 QA（四面黑盒腿）。实现与测试见 backend/README §139。
     变更记录：1.0.27（2026-12-20，PDA 扫码面后端一期，Justin 已批准
     开始 PDA 开发，设计 开发文档/PDA联动设计-20261220.md §5.2）新增 6 个
     操作，WMS 操作数 109 → 115：POST /api/wms/pda/devices/register
@@ -530,6 +542,20 @@ paths:
       parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
       responses:
         '200': {$ref: '#/components/responses/Ok'}
+  /api/wms/putaway-orders:
+    get:
+      tags: [inbound]
+      summary: 按仓上架单列表（经入库单定界当前仓库；status 可选筛选，id 降序；v1.0.28 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: status, in: query, required: false, schema: {type: string, enum: [PENDING, IN_PROGRESS, COMPLETED]}}
+      responses:
+        '200':
+          description: PutawayOrderListView[]{putawayOrder, inboundDocNo, customerId}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
   /api/wms/putaway-orders/{id}/lines:
     get:
       tags: [inbound]
@@ -588,6 +614,23 @@ paths:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
   /api/wms/claims:
+    get:
+      tags: [claims]
+      summary: 认领单列表（本仓定界；status/keyword 可选筛选，keyword 命中单号或跟踪号大小写不敏感；page 0 起、size 1~200 服务端分页，非法回 400 明示；v1.0.28 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: status, in: query, required: false, schema: {type: string, enum: [PENDING_CLAIM, CLAIMED, CONVERTED, EXPIRED]}}
+        - {name: keyword, in: query, required: false, schema: {type: string}}
+        - {name: page, in: query, required: false, schema: {type: integer, default: 0}}
+        - {name: size, in: query, required: false, schema: {type: integer, default: 50}}
+      responses:
+        '200':
+          description: ClaimOrderPage{items[], total, page, size}，items 为认领单单头、id 降序
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
     post:
       tags: [claims]
       summary: 新建认领单（无主件留置；失效日期缺省=建单+30 天）
@@ -904,6 +947,20 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+  /api/wms/waves:
+    get:
+      tags: [outbound]
+      summary: 波次列表（按仓全量台账，含空波次；status 可选筛选，id 降序；v1.0.28 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: status, in: query, required: false, schema: {type: string, enum: [OPEN, PICKING_DONE, COMPLETED, DISSOLVED]}}
+      responses:
+        '200':
+          description: WaveListView[]{wave, orderCount}；orderCount 为波内订单数，空波次如实 0
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
   /api/wms/waves/manual:
     post:
       tags: [outbound]
@@ -1493,7 +1550,7 @@ paths:
   /api/wms/products:
     get:
       tags: [inbound]
-      summary: 产品目录（按仓可见客户范围的只读轻量目录：id/customerId/sku/barcode/name/status/kind/retired/newPending；warehouseId 必填，仓库不存在/跨租户回 404；customerId 可选筛选，范围外回空列；v1.0.12 新增）
+      summary: 产品目录（按仓可见客户范围的只读轻量目录：id/customerId/sku/barcode/name/status/kind/retired/newPending/lengthCm/widthCm/heightCm/weightKg（尺寸重量未维护回 null，v1.0.28 新增）；warehouseId 必填，仓库不存在/跨租户回 404；customerId 可选筛选，范围外回空列；v1.0.12 新增）
       parameters:
         - $ref: '#/components/parameters/TenantId'
         - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}

@@ -18,6 +18,12 @@ public interface WaveOrderRepository extends JpaRepository<WaveOrder, Long> {
     Optional<WaveOrder> findByTenantIdAndDocNo(Long tenantId, String docNo);
     List<WaveOrder> findByTenantIdAndWarehouseIdAndStatus(Long tenantId, Long warehouseId, WaveOrder.Status status);
 
+    /** WMS 波次列表（契约 WMS v1.0.28）：按仓全量台账含空波次，id 降序。 */
+    List<WaveOrder> findByTenantIdAndWarehouseIdOrderByIdDesc(Long tenantId, Long warehouseId);
+
+    List<WaveOrder> findByTenantIdAndWarehouseIdAndStatusOrderByIdDesc(
+            Long tenantId, Long warehouseId, WaveOrder.Status status);
+
     /** 预警超时扫描候选（波次单拣货超时）：指定状态集内、最近状态时间早于下界的波次。 */
     List<WaveOrder> findByTenantIdAndStatusInAndUpdatedAtBefore(
             Long tenantId, Collection<WaveOrder.Status> statuses, Instant updatedAtBefore);

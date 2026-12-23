@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   claimExpiryFrom,
@@ -11,8 +11,23 @@ import {
   validateClaimInput,
   type ArrivalMatch,
   type ClaimRecord,
+  claimFromDto,
+  createWmsClaim,
+  customerCodeDirectory,
+  getApiClient,
+  isRealApiMode,
+  listWmsClaims,
+  listWmsCustomers,
+  listWmsLocations,
+  locationCodeDirectory,
+  pageErrorText,
+  scanWmsArrival,
+  type LocationDirectoryEntryDto,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
+
+/** §109 真列表：real 扫码/认领创建走服务端，台账走 GET /api/wms/claims 本仓列表面 */
+const realMode = isRealApiMode()
 
 /**
  * 到仓扫描工作站（第 3 波 #18）：
@@ -28,9 +43,98 @@ const scanCode = ref('')
 const lastChannel = ref<'扫码枪' | '手工录入' | ''>('')
 const match = ref<ArrivalMatch | null>(null)
 
-function doScan(channel: '扫码枪' | '手工录入') {
+const loadError = ref('')
+/** §110 认领台账分页：real 服务端分页（page 0 起），mock 本地同语义切片 */
+const claimsPage = ref(1)
+const claimsPageSize = ref(50)
+const claimsTotal = ref(0)
+const realLocations = ref<LocationDirectoryEntryDto[]>([])
+const customerIdByCode = ref<Map<string, number>>(new Map())
+const customerDirectory = ref<Map<number, string>>(new Map())
+async function loadDirectories() {
+  const warehouseId = sessionContext().warehouseId
+  if (warehouseId === undefined) {
+    loadError.value = '会话上下文缺失：无当前仓 warehouseId，无法到仓扫描'
+    return
+  }
+  try {
+    const client = getApiClient()
+    const [locations, customers, claimPage] = await Promise.all([
+      listWmsLocations(client, warehouseId),
+      listWmsCustomers(client),
+      listWmsClaims(client, {
+        warehouseId,
+        page: claimsPage.value - 1,
+        size: claimsPageSize.value,
+      }),
+    ])
+    realLocations.value = locations.filter((l) => l.enabled && !l.systemVirtual)
+    customerDirectory.value = customerCodeDirectory(customers)
+    customerIdByCode.value = new Map(customers.map((c) => [c.code, c.id]))
+    if (!realLocations.value.some((l) => l.code === claimForm.stagingLocationCode)) {
+      claimForm.stagingLocationCode = realLocations.value[0]?.code ?? ''
+    }
+    claimsTotal.value = claimPage.total
+    claims.value = claimPage.items.map((dto) =>
+      claimFromDto(dto, {
+        customerCodeById: customerDirectory.value,
+        warehouseCodeById: new Map([[warehouseId, session.currentWarehouseCode]]),
+        locationCodeById: locationCodeDirectory(locations),
+      }),
+    )
+    loadError.value = ''
+  } catch (error) {
+    loadError.value = `到仓目录加载失败：${pageErrorText(error)}`
+  }
+}
+onMounted(() => {
+  if (realMode) void loadDirectories()
+})
+watch(
+  () => session.currentWarehouseCode,
+  () => {
+    if (realMode) {
+      claims.value = []
+      claimsPage.value = 1
+      void loadDirectories()
+    }
+  },
+)
+
+async function onClaimsPageChange() {
+  if (realMode) await loadDirectories()
+}
+async function onClaimsSizeChange() {
+  claimsPage.value = 1
+  if (realMode) await loadDirectories()
+}
+
+async function doScan(channel: '扫码枪' | '手工录入') {
   lastChannel.value = channel
-  match.value = matchArrivalScan(scanCode.value)
+  if (realMode) {
+    const warehouseId = sessionContext().warehouseId
+    if (warehouseId === undefined) {
+      loadError.value = '会话上下文缺失：无当前仓 warehouseId'
+      return
+    }
+    try {
+      const r = await scanWmsArrival(getApiClient(), warehouseId, scanCode.value.trim())
+      match.value = r.found
+        ? {
+            kind:
+              r.matchType === 'RETURN_TRACKING' || r.returnOrderId !== null ? 'return' : 'inbound',
+            refCode: `单据ID:${r.inboundOrderId ?? r.returnOrderId ?? ''}`,
+            canCreateClaim: false,
+          }
+        : { kind: 'none', refCode: '', canCreateClaim: r.canCreateClaim }
+      loadError.value = ''
+    } catch (error) {
+      loadError.value = `到仓扫描失败：${pageErrorText(error)}`
+      return
+    }
+  } else {
+    match.value = matchArrivalScan(scanCode.value)
+  }
   if (match.value.kind === 'none' && match.value.canCreateClaim) {
     ElMessage.warning('未匹配到任何单据：疑似无预报包裹，可创建认领单')
   } else if (match.value.kind !== 'none') {
@@ -43,13 +147,23 @@ function kindLabel(kind: ArrivalMatch['kind']): string {
 }
 
 // --- 认领单创建（未命中入口） ---------------------------------------------------
-const claims = ref<ClaimRecord[]>(MOCK_CLAIMS.map((c) => ({ ...c })))
+const claims = ref<ClaimRecord[]>(realMode ? [] : MOCK_CLAIMS.map((c) => ({ ...c })))
+/** 表格行：real 为服务端当页，mock 本地分页切片（同语义） */
+const pagedClaims = computed(() =>
+  realMode
+    ? claims.value
+    : claims.value.slice(
+        (claimsPage.value - 1) * claimsPageSize.value,
+        claimsPage.value * claimsPageSize.value,
+      ),
+)
+const displayClaimsTotal = computed(() => (realMode ? claimsTotal.value : claims.value.length))
 const claimDialog = ref(false)
 const claimForm = reactive({
   trackingNo: '',
   opType: '直接创建' as ClaimRecord['opType'],
   customerCode: '',
-  stagingLocationCode: 'MUSEKW01',
+  stagingLocationCode: realMode ? '' : 'MUSEKW01',
   remark: '',
   imageCount: 0,
 })
@@ -61,9 +175,40 @@ function openClaim() {
   claimDialog.value = true
 }
 
-function submitClaim() {
+async function submitClaim() {
   const errors = validateClaimInput(claimForm)
   if (errors.length) return ElMessage.error(errors.join('；'))
+  if (realMode) {
+    const warehouseId = sessionContext().warehouseId
+    const location = realLocations.value.find((l) => l.code === claimForm.stagingLocationCode)
+    const customerId = claimForm.customerCode.trim()
+      ? customerIdByCode.value.get(claimForm.customerCode.trim())
+      : undefined
+    if (warehouseId === undefined || !location) return ElMessage.error('暂存库位须选本仓真实库位')
+    if (claimForm.customerCode.trim() && customerId === undefined)
+      return ElMessage.error(`指定客户 ${claimForm.customerCode} 不在本仓客户目录`)
+    try {
+      await createWmsClaim(getApiClient(), {
+        warehouseId,
+        trackingNo: claimForm.trackingNo.trim(),
+        operationType: claimForm.opType === '拆包清点' ? 'UNPACK_COUNT' : 'DIRECT_CREATE',
+        customerId,
+        stagingLocationId: location.id,
+        remark: claimForm.remark.trim() || undefined,
+        imageUrls: [],
+        expiryDate: defaultExpiry.value,
+      })
+      claimDialog.value = false
+      claimsPage.value = 1
+      await loadDirectories()
+      loadError.value = ''
+      ElMessage.success('认领单已创建并落服务端')
+    } catch (error) {
+      loadError.value = `认领单创建失败：${pageErrorText(error)}`
+    }
+    return
+  }
+  claimsPage.value = 1
   claims.value.unshift({
     code: `IC${Date.now().toString().slice(-8)}`,
     trackingNo: claimForm.trackingNo.trim(),
@@ -92,6 +237,14 @@ function landing(c: ClaimRecord) {
 <template>
   <div>
     <h2 class="page-title">到仓扫描（{{ session.currentWarehouseCode }}）</h2>
+    <el-alert
+      v-if="loadError"
+      type="error"
+      :closable="false"
+      style="margin-bottom: 12px"
+      data-testid="wms-arrival-scan-error"
+      :title="loadError"
+    />
     <el-form inline>
       <el-form-item label="扫描/录入">
         <el-input
@@ -141,7 +294,12 @@ function landing(c: ClaimRecord) {
     </div>
 
     <h3 class="section-title">本仓认领单</h3>
-    <el-table :data="claims" border data-testid="wms-arrival-scan-table">
+    <el-table
+      :data="pagedClaims"
+      border
+      empty-text="暂无认领单"
+      data-testid="wms-arrival-scan-table"
+    >
       <el-table-column prop="code" label="认领单号" width="150" />
       <el-table-column prop="trackingNo" label="跟踪号" min-width="170" />
       <el-table-column prop="opType" label="操作类型" width="100" />
@@ -172,6 +330,17 @@ function landing(c: ClaimRecord) {
         </template>
       </el-table-column>
     </el-table>
+    <el-pagination
+      v-model:current-page="claimsPage"
+      v-model:page-size="claimsPageSize"
+      :total="displayClaimsTotal"
+      :page-sizes="[10, 20, 50, 100]"
+      layout="total, sizes, prev, pager, next"
+      style="margin-top: 12px"
+      data-testid="wms-arrival-scan-claims-pagination"
+      @current-change="onClaimsPageChange"
+      @size-change="onClaimsSizeChange"
+    />
     <p class="note">
       失效日期 = 建单日（仓库时区）+30 天，单字段存储、三端同显；到期件自动移异常区
       Virtual_Location，落点永不为空。
@@ -216,8 +385,13 @@ function landing(c: ClaimRecord) {
             v-model="claimForm.stagingLocationCode"
             data-testid="wms-arrival-scan-claim-location-select"
           >
-            <el-option label="MUSEKW01" value="MUSEKW01" />
-            <el-option label="Virtual_Location（异常区）" value="Virtual_Location" />
+            <template v-if="realMode">
+              <el-option v-for="l in realLocations" :key="l.id" :label="l.code" :value="l.code" />
+            </template>
+            <template v-else>
+              <el-option label="MUSEKW01" value="MUSEKW01" />
+              <el-option label="Virtual_Location（异常区）" value="Virtual_Location" />
+            </template>
           </el-select>
         </el-form-item>
         <el-form-item label="图片数量">

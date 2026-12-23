@@ -387,6 +387,28 @@ public class OutboundService {
                         e.getValue(), available));
             }
         }
+        // 深挖十五轮：已确认截断后可用量再降到确认成单量以下，须重新确认，
+        // 不得静默二次截断（客户确认的是提示中的可用量）；库存补足无截断时
+        // 残留的截断成单量复位为申请量（异常处置回主线补货重提不少发）
+        if (truncations.isEmpty()) {
+            for (OutboundLine line : lines) {
+                if (line.getConfirmedQty() != line.getRequestedQty()) {
+                    line.setConfirmedQty(line.getRequestedQty());
+                    line.setUpdatedBy(operator);
+                    lineRepository.save(line);
+                }
+            }
+        } else if (order.isTruncationConfirmed()) {
+            for (TruncationDetail t : truncations) {
+                int confirmedTotal = lines.stream()
+                        .filter(l -> l.getProductId().equals(t.productId()))
+                        .mapToInt(OutboundLine::getConfirmedQty).sum();
+                if (t.availableQty() < confirmedTotal) {
+                    order.setTruncationConfirmed(false);
+                    break;
+                }
+            }
+        }
         if (!truncations.isEmpty() && !order.isTruncationConfirmed()) {
             order.setTruncationNotice(truncations.stream()
                     .map(t -> t.sku() + ": 申请 " + t.requestedQty() + " → 截断至可用 " + t.availableQty())
@@ -494,6 +516,18 @@ public class OutboundService {
         }
         if (order.getTruncationNotice() == null) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "本单无待确认的截断提示");
+        }
+        // 深挖十五轮：确认时按当前可用量落成单量，提交时据此判定可用量是否再降须重确认
+        List<OutboundLine> lines = lineRepository.findByTenantIdAndOutboundOrderId(tenantId, orderId);
+        java.util.Map<Long, Integer> remainingByProduct = new HashMap<>();
+        for (OutboundLine line : lines) {
+            int remaining = remainingByProduct.computeIfAbsent(line.getProductId(),
+                    pid -> availablePositiveQty(tenantId, order, pid));
+            int allocated = Math.min(line.getRequestedQty(), Math.max(remaining, 0));
+            line.setConfirmedQty(allocated);
+            line.setUpdatedBy(operator);
+            lineRepository.save(line);
+            remainingByProduct.put(line.getProductId(), remaining - allocated);
         }
         order.setTruncationConfirmed(true);
         order.setUpdatedBy(operator);
@@ -1046,6 +1080,8 @@ public class OutboundService {
                 .findByTenantIdAndCustomerIdAndWarehouseIdAndProductId(tenantId, customerId, warehouseId, productId)
                 .stream()
                 .filter(r -> r.getQuality() == Inventory.Quality.POSITIVE)
+                // 深挖十五轮：盘点冻结行不可锁定，截断判定/可选产品可用量与锁定候选同口径排除
+                .filter(r -> r.getStocktakeId() == null)
                 .mapToInt(Inventory::getQtyAvailable)
                 .sum();
     }

@@ -24,6 +24,8 @@ import {
   listOmpFuelRateTables,
   listOmpZoneSchemeRows,
   listOmpZoneSchemes,
+  surchargeFormFromDto,
+  surchargePayloadFromForm,
   templateBandsFromDto,
   updateOmpSurcharge,
   zoneRowFromDto,
@@ -37,7 +39,7 @@ import {
   type ZoneMatchType,
   type ZoneRow,
   type OmpFreightDto,
-  type OmpFreightSurchargeDto,
+  type OmpSurchargeForm,
   type ZoneScheme,
 } from '@fleex/shared'
 import BillingWeightPipelineForm from '../components/BillingWeightPipelineForm.vue'
@@ -212,67 +214,58 @@ const surcharges = ref<SurchargeDef[]>(
 const windowText = (s: SurchargeDef) =>
   s.dateWindows.length ? s.dateWindows.map((w) => `${w.from} ~ ${w.to}`).join('；') : '长期生效'
 
-// --- 附加费携带最低计费重编辑（规格 §7.4 P0005：仅命中且互斥胜出时在管线②生效） ---
+// --- 附加费编辑全字段（深挖十三轮：§105「仍只编辑携带最低计费重」销项） ---
+// real 表单与契约 SurchargeSave 全字段对位（shared 转换收口空值）；
+// mock 表单与 SurchargeDef 全字段对位（本地引擎同语义）。携带最低
+// 计费重承载口径不变（规格 §7.4 P0005，仅命中且互斥胜出时生效）。
 const surchargeDialog = ref(false)
 const surchargeTarget = ref<SurchargeDef | null>(null)
-const surchargeMinWeight = ref<number | undefined>(undefined)
-/** real 编辑的按 id 回读装配（保存时全字段保留、子行全量替换，backend §136） */
-const surchargeRealView = ref<OmpFreightSurchargeDto | null>(null)
+const surchargeForm = ref<OmpSurchargeForm | null>(null)
+/** real 编辑原挂载物流费（保存不迁挂，backend §136） */
+const surchargeFreightId = ref(0)
 const surchargeSaving = ref(false)
+/** mock 编辑表单（SurchargeDef 深拷贝，保存时整体回写目标行） */
+const mockForm = ref<SurchargeDef | null>(null)
+const mockStateRates = ref<Array<{ province: string; ratePct?: number }>>([])
 
 async function openSurchargeEdit(row: SurchargeDef) {
   surchargeTarget.value = row
-  surchargeMinWeight.value = row.minBillingWeight ?? undefined
-  surchargeRealView.value = null
+  surchargeForm.value = null
+  mockForm.value = {
+    ...row,
+    dateWindows: row.dateWindows.map((w) => ({ ...w })),
+    stateRates: row.stateRates ? { ...row.stateRates } : undefined,
+  }
+  mockStateRates.value = Object.entries(row.stateRates ?? {}).map(([province, ratePct]) => ({
+    province,
+    ratePct,
+  }))
   surchargeDialog.value = true
   if (!realMode) return
   try {
-    surchargeRealView.value = await getOmpSurcharge(getApiClient(), Number(row.id))
-    const min = surchargeRealView.value.surcharge.minBillingWeight
-    surchargeMinWeight.value = min === null ? undefined : Number(min)
+    const view = await getOmpSurcharge(getApiClient(), Number(row.id))
+    surchargeFreightId.value = view.surcharge.freightId
+    surchargeForm.value = surchargeFormFromDto(view)
   } catch (error) {
     realError.value = `附加费回读失败：${pageErrorText(error)}`
   }
 }
 
-async function saveSurchargeMinWeight() {
+async function saveSurcharge() {
   if (!surchargeTarget.value) return
   if (realMode) {
-    const view = surchargeRealView.value
-    if (!view) return ElMessage.warning('附加费尚未回读完成，请稍候再保存')
-    const s = view.surcharge
-    const num = (v: number | string | null) => (v === null ? null : Number(v))
+    const form = surchargeForm.value
+    if (!form) return ElMessage.warning('附加费尚未回读完成，请稍候再保存')
+    if (!form.name.trim()) return ElMessage.warning('附加费名称不能为空')
     surchargeSaving.value = true
     try {
-      await updateOmpSurcharge(getApiClient(), s.id, {
-        freightId: s.freightId,
-        name: s.name,
-        category: s.category,
-        calcType: s.calcType,
-        amount: num(s.amount),
-        ratePct: num(s.ratePct),
-        pctBase: s.pctBase,
-        conditionType: s.conditionType,
-        residentialAmount: num(s.residentialAmount),
-        commercialAmount: num(s.commercialAmount),
-        calcFuel: s.calcFuel,
-        mutexGroup: s.mutexGroup,
-        mutexSeq: s.mutexSeq,
-        mutexMode: s.mutexMode,
-        rateSource: s.rateSource,
-        rateTableId: s.rateTableId,
-        discountFactor: num(s.discountFactor),
-        minBillingWeight: surchargeMinWeight.value ?? null,
-        sortOrder: s.sortOrder,
-        enabled: s.enabled,
-        windows: view.windows.map((w) => ({ fromDate: w.fromDate, toDate: w.toDate })),
-        provinceRates: view.provinceRates.map((r) => ({
-          province: r.province,
-          ratePct: Number(r.ratePct),
-        })),
-      })
+      await updateOmpSurcharge(
+        getApiClient(),
+        Number(surchargeTarget.value.id),
+        surchargePayloadFromForm(surchargeFreightId.value, form),
+      )
       surchargeDialog.value = false
-      ElMessage.success('附加费携带最低计费重已保存')
+      ElMessage.success('附加费已保存')
       await loadRealSurcharges()
     } catch (error) {
       realError.value = `附加费保存失败：${pageErrorText(error)}`
@@ -281,9 +274,18 @@ async function saveSurchargeMinWeight() {
     }
     return
   }
-  surchargeTarget.value.minBillingWeight = surchargeMinWeight.value ?? null
+  const form = mockForm.value
+  if (!form) return
+  if (!form.name.trim()) return ElMessage.warning('附加费名称不能为空')
+  form.dateWindows = form.dateWindows.filter((w) => w.from || w.to)
+  form.stateRates = Object.fromEntries(
+    mockStateRates.value
+      .filter((r) => r.province.trim())
+      .map((r) => [r.province.trim(), r.ratePct ?? 0]),
+  )
+  Object.assign(surchargeTarget.value, form)
   surchargeDialog.value = false
-  ElMessage.success('附加费携带最低计费重已保存')
+  ElMessage.success('附加费已保存')
 }
 
 // --- 运费模板（xlsx 导入式，无手工加行） ------------------------------------------
@@ -658,28 +660,397 @@ async function runImport() {
 
     <el-dialog
       v-model="surchargeDialog"
-      title="编辑附加费 · 携带最低计费重"
-      width="520px"
+      title="编辑附加费"
+      width="720px"
       data-testid="omp-freight-setup-surcharge-dialog"
     >
-      <el-form label-width="110px">
-        <el-form-item label="附加费">
-          <span>{{ surchargeTarget?.name }}</span>
+      <el-form v-if="realMode && surchargeForm" label-width="130px">
+        <el-form-item label="名称">
+          <el-input
+            v-model="surchargeForm.name"
+            data-testid="omp-freight-setup-surcharge-name-input"
+          />
+        </el-form-item>
+        <el-form-item label="类目">
+          <el-select
+            v-model="surchargeForm.category"
+            data-testid="omp-freight-setup-surcharge-category-select"
+          >
+            <el-option label="一般附加费" value="GENERAL" />
+            <el-option label="燃油" value="FUEL" />
+            <el-option label="税费" value="TAX" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="计算方式">
+          <el-select
+            v-model="surchargeForm.calcType"
+            data-testid="omp-freight-setup-surcharge-calc-type-select"
+          >
+            <el-option label="固定金额" value="FIXED" />
+            <el-option label="按重量" value="PER_WEIGHT" />
+            <el-option label="百分比" value="PERCENT" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="金额/单价">
+          <el-input-number
+            v-model="surchargeForm.amount"
+            :min="0"
+            :step="0.1"
+            data-testid="omp-freight-setup-surcharge-amount-input"
+          />
+        </el-form-item>
+        <el-form-item label="比例（%）">
+          <el-input-number
+            v-model="surchargeForm.ratePct"
+            :min="0"
+            :step="0.1"
+            data-testid="omp-freight-setup-surcharge-rate-pct-input"
+          />
+        </el-form-item>
+        <el-form-item label="百分比基数">
+          <el-select
+            v-model="surchargeForm.pctBase"
+            clearable
+            data-testid="omp-freight-setup-surcharge-pct-base-select"
+          >
+            <el-option label="基础运费" value="BASE_FREIGHT" />
+            <el-option label="运费（含附加费）" value="FREIGHT_INCL_SURCHARGES" />
+            <el-option label="运费（含附加费+燃油）" value="FREIGHT_INCL_SURCHARGES_AND_FUEL" />
+            <el-option label="保险金额" value="INSURED_AMOUNT" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="触发条件">
+          <el-select
+            v-model="surchargeForm.conditionType"
+            data-testid="omp-freight-setup-surcharge-condition-select"
+          >
+            <el-option label="全部" value="ALL" />
+            <el-option label="按地址类型" value="ADDRESS_TYPE" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="住宅金额">
+          <el-input-number
+            v-model="surchargeForm.residentialAmount"
+            :min="0"
+            :step="0.1"
+            data-testid="omp-freight-setup-surcharge-residential-amount-input"
+          />
+        </el-form-item>
+        <el-form-item label="商业金额">
+          <el-input-number
+            v-model="surchargeForm.commercialAmount"
+            :min="0"
+            :step="0.1"
+            data-testid="omp-freight-setup-surcharge-commercial-amount-input"
+          />
+        </el-form-item>
+        <el-form-item label="计入燃油基数">
+          <el-switch
+            v-model="surchargeForm.calcFuel"
+            data-testid="omp-freight-setup-surcharge-calc-fuel-switch"
+          />
+        </el-form-item>
+        <el-form-item label="互斥组">
+          <el-input
+            v-model="surchargeForm.mutexGroup"
+            placeholder="空 = 不入组"
+            data-testid="omp-freight-setup-surcharge-mutex-group-input"
+          />
+        </el-form-item>
+        <el-form-item label="互斥序">
+          <el-input-number
+            v-model="surchargeForm.mutexSeq"
+            :min="0"
+            data-testid="omp-freight-setup-surcharge-mutex-seq-input"
+          />
+        </el-form-item>
+        <el-form-item label="互斥模式">
+          <el-select
+            v-model="surchargeForm.mutexMode"
+            clearable
+            data-testid="omp-freight-setup-surcharge-mutex-mode-select"
+          >
+            <el-option label="取大" value="MAX_AMOUNT" />
+            <el-option label="优先级" value="PRIORITY" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="费率来源">
+          <el-select
+            v-model="surchargeForm.rateSource"
+            clearable
+            data-testid="omp-freight-setup-surcharge-rate-source-select"
+          >
+            <el-option label="固定" value="FIXED" />
+            <el-option label="外挂费率表" value="EXTERNAL" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="费率表">
+          <el-select
+            v-model="surchargeForm.rateTableId"
+            clearable
+            data-testid="omp-freight-setup-surcharge-rate-table-select"
+          >
+            <el-option v-for="t in fuelRules" :key="t.id" :label="t.name" :value="Number(t.id)" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="折扣系数">
+          <el-input-number
+            v-model="surchargeForm.discountFactor"
+            :min="0"
+            :step="0.01"
+            data-testid="omp-freight-setup-surcharge-discount-factor-input"
+          />
         </el-form-item>
         <el-form-item label="最低计费重（随渠道单位）">
           <el-input-number
-            v-model="surchargeMinWeight"
+            v-model="surchargeForm.minBillingWeight"
             :min="0"
             :step="0.1"
             placeholder="不携带"
             data-testid="omp-freight-setup-surcharge-min-weight-input"
           />
         </el-form-item>
+        <el-form-item label="排序">
+          <el-input-number
+            v-model="surchargeForm.sortOrder"
+            data-testid="omp-freight-setup-surcharge-sort-order-input"
+          />
+        </el-form-item>
+        <el-form-item label="启用">
+          <el-switch
+            v-model="surchargeForm.enabled"
+            data-testid="omp-freight-setup-surcharge-enabled-switch"
+          />
+        </el-form-item>
+        <el-form-item label="生效日期窗">
+          <div>
+            <div v-for="(w, i) in surchargeForm.windows" :key="i" class="sub-row">
+              <el-input
+                v-model="w.fromDate"
+                placeholder="起 YYYY-MM-DD"
+                :data-testid="`omp-freight-setup-surcharge-window-from-${i}`"
+              />
+              <span class="sep">~</span>
+              <el-input
+                v-model="w.toDate"
+                placeholder="止 YYYY-MM-DD"
+                :data-testid="`omp-freight-setup-surcharge-window-to-${i}`"
+              />
+              <el-button
+                link
+                type="danger"
+                :data-testid="`omp-freight-setup-surcharge-window-delete-${i}`"
+                @click="surchargeForm.windows.splice(i, 1)"
+                >删除</el-button
+              >
+            </div>
+            <el-button
+              data-testid="omp-freight-setup-surcharge-window-add"
+              @click="surchargeForm.windows.push({ fromDate: '', toDate: '' })"
+              >添加日期窗</el-button
+            >
+          </div>
+        </el-form-item>
+        <el-form-item label="省州费率">
+          <div>
+            <div v-for="(r, i) in surchargeForm.provinceRates" :key="i" class="sub-row">
+              <el-input
+                v-model="r.province"
+                placeholder="省/州"
+                :data-testid="`omp-freight-setup-surcharge-province-${i}`"
+              />
+              <el-input-number
+                v-model="r.ratePct"
+                :min="0"
+                :step="0.1"
+                :data-testid="`omp-freight-setup-surcharge-province-rate-${i}`"
+              />
+              <el-button
+                link
+                type="danger"
+                :data-testid="`omp-freight-setup-surcharge-province-delete-${i}`"
+                @click="surchargeForm.provinceRates.splice(i, 1)"
+                >删除</el-button
+              >
+            </div>
+            <el-button
+              data-testid="omp-freight-setup-surcharge-province-add"
+              @click="surchargeForm.provinceRates.push({ province: '', ratePct: undefined })"
+              >添加省州费率</el-button
+            >
+          </div>
+        </el-form-item>
+      </el-form>
+      <el-form v-else-if="!realMode && mockForm" label-width="130px">
+        <el-form-item label="名称">
+          <el-input v-model="mockForm.name" data-testid="omp-freight-setup-surcharge-name-input" />
+        </el-form-item>
+        <el-form-item label="类目">
+          <el-select
+            v-model="mockForm.category"
+            data-testid="omp-freight-setup-surcharge-category-select"
+          >
+            <el-option label="附加费" value="附加费" />
+            <el-option label="税费" value="税费" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="计算方式">
+          <el-select
+            v-model="mockForm.calcType"
+            data-testid="omp-freight-setup-surcharge-calc-type-select"
+          >
+            <el-option label="固定金额" value="固定金额" />
+            <el-option label="按重量" value="按重量" />
+            <el-option label="按运费比例" value="按运费比例" />
+            <el-option label="百分比" value="百分比" />
+            <el-option label="百分比+省州" value="百分比+省州" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="固定金额">
+          <el-input-number
+            v-model="mockForm.amount"
+            :min="0"
+            :step="0.1"
+            data-testid="omp-freight-setup-surcharge-amount-input"
+          />
+        </el-form-item>
+        <el-form-item label="按重量单价">
+          <el-input-number
+            v-model="mockForm.perUnit"
+            :min="0"
+            :step="0.1"
+            data-testid="omp-freight-setup-surcharge-per-unit-input"
+          />
+        </el-form-item>
+        <el-form-item label="比例（%）">
+          <el-input-number
+            v-model="mockForm.percent"
+            :min="0"
+            :step="0.1"
+            data-testid="omp-freight-setup-surcharge-rate-pct-input"
+          />
+        </el-form-item>
+        <el-form-item label="税费基数">
+          <el-select
+            v-model="mockForm.taxBase"
+            clearable
+            data-testid="omp-freight-setup-surcharge-pct-base-select"
+          >
+            <el-option label="运费（含附加费+燃油）" value="运费（含附加费+燃油）" />
+            <el-option label="基础运费" value="基础运费" />
+            <el-option label="保险金额" value="保险金额" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="省州缺省比例（%）">
+          <el-input-number
+            v-model="mockForm.fallbackPercent"
+            :min="0"
+            :step="0.1"
+            data-testid="omp-freight-setup-surcharge-fallback-percent-input"
+          />
+        </el-form-item>
+        <el-form-item label="触发条件">
+          <el-input
+            v-model="mockForm.condition"
+            data-testid="omp-freight-setup-surcharge-condition-input"
+          />
+        </el-form-item>
+        <el-form-item label="互斥组">
+          <el-input
+            v-model="mockForm.mutexGroup"
+            placeholder="空 = 不入组"
+            data-testid="omp-freight-setup-surcharge-mutex-group-input"
+          />
+        </el-form-item>
+        <el-form-item label="互斥模式">
+          <el-select
+            v-model="mockForm.mutexMode"
+            clearable
+            data-testid="omp-freight-setup-surcharge-mutex-mode-select"
+          >
+            <el-option label="取大" value="取大" />
+            <el-option label="优先级" value="优先级" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="互斥序">
+          <el-input-number
+            v-model="mockForm.mutexOrder"
+            :min="0"
+            data-testid="omp-freight-setup-surcharge-mutex-seq-input"
+          />
+        </el-form-item>
+        <el-form-item label="最低计费重（随渠道单位）">
+          <el-input-number
+            v-model="mockForm.minBillingWeight"
+            :min="0"
+            :step="0.1"
+            placeholder="不携带"
+            data-testid="omp-freight-setup-surcharge-min-weight-input"
+          />
+        </el-form-item>
+        <el-form-item label="生效日期窗">
+          <div>
+            <div v-for="(w, i) in mockForm.dateWindows" :key="i" class="sub-row">
+              <el-input
+                v-model="w.from"
+                placeholder="起 YYYY-MM-DD"
+                :data-testid="`omp-freight-setup-surcharge-window-from-${i}`"
+              />
+              <span class="sep">~</span>
+              <el-input
+                v-model="w.to"
+                placeholder="止 YYYY-MM-DD"
+                :data-testid="`omp-freight-setup-surcharge-window-to-${i}`"
+              />
+              <el-button
+                link
+                type="danger"
+                :data-testid="`omp-freight-setup-surcharge-window-delete-${i}`"
+                @click="mockForm.dateWindows.splice(i, 1)"
+                >删除</el-button
+              >
+            </div>
+            <el-button
+              data-testid="omp-freight-setup-surcharge-window-add"
+              @click="mockForm.dateWindows.push({ from: '', to: '' })"
+              >添加日期窗</el-button
+            >
+          </div>
+        </el-form-item>
+        <el-form-item label="省州费率">
+          <div>
+            <div v-for="(r, i) in mockStateRates" :key="i" class="sub-row">
+              <el-input
+                v-model="r.province"
+                placeholder="省/州"
+                :data-testid="`omp-freight-setup-surcharge-province-${i}`"
+              />
+              <el-input-number
+                v-model="r.ratePct"
+                :min="0"
+                :step="0.1"
+                :data-testid="`omp-freight-setup-surcharge-province-rate-${i}`"
+              />
+              <el-button
+                link
+                type="danger"
+                :data-testid="`omp-freight-setup-surcharge-province-delete-${i}`"
+                @click="mockStateRates.splice(i, 1)"
+                >删除</el-button
+              >
+            </div>
+            <el-button
+              data-testid="omp-freight-setup-surcharge-province-add"
+              @click="mockStateRates.push({ province: '', ratePct: undefined })"
+              >添加省州费率</el-button
+            >
+          </div>
+        </el-form-item>
       </el-form>
       <el-alert
         type="info"
         :closable="false"
-        title="承载口径：该最低计费重仅在本附加费命中、且在互斥裁决中胜出时，才在计费重管线②生效；被裁项携带的最低计费重不生效（规格 §7.4）。"
+        title="承载口径：携带的最低计费重仅在本附加费命中、且在互斥裁决中胜出时，才在计费重管线②生效；被裁项携带的最低计费重不生效（规格 §7.4）。"
       />
       <template #footer>
         <el-button
@@ -691,7 +1062,7 @@ async function runImport() {
           type="primary"
           :loading="surchargeSaving"
           data-testid="omp-freight-setup-surcharge-dialog-confirm"
-          @click="saveSurchargeMinWeight"
+          @click="saveSurcharge"
           >保存</el-button
         >
       </template>
@@ -780,6 +1151,12 @@ async function runImport() {
 .section-title {
   font-size: 15px;
   margin: 18px 0 10px;
+}
+.sub-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
 }
 .pipeline-form {
   max-width: 640px;

@@ -1,13 +1,57 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { MOCK_PRODUCTS, type ProductRecord } from '@fleex/shared'
+import {
+  MOCK_PRODUCTS,
+  type ProductRecord,
+  customerCodeDirectory,
+  getApiClient,
+  isRealApiMode,
+  listWmsCustomers,
+  listWmsPendingNewProducts,
+  maintainWmsNewProduct,
+  newProductFromDto,
+  pageErrorText,
+} from '@fleex/shared'
+import { session, sessionContext } from '../session'
+
+/** §107 接线一：real 待维护列表/维护提交走服务端 */
+const realMode = isRealApiMode()
 
 /**
  * 新品维护页（第 3 波 #20）：首入仓产品实测尺寸/重量录入。
  * 仅一次：提交后锁定不可改（后端 WP-04 口径）；未维护的产品在收货页被拦截。
  */
-const products = ref<ProductRecord[]>(MOCK_PRODUCTS.map((p) => ({ ...p })))
+const products = ref<ProductRecord[]>(realMode ? [] : MOCK_PRODUCTS.map((p) => ({ ...p })))
+const loadError = ref('')
+async function loadPending() {
+  const warehouseId = sessionContext().warehouseId
+  if (warehouseId === undefined) {
+    loadError.value = '会话上下文缺失：无当前仓 warehouseId，无法加载新品'
+    return
+  }
+  try {
+    const client = getApiClient()
+    const [dtos, customers] = await Promise.all([
+      listWmsPendingNewProducts(client, warehouseId),
+      listWmsCustomers(client),
+    ])
+    const directory = customerCodeDirectory(customers)
+    products.value = dtos.map((dto) => newProductFromDto(dto, { customerCodeById: directory }))
+    loadError.value = ''
+  } catch (error) {
+    loadError.value = `新品列表加载失败：${pageErrorText(error)}`
+  }
+}
+onMounted(() => {
+  if (realMode) void loadPending()
+})
+watch(
+  () => session.currentWarehouseCode,
+  () => {
+    if (realMode) void loadPending()
+  },
+)
 const pending = computed(() => products.value.filter((p) => p.isNewPending))
 const maintained = ref<Set<string>>(new Set())
 
@@ -21,11 +65,27 @@ function pick(p: ProductRecord) {
   form.weightKg = p.weightKg
 }
 
-function submit() {
+async function submit() {
   const target = products.value.find((p) => p.id === form.productId)
   if (!target) return ElMessage.error('请先选择待维护产品')
   if (form.lengthCm <= 0 || form.widthCm <= 0 || form.heightCm <= 0 || form.weightKg <= 0) {
     return ElMessage.error('实测尺寸/重量必须全部大于 0')
+  }
+  if (realMode) {
+    try {
+      await maintainWmsNewProduct(getApiClient(), Number(target.id), {
+        lengthCm: form.lengthCm,
+        widthCm: form.widthCm,
+        heightCm: form.heightCm,
+        weightKg: form.weightKg,
+      })
+      form.productId = ''
+      await loadPending()
+      ElMessage.success(`${target.sku} 新品维护完成并落服务端，实测值已锁定`)
+    } catch (error) {
+      loadError.value = `新品维护失败：${pageErrorText(error)}`
+    }
+    return
   }
   target.lengthCm = form.lengthCm
   target.widthCm = form.widthCm
@@ -40,6 +100,14 @@ function submit() {
 <template>
   <div>
     <h2 class="page-title">新品维护</h2>
+    <el-alert
+      v-if="loadError"
+      type="error"
+      :closable="false"
+      style="margin-bottom: 12px"
+      data-testid="wms-new-product-error"
+      :title="loadError"
+    />
     <el-alert
       type="info"
       :closable="false"

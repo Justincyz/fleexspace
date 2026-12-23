@@ -309,15 +309,20 @@ public class ProductService {
 
     /**
      * 产品目录条目（目录/列表端点补齐包）：页面呈现所需的轻量字段——id / 客户归属 /
-     * SKU / 条码 / 名称 / 审核状态 / 类型 / 废弃与新品待维护标记；尺寸重量等主数据全量
-     * 走既有产品端点，目录不复制全量实体口径。
+     * SKU / 条码 / 名称 / 审核状态 / 类型 / 废弃与新品待维护标记 / 尺寸重量
+     * （lengthCm/widthCm/heightCm/weightKg，契约 WMS v1.0.28 / OMP v1.0.55
+     * 新增，frontend/README §107 登记销项；未维护回 null 不造数）；其余主数据
+     * 全量走既有产品端点，目录不复制全量实体口径。
      */
     public record ProductDirectoryEntry(Long id, Long customerId, String sku, String barcode, String name,
                                         Product.Status status, Product.Kind kind, boolean retired,
-                                        boolean newPending) {
+                                        boolean newPending,
+                                        java.math.BigDecimal lengthCm, java.math.BigDecimal widthCm,
+                                        java.math.BigDecimal heightCm, java.math.BigDecimal weightKg) {
         static ProductDirectoryEntry of(Product p) {
             return new ProductDirectoryEntry(p.getId(), p.getCustomerId(), p.getSku(), p.getBarcode(),
-                    p.getName(), p.getStatus(), p.getKind(), p.isRetired(), p.isNewPending());
+                    p.getName(), p.getStatus(), p.getKind(), p.isRetired(), p.isNewPending(),
+                    p.getLengthCm(), p.getWidthCm(), p.getHeightCm(), p.getWeightKg());
         }
     }
 

@@ -1,7 +1,23 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { listLocations, listZones, MOCK_PRODUCTS, productVolumetricWeightKg } from '@fleex/shared'
-import { session } from '../session'
+import { computed, onMounted, ref, watch } from 'vue'
+import {
+  listLocations,
+  listZones,
+  MOCK_PRODUCTS,
+  productVolumetricWeightKg,
+  volumetricWeightKg,
+  getApiClient,
+  isRealApiMode,
+  listWmsLocations,
+  listWmsProducts,
+  pageErrorText,
+  type LocationDirectoryEntryDto,
+  type ProductDirectoryEntryDto,
+} from '@fleex/shared'
+import { session, sessionContext } from '../session'
+
+/** §109 真列表：real 库位/产品目录走服务端，产品尺寸重量目录回读（未维护 null 明示）；库区由库位目录派生 */
+const realMode = isRealApiMode()
 
 const props = defineProps<{ tab?: 'zones' | 'locations' | 'products' }>()
 const activeTab = ref(props.tab ?? 'zones')
@@ -9,12 +25,104 @@ const activeTab = ref(props.tab ?? 'zones')
 /** WMS 只见员工可见仓（§8.2 数据范围）；当前仓来自壳上下文 */
 const warehouseCode = computed(() => session.currentWarehouseCode ?? '')
 
-const zones = computed(() => listZones(warehouseCode.value))
-const locations = computed(() => listLocations(warehouseCode.value))
-/** 产品只读：本仓有货/可作业的产品口径以主数据为准，维护在 OMS/OMP 侧 */
-const products = computed(() =>
-  MOCK_PRODUCTS.filter((p) => p.status === '已审核').map((p) => ({ ...p })),
+const loadError = ref('')
+const realLocations = ref<LocationDirectoryEntryDto[]>([])
+const realProducts = ref<ProductDirectoryEntryDto[]>([])
+async function loadMasterData() {
+  const warehouseId = sessionContext().warehouseId
+  if (warehouseId === undefined) {
+    loadError.value = '会话上下文缺失：无当前仓 warehouseId，无法加载基础数据'
+    return
+  }
+  try {
+    const client = getApiClient()
+    const [locations, products] = await Promise.all([
+      listWmsLocations(client, warehouseId),
+      listWmsProducts(client, warehouseId),
+    ])
+    realLocations.value = locations
+    realProducts.value = products
+    loadError.value = ''
+  } catch (error) {
+    loadError.value = `基础数据加载失败：${pageErrorText(error)}`
+  }
+}
+onMounted(() => {
+  if (realMode) void loadMasterData()
+})
+watch(
+  () => session.currentWarehouseCode,
+  () => {
+    if (realMode) void loadMasterData()
+  },
 )
+
+const zoneTypeLabel = (t: string) =>
+  t === 'POSITIVE' ? '正品区' : t === 'DEFECTIVE' ? '次品区' : t
+const zones = computed(() => {
+  if (!realMode) return listZones(warehouseCode.value)
+  const byZone = new Map<string, LocationDirectoryEntryDto[]>()
+  for (const l of realLocations.value)
+    byZone.set(l.zoneCode, [...(byZone.get(l.zoneCode) ?? []), l])
+  return [...byZone.entries()].map(([code, rows]) => ({
+    id: String(rows[0].zoneId),
+    warehouseCode: warehouseCode.value,
+    code,
+    name: code,
+    type: zoneTypeLabel(rows[0].zoneType),
+    zoneType: zoneTypeLabel(rows[0].zoneType),
+    enabled: rows.some((r) => r.enabled),
+    system: rows.some((r) => r.systemVirtual),
+  }))
+})
+const locations = computed(() =>
+  realMode
+    ? realLocations.value.map((l) => ({
+        id: String(l.id),
+        warehouseCode: warehouseCode.value,
+        zoneCode: l.zoneCode,
+        code: l.code,
+        enabled: l.enabled,
+        system: l.systemVirtual,
+      }))
+    : listLocations(warehouseCode.value),
+)
+/** 产品只读：本仓有货/可作业的产品口径以主数据为准，维护在 OMS/OMP 侧 */
+const dim = (v: number | string | null | undefined) =>
+  v === null || v === undefined ? null : Number(v)
+const products = computed(() =>
+  realMode
+    ? realProducts.value.map((p) => ({
+        id: String(p.id),
+        sku: p.sku,
+        barcode: p.barcode ?? '',
+        name: p.name,
+        lengthCm: dim(p.lengthCm),
+        widthCm: dim(p.widthCm),
+        heightCm: dim(p.heightCm),
+        weightKg: dim(p.weightKg),
+        isNewPending: p.newPending,
+      }))
+    : MOCK_PRODUCTS.filter((p) => p.status === '已审核').map((p) => ({ ...p })),
+)
+function sizeText(row: {
+  lengthCm: number | null
+  widthCm: number | null
+  heightCm: number | null
+}) {
+  return row.lengthCm === null || row.widthCm === null || row.heightCm === null
+    ? '未维护'
+    : `${row.lengthCm}×${row.widthCm}×${row.heightCm}`
+}
+function volumetricText(row: {
+  lengthCm: number | null
+  widthCm: number | null
+  heightCm: number | null
+}) {
+  return row.lengthCm === null || row.widthCm === null || row.heightCm === null
+    ? '未维护'
+    : volumetricWeightKg(row.lengthCm, row.widthCm, row.heightCm).toFixed(2)
+}
 
 function zoneName(zoneCode: string): string {
   return zones.value.find((z) => z.code === zoneCode)?.name ?? zoneCode
@@ -24,6 +132,14 @@ function zoneName(zoneCode: string): string {
 <template>
   <div>
     <h2 class="page-title">基础数据（{{ warehouseCode }}）</h2>
+    <el-alert
+      v-if="loadError"
+      type="error"
+      :closable="false"
+      style="margin-bottom: 12px"
+      data-testid="wms-master-data-error"
+      :title="loadError"
+    />
     <el-tabs v-model="activeTab" data-testid="wms-master-data-tabs">
       <el-tab-pane label="库区" name="zones" data-testid="wms-master-data-tab-zones">
         <el-table :data="zones" border data-testid="wms-master-data-zones-table">
@@ -81,15 +197,15 @@ function zoneName(zoneCode: string): string {
           <el-table-column prop="barcode" label="条码" min-width="170" />
           <el-table-column prop="name" label="产品名称" min-width="150" />
           <el-table-column label="尺寸（cm）" width="150">
-            <template #default="{ row }"
-              >{{ row.lengthCm }}×{{ row.widthCm }}×{{ row.heightCm }}</template
-            >
+            <template #default="{ row }">{{ sizeText(row) }}</template>
           </el-table-column>
           <el-table-column label="重量（kg）" width="100">
-            <template #default="{ row }">{{ row.weightKg }}</template>
+            <template #default="{ row }">{{ row.weightKg ?? '未维护' }}</template>
           </el-table-column>
           <el-table-column label="体积重（kg）" width="110">
-            <template #default="{ row }">{{ productVolumetricWeightKg(row).toFixed(2) }}</template>
+            <template #default="{ row }">{{
+              realMode ? volumetricText(row) : productVolumetricWeightKg(row).toFixed(2)
+            }}</template>
           </el-table-column>
           <el-table-column label="新品维护" width="120">
             <template #default="{ row }">

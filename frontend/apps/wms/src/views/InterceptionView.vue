@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   confirmInterception,
@@ -12,7 +12,26 @@ import {
   type InterceptionRequestRecord,
   type OutboundOrderRecord,
   type ReturnToStockRecord,
+  confirmWmsInterception,
+  customerCodeDirectory,
+  getApiClient,
+  getWmsReturnToStock,
+  interceptionFromDto,
+  isRealApiMode,
+  listWmsCustomers,
+  listWmsInterceptionQueue,
+  listWmsLocations,
+  listWmsOutboundOrders,
+  locationCodeDirectory,
+  pageErrorText,
+  rejectWmsInterception,
+  returnToStockFromDto,
+  wmsQueueRowFromDto,
 } from '@fleex/shared'
+import { session, sessionContext } from '../session'
+
+/** §107 接线一：real 截单队列/确认/拒绝/回库单走服务端 */
+const realMode = isRealApiMode()
 
 /**
  * WMS 截单处理队列（第 4 波）：OMS 发起的截单申请 FIFO 呈现（后端队列同序），
@@ -20,19 +39,83 @@ import {
  * 拒绝必填原因；停用客户标记列与待处理列表同口径。
  */
 const orders = ref<OutboundOrderRecord[]>(
-  MOCK_OUTBOUND_ORDERS.map((o) => ({
-    ...o,
-    lines: o.lines.map((l) => ({ ...l })),
-    parcels: o.parcels.map((p) => ({ ...p })),
-  })),
+  realMode
+    ? []
+    : MOCK_OUTBOUND_ORDERS.map((o) => ({
+        ...o,
+        lines: o.lines.map((l) => ({ ...l })),
+        parcels: o.parcels.map((p) => ({ ...p })),
+      })),
 )
-const requests = ref<InterceptionRequestRecord[]>(MOCK_INTERCEPTIONS.map((r) => ({ ...r })))
-const returns = ref<ReturnToStockRecord[]>(MOCK_RETURN_TO_STOCK.map((r) => ({ ...r })))
+const requests = ref<InterceptionRequestRecord[]>(
+  realMode ? [] : MOCK_INTERCEPTIONS.map((r) => ({ ...r })),
+)
+const returns = ref<ReturnToStockRecord[]>(
+  realMode ? [] : MOCK_RETURN_TO_STOCK.map((r) => ({ ...r })),
+)
+const loadError = ref('')
+const disabledCodes = ref<Set<string>>(new Set())
+const locationDirectory = ref<Map<number, string>>(new Map())
+async function loadQueue() {
+  const warehouseId = sessionContext().warehouseId
+  if (warehouseId === undefined) {
+    loadError.value = '会话上下文缺失：无当前仓 warehouseId，无法加载截单队列'
+    return
+  }
+  try {
+    const client = getApiClient()
+    const [queue, outboundRows, customers, locations] = await Promise.all([
+      listWmsInterceptionQueue(client, warehouseId),
+      listWmsOutboundOrders(client, warehouseId),
+      listWmsCustomers(client),
+      listWmsLocations(client, warehouseId),
+    ])
+    const customerDirectory = customerCodeDirectory(customers)
+    const outboundCodeById = new Map(outboundRows.map((r) => [r.order.id, r.order.docNo]))
+    orders.value = outboundRows.map((r) =>
+      wmsQueueRowFromDto(r, {
+        warehouseCode: session.currentWarehouseCode,
+        customerCodeById: customerDirectory,
+      }),
+    )
+    disabledCodes.value = new Set(
+      outboundRows.filter((r) => r.customerDisabled).map((r) => r.order.docNo),
+    )
+    locationDirectory.value = locationCodeDirectory(locations)
+    requests.value = queue.map((dto) =>
+      interceptionFromDto(dto, {
+        outboundCodeById,
+        customerCodeById: customerDirectory,
+        warehouseCode: session.currentWarehouseCode,
+      }),
+    )
+    loadError.value = ''
+  } catch (error) {
+    loadError.value = `截单队列加载失败：${pageErrorText(error)}`
+  }
+}
+onMounted(() => {
+  if (realMode) void loadQueue()
+})
+watch(
+  () => session.currentWarehouseCode,
+  () => {
+    if (realMode) {
+      returns.value = []
+      void loadQueue()
+    }
+  },
+)
 const queue = computed(() => wmsInterceptionQueue(requests.value))
 const disabledByOrder = computed(() => {
   const map = new Map<string, boolean>()
   for (const o of orders.value) {
-    map.set(o.code, MOCK_CUSTOMERS.find((c) => c.code === o.customerCode)?.status === '停用')
+    map.set(
+      o.code,
+      realMode
+        ? disabledCodes.value.has(o.code)
+        : MOCK_CUSTOMERS.find((c) => c.code === o.customerCode)?.status === '停用',
+    )
   }
   return map
 })
@@ -51,7 +134,30 @@ function replaceRequest(next: InterceptionRequestRecord) {
   if (idx >= 0) requests.value[idx] = next
 }
 
-function doConfirm(req: InterceptionRequestRecord) {
+async function doConfirm(req: InterceptionRequestRecord) {
+  if (realMode) {
+    try {
+      const dto = await confirmWmsInterception(getApiClient(), Number(req.id))
+      if (dto.returnToStockDocNo) {
+        const rts = await getWmsReturnToStock(getApiClient(), Number(req.id))
+        returns.value.unshift(
+          returnToStockFromDto(rts, {
+            outboundCode: req.outboundCode,
+            locationCodeById: locationDirectory.value,
+          }),
+        )
+      }
+      await loadQueue()
+      ElMessage.success(
+        dto.completionMode === 'DIRECT_CANCEL'
+          ? '截单确认完成：直接取消（无回库单）'
+          : '截单确认完成：回库单已落服务端',
+      )
+    } catch (error) {
+      loadError.value = `截单确认失败：${pageErrorText(error)}`
+    }
+    return
+  }
   const order = orders.value.find((o) => o.code === req.outboundCode)
   if (!order) return
   const res = confirmInterception(order, req)
@@ -71,8 +177,21 @@ function openReject(req: InterceptionRequestRecord) {
   rejectDialog.reason = ''
   rejectDialog.visible = true
 }
-function submitReject() {
+async function submitReject() {
   const req = requests.value.find((r) => r.id === rejectDialog.requestId)
+  if (realMode) {
+    if (!req) return
+    if (!rejectDialog.reason.trim()) return ElMessage.error('拒绝原因必填')
+    try {
+      await rejectWmsInterception(getApiClient(), Number(req.id), rejectDialog.reason.trim())
+      rejectDialog.visible = false
+      await loadQueue()
+      ElMessage.success('截单已拒绝并落服务端')
+    } catch (error) {
+      loadError.value = `截单拒绝失败：${pageErrorText(error)}`
+    }
+    return
+  }
   const order = orders.value.find((o) => o.code === req?.outboundCode)
   if (!req || !order) return
   const res = rejectInterception(order, req, rejectDialog.reason.trim())
@@ -87,6 +206,14 @@ function submitReject() {
 <template>
   <div>
     <h2 class="page-title">截单处理队列</h2>
+    <el-alert
+      v-if="loadError"
+      type="error"
+      :closable="false"
+      style="margin-bottom: 12px"
+      data-testid="wms-interception-error"
+      :title="loadError"
+    />
     <p class="note">
       OMS 发起、WMS 处置，FIFO 顺序呈现；确认截单即生成回库上架单（回架库位 = 原锁定库位、
       已打包包裹回架移除），无冻结的「处理中」终态（批次 B 领星死锁缺陷的修正口径）。

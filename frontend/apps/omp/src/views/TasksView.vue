@@ -1,15 +1,25 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
+  asyncTaskFromDto,
+  getApiClient,
+  getOmpTask,
+  listOmpTasks,
   MOCK_TASKS,
   pageEntryVisible,
+  pageErrorText,
+  saveBlobAsDownload,
   TASK_TYPE_LABELS,
   tasksByStatus,
   type AsyncTaskRecord,
+  isRealApiMode,
 } from '@fleex/shared'
 import { session } from '../session'
+
+/** §108 接线二：real 任务列表回读，下载经详情 fileContent 落盘，mock 本地同语义 */
+const realMode = isRealApiMode()
 
 const router = useRouter()
 
@@ -30,14 +40,49 @@ const sourcePlatformsVisible = computed(() =>
  * 成功/失败两页签分列，失败恒带原因（TC-WP09-006/015）；本波落 OMP 菜单入口，
  * OMS/WMS 菜单枚举内无任务中心节点，不擅自新增菜单（菜单为规格口径）。
  */
-const tasks = ref<AsyncTaskRecord[]>(structuredClone(MOCK_TASKS))
+const tasks = ref<AsyncTaskRecord[]>(realMode ? [] : structuredClone(MOCK_TASKS))
+const loadError = ref('')
+
+async function loadReal() {
+  try {
+    const dtos = await listOmpTasks(getApiClient())
+    tasks.value = dtos.map((d) => asyncTaskFromDto(d))
+    loadError.value = ''
+  } catch (error) {
+    loadError.value = `任务列表加载失败：${pageErrorText(error)}`
+  }
+}
+onMounted(() => {
+  if (realMode) void loadReal()
+})
 const tab = ref<'SUCCESS' | 'FAILED'>('SUCCESS')
 const success = computed(() => tasksByStatus(tasks.value, 'SUCCESS'))
 const failed = computed(() => tasksByStatus(tasks.value, 'FAILED'))
 const current = computed(() => (tab.value === 'SUCCESS' ? success.value : failed.value))
 
-function download(task: AsyncTaskRecord) {
-  // Mock 阶段仅呈现文件名口径；联调后经任务详情接口取 fileContent 字节下载
+async function download(task: AsyncTaskRecord) {
+  if (realMode) {
+    try {
+      const detail = asyncTaskFromDto(await getOmpTask(getApiClient(), task.id))
+      if (!detail.fileContent) {
+        return ElMessage.error('任务详情无文件字节，无法下载（不生成空文件冒充）')
+      }
+      const binary = atob(detail.fileContent)
+      const bytes = new Uint8Array(binary.length)
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+      saveBlobAsDownload({
+        blob: new Blob([bytes], { type: 'application/octet-stream' }),
+        fileName: detail.fileName ?? task.fileName ?? `task-${task.id}`,
+        contentType: 'application/octet-stream',
+        sizeBytes: bytes.length,
+      })
+      ElMessage.success(`开始下载：${task.fileName ?? ''}`)
+    } catch (error) {
+      loadError.value = `任务文件下载失败：${pageErrorText(error)}`
+      ElMessage.error(loadError.value)
+    }
+    return
+  }
   ElMessage.success(`开始下载：${task.fileName ?? ''}`)
 }
 </script>
@@ -45,6 +90,14 @@ function download(task: AsyncTaskRecord) {
 <template>
   <div>
     <h2>任务中心</h2>
+    <el-alert
+      v-if="loadError"
+      type="error"
+      :closable="false"
+      style="margin-bottom: 12px"
+      data-testid="omp-tasks-error"
+      :title="loadError"
+    />
     <p class="ops-entry">
       运维处置（认领到期手动触发 / 入库单完成取消）在独立处置页进行：
       <el-button

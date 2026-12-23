@@ -9,6 +9,7 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -33,6 +34,12 @@ public interface OutboundOrderRepository extends JpaRepository<OutboundOrder, Lo
                                                                  OutboundOrder.WmsStatus wmsStatus);
 
     List<OutboundOrder> findByTenantIdAndWaveId(Long tenantId, Long waveId);
+
+    /** WMS 波次列表订单数批量回填（契约 WMS v1.0.28）：waveId → 波内订单数，一次查回整页。 */
+    @Query("select o.waveId, count(o) from OutboundOrder o where o.tenantId = :tenantId"
+            + " and o.waveId in :waveIds group by o.waveId")
+    List<Object[]> countByWaveIds(@Param("tenantId") Long tenantId,
+                                  @Param("waveIds") Collection<Long> waveIds);
 
     /** 预警超时扫描（P0009）：某 WMS 状态下、最近状态时间（updatedAt）早于 cutoff 的单据。 */
     List<OutboundOrder> findByTenantIdAndWmsStatusAndUpdatedAtBefore(

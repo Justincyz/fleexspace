@@ -21,6 +21,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 
 /**
@@ -138,11 +139,24 @@ public class InventoryReportService {
     @Transactional(readOnly = true)
     public PeriodAnalysis periodAnalysis(Long tenantId, Long customerId, Long warehouseId, Long productId,
                                          Instant from, Instant to) {
+        return periodAnalysis(tenantId, customerId, warehouseId, productId, from, to, null);
+    }
+
+    /**
+     * 深挖十五轮：OMS 子账号仓库范围收窄——warehouseIds=null 不限仓（OMP 口径），
+     * 非空只含生效仓，空集恒空（与库存汇总/首页/看板同口径，TC-WP01-004）。
+     */
+    @Transactional(readOnly = true)
+    public PeriodAnalysis periodAnalysis(Long tenantId, Long customerId, Long warehouseId, Long productId,
+                                         Instant from, Instant to, Set<Long> warehouseIds) {
         if (from == null || to == null || to.isBefore(from)) {
             throw new BizException(ErrorCode.VALIDATION_FAILED,
                     "统计窗口非法：from / to 必填且 to 不得早于 from");
         }
         List<InventoryTransaction> txs = txRepository.findForPeriodAnalysis(tenantId, customerId, warehouseId, productId, to);
+        if (warehouseIds != null) {
+            txs = txs.stream().filter(tx -> warehouseIds.contains(tx.getWarehouseId())).toList();
+        }
         // 质量在账本行上（流水经 inventoryId 关联），批量取行建映射
         Map<Long, Inventory.Quality> qualityByInventoryId = new LinkedHashMap<>();
         List<Long> inventoryIds = txs.stream().map(InventoryTransaction::getInventoryId).distinct().toList();
@@ -278,10 +292,20 @@ public class InventoryReportService {
     @Transactional(readOnly = true)
     public AgeAnalysis ageAnalysis(Long tenantId, Long customerId, Long warehouseId, Long productId,
                                    LocalDate asOf) {
+        return ageAnalysis(tenantId, customerId, warehouseId, productId, asOf, null);
+    }
+
+    /** 深挖十五轮：库龄分析同期间统计的仓库范围收窄口径。 */
+    @Transactional(readOnly = true)
+    public AgeAnalysis ageAnalysis(Long tenantId, Long customerId, Long warehouseId, Long productId,
+                                   LocalDate asOf, Set<Long> warehouseIds) {
         if (asOf == null) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "统计日期 asOf 必填");
         }
         List<Inventory> stockRows = inventoryRepository.findForAgeAnalysis(tenantId, customerId, warehouseId, productId);
+        if (warehouseIds != null) {
+            stockRows = stockRows.stream().filter(r -> warehouseIds.contains(r.getWarehouseId())).toList();
+        }
         Map<Long, Product> productCache = new TreeMap<>();
         Map<GroupKey, AgeAcc> groups = new TreeMap<>();
         for (Inventory row : stockRows) {

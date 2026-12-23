@@ -1,9 +1,14 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMP 管理后台 API
-  version: 1.0.54
+  version: 1.0.55
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.55（2026-12-22，WMS 契约缺口补面同批，
+    backend/README §139）无操作增减（239 不变）：GET /api/omp/products
+    产品目录行新增 lengthCm/widthCm/heightCm/weightKg（与 WMS 目录
+    同源同增，未维护回 null 不造数）。需知会 Frontend（产品审核页
+    尺寸重量列可回读）与 QA（目录字段腿）。
     变更记录：1.0.54（2026-12-22，剩余契约面补齐，backend/README
     §136，承接 frontend/README §104 登记）新增 3 个操作（236 → 239）：
     GET /api/omp/freight/templates/{id}/bands 模板段表回读（按分区
@@ -1629,7 +1634,7 @@ paths:
   /api/omp/products:
     get:
       tags: [masterdata]
-      summary: 产品目录（租户维度只读轻量目录：id/customerId/sku/barcode/name/status/kind/retired/newPending；customerId 可选筛选，不存在回 404；v1.0.9 新增）
+      summary: 产品目录（租户维度只读轻量目录：id/customerId/sku/barcode/name/status/kind/retired/newPending/lengthCm/widthCm/heightCm/weightKg（尺寸重量未维护回 null，v1.0.55 新增）；customerId 可选筛选，不存在回 404；v1.0.9 新增）
       parameters:
         - $ref: '#/components/parameters/TenantId'
         - {name: customerId, in: query, required: false, schema: {type: integer, format: int64}}

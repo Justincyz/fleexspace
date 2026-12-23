@@ -112,7 +112,20 @@ public class PlatformSyncService {
                 }
                 cursor = page.nextCursor();
             } while (cursor != null && ++guard < 100);
-            boolean partial = run.getRejected() > 0;
+            // 深挖十二轮实锤：分页守卫耗尽时游标仍非空 = 分页未走完。此前静默
+            // 截断并推进水位，截断页之后订单被水位越过、正常拉取永久漏单。
+            // 口径同类注释「分页走完才推进水位；失败绑异常队列不静默」：
+            // PARTIAL + 水位不推进（下轮重拉幂等）+ 异常队列落点。
+            boolean truncated = cursor != null;
+            if (truncated) {
+                supportService.raise(tenantId, conn.getIntegrationConnectionId(), null, null,
+                        IntegrationExceptionRecord.Type.CALLBACK_FAILED,
+                        "平台订单拉取分页未走完（已拉 " + guard + " 页游标仍未结束，疑平台分页异常），"
+                                + "本轮水位未推进，下轮将重拉对账（" + conn.getPlatformCode()
+                                + "/" + conn.getShopCode() + "）",
+                        operator);
+            }
+            boolean partial = truncated || run.getRejected() > 0;
             if (!partial && maxWatermark != null) {
                 conn.setOrderWatermark(maxWatermark);
                 conn.setUpdatedBy(operator);
@@ -120,8 +133,16 @@ public class PlatformSyncService {
                 run.setWatermarkTo(maxWatermark);
             }
             return finishRun(run, partial ? PlatformSyncRun.Status.PARTIAL
-                    : PlatformSyncRun.Status.SUCCEEDED, null, operator);
+                    : PlatformSyncRun.Status.SUCCEEDED,
+                    truncated ? "分页未走完（守卫 " + guard + " 页），水位未推进" : null, operator);
         } catch (RuntimeException e) {
+            // 深挖十二轮：整轮失败此前只落同步运行记录、不绑异常队列（与类注释
+            // 「失败绑异常队列不静默」相悖，调度轮次失败无人可见）。同因去重在 raise 内。
+            supportService.raise(tenantId, conn.getIntegrationConnectionId(), null, null,
+                    IntegrationExceptionRecord.Type.CALLBACK_FAILED,
+                    "平台订单拉取失败（" + conn.getPlatformCode() + "/" + conn.getShopCode()
+                            + "）: " + e.getMessage(),
+                    operator);
             return finishRun(run, PlatformSyncRun.Status.FAILED, e.getMessage(), operator);
         }
     }
@@ -176,6 +197,7 @@ public class PlatformSyncService {
         inbox = messageRepository.save(inbox);
 
         WebhookReceipt receipt;
+        try {
         if (adapter.isDeauthorizationEvent(topic)) {
             connectionService.disconnect(conn.getTenantId(), conn.getId(), "platform-webhook",
                     "平台解绑/卸载事件: " + topic);
@@ -196,6 +218,18 @@ public class PlatformSyncService {
                         pushed == null ? null : pushed.poolDocNo(),
                         pushed == null ? null : pushed.status(), pushed != null && pushed.duplicate());
             }
+        }
+        } catch (RuntimeException e) {
+            // 深挖十二轮：验签后解析/摄入失败此前随事务回滚 inbox 且无任何落点
+            // （平台重试前本地不可见、无责任人）。独立事务登记异常后原样抛出：
+            // inbox 回滚使平台重试可重新摄入（业务身份键防重复进池），
+            // 异常同因去重防重试刷屏。
+            supportService.raiseIndependent(conn.getTenantId(), conn.getIntegrationConnectionId(),
+                    null, null,
+                    IntegrationExceptionRecord.Type.VALIDATION_FAILED,
+                    "平台 webhook 摄入失败（" + platformCode + "/" + topic + "）: " + e.getMessage(),
+                    "platform-webhook");
+            throw e;
         }
         inbox.setStatus(IntegrationMessage.Status.PROCESSED);
         inbox.setOutcome(receipt.outcome());
@@ -265,6 +299,13 @@ public class PlatformSyncService {
                             ? run.getRejected() + " 项库存回写失败，逐项根因见接口异常队列"
                             : null, operator);
         } catch (RuntimeException e) {
+            // 深挖十二轮：整轮失败（取令牌/适配器缺失等）同拉单口径绑异常队列，
+            // 不只落同步运行记录静默（逐项 setStock 失败原本已逐项落点）。
+            supportService.raise(tenantId, conn.getIntegrationConnectionId(), null, null,
+                    IntegrationExceptionRecord.Type.CALLBACK_FAILED,
+                    "平台库存回写整轮失败（" + conn.getPlatformCode() + "/" + conn.getShopCode()
+                            + "）: " + e.getMessage(),
+                    operator);
             return finishRun(run, PlatformSyncRun.Status.FAILED, e.getMessage(), operator);
         }
     }
@@ -325,11 +366,21 @@ public class PlatformSyncService {
         int count = 0;
         for (PlatformConnection conn : connectionRepository.findByTenantIdAndStatus(tenantId,
                 PlatformConnection.Status.AUTHORIZED)) {
-            pullOrders(tenantId, conn.getId(), operator);
-            if (conn.isInventorySyncEnabled()) {
-                pushInventory(tenantId, conn.getId(), operator);
+            // 深挖十二轮逐连接隔离：pull/push 内部已吞业务异常，但取连接/建运行
+            // 记录等前置失败会抛出——此前一店前置失败拖死本租户其余店铺整轮同步。
+            try {
+                pullOrders(tenantId, conn.getId(), operator);
+                if (conn.isInventorySyncEnabled()) {
+                    pushInventory(tenantId, conn.getId(), operator);
+                }
+                count++;
+            } catch (RuntimeException e) {
+                supportService.raise(tenantId, conn.getIntegrationConnectionId(), null, null,
+                        IntegrationExceptionRecord.Type.CALLBACK_FAILED,
+                        "平台同步调度失败（" + conn.getPlatformCode() + "/" + conn.getShopCode()
+                                + "）: " + e.getMessage(),
+                        operator);
             }
-            count++;
         }
         return count;
     }

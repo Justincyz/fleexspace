@@ -1,14 +1,31 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
+  approveDefectiveDisposal,
   destroyDecide,
   destroySubmitGate,
   formatDateTimeInTimeZone,
+  getApiClient,
+  listDefectiveDisposals,
+  listWmsLocations,
+  listWmsLocationStock,
+  listWmsProducts,
+  locationCodeDirectory,
   MOCK_DESTROY_REQUESTS,
+  pageErrorText,
+  productSkuDirectory,
+  rejectDefectiveDisposal,
+  requestDefectiveDisposal,
   type DestroyRecord,
+  type LocationDirectoryEntryDto,
+  type ProductDirectoryEntryDto,
+  isRealApiMode,
 } from '@fleex/shared'
-import { session } from '../session'
+import { session, sessionContext } from '../session'
+
+/** §108 接线二：real 销毁走次品弃置面（申请定位次品库存行→审批执行），mock 本地同语义 */
+const realMode = isRealApiMode()
 
 /**
  * 销毁（第 3 波 · 规格 §10.2 #10 / WP-04 口径）：
@@ -16,7 +33,78 @@ import { session } from '../session'
  * 审批通过后执行并全程留痕（落点/数量/操作人/审批人/时间）。
  * 领星「一键销毁无确认无审批无留痕」为实测缺陷，不复刻。
  */
-const requests = ref<DestroyRecord[]>(MOCK_DESTROY_REQUESTS.map((r) => ({ ...r })))
+type DestroyRow = DestroyRecord & { id?: number }
+const requests = ref<DestroyRow[]>(
+  realMode ? [] : MOCK_DESTROY_REQUESTS.map((r) => ({ ...r })),
+)
+const loadError = ref('')
+const realLocations = ref<LocationDirectoryEntryDto[]>([])
+const realProducts = ref<ProductDirectoryEntryDto[]>([])
+const locationOptions = computed(() =>
+  realMode
+    ? realLocations.value.map((l) => ({
+        label: `${l.code}（${l.zoneType === 'DEFECTIVE' ? '次品区' : '正品区'}）`,
+        value: l.code,
+      }))
+    : [
+        { label: 'MUSEKW02（次品区）', value: 'MUSEKW02' },
+        { label: 'MUSEKW01（正品区）', value: 'MUSEKW01' },
+      ],
+)
+
+async function loadReal() {
+  const warehouseId = sessionContext().warehouseId
+  if (warehouseId === undefined) {
+    loadError.value = '会话上下文缺失：无当前仓 warehouseId，无法加载销毁申请'
+    return
+  }
+  try {
+    const client = getApiClient()
+    const [disposals, locations, products] = await Promise.all([
+      listDefectiveDisposals(client, warehouseId),
+      listWmsLocations(client, warehouseId),
+      listWmsProducts(client, warehouseId),
+    ])
+    realLocations.value = locations
+    realProducts.value = products
+    if (!locations.some((l) => l.code === form.locationCode)) {
+      form.locationCode =
+        locations.find((l) => l.zoneType === 'DEFECTIVE')?.code ?? locations[0]?.code ?? ''
+    }
+    const skuById = productSkuDirectory(products)
+    const locationById = locationCodeDirectory(locations)
+    requests.value = disposals.map((d) => ({
+      id: d.id,
+      code: d.docNo,
+      sku: skuById.get(d.productId) ?? String(d.productId),
+      qty: d.qty,
+      locationCode: locationById.get(d.locationId) ?? String(d.locationId),
+      reason: d.remark ?? d.destination,
+      status:
+        d.status === 'EXECUTED'
+          ? 'executed'
+          : d.status === 'REJECTED'
+            ? 'rejected'
+            : 'pending_approval',
+      requester: d.operator,
+      approver: d.approver,
+      requestedAtIso: d.requestedAt,
+      decidedAtIso: d.executedAt,
+    }))
+    loadError.value = ''
+  } catch (error) {
+    loadError.value = `销毁申请加载失败：${pageErrorText(error)}`
+  }
+}
+onMounted(() => {
+  if (realMode) void loadReal()
+})
+watch(
+  () => session.currentWarehouseCode,
+  () => {
+    if (realMode) void loadReal()
+  },
+)
 const form = reactive({
   sku: '',
   qty: 1,
@@ -28,11 +116,48 @@ const operator = session.result?.profile.displayName ?? '仓库操作员A'
 const warehouseTz =
   session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode)?.timeZone ?? 'UTC'
 
-function submit() {
+async function submit() {
   const gate = destroySubmitGate(form)
   if (gate) return ElMessage.error(gate)
   if (!form.sku.trim()) return ElMessage.error('SKU 必填')
   if (form.qty <= 0) return ElMessage.error('销毁数量必须大于 0')
+  if (realMode) {
+    const warehouseId = sessionContext().warehouseId
+    if (warehouseId === undefined) return ElMessage.error('会话上下文缺失：无当前仓 warehouseId')
+    const product = realProducts.value.find((p) => p.sku === form.sku.trim())
+    if (!product) return ElMessage.error(`SKU ${form.sku.trim()} 不在本仓产品目录，无法定位次品库存行`)
+    const location = realLocations.value.find((l) => l.code === form.locationCode)
+    if (!location) return ElMessage.error(`落点库位 ${form.locationCode} 不在本仓库位目录`)
+    try {
+      const client = getApiClient()
+      const stock = await listWmsLocationStock(client, {
+        warehouseId,
+        productId: product.id,
+        locationId: location.id,
+        size: 200,
+      })
+      const row = stock.items.find((r) => r.quality === 'DEFECTIVE' && r.qtyAvailable > 0)
+      if (!row) {
+        return ElMessage.error(
+          `落点 ${form.locationCode} 无 ${form.sku.trim()} 次品可用库存行，销毁申请不落服务端`,
+        )
+      }
+      await requestDefectiveDisposal(client, {
+        inventoryId: row.id,
+        qty: form.qty,
+        destination: form.reason.trim() || '销毁',
+        remark: form.reason.trim() || null,
+        confirmed: true,
+      })
+      form.secondConfirmed = false
+      ElMessage.success('销毁申请已提交，进入待审批（未审批不得执行）')
+      await loadReal()
+    } catch (error) {
+      loadError.value = `销毁申请提交失败：${pageErrorText(error)}`
+      ElMessage.error(loadError.value)
+    }
+    return
+  }
   requests.value.unshift({
     code: `DEST-${Date.now().toString().slice(-8)}`,
     sku: form.sku.trim(),
@@ -49,7 +174,25 @@ function submit() {
   ElMessage.success('销毁申请已提交，进入待审批（未审批不得执行）')
 }
 
-function decide(row: DestroyRecord, decision: 'approve' | 'reject') {
+async function decide(row: DestroyRow, decision: 'approve' | 'reject') {
+  if (realMode) {
+    if (row.id === undefined) return ElMessage.error('销毁申请缺服务端 id，无法审批')
+    try {
+      const client = getApiClient()
+      if (decision === 'approve') await approveDefectiveDisposal(client, row.id)
+      else await rejectDefectiveDisposal(client, row.id)
+      ElMessage.success(
+        decision === 'approve'
+          ? '审批通过：销毁已执行，库存流水已生成（全程留痕）'
+          : '已驳回：销毁不执行',
+      )
+      await loadReal()
+    } catch (error) {
+      loadError.value = `销毁审批失败：${pageErrorText(error)}`
+      ElMessage.error(loadError.value)
+    }
+    return
+  }
   const idx = requests.value.findIndex((r) => r.code === row.code)
   if (idx < 0) return
   requests.value[idx] = destroyDecide(row, decision, '仓库主管B', new Date().toISOString())
@@ -69,6 +212,14 @@ function fmt(iso: string | null): string {
   <div>
     <h2 class="page-title">销毁（{{ session.currentWarehouseCode }}）</h2>
     <el-alert
+      v-if="loadError"
+      type="error"
+      :closable="false"
+      style="margin-bottom: 12px"
+      data-testid="wms-destroy-error"
+      :title="loadError"
+    />
+    <el-alert
       type="warning"
       :closable="false"
       title="销毁须二次确认 + 审批后执行，全程留痕（落点/数量/操作人/审批人/时间）；无确认、无审批、无留痕的一键销毁不复刻。"
@@ -82,8 +233,12 @@ function fmt(iso: string | null): string {
       /></el-form-item>
       <el-form-item label="落点库位">
         <el-select v-model="form.locationCode" data-testid="wms-destroy-location-select">
-          <el-option label="MUSEKW02（次品区）" value="MUSEKW02" />
-          <el-option label="MUSEKW01（正品区）" value="MUSEKW01" />
+          <el-option
+            v-for="o in locationOptions"
+            :key="o.value"
+            :label="o.label"
+            :value="o.value"
+          />
         </el-select>
       </el-form-item>
       <el-form-item label="销毁原因"

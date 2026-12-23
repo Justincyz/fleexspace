@@ -1344,3 +1344,21 @@ Backend 在分支 `feat/backend-p0005-billing-weights` @ 63697ae 交付 P0005 �
 
 - QA 接：PDA 扫码面黑盒腿（设备注册/绑定令牌一次性/凭证守卫/动作幂等/离线补传，backend PDA 节接续）。
 - Flutter 扫描端与 OMP 设备管理页为各自包范围，不在本批。
+
+## 2026-12-22 · 测试环境部署（本机单机，Infra Owner，分支 feat/infra-test-deploy）
+
+- **背景**：Justin 2026-12-22 批准「现在部署测试环境」，用本机服务器单机部署测试（正式生产环境/预算/域名仍按 D0020 待他另说）。口径承 D0020 单机起步 + 生产部署就绪清单（2026-12-16）。
+- **装配**：`scripts/test-env.sh deploy|start|stop|restart|status|verify`。运行目录 `~/workspace/fleexspace-testenv/`（不入 git）：PG 16.4 数据目录 + Unix socket（15460、socket only、scram 口令）、Redis 16379（应用当前无 Redis 依赖，预留装配）、ClamAV 3310 既有装配、应用 jar + 迁移副本、附件持久卷、三端静态产物、日志/pid。密钥本机生成存 `secrets.env`（chmod 600、不入 git、不回显）；`scripts/DbTool.java` 增 `DEV_PG_PASSWORD` 环境口令支持。应用限堆 `-Xmx512m`（本机与 QA/开发并行，内存紧）。
+- **两阶段种子**：prod 与 devseed 互斥（ProdProfileStartupValidator），首次部署先 `dev,devseed` 装演示种子（Flyway 39 支全链同跑，日志 `Successfully applied 39 migrations … v20261221120000`）并在 legacy 开态自举 OMP/WMS 演示员工（qa/bootstrap-employee.mjs，种子只建 OMS 客户账号），停服后切 **prod 真服务冷启**：启动校验通过（validate + Flyway 开 + legacy 关 + ClamAV 强制扫描，调度主开关保持关，D0020 随首客开启）、健康 UP。调度/备份异地/固定出口 IP 均未挂，属正式环境事项。
+- **访问（回环）**：应用 http://127.0.0.1:18080（健康 `/actuator/health`）、OMP http://127.0.0.1:18081、OMS http://127.0.0.1:18082、WMS http://127.0.0.1:18083（前端 real 模式构建，API 基址 18080）。演示账号口径见 `database/seed/dev-demo-dataset.md`（OMS devcust；OMP/WMS qaauto），仅测试环境。**访问边界**：仅本机回环，无公网域名/证书/固定出口 IP，平台回调与客户正式访问不可用；运行时重启会杀全部进程，重启后 `scripts/test-env.sh start` 拉起（数据在 pgdata 持久目录，不丢）。
+- **验证实证（2026-12-22）**：deploy 全程走通（后端 jar + 前端三端 real 构建）；`verify` 健康 UP、三端首页 HTTP 200、OMS 演示账号登录 stage=SUCCESS；OMP/WMS 演示员工 prod 登录 HTTP 200 签发令牌；ClamAV verify EICAR/ZIP(EICAR) 命中、CLEAN 放行；`restart` 全停全起后 verify 再绿（数据保留）。
+- **遗留**：正式生产仍待 Justin 另说（云厂商/地域/预算/域名/密钥保管人/备份保留与异地落点/固定出口 IP）；测试环境无备份与监控告警，不承载真实业务数据；QA 独立核验待派。
+
+## 2026-12-22 · 测试环境公网入口准备（test.fleexspace.com）
+
+- Justin 批准绑 `test.fleexspace.com`（Cloudflare Tunnel，www 官网不动）。
+- 方案择一：**单域名单入口**（非三子域名）——`/` 落地页、`/omp/` `/oms/` `/wms/` 三端、`/api/` 应用；后台只配一条 Public Hostname。本地单入口代理 `scripts/test-tunnel-proxy.py`（回环 18090，SPA 深链回退、路径穿越防护），cloudflared 出站隧道转发、HTTPS 边缘终止、无入站端口。
+- 关键修正：现 `www/` 构建 `VITE_API_BASE=http://127.0.0.1:18080` 写死，公网打开会调访客本机；`scripts/test-tunnel.sh prepare` 以 `base=/omp/` 等 + `VITE_API_BASE=''` 相对 API 重建三端至 `www-tunnel/`（实跑三端 index 在位、资产路径 `/omp/assets/…`、构建产物无 127.0.0.1:18080 残留）。
+- cloudflared 2026.12.2 已装 `~/workspace/tools/cloudflared/`。令牌文件 `$FLEEX_TESTENV_HOME/tunnel-token`（chmod 600、不入 git、不回显、经 `TUNNEL_TOKEN` 环境变量传参不进命令行）；`test-tunnel.sh start|stop|status|verify` 一键启停，令牌缺失明示退出（实测 exit 1）。
+- 代理实测：`/`、三端、SPA 深链均 200；`/api/*` 当时应用未运行回 502 明示（代理口径正确，应用拉起后自动通）。
+- 待 Justin：Cloudflare Zero Trust 建 Tunnel + Public Hostname `test.fleexspace.com → http://localhost:18090`，令牌经安全填写存入；建议 Cloudflare Access 邮箱白名单。令牌到位后 `scripts/test-tunnel.sh start` 即公网可达。运行时重启杀进程，重启后 test-env + test-tunnel 依次 start。

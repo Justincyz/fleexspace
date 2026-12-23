@@ -367,6 +367,34 @@ public class WaveService {
         }
     }
 
+    /** 波次列表行（契约 WMS v1.0.28）：波次本体 + 波内订单数（空波次如实 0）。 */
+    public record WaveListView(WaveOrder wave, long orderCount) {
+    }
+
+    /**
+     * WMS 波次列表（frontend/README §108 登记销项）：按仓全量台账含空波次
+     * （此前前端由出库单行派生、空波次不可见），status 可选筛选，id 降序；
+     * 订单数批量回填不逐波查询。
+     */
+    @Transactional(readOnly = true)
+    public List<WaveListView> listWaves(Long tenantId, Long warehouseId, WaveOrder.Status status) {
+        List<WaveOrder> waves = status == null
+                ? waveRepository.findByTenantIdAndWarehouseIdOrderByIdDesc(tenantId, warehouseId)
+                : waveRepository.findByTenantIdAndWarehouseIdAndStatusOrderByIdDesc(
+                        tenantId, warehouseId, status);
+        if (waves.isEmpty()) {
+            return List.of();
+        }
+        java.util.Map<Long, Long> counts = new java.util.HashMap<>();
+        for (Object[] row : orderRepository.countByWaveIds(
+                tenantId, waves.stream().map(WaveOrder::getId).toList())) {
+            counts.put((Long) row[0], (Long) row[1]);
+        }
+        return waves.stream()
+                .map(w -> new WaveListView(w, counts.getOrDefault(w.getId(), 0L)))
+                .toList();
+    }
+
     @Transactional(readOnly = true)
     public WaveOrder getWave(Long tenantId, Long waveId) {
         return waveRepository.findByTenantIdAndId(tenantId, waveId)

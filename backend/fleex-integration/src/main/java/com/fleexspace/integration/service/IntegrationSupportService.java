@@ -83,6 +83,7 @@ public class IntegrationSupportService {
     public IntegrationExceptionRecord raise(Long tenantId, Long connectionId, Long poolEntryId,
                                             Long warehouseId, IntegrationExceptionRecord.Type type,
                                             String reason, String ownerAccount) {
+        reason = truncateReason(reason);
         // 深挖六轮同因去重：调度周期性失败（库存回写/平台同步每轮重试）同键同因
         // OPEN 已存在时复用既有行不刷屏；出清后同因再发可再落（同健康巡检 marker 口径）。
         IntegrationExceptionRecord existing = findOpenDuplicate(tenantId, connectionId,
@@ -96,7 +97,7 @@ public class IntegrationSupportService {
         record.setPoolEntryId(poolEntryId);
         record.setWarehouseId(warehouseId);
         record.setType(type);
-        record.setReason(reason == null ? "" : reason);
+        record.setReason(truncateReason(reason));
         record.setOwnerAccount(ownerAccount);
         record.setCreatedBy(ownerAccount);
         record.setUpdatedBy(ownerAccount);
@@ -121,6 +122,7 @@ public class IntegrationSupportService {
                                                       Long forecastPoolEntryId, Long warehouseId,
                                                       IntegrationExceptionRecord.Type type,
                                                       String reason, String ownerAccount) {
+        reason = truncateReason(reason);
         IntegrationExceptionRecord existing = findOpenDuplicate(tenantId, connectionId,
                 null, forecastPoolEntryId, warehouseId, type, reason);
         if (existing != null) {
@@ -132,7 +134,7 @@ public class IntegrationSupportService {
         record.setForecastPoolEntryId(forecastPoolEntryId);
         record.setWarehouseId(warehouseId);
         record.setType(type);
-        record.setReason(reason == null ? "" : reason);
+        record.setReason(truncateReason(reason));
         record.setOwnerAccount(ownerAccount);
         record.setCreatedBy(ownerAccount);
         record.setUpdatedBy(ownerAccount);
@@ -235,5 +237,13 @@ public class IntegrationSupportService {
         return status == null
                 ? exceptionRepository.findByTenantIdOrderByIdDesc(tenantId)
                 : exceptionRepository.findByTenantIdAndStatusOrderByIdDesc(tenantId, status);
+    }
+
+    /** 深挖十二轮：reason 列长 1024，适配器超长错误报文不得让异常落点本身落库失败回滚。 */
+    private static String truncateReason(String reason) {
+        if (reason == null) {
+            return "";
+        }
+        return reason.length() > 1000 ? reason.substring(0, 1000) : reason;
     }
 }
