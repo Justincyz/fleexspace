@@ -309,21 +309,31 @@ public class PricingPlanService {
     public int expirePlans(Long tenantId, LocalDate today, String operator) {
         int count = 0;
         for (PricingPlan plan : planRepository.findByTenantIdAndStatus(tenantId, PricingPlan.Status.APPROVED)) {
-            if (plan.getValidTo().isBefore(today)) {
-                markExpired(tenantId, plan);
+            if (plan.getValidTo().isBefore(today) && markExpired(tenantId, plan)) {
                 count++;
             }
         }
         return count;
     }
 
-    private void markExpired(Long tenantId, PricingPlan plan) {
+    /**
+     * 深挖十四轮：行锁复检后流转——调度双跑/与 resolvePlan 并发时只流转一次、
+     * 只落一条 PLAN_EXPIRED 预警（此前无锁双跑计数与预警双落，红测实证）。
+     * 返回本次是否实际流转。
+     */
+    private boolean markExpired(Long tenantId, PricingPlan candidate) {
+        PricingPlan plan = planRepository.findByTenantIdAndIdLocked(tenantId, candidate.getId())
+                .orElse(candidate);
+        if (plan.getStatus() != PricingPlan.Status.APPROVED) {
+            return false;
+        }
         plan.setStatus(PricingPlan.Status.EXPIRED);
         plan.setUpdatedBy("system");
         planRepository.save(plan);
         warningEventService.record(tenantId, "PLAN_EXPIRED", plan.getCustomerId(),
                 "报价方案「" + plan.getName() + "」（" + plan.getCode() + "）已于 " + plan.getValidTo()
                         + " 到期，状态自动转为已过期；到期后业务费用单将不计费，请及时续签方案");
+        return true;
     }
 
     private void assertNoOverlap(Long tenantId, PricingPlan candidate, Long excludePlanId) {

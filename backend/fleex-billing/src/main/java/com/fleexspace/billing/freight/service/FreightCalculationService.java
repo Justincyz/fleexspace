@@ -130,6 +130,13 @@ public class FreightCalculationService {
         Freight freight = freightOpt.get();
         StringBuilder trace = new StringBuilder();
         List<String> warnings = new ArrayList<>();
+        // 深挖十四轮：空包裹事实不计费——此前基础运费 0 但固定附加费照收，
+        // 无包裹凭空产出附加费行；调用方虽恒造 ≥1 包裹，引擎层守卫防事实缺失误收。
+        if (facts.parcels().isEmpty()) {
+            warnings.add("无包裹事实，物流费与附加费均不计");
+            trace.append("物流费「").append(freight.getName()).append("」无包裹事实，不计费");
+            return FreightResult.empty(Status.OK, freight, null, warnings, trace.toString());
+        }
         trace.append("物流费「").append(freight.getName()).append("」方式=").append(freight.getMethod())
                 .append(" 单位=").append(freight.getUnitSystem()).append(" 除数=").append(freight.getDivisor())
                 .append(" 进位=").append(freight.isWeightCarry() ? "开" : "关");
@@ -241,7 +248,11 @@ public class FreightCalculationService {
             lines.add(new CalcLine("燃油附加费", LineKind.FUEL, 1, amount, amount, t));
             trace.append("；").append(t);
         } else if (fuelBySurcharge && plan.getFuelPct() != null) {
-            trace.append("；方案级燃油与附加费式燃油二选一，采用附加费式，方案级 % 不计");
+            // 深挖十四轮评估：燃油附加费全出窗/外挂缺行时方案级 % 维持抑制（防双收
+            // 口径不变，§137 登记），但 trace 须明示本票燃油未实际计收，不误导排查。
+            trace.append(fuelTotal.signum() == 0
+                    ? "；附加费式燃油本票未实际计收（出窗/无当期费率），方案级燃油 % 仍不计（防双收二选一口径）"
+                    : "；方案级燃油与附加费式燃油二选一，采用附加费式，方案级 % 不计");
         }
         fuelTotal = fuelTotal.setScale(4, RoundingMode.HALF_UP);
 

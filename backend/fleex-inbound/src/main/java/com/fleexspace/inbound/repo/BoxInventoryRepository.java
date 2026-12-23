@@ -18,6 +18,10 @@ public interface BoxInventoryRepository extends JpaRepository<BoxInventory, Long
     List<BoxInventory> findByTenantIdAndCustomerIdAndWarehouseIdAndProductId(
             Long tenantId, Long customerId, Long warehouseId, Long productId);
 
+    /** 深挖十二轮：箱库存仓租日结按客户+仓取在库箱行（规格 §7.3 三类库存分别定价）。 */
+    List<BoxInventory> findByTenantIdAndCustomerIdAndWarehouseId(
+            Long tenantId, Long customerId, Long warehouseId);
+
     Optional<BoxInventory> findByTenantIdAndCustomerIdAndWarehouseIdAndProductIdAndLocationIdAndBatchNoAndBoxBarcode(
             Long tenantId, Long customerId, Long warehouseId, Long productId, Long locationId,
             LocalDate batchNo, String boxBarcode);

@@ -97,6 +97,18 @@ public class WmsOutboundController {
                 req.maxOrdersPerWave(), req.allowPartialWave(), "wms-operator"));
     }
 
+    /**
+     * 波次列表（契约 WMS v1.0.28 新增，frontend/README §108 登记销项）：
+     * 按仓全量台账含空波次（此前前端由出库单行派生、空波次不可见），
+     * status 可选筛选，行带 orderCount 波内订单数，id 降序。
+     */
+    @GetMapping("/waves")
+    public ApiResponse<List<WaveService.WaveListView>> listWaves(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                                 @RequestParam Long warehouseId,
+                                                                 @RequestParam(required = false) WaveOrder.Status status) {
+        return ApiResponse.ok(waveService.listWaves(tenantId, warehouseId, status));
+    }
+
     @PostMapping("/waves/manual")
     public ApiResponse<WaveOrder> createManualWave(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                    @Valid @RequestBody List<Long> orderIds) {

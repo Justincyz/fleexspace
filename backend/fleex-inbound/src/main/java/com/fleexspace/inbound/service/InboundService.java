@@ -263,6 +263,10 @@ public class InboundService {
 
     @Transactional
     public InboundOrder receive(Long tenantId, ReceiveCommand cmd, String operator) {
+        // 深挖十五轮：空收货拒绝——空 lines 此前也推进 RECEIVING，完成收货生成零行上架单整单卡死成孤儿
+        if (cmd.lines() == null || cmd.lines().isEmpty()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "收货行不能为空");
+        }
         // 深挖十轮：先只读过新品门（独立事务留痕更新单行），再行锁串行化收货并复检
         InboundOrder probe = orderPlain(tenantId, cmd.orderId());
         requireReceivable(probe);
@@ -278,10 +282,13 @@ public class InboundService {
         InboundOrder order = order(tenantId, cmd.orderId());
         requireReceivable(order);
         List<InboundLine> lines = lineRepository.findByTenantIdAndInboundOrderIdLocked(tenantId, order.getId());
+        // 深挖十五轮：同请求同行重复条目累计校验——逐条用原始 receivedQty 校验可绕过超收双闸
+        java.util.Map<Long, Integer> pendingByLine = new java.util.HashMap<>();
         for (ReceiveLine rl : cmd.lines()) {
             InboundLine line = lines.stream().filter(l -> l.getId().equals(rl.lineId())).findFirst()
                     .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "入库单行不存在: " + rl.lineId()));
-            checkOverReceipt(order, line, rl.qty(), cmd.confirmOverReceipt());
+            int cumulative = pendingByLine.merge(rl.lineId(), rl.qty(), Integer::sum);
+            checkOverReceipt(order, line, cumulative, cmd.confirmOverReceipt());
         }
         for (ReceiveLine rl : cmd.lines()) {
             InboundLine line = lines.stream().filter(l -> l.getId().equals(rl.lineId())).findFirst().orElseThrow();
@@ -395,6 +402,25 @@ public class InboundService {
                 box.setPutawayOrderId(po.getId());
                 box.setUpdatedBy(operator);
                 boxRepository.save(box);
+            }
+            // 深挖十五轮：散件+分箱混收时散件量（实收 − 箱量）另生成上架单，
+            // 此前只要有箱就只按箱生成，散件永不上架、无落点且完成後从在途消失
+            java.util.Map<Long, Integer> boxedByProduct = new java.util.HashMap<>();
+            for (InboundBox box : boxes) {
+                boxedByProduct.merge(box.getProductId(), box.getQty(), Integer::sum);
+            }
+            java.util.Map<Long, Integer> scatterByProduct = new java.util.LinkedHashMap<>();
+            for (InboundLine line : lines) {
+                int scatter = line.getReceivedQty() - boxedByProduct.getOrDefault(line.getProductId(), 0);
+                if (scatter > 0) {
+                    scatterByProduct.merge(line.getProductId(), scatter, Integer::sum);
+                    boxedByProduct.put(line.getProductId(), line.getReceivedQty());
+                }
+            }
+            if (!scatterByProduct.isEmpty()) {
+                PutawayOrder po = newPutawayOrder(tenantId, order, null, false, operator);
+                scatterByProduct.forEach((productId, qty) ->
+                        newPutawayLine(tenantId, po.getId(), productId, qty, false, null, null, operator));
             }
         } else {
             PutawayOrder po = newPutawayOrder(tenantId, order, null, false, operator);

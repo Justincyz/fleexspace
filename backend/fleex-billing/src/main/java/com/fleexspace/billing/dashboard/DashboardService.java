@@ -665,6 +665,9 @@ public class DashboardService {
                     + " from Bill b where b.tenantId = :tenantId"
                     + scopeWhere(ctx, "b.customerId", "b.warehouseId", params)
                     + " and b.status <> com.fleexspace.billing.domain.Bill.Status.DISCARDED"
+                    // 深挖十五轮：OMS 看板与 OMS 账单列表同口径，审核前账单不可见
+                    + (ctx.scope().end() == End.OMS
+                            ? " and b.status <> com.fleexspace.billing.domain.Bill.Status.UNRECONCILED" : "")
                     + " group by b.currency";
             accumulate(byCurrency, query(jpql, ctx, params).getResultList());
         }
@@ -697,6 +700,11 @@ public class DashboardService {
         for (Object raw : rows) {
             Object[] row = (Object[]) raw;
             String currency = (String) row[0];
+            // 深挖十五轮：无方案 UNBILLED 费用单币种为 null 是正常态，
+            // 逐币种分组跳过无币种行，不得以 null key 喂 TreeMap 整页崩
+            if (currency == null || currency.isBlank()) {
+                continue;
+            }
             BigDecimal amount = row[1] == null ? BigDecimal.ZERO
                     : new BigDecimal(row[1].toString());
             long count = ((Number) row[2]).longValue();

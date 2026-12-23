@@ -63,6 +63,36 @@ public class PutawayService {
         return putawayOrderRepository.findByTenantIdAndInboundOrderId(tenantId, inboundOrderId);
     }
 
+    /** 按仓上架单列表行（契约 WMS v1.0.28）：上架单本体 + 入库单号/客户回填。 */
+    public record PutawayOrderListView(PutawayOrder putawayOrder, String inboundDocNo,
+                                       Long customerId) {
+    }
+
+    /**
+     * WMS 按仓上架单列表（frontend/README §107 登记销项）：经入库单定界
+     * 当前仓库（此前前端由入库单逐单派生），status 可选筛选，id 降序；
+     * 入库单号/客户批量回填不逐单查询。
+     */
+    @Transactional(readOnly = true)
+    public List<PutawayOrderListView> listByWarehouse(Long tenantId, Long warehouseId,
+                                                      PutawayOrder.Status status) {
+        List<PutawayOrder> orders = putawayOrderRepository.listByWarehouse(tenantId, warehouseId, status);
+        if (orders.isEmpty()) {
+            return List.of();
+        }
+        java.util.Map<Long, InboundOrder> inboundById = new java.util.HashMap<>();
+        for (InboundOrder o : orderRepository.findAllById(
+                orders.stream().map(PutawayOrder::getInboundOrderId).distinct().toList())) {
+            inboundById.put(o.getId(), o);
+        }
+        return orders.stream().map(p -> {
+            InboundOrder inbound = inboundById.get(p.getInboundOrderId());
+            return new PutawayOrderListView(p,
+                    inbound == null ? null : inbound.getDocNo(),
+                    inbound == null ? null : inbound.getCustomerId());
+        }).toList();
+    }
+
     @Transactional(readOnly = true)
     public List<PutawayLine> listLines(Long tenantId, Long putawayOrderId) {
         return putawayLineRepository.findByTenantIdAndPutawayOrderId(tenantId, putawayOrderId);

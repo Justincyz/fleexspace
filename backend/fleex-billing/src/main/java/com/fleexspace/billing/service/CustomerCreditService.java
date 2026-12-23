@@ -72,7 +72,13 @@ public class CustomerCreditService {
     @Transactional
     public int expireCreditLimits(Long tenantId, LocalDate today, String operator) {
         int cleared = 0;
-        for (CustomerCreditLimit line : creditLimitRepository.findByTenantId(tenantId)) {
+        for (CustomerCreditLimit candidate : creditLimitRepository.findByTenantId(tenantId)) {
+            if (candidate.getExpiryDate() == null || !candidate.expiredAsOf(today)) {
+                continue;
+            }
+            // 深挖十四轮：到期候选行锁复检——调度双跑/与手动改授信并发只清零计数一次
+            CustomerCreditLimit line = creditLimitRepository
+                    .findByTenantIdAndIdLocked(tenantId, candidate.getId()).orElse(candidate);
             if (line.getExpiryDate() != null && line.expiredAsOf(today)
                     && line.getLimitAmount() != null && line.getLimitAmount().signum() != 0) {
                 BigDecimal old = line.getLimitAmount();
@@ -93,7 +99,13 @@ public class CustomerCreditService {
             }
         }
         // 遗留标量兼容：无任何授信行的客户，标量授信到期同口径清零
-        for (Customer customer : customerRepository.findByTenantId(tenantId)) {
+        for (Customer candidate : customerRepository.findByTenantId(tenantId)) {
+            if (candidate.getCreditExpiry() == null || !candidate.getCreditExpiry().isBefore(today)) {
+                continue;
+            }
+            // 深挖十四轮：到期候选客户行锁复检（与余额过账同锁），双跑只清零计数一次
+            Customer customer = customerRepository
+                    .findByTenantIdAndIdForUpdate(tenantId, candidate.getId()).orElse(candidate);
             if (customer.getCreditExpiry() != null && customer.getCreditExpiry().isBefore(today)
                     && customer.getCreditLimit() != null && customer.getCreditLimit().signum() != 0
                     && creditLimitRepository.findByTenantIdAndCustomerId(tenantId, customer.getId()).isEmpty()) {

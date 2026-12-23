@@ -9,7 +9,17 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
+import java.net.UnixDomainSocketAddress;
+import java.nio.channels.Channels;
+import java.nio.channels.ServerSocketChannel;
+import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -83,6 +93,84 @@ class ClamAvAttachmentVirusScannerTest {
     void errorResponse_failClosedThrows() {
         IOException e = assertThrows(IOException.class,
                 () -> scannerReturning("stream: INSTREAM size limit exceeded ERROR", new FakeSocket[1])
+                        .scan("a.pdf", new ByteArrayInputStream(new byte[]{1})));
+        assertTrue(e.getMessage().contains("fail-closed"));
+    }
+
+    /** D-TE-01：同机部署走 clamd Unix socket（LocalSocket），不经 TCP——
+     *  沙箱 other_tcp 拦截 Java 出站 TCP 时 INSTREAM 仍通（真 clamd 复验
+     *  见 backend/README §138）。假 clamd 以 AF_UNIX 服务端钉帧与回包。 */
+    private AttachmentVirusScanner.ScanResult scanViaUnixSocket(String response, byte[] body)
+            throws Exception {
+        Path dir = Files.createTempDirectory("clamav-unix-test");
+        Path sock = dir.resolve("clamd.sock");
+        try (ServerSocketChannel server = ServerSocketChannel.open(
+                java.net.StandardProtocolFamily.UNIX)) {
+            server.bind(UnixDomainSocketAddress.of(sock));
+            ExecutorService exec = Executors.newSingleThreadExecutor();
+            Future<byte[]> received = exec.submit(() -> {
+                try (SocketChannel ch = server.accept();
+                     InputStream in = Channels.newInputStream(ch);
+                     OutputStream out = Channels.newOutputStream(ch)) {
+                    ByteArrayOutputStream acc = new ByteArrayOutputStream();
+                    // 读 zINSTREAM\0 + 长度帧至 0 长度收尾
+                    int b;
+                    while ((b = in.read()) != -1 && b != 0) {
+                        acc.write(b);
+                    }
+                    acc.write(0);
+                    while (true) {
+                        byte[] len = in.readNBytes(4);
+                        acc.write(len);
+                        int n = ((len[0] & 0xff) << 24) | ((len[1] & 0xff) << 16)
+                                | ((len[2] & 0xff) << 8) | (len[3] & 0xff);
+                        if (n == 0) {
+                            break;
+                        }
+                        acc.write(in.readNBytes(n));
+                    }
+                    out.write((response + "\0").getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                    return acc.toByteArray();
+                }
+            });
+            AttachmentVirusScanner.ScanResult r = new ClamAvAttachmentVirusScanner(
+                    "127.0.0.1", 3310, 5000, sock.toString())
+                    .scan("a.pdf", new ByteArrayInputStream(body));
+            byte[] frame = received.get(10, TimeUnit.SECONDS);
+            exec.shutdownNow();
+            ByteArrayOutputStream expected = new ByteArrayOutputStream();
+            expected.write("zINSTREAM\0".getBytes(StandardCharsets.UTF_8));
+            expected.write(new byte[]{0, 0, 0, (byte) body.length});
+            expected.write(body);
+            expected.write(new byte[]{0, 0, 0, 0});
+            assertArrayEquals(expected.toByteArray(), frame);
+            return r;
+        } finally {
+            Files.deleteIfExists(sock);
+            Files.deleteIfExists(dir);
+        }
+    }
+
+    @Test
+    void unixSocket_okResponse_passed() throws Exception {
+        AttachmentVirusScanner.ScanResult r = scanViaUnixSocket(
+                "stream: OK", "%PDF-1.7 clean".getBytes(StandardCharsets.UTF_8));
+        assertEquals(AnnouncementAttachment.ScanStatus.PASSED, r.status());
+    }
+
+    @Test
+    void unixSocket_foundResponse_infected() throws Exception {
+        AttachmentVirusScanner.ScanResult r = scanViaUnixSocket(
+                "stream: Eicar-Test-Signature FOUND", new byte[]{1, 2, 3});
+        assertEquals(AnnouncementAttachment.ScanStatus.INFECTED, r.status());
+    }
+
+    @Test
+    void unixSocket_missing_failClosedThrows() {
+        IOException e = assertThrows(IOException.class,
+                () -> new ClamAvAttachmentVirusScanner(
+                        "127.0.0.1", 3310, 1000, "/tmp/no-such-clamd-d-te-01.sock")
                         .scan("a.pdf", new ByteArrayInputStream(new byte[]{1})));
         assertTrue(e.getMessage().contains("fail-closed"));
     }

@@ -269,6 +269,13 @@ public class ReturnService {
         if (line.isDefectiveProcessed()) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "次品部分已处置");
         }
+        // 深挖十五轮：待审批销毁期间次品不得再走其他处置——同一批次品只有一个落点，
+        // 否则审批销毁时凭空入账再销毁，留 phantom 次品库存/审计与实物错位
+        if (!auditRepository.findByTenantIdAndReturnLineIdAndStatus(tenantId, lineId,
+                DestructionAudit.Status.PENDING_APPROVAL).isEmpty()) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "次品销毁申请待审批中，不可再走其他处置（须先审批或驳回销毁申请）");
+        }
         if (dispositionCode == null || dispositionCode.isBlank()) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "请选择次品处置状态");
         }
@@ -358,6 +365,11 @@ public class ReturnService {
         }
         ReturnOrder order = getForUpdate(tenantId, audit.getReturnOrderId());
         ReturnLine line = line(tenantId, order.getId(), audit.getReturnLineId());
+        // 深挖十五轮：审批复检——次品已被其他处置/清点量已变时不得再执行销毁入账
+        if (line.isDefectiveProcessed() || line.getCountedDefectiveQty() != audit.getQty()) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "次品部分已处置或数量已变更，销毁申请不可再审批执行");
+        }
         Inventory row = inventoryService.putaway(tenantId, new InventoryService.PutawayCommand(
                 order.getCustomerId(), order.getWarehouseId(), line.getProductId(), audit.getLocationId(),
                 warehouseToday(tenantId, order.getWarehouseId()), null, Inventory.Quality.DEFECTIVE,

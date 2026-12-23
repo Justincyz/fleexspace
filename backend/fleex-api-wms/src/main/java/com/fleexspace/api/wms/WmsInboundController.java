@@ -9,6 +9,7 @@ import com.fleexspace.inbound.domain.PutawayLine;
 import com.fleexspace.inbound.domain.PutawayOrder;
 import com.fleexspace.inbound.domain.ReturnOrder;
 import com.fleexspace.inbound.service.ArrivalScanService;
+import com.fleexspace.inbound.service.ClaimQueryService;
 import com.fleexspace.inbound.service.ClaimService;
 import com.fleexspace.inbound.service.InboundQueryService;
 import com.fleexspace.inbound.service.InboundService;
@@ -53,6 +54,7 @@ public class WmsInboundController {
     private final PutawayService putawayService;
     private final NewProductMaintenanceService newProductService;
     private final ClaimService claimService;
+    private final ClaimQueryService claimQueryService;
     private final ReturnService returnService;
     private final InboundSettingsService inboundSettingsService;
     private final TransshipmentGuardService transshipmentGuardService;
@@ -60,7 +62,9 @@ public class WmsInboundController {
     public WmsInboundController(ArrivalScanService arrivalScanService, InboundService inboundService,
                                 InboundQueryService inboundQueryService, PutawayService putawayService,
                                 NewProductMaintenanceService newProductService,
-                                ClaimService claimService, ReturnService returnService,
+                                ClaimService claimService,
+                                ClaimQueryService claimQueryService,
+                                ReturnService returnService,
                                 InboundSettingsService inboundSettingsService,
                                 TransshipmentGuardService transshipmentGuardService) {
         this.arrivalScanService = arrivalScanService;
@@ -69,6 +73,7 @@ public class WmsInboundController {
         this.putawayService = putawayService;
         this.newProductService = newProductService;
         this.claimService = claimService;
+        this.claimQueryService = claimQueryService;
         this.returnService = returnService;
         this.inboundSettingsService = inboundSettingsService;
         this.transshipmentGuardService = transshipmentGuardService;
@@ -154,6 +159,19 @@ public class WmsInboundController {
         return ApiResponse.ok(putawayService.listPutawayOrders(tenantId, id));
     }
 
+    /**
+     * 按仓上架单列表（契约 WMS v1.0.28 新增，frontend/README §107 登记销项）：
+     * 经入库单定界当前仓库（此前前端由入库单逐单派生），status 可选筛选，
+     * 行带 inboundDocNo/customerId 回填，id 降序。
+     */
+    @GetMapping("/putaway-orders")
+    public ApiResponse<List<PutawayService.PutawayOrderListView>> putawayOrdersByWarehouse(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestParam Long warehouseId,
+            @RequestParam(required = false) PutawayOrder.Status status) {
+        return ApiResponse.ok(putawayService.listByWarehouse(tenantId, warehouseId, status));
+    }
+
     @GetMapping("/putaway-orders/{id}/lines")
     public ApiResponse<List<PutawayLine>> putawayLines(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                        @PathVariable Long id) {
@@ -197,6 +215,23 @@ public class WmsInboundController {
                                      ClaimOrder.OperationType operationType, Long customerId,
                                      Long stagingLocationId, String remark, List<String> imageUrls,
                                      LocalDate expiryDate) {
+    }
+
+    /**
+     * 认领单列表（契约 WMS v1.0.28 新增，frontend/README §107 登记销项）：
+     * 本仓定界（warehouseId 必填），status/keyword 可选筛选，分页口径同
+     * OMP 认领读面（page 0 起、size 1~200、非法 400 明示），id 降序。
+     */
+    @GetMapping("/claims")
+    public ApiResponse<ClaimQueryService.ClaimOrderPage> listClaims(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestParam Long warehouseId,
+            @RequestParam(required = false) ClaimOrder.Status status,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
+        return ApiResponse.ok(claimQueryService.pageForTenant(
+                tenantId, status, null, warehouseId, keyword, page, size));
     }
 
     @PostMapping("/claims")

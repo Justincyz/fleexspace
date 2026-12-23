@@ -106,8 +106,10 @@ public class OmsReportController {
             @RequestParam(required = false) Long productId) {
         OmsAccount acc = accountService.getAccount(tenantId, account);
         assertHasMenu(tenantId, acc, "库存流水分析", "统计分析", "库存流水分析");
+        // 深挖十五轮：按子账号生效仓库范围收窄（此前漏收窄，可越仓看数）
         return ApiResponse.ok(reportService.periodAnalysis(
-                tenantId, acc.getCustomerId(), warehouseId, productId, from, to));
+                tenantId, acc.getCustomerId(), warehouseId, productId, from, to,
+                scopedStockService.effectiveWarehouseIds(tenantId, acc)));
     }
 
     /**
@@ -125,7 +127,8 @@ public class OmsReportController {
         assertHasMenu(tenantId, acc, "库龄分析", "统计分析", "库龄分析");
         return ApiResponse.ok(reportService.ageAnalysis(
                 tenantId, acc.getCustomerId(), warehouseId, productId,
-                asOf == null ? LocalDate.now(ZoneOffset.UTC) : asOf));
+                asOf == null ? LocalDate.now(ZoneOffset.UTC) : asOf,
+                scopedStockService.effectiveWarehouseIds(tenantId, acc)));
     }
 
     /** 服务端权限校验：管理员直通；子账号查其角色菜单权限是否含目标节点/子节点/祖先节点。 */

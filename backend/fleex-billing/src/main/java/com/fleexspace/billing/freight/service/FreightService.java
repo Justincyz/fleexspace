@@ -343,6 +343,22 @@ public class FreightService {
                                 + "（同一附加费下同省州只允许一行费率）");
             }
         }
+        // 深挖十四轮：互斥组模式一致性——同物流费同组模式不一致时裁决取首命中项模式，
+        // 结果随排序漂移（§137 登记）；保存期明示拦截，组内模式须统一。
+        if (surcharge.getMutexGroup() != null && !surcharge.getMutexGroup().isBlank()
+                && surcharge.getMutexMode() != null) {
+            boolean mismatch = surchargeRepository
+                    .findByTenantIdAndFreightIdOrderBySortOrderAsc(tenantId, freight.getId()).stream()
+                    .filter(s -> surcharge.getMutexGroup().equals(s.getMutexGroup())
+                            && !s.getId().equals(excludeId)
+                            && s.getMutexMode() != null)
+                    .anyMatch(s -> s.getMutexMode() != surcharge.getMutexMode());
+            if (mismatch) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "附加费「" + surcharge.getName() + "」互斥组「" + surcharge.getMutexGroup()
+                                + "」内已有不同裁决模式（取大/优先级），同组模式须统一，保存失败");
+            }
+        }
         if (surcharge.isCalcFuel()) {
             boolean hasFuelRule = surchargeRepository
                     .findByTenantIdAndFreightIdOrderBySortOrderAsc(tenantId, freight.getId()).stream()

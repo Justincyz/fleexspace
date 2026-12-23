@@ -161,9 +161,9 @@ public class ScheduledJobs {
             return;
         }
         java.time.Instant now = java.time.Instant.now();
-        runPerTenant("warning-scan", tenantId ->
-                warningTimeoutScanService.scanTenant(tenantId, now)
-                        + warningPushService.flushPending(tenantId));
+        runPerTenant("warning-scan", tenantId -> runSteps("warning-scan", tenantId, java.util.List.of(
+                new Step("scan", id -> warningTimeoutScanService.scanTenant(id, now)),
+                new Step("flush", id -> warningPushService.flushPending(id)))));
     }
 
     /**
@@ -176,13 +176,18 @@ public class ScheduledJobs {
         if (!integrationDispatchEnabled) {
             return;
         }
-        runPerTenant("integration-dispatch", tenantId ->
-                orderPoolService.syncShipped(tenantId, OPERATOR)
-                        + orderPoolService.syncFeeDetails(tenantId, OPERATOR)
-                        + forecastPoolService.syncForecastFeeDetails(tenantId, OPERATOR)
-                        + platformAutoConfirmService.dispatchDueConfirmations(tenantId, OPERATOR)
-                        + platformInventoryAutoPushService.dispatchDueInventoryPushes(tenantId, OPERATOR)
-                        + integrationOutboxService.dispatchDue(tenantId, OPERATOR).sent());
+        runPerTenant("integration-dispatch", tenantId -> runSteps("integration-dispatch", tenantId,
+                java.util.List.of(
+                        new Step("sync-shipped", id -> orderPoolService.syncShipped(id, OPERATOR)),
+                        new Step("sync-fee-details", id -> orderPoolService.syncFeeDetails(id, OPERATOR)),
+                        new Step("sync-forecast-fee-details",
+                                id -> forecastPoolService.syncForecastFeeDetails(id, OPERATOR)),
+                        new Step("platform-auto-confirm",
+                                id -> platformAutoConfirmService.dispatchDueConfirmations(id, OPERATOR)),
+                        new Step("platform-inventory-push",
+                                id -> platformInventoryAutoPushService.dispatchDueInventoryPushes(id, OPERATOR)),
+                        new Step("outbox-dispatch",
+                                id -> integrationOutboxService.dispatchDue(id, OPERATOR).sent()))));
     }
 
     /**
@@ -230,13 +235,44 @@ public class ScheduledJobs {
     /** 逐租户执行并汇总：单租户异常隔离，不影响其余租户与下轮调度。 */
     private void runPerTenant(String jobName, ToIntFunction<Long> action) {
         int total = 0;
+        int failedTenants = 0;
         for (Tenant tenant : tenantRepository.findAll()) {
             try {
                 total += action.applyAsInt(tenant.getId());
             } catch (RuntimeException e) {
+                failedTenants++;
                 log.error("定时任务 {} 在租户 {} 执行失败", jobName, tenant.getId(), e);
             }
         }
-        log.info("定时任务 {} 完成，处理计数 {}", jobName, total);
+        // 深挖十二轮：完成日志带失败租户数，避免「完成」掩盖整租户失败。
+        if (failedTenants > 0) {
+            log.warn("定时任务 {} 完成，处理计数 {}，失败租户 {} 个（逐租户根因见上）",
+                    jobName, total, failedTenants);
+        } else {
+            log.info("定时任务 {} 完成，处理计数 {}", jobName, total);
+        }
+    }
+
+    /** 调度链式步（深挖十二轮步隔离）。 */
+    record Step(String name, ToIntFunction<Long> action) {
+    }
+
+    /**
+     * 深挖十二轮实锤修复：链式任务（integration-dispatch 六步 / warning-scan 两步）
+     * 此前同租户内一步抛错即跳过后续全部步——如 syncShipped 失败连 outbox 冲刷
+     * 一并停摆整轮。步间无数据依赖，逐 步隔离：失败步记日志计 0，后续步照常，
+     * 计数求和口径不变。
+     */
+    static int runSteps(String jobName, Long tenantId, java.util.List<Step> steps) {
+        int total = 0;
+        for (Step step : steps) {
+            try {
+                total += step.action().applyAsInt(tenantId);
+            } catch (RuntimeException e) {
+                log.error("定时任务 {} 租户 {} 步骤 {} 执行失败（后续步骤照常）",
+                        jobName, tenantId, step.name(), e);
+            }
+        }
+        return total;
     }
 }

@@ -10,8 +10,10 @@ import com.fleexspace.billing.repo.PlanRentTierRepository;
 import com.fleexspace.billing.repo.PricingPlanRepository;
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.inbound.domain.BoxInventory;
 import com.fleexspace.inbound.domain.FeeDocument;
 import com.fleexspace.inbound.domain.FeeDocumentLine;
+import com.fleexspace.inbound.repo.BoxInventoryRepository;
 import com.fleexspace.inbound.repo.FeeDocumentRepository;
 import com.fleexspace.inbound.service.InboundDocNoGenerator;
 import com.fleexspace.inventory.domain.Inventory;
@@ -49,6 +51,7 @@ public class RentService {
     private final PlanRentTierRateRepository rentTierRateRepository;
     private final PricingPlanRepository planRepository;
     private final InventoryRepository inventoryRepository;
+    private final BoxInventoryRepository boxInventoryRepository;
     private final ProductRepository productRepository;
     private final FeeDocumentRepository feeDocumentRepository;
     private final InboundDocNoGenerator docNoGenerator;
@@ -59,6 +62,7 @@ public class RentService {
                        PlanRentTierRateRepository rentTierRateRepository,
                        PricingPlanRepository planRepository,
                        InventoryRepository inventoryRepository,
+                       BoxInventoryRepository boxInventoryRepository,
                        ProductRepository productRepository,
                        FeeDocumentRepository feeDocumentRepository,
                        InboundDocNoGenerator docNoGenerator,
@@ -68,6 +72,7 @@ public class RentService {
         this.rentTierRateRepository = rentTierRateRepository;
         this.planRepository = planRepository;
         this.inventoryRepository = inventoryRepository;
+        this.boxInventoryRepository = boxInventoryRepository;
         this.productRepository = productRepository;
         this.feeDocumentRepository = feeDocumentRepository;
         this.docNoGenerator = docNoGenerator;
@@ -130,6 +135,48 @@ public class RentService {
             if (!seenFromDays.add(input.fromAgeDays())) {
                 throw new BizException(ErrorCode.VALIDATION_FAILED,
                         "仓租表库龄档起始天数重复: " + input.fromAgeDays() + " 天（同表内各档起始天数须唯一）");
+            }
+        }
+        // 深挖十二轮数值边界：此前仅查起始日重复——档区间重叠（命中档取排序首个，
+        // 金额随档序漂移）、空档/负费率/负最小体积/月份键越界静默忽略均可落库成错账。
+        if (inventoryType == null) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "仓租表库存类型不能为空");
+        }
+        if (minBillableVolumeCbm != null && minBillableVolumeCbm.signum() < 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "仓租表最小计费体积不得为负");
+        }
+        List<TierInput> sortedTiers = tiers.stream()
+                .sorted(java.util.Comparator.comparingInt(TierInput::fromAgeDays)).toList();
+        for (int i = 0; i < sortedTiers.size(); i++) {
+            TierInput input = sortedTiers.get(i);
+            if (input.fromAgeDays() < 1) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "仓租表库龄档起始天数须 ≥ 1: " + input.fromAgeDays());
+            }
+            if (input.toAgeDays() != null && input.toAgeDays() < input.fromAgeDays()) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "仓租表库龄档区间倒置: " + input.fromAgeDays() + "~" + input.toAgeDays()
+                                + " 天（空档永不命中，须修正）");
+            }
+            if (i > 0) {
+                Integer prevTo = sortedTiers.get(i - 1).toAgeDays();
+                if (prevTo == null || input.fromAgeDays() <= prevTo) {
+                    throw new BizException(ErrorCode.VALIDATION_FAILED,
+                            "仓租表库龄档区间重叠: 第 " + input.fromAgeDays()
+                                    + " 天起与前一档重叠（命中档不确定，须修正）");
+                }
+            }
+            if (input.monthlyRates() != null) {
+                for (Map.Entry<Integer, BigDecimal> e : input.monthlyRates().entrySet()) {
+                    if (e.getKey() == null || e.getKey() < 1 || e.getKey() > 12) {
+                        throw new BizException(ErrorCode.VALIDATION_FAILED,
+                                "仓租表月费率月份须在 1–12: " + e.getKey());
+                    }
+                    if (e.getValue() != null && e.getValue().signum() < 0) {
+                        throw new BizException(ErrorCode.VALIDATION_FAILED,
+                                "仓租表月费率不得为负: " + e.getKey() + " 月 " + e.getValue());
+                    }
+                }
             }
         }
         PlanRentTable table = rentTableRepository
@@ -211,9 +258,49 @@ public class RentService {
         return created;
     }
 
+    /** 仓租计费批次（深挖十二轮三类库存统一形态）：产品/退货走库存台账行，箱走箱库存行。 */
+    private record RentBatch(Long productId, LocalDate batchNo, long qtyPieces) {
+    }
+
+    /**
+     * 深挖十二轮实锤修复（规格 §7.3 三种库存类型分别定价）：此前 buildRentDocument
+     * 不分表类型一律取全部产品库存行——方案同时配 PRODUCT/BOX/RETURN 三张表时，
+     * 同一批正品+次品库存被三张表各收一遍（三重收费），箱库存反而从未计费。
+     * 分账口径与既有读面同源：PRODUCT=正品台账行、RETURN=次品台账行
+     * （InventoryQueryService.returnStock 同定义）、BOX=箱库存 IN_STOCK 行
+     * （件数=箱数×每箱件数，批次日=上架日，体积按产品单件体积——箱行无箱型尺寸）。
+     */
+    private List<RentBatch> rentBatches(Long tenantId, PricingPlan plan, PlanRentTable table,
+                                        LocalDate rentDate) {
+        List<RentBatch> batches = new ArrayList<>();
+        if (table.getInventoryType() == PlanRentTable.InventoryType.BOX) {
+            for (BoxInventory box : boxInventoryRepository.findByTenantIdAndCustomerIdAndWarehouseId(
+                    tenantId, plan.getCustomerId(), plan.getWarehouseId())) {
+                long pieces = (long) box.getQtyBoxes() * box.getQtyPerBox();
+                if (box.getStatus() != BoxInventory.Status.IN_STOCK || pieces <= 0
+                        || box.getBatchNo() == null || box.getBatchNo().isAfter(rentDate)) {
+                    continue;
+                }
+                batches.add(new RentBatch(box.getProductId(), box.getBatchNo(), pieces));
+            }
+            return batches;
+        }
+        Inventory.Quality quality = table.getInventoryType() == PlanRentTable.InventoryType.RETURN
+                ? Inventory.Quality.DEFECTIVE : Inventory.Quality.POSITIVE;
+        for (Inventory row : inventoryRepository.findByTenantIdAndCustomerId(tenantId, plan.getCustomerId())) {
+            if (!row.getWarehouseId().equals(plan.getWarehouseId()) || row.getQuality() != quality
+                    || row.getQtyTotal() <= 0
+                    || row.getBatchNo() == null || row.getBatchNo().isAfter(rentDate)) {
+                continue;
+            }
+            batches.add(new RentBatch(row.getProductId(), row.getBatchNo(), row.getQtyTotal()));
+        }
+        return batches;
+    }
+
     private FeeDocument buildRentDocument(Long tenantId, PricingPlan plan, PlanRentTable table,
                                           LocalDate rentDate, String sourceRef, String operator) {
-        List<Inventory> rows = inventoryRepository.findByTenantIdAndCustomerId(tenantId, plan.getCustomerId());
+        List<RentBatch> rows = rentBatches(tenantId, plan, table, rentDate);
         List<PlanRentTier> tiers = rentTierRepository
                 .findByTenantIdAndRentTableId(tenantId, table.getId()).stream()
                 .sorted(java.util.Comparator.comparingInt(PlanRentTier::getAgeFromDay))
@@ -221,46 +308,42 @@ public class RentService {
         int month = rentDate.getMonthValue();
         BigDecimal totalAmount = BigDecimal.ZERO;
         BigDecimal totalVolumeCbm = BigDecimal.ZERO;
+        BigDecimal billableVolumeCbm = BigDecimal.ZERO;
         List<String> traces = new ArrayList<>();
         boolean anyBatch = false;
         Map<Long, Product> productCache = new TreeMap<>();
-        for (Inventory row : rows) {
-            if (!row.getWarehouseId().equals(plan.getWarehouseId()) || row.getQtyTotal() <= 0
-                    || row.getBatchNo() == null || row.getBatchNo().isAfter(rentDate)) {
-                continue;
-            }
-            Product product = productCache.computeIfAbsent(row.getProductId(),
+        for (RentBatch row : rows) {
+            Product product = productCache.computeIfAbsent(row.productId(),
                     id -> productRepository.findByTenantIdAndId(tenantId, id).orElse(null));
             if (product == null) {
                 continue;
             }
             anyBatch = true;
-            long age = ChronoUnit.DAYS.between(row.getBatchNo(), rentDate) + 1;
+            long age = ChronoUnit.DAYS.between(row.batchNo(), rentDate) + 1;
             BigDecimal volumeCbm = BillingFactsFactory.unitVolumeCm3(product)
-                    .multiply(BigDecimal.valueOf(row.getQtyTotal()))
+                    .multiply(BigDecimal.valueOf(row.qtyPieces()))
                     .movePointLeft(6); // cm³ → m³
             totalVolumeCbm = totalVolumeCbm.add(volumeCbm);
             PlanRentTier tier = tiers.stream().filter(t -> t.containsAge((int) age)).findFirst().orElse(null);
             if (tier == null) {
-                traces.add("批次 " + row.getBatchNo() + " 库龄 " + age + " 天未命中任何库龄档，金额 0");
+                traces.add("批次 " + row.batchNo() + " 库龄 " + age + " 天未命中任何库龄档，金额 0");
                 continue;
             }
             BigDecimal rate = rentTierRateRepository.findByTenantIdAndTierIdAndMonth(tenantId, tier.getId(), month)
                     .map(PlanRentTierRate::getRate).orElse(null);
             if (rate == null) {
-                traces.add("批次 " + row.getBatchNo() + " 库龄 " + age + " 天命中档 " + tier.getAgeFromDay() + "~"
+                traces.add("批次 " + row.batchNo() + " 库龄 " + age + " 天命中档 " + tier.getAgeFromDay() + "~"
                         + (tier.getAgeToDay() == null ? "∞" : tier.getAgeToDay()) + "，但 " + month
                         + " 月无费率 → 金额 0（原因：缺月费率，禁止静默 0）");
                 continue;
             }
-            BigDecimal billableVolume = volumeCbm;
-            if (table.getMinBillableVolumeCbm() != null
-                    && billableVolume.compareTo(table.getMinBillableVolumeCbm()) < 0) {
-                billableVolume = table.getMinBillableVolumeCbm();
-            }
-            BigDecimal amount = billableVolume.multiply(rate).setScale(4, RoundingMode.HALF_UP);
+            // 深挖十二轮：最小计费体积按当日合计抬升（实体口径「当日计费体积低于
+            // 此值时按此值计」），不在此逐批次抬升——逐批抬升会把 N 个小批次
+            // 各按最小体积收费（实测 2 批次各 0.01、最小 0.1 → 收 0.2 而非 0.1）。
+            billableVolumeCbm = billableVolumeCbm.add(volumeCbm);
+            BigDecimal amount = volumeCbm.multiply(rate).setScale(4, RoundingMode.HALF_UP);
             totalAmount = totalAmount.add(amount);
-            traces.add("批次 " + row.getBatchNo() + " 库龄 " + age + " 天，体积 "
+            traces.add("批次 " + row.batchNo() + " 库龄 " + age + " 天，体积 "
                     + volumeCbm.setScale(4, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
                     + " CBM × 费率 " + rate.stripTrailingZeros().toPlainString() + "（" + month + " 月档 "
                     + tier.getAgeFromDay() + "~" + (tier.getAgeToDay() == null ? "∞" : tier.getAgeToDay())
@@ -268,6 +351,22 @@ public class RentService {
         }
         if (!anyBatch) {
             return null;
+        }
+        // 最小计费体积当日合计抬升：命中费率批次体积合计低于最小值时，金额按
+        // 体积比等比抬升（保留各库龄档费率配比），留痕明示，不静默改账。
+        if (table.getMinBillableVolumeCbm() != null
+                && billableVolumeCbm.signum() > 0
+                && billableVolumeCbm.compareTo(table.getMinBillableVolumeCbm()) < 0) {
+            BigDecimal uplifted = totalAmount.multiply(table.getMinBillableVolumeCbm())
+                    .divide(billableVolumeCbm, 4, RoundingMode.HALF_UP);
+            traces.add("当日计费体积合计 "
+                    + billableVolumeCbm.setScale(4, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+                    + " CBM 低于最小计费体积 "
+                    + table.getMinBillableVolumeCbm().stripTrailingZeros().toPlainString()
+                    + " CBM，按最小计费体积等比抬升："
+                    + totalAmount.stripTrailingZeros().toPlainString() + " → "
+                    + uplifted.stripTrailingZeros().toPlainString());
+            totalAmount = uplifted;
         }
         FeeDocument doc = new FeeDocument();
         doc.setTenantId(tenantId);

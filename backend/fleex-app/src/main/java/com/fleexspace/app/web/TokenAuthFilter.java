@@ -109,8 +109,9 @@ public class TokenAuthFilter extends OncePerRequestFilter {
             // 深挖二轮：customerId 自报守卫（同 account 口径）——令牌已定归属客户，
             // query/body 自报他客户 id 一律 403，堵同租户跨客户读流水/账单/密钥、替他客户建单。
             String customerParam = request.getParameter("customerId");
+            // 深挖十四轮：数值归一比较——"0123" 与 123 同值不误拦，非法数值自报同越权口径 403
             if (customerParam != null && !customerParam.isBlank()
-                    && !customerParam.trim().equals(String.valueOf(principal.customerId()))) {
+                    && !sameCustomerId(customerParam.trim(), principal.customerId())) {
                 writeError(response, HttpStatus.FORBIDDEN, ErrorCode.FORBIDDEN,
                         "customerId 参数与令牌归属客户不一致");
                 return;
@@ -165,7 +166,19 @@ public class TokenAuthFilter extends OncePerRequestFilter {
         return contentType != null && contentType.toLowerCase().contains("application/json");
     }
 
-    /** JSON body 顶层 customerId（数值或数字串）；无该字段/解析失败回 null 交下游校验，不在此误拦。 */
+    private static boolean sameCustomerId(String raw, Long principalCustomerId) {
+        try {
+            return principalCustomerId != null && Long.parseLong(raw) == principalCustomerId;
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    /**
+     * JSON body 顶层 customerId（数值或数字串）；无该字段/解析失败回 null 交下游校验，不在此误拦。
+     * 深挖十四轮：浮点写法（999.0/999.5）同数值口径——下游 Jackson 将浮点强制为 Long
+     * （截断），守卫只认整数会放行他客户 id 绕过跨客户隔离，故一切数值节点取 longValue 比对。
+     */
     private static Long topLevelCustomerId(byte[] body) {
         if (body == null || body.length == 0) {
             return null;
@@ -175,7 +188,7 @@ public class TokenAuthFilter extends OncePerRequestFilter {
             if (node == null || node.isNull()) {
                 return null;
             }
-            if (node.isIntegralNumber()) {
+            if (node.isNumber()) {
                 return node.longValue();
             }
             if (node.isTextual() && !node.asText().isBlank()) {

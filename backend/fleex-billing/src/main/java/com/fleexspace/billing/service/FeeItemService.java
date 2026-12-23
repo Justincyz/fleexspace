@@ -243,6 +243,40 @@ public class FeeItemService {
             throw new BizException(ErrorCode.VALIDATION_FAILED,
                     "费用项「" + item.getName() + "」按合格箱数计费须设置单箱重量上限（lb）");
         }
+        // 深挖十二轮数值边界：此前数值字段无下限校验——小数免费量在 PER_UNIT
+        // 计算期 intValueExact 抛 ArithmeticException 回 500、负免费量凭空多收、
+        // 负单价/保底超封顶/体积重除数 0（票重除零）/负单箱上限均可落库成错账。
+        if (item.getFreeQty() != null) {
+            if (item.getFreeQty().signum() < 0) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "费用项「" + item.getName() + "」免费数量不得为负");
+            }
+            if (item.getFreeQty().stripTrailingZeros().scale() > 0) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "费用项「" + item.getName() + "」免费数量须为整数（计费量落费用单行数量为整数口径）");
+            }
+        }
+        if (item.getMinCharge() != null && item.getMinCharge().signum() < 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "费用项「" + item.getName() + "」最低收费不得为负");
+        }
+        if (item.getMaxCharge() != null && item.getMaxCharge().signum() < 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "费用项「" + item.getName() + "」最高收费不得为负");
+        }
+        if (item.getMinCharge() != null && item.getMaxCharge() != null
+                && item.getMinCharge().compareTo(item.getMaxCharge()) > 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "费用项「" + item.getName() + "」最低收费不得高于最高收费");
+        }
+        if (item.getDimDivisor() != null && item.getDimDivisor().signum() <= 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "费用项「" + item.getName() + "」体积重除数须大于 0");
+        }
+        if (item.getBoxWeightLimitLb() != null && item.getBoxWeightLimitLb().signum() <= 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "费用项「" + item.getName() + "」单箱重量上限须大于 0");
+        }
         for (RuleDraft rule : rules) {
             // 校验 2（结构）：条件 ≤3
             if (rule.conditions() != null && rule.conditions().size() > 3) {
@@ -282,6 +316,21 @@ public class FeeItemService {
                 if (td.unitPrice() == null) {
                     throw new BizException(ErrorCode.VALIDATION_FAILED,
                             "费用项「" + item.getName() + "」分档单价不能为空");
+                }
+                // 深挖十二轮：负单价倒贴、分档区间倒置（from>to 永不命中静默 0 费）、
+                // 负区间下限均保存期明示拦截。
+                if (td.unitPrice().signum() < 0) {
+                    throw new BizException(ErrorCode.VALIDATION_FAILED,
+                            "费用项「" + item.getName() + "」分档单价不得为负");
+                }
+                if (td.rangeFrom() != null && td.rangeFrom().signum() < 0) {
+                    throw new BizException(ErrorCode.VALIDATION_FAILED,
+                            "费用项「" + item.getName() + "」分档区间下限不得为负");
+                }
+                if (td.rangeFrom() != null && td.rangeTo() != null
+                        && td.rangeFrom().compareTo(td.rangeTo()) > 0) {
+                    throw new BizException(ErrorCode.VALIDATION_FAILED,
+                            "费用项「" + item.getName() + "」分档区间倒置（下限高于上限，永不命中）");
                 }
             }
             List<TierDraft> sorted = new ArrayList<>(rule.tiers());

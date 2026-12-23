@@ -76,6 +76,8 @@ fleex:
         clamav:
           host: ${FLEEX_CLAMAV_HOST:127.0.0.1}
           port: ${FLEEX_CLAMAV_PORT:3310}
+          # D-TE-01：非空改走 clamd Unix socket（单机同机优先，不经 TCP）
+          socket-path: ${FLEEX_CLAMAV_SOCKET_PATH:}
   integration:
     # 清单第 5 项：真实密钥经环境注入、无默认值；未配置/占位密钥
     # 由启动校验拒绝启动（开发占位回落只允许非 prod 环境）。
