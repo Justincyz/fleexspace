@@ -14,6 +14,7 @@ import {
   listWmsCustomers,
   listWmsLocationStock,
   listWmsLocations,
+  listWmsTransfers,
   listWmsProducts,
   listZones,
   locationCodeDirectory,
@@ -34,7 +35,9 @@ import { session, sessionContext } from '../session'
  * 内核（TC-WP03-006/007）：创建即离源行进在途、完成落目标库位行，目标
  * 质量由目标库区类型定死（正品区↔次品区移库即属性转换），不收费。
  * 页面同次操作串联创建 + 完成两段 REST；完成段失败保留移库单 id 与
- * 「重试完成」入口，在途量不悬空无落点。目标库位选择器只列启用库位且
+ * 「重试完成」入口。backend §142（WMS v1.0.29）起台账改走按仓列表
+ * GET /inventory/transfers（status 筛选走服务端），在途单可经台账
+ * 找回完成，在途量不悬空无落点。目标库位选择器只列启用库位且
  * 排除系统虚拟位（Virtual_Location）。仓库上下文随壳选择器（§49 口径：
  * 装配仓 ID 为真源、切仓重载）。mock 本地规则与后端守卫同序同文案。
  */
@@ -88,6 +91,15 @@ const resultText = ref('')
 const submitting = ref(false)
 /** 创建成功但完成段失败的在途移库单（重试完成落点） */
 const pendingOrder = ref<TransferOrderRecord | null>(null)
+/** 移库单台账（real 走按仓列表面；mock 本地同语义） */
+const realOrders = ref<TransferOrderRecord[]>([])
+const mockOrders = ref<TransferOrderRecord[]>([])
+const statusFilter = ref<'' | 'IN_TRANSIT' | 'COMPLETED'>('')
+const orders = computed(() => {
+  const all = realMode ? realOrders.value : mockOrders.value
+  return statusFilter.value ? all.filter((o) => o.status === statusFilter.value) : all
+})
+const TRANSFER_STATUS_LABELS: Record<string, string> = { IN_TRANSIT: '在途', COMPLETED: '已完成' }
 let mockOrderSeq = 0
 
 function errorText(error: unknown): string {
@@ -107,11 +119,12 @@ async function loadReal() {
   }
   const client = getApiClient()
   try {
-    const [customers, products, locations, page] = await Promise.all([
+    const [customers, products, locations, page, transfers] = await Promise.all([
       listWmsCustomers(client).catch(() => []),
       listWmsProducts(client, warehouseId).catch(() => []),
       listWmsLocations(client, warehouseId),
       listWmsLocationStock(client, { warehouseId, page: 0, size: 200 }),
+      listWmsTransfers(client, warehouseId, statusFilter.value || undefined),
     ])
     customerDirectory.value = customerCodeDirectory(customers)
     skuDirectory.value = productSkuDirectory(products)
@@ -126,6 +139,13 @@ async function loadReal() {
         }),
       ),
     )
+    realOrders.value = (Array.isArray(transfers) ? transfers : []).map((dto) =>
+      transferOrderFromDto(dto, {
+        customerCodeById: customerDirectory.value,
+        skuByProductId: skuDirectory.value,
+        locationCodeById: locationCodeDirectory(locations),
+      }),
+    )
     pageError.value = ''
   } catch (error) {
     pageError.value = `移库数据加载失败：${errorText(error)}`
@@ -133,6 +153,10 @@ async function loadReal() {
 }
 
 onMounted(() => {
+  if (realMode) void loadReal()
+})
+
+watch(statusFilter, () => {
   if (realMode) void loadReal()
 })
 
@@ -153,6 +177,11 @@ function showResult(order: TransferOrderRecord) {
     `（${QUALITY_LABELS[order.fromQuality] ?? order.fromQuality} → ` +
     `${QUALITY_LABELS[order.toQuality] ?? order.toQuality}，状态 ${order.status}）`
   ElMessage.success(resultText.value)
+}
+
+async function completeOrder(order: TransferOrderRecord) {
+  pendingOrder.value = order
+  await completePending()
 }
 
 async function completePending() {
@@ -216,6 +245,7 @@ async function submitTransfer() {
       return
     }
     mockRows.value = res.rows
+    mockOrders.value = [res.order, ...mockOrders.value]
     showResult(res.order)
     return
   }
@@ -324,6 +354,53 @@ async function submitTransfer() {
           重试完成移库单 #{{ pendingOrder.id }}
         </el-button>
       </div>
+    </el-card>
+
+    <el-card shadow="never" style="margin-bottom: 16px">
+      <template #header>移库单台账（在途单可找回完成）</template>
+      <el-select
+        v-model="statusFilter"
+        placeholder="全部状态"
+        clearable
+        style="width: 180px; margin-bottom: 12px"
+        data-testid="wms-transfer-status-filter"
+      >
+        <el-option label="在途" value="IN_TRANSIT" />
+        <el-option label="已完成" value="COMPLETED" />
+      </el-select>
+      <el-table :data="orders" border data-testid="wms-transfer-orders-table">
+        <el-table-column prop="docNo" label="移库单号" width="150" />
+        <el-table-column prop="sku" label="SKU" min-width="150" />
+        <el-table-column prop="customerCode" label="客户" width="110" />
+        <el-table-column prop="toLocationCode" label="目标库位" width="170" />
+        <el-table-column prop="qty" label="数量" width="80" align="right" />
+        <el-table-column label="质量转换" width="140">
+          <template #default="{ row }">
+            {{ QUALITY_LABELS[row.fromQuality] ?? row.fromQuality }} →
+            {{ QUALITY_LABELS[row.toQuality] ?? row.toQuality }}
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="100">
+          <template #default="{ row }">{{
+            TRANSFER_STATUS_LABELS[row.status] ?? row.status
+          }}</template>
+        </el-table-column>
+        <el-table-column label="处置" width="130">
+          <template #default="{ row }">
+            <el-button
+              v-if="row.status === 'IN_TRANSIT'"
+              size="small"
+              type="warning"
+              :loading="submitting"
+              :data-testid="`wms-transfer-row-complete-${row.id}`"
+              @click="completeOrder(row)"
+              >完成移库</el-button
+            >
+            <span v-else>-</span>
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-empty v-if="orders.length === 0" description="暂无移库单" />
     </el-card>
 
     <el-table :data="rows" border data-testid="wms-transfer-stock-table">

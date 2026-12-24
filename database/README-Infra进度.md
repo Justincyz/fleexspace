@@ -1362,3 +1362,27 @@ Backend 在分支 `feat/backend-p0005-billing-weights` @ 63697ae 交付 P0005 �
 - cloudflared 2026.12.2 已装 `~/workspace/tools/cloudflared/`。令牌文件 `$FLEEX_TESTENV_HOME/tunnel-token`（chmod 600、不入 git、不回显、经 `TUNNEL_TOKEN` 环境变量传参不进命令行）；`test-tunnel.sh start|stop|status|verify` 一键启停，令牌缺失明示退出（实测 exit 1）。
 - 代理实测：`/`、三端、SPA 深链均 200；`/api/*` 当时应用未运行回 502 明示（代理口径正确，应用拉起后自动通）。
 - 待 Justin：Cloudflare Zero Trust 建 Tunnel + Public Hostname `test.fleexspace.com → http://localhost:18090`，令牌经安全填写存入；建议 Cloudflare Access 邮箱白名单。令牌到位后 `scripts/test-tunnel.sh start` 即公网可达。运行时重启杀进程，重启后 test-env + test-tunnel 依次 start。
+
+## 2026-12-23 · D-112-01 迁移修复（第四十支，Infra Owner，分支 fix/infra-d-112-01）
+
+- **背景**：QA 第 112 轮（`qa/reports/QA核验报告-第112轮-深挖十六轮黑盒.md`）实锤缺陷 D-112-01——深挖十六轮（backend/README §142）新增 `InterceptionRequest.Status.CANCELLED`，异常处置 `RELEASE_AND_CANCEL` 同事务把 REQUESTED 截单单收口为 CANCELLED 并以 `reject_reason` 留痕，但无 Flyway 迁移更新截单表迁移 `V20261206181505` 的 `ck_out_interception_request_status`（仍只允许 REQUESTED/COMPLETED/REJECTED），真 PG/Flyway 栈落库被拒（后端单测 H2 ddl-auto 未暴露），R112-05 以 `@d112-01` 隔离。
+- **修复（迁移只追加，AGENTS.md §8.3）**：新增第四十支 `V20261223190000__widen_interception_status_cancelled.sql`——drop 旧 status 值域 CHECK、按 REQUESTED/COMPLETED/REJECTED/CANCELLED 四值同名重建。无新表、无列变更、不回填、不修正存量（存量行均在旧三值内，放宽恒成立）。表数维持 135 实体/集合表。
+- **rejected_reason 约束复核**：第三十三支 `ck_out_interception_rejected_reason`（REJECTED ⇒ reject_reason 非空白）只对 REJECTED 设必填、不限制其他状态携带 reject_reason；CANCELLED 路径服务层写入非空白收口原因，天然合规，无需改动。同理 `ck_out_interception_completed_mode` / `ck_out_interception_return_doc_no` 在 CANCELLED 行（completion_mode、return_to_stock_doc_no 均为空）下均成立，三条条件约束本支不动。探针实证见下（CANCELLED 带/不带 reject_reason 均放行，REJECTED 空/空白仍按名拦截）。
+- **空链验证（隔离库 fleex_m40，PG 15540/应用 18140，ddl-auto=validate，devseed）**：日志原文 `Successfully applied 40 migrations to schema "public", now at version v20261223190000`，健康 UP，flyway=40、public 表=136（135 实体/集合表 + flyway_schema_history），dev-smoke 尾行 `SMOKE ALL PASS`。pg_catalog 实建 `ck_out_interception_request_status` 四值与落定文件相符，其余五条截单 CHECK 定义未变。
+- **约束探针（直写实测，10 路全符，探针行清理零残留）**：CANCELLED 带收口原因放行、CANCELLED reject_reason 为空放行、REJECTED 空/空白被 `ck_out_interception_rejected_reason` 按名拦截、REJECTED 带原因放行、COMPLETED 无 completion_mode 被 `ck_out_interception_completed_mode` 拦截、COMPLETED/DIRECT_CANCEL 放行、REQUESTED 放行、非法状态被 `ck_out_interception_request_status` 拦截、RETURN_TO_STOCK 无回库单号被 `ck_out_interception_return_doc_no` 拦截。
+- **存量升级（库 fleex_m40_stock，PG 15541/应用 18141）**：先以 `--spring.flyway.target=20261221120000` 应用 39 支，CANCELLED 直写被 `ck_out_interception_request_status` 按名拦截（D-112-01 红探针复现）、REQUESTED 存量行落库；再全链 validate 启动 `Successfully applied 1 migration … now at version v20261223190000`，恰应用 1 支、存量行完好（M40S2:REQUESTED）、CANCELLED 转绿放行，探针行清理零残留。
+- **后端定向回归**：`DeepSweep16OutboundTest` 2 例 + `InterceptionChainTest` 11 例全绿（`Tests run: 13, Failures: 0, Errors: 0`，BUILD SUCCESS）。本批无代码逻辑变更（仅迁移 + 文档 + application-dev.yml 头注口径同步 40 支），后端全量未整轮重跑，合并前由总控/QA 错峰复跑为准，如实登记。
+- 复验后已停隔离应用与隔离 PG（15540/15541）并清理数据目录。共享 dev 与测试环境未触碰；测试环境下次 `test-env.sh` 重启/部署时 Flyway 自动应用第 40 支（放宽约束对存量恒成立，无需停机处置）。
+
+### 遗留（转总控）
+
+- QA 接：去 `@d112-01` 隔离复跑 R112-05 销项（截单收口黑盒腿）。
+- Frontend 接：截单 CANCELLED 状态呈现（QA112 登记，契约 WMS v1.0.29）。
+
+## 2026-12-24 · 迁移41评审落定（第四十一支，Infra Owner，分支 feat/infra-migration41）
+
+- **对象**：`V20261224090000__widen_transfer_status_cancelled.sql`（深挖十七轮 backend/README §143 提出）——`inv_transfer_order` 状态 CHECK `ck_inv_transfer_status` 由 IN_TRANSIT/COMPLETED 两值放宽含 CANCELLED（移库取消终态），同名重建。无新表、无列变更、不回填、不修正存量；迁移只追加（AGENTS.md §8.3），DDL 与草案一字未动，落定修正：无。
+- **空链验证（隔离 PG 15541，库 fleex_m41）**：41 支迁移按序全链应用成功，public BASE TABLE 135（直写 SQL 应用、无 flyway_schema_history；Flyway 栈为 136 含历史表），pg_catalog 实建约束三值与落定文件相符。
+- **约束探针（4 路全符）**：IN_TRANSIT/COMPLETED/CANCELLED 直写放行，非法值 BOGUS 被 `ck_inv_transfer_status` 按名拦截。
+- **存量升级（库 fleex_m41_stock）**：先应用 40 支，存量 IN_TRANSIT/COMPLETED 行落库、CANCELLED 直写被旧两值约束按名拦截（红探针）；再应用第 41 支恰 1 支，存量行完好、CANCELLED 转绿放行、BOGUS 仍按名拦截。
+- 复验后停隔离 PG 并清理。至此 41 支迁移覆盖全部 135 实体/集合表（本支无新表，表数不变）；测试环境下次重启 Flyway 自动应用（放宽对存量恒成立）。

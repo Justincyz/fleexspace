@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { loadSeedEnv } from '../../../lib/seed-env';
 import type { FleexWorld } from '../support/world';
 import type { ApiResult } from '../../../lib/api-client';
+import { backdateClaimExpiry } from '../../../lib/db';
 
 /**
  * WP-04 入库 → 上架链 step 定义（B3 批次，TC-WP04-001~018）。
@@ -1007,28 +1008,33 @@ async function seedVirtualLocationId(world: FleexWorld): Promise<number> {
 When(
   '仓库建认领单甲，跟踪号 {string}，失效日期为昨日',
   async function (this: FleexWorld, tracking: string) {
-    const res = await this.client.createClaim({
-      warehouseId: WH,
-      trackingNo: tracking,
-      expiryDate: warehouseDatePlus(-1),
-    });
+    // §142 失效日入参校验后 REST 不得直造昨日失效单：REST 建单后
+    // 回拨自建单失效日模拟时间流逝，到期断言口径不变。
+    const res = await this.client.createClaim({ warehouseId: WH, trackingNo: tracking });
     assert.equal(res.status, 200, `建认领单甲 HTTP ${res.status}：${JSON.stringify(res.body)}`);
     this.claimIdFirst = res.body.data.id;
+    await backdateClaimExpiry(this.claimIdFirst!, warehouseDatePlus(-1));
   },
 );
 
 When(
-  '仓库建认领单乙，跟踪号 {string}，失效日期为昨日',
+  '仓库建认领单乙，跟踪号 {string}，失效日期为明日',
   async function (this: FleexWorld, tracking: string) {
+    // §142 已过失效日不可认领：乙先以明日失效建单并认领，
+    // 再回拨失效日验「已认领单不被到期」（断言口径不变）。
     const res = await this.client.createClaim({
       warehouseId: WH,
       trackingNo: tracking,
-      expiryDate: warehouseDatePlus(-1),
+      expiryDate: warehouseDatePlus(1),
     });
     assert.equal(res.status, 200, `建认领单乙 HTTP ${res.status}：${JSON.stringify(res.body)}`);
     this.claimId = res.body.data.id;
   },
 );
+
+When('回拨认领单乙失效日期为昨日', async function (this: FleexWorld) {
+  await backdateClaimExpiry(this.claimId!, warehouseDatePlus(-1));
+});
 
 When('运营手动触发认领到期处理', async function (this: FleexWorld) {
   const res = await this.client.runClaimExpiry();

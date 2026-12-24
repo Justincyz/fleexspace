@@ -163,6 +163,7 @@ function stubFetch(handler?: (url: string, init?: RequestInit) => Response | nul
     if (url.endsWith('/api/wms/inventory/transfers/55/complete')) {
       return jsonResponse(ok({ ...TRANSFER, status: 'COMPLETED' }))
     }
+    if (url.includes('/api/wms/inventory/transfers?')) return jsonResponse(ok([]))
     if (url.endsWith('/api/wms/inventory/transfers')) return jsonResponse(ok(TRANSFER))
     return jsonResponse(ok(null), 404)
   })

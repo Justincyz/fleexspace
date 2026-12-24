@@ -327,6 +327,21 @@ export async function backdateDocUpdatedAt(
   );
 }
 
+/**
+ * 把自建认领单的 expiry_date 回拨到昨日（第 112 轮 §142 口径适配）：
+ * 失效日入参校验上线后 REST 只能建 [仓时区今日, +30] 的单，
+ * 「已过失效日待认领单」的到期流转/不可认领造景无法再经 REST
+ * 直造——单据创建 100% 走 REST，本层只回拨自建单失效日模拟
+ * 时间流逝（同 backdateDocUpdatedAt 先例），到期处理与认领
+ * 拦截断言全走 REST。
+ */
+export async function backdateClaimExpiry(claimId: number, expiryDate: string): Promise<void> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(expiryDate)) throw new Error(`失效日格式非法：${expiryDate}`);
+  await runSql(
+    `UPDATE in_claim_order SET expiry_date = DATE '${expiryDate}' WHERE id = ${claimId} RETURNING id`,
+  );
+}
+
 /** 把预警规则的 last_push_at 回拨 secondsAgo 秒（60 秒推送间隔门的窗口过期模拟）。 */
 export async function backdateWarningRuleLastPush(ruleId: number, secondsAgo: number): Promise<void> {
   await runSql(

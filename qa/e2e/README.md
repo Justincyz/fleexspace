@@ -25,6 +25,9 @@
 - **第 108 轮深挖十三轮腿**（2026-12-22）：`tests/omp-round108-deep13.spec.ts` 2 例（附加费全字段编辑改名/金额/停用/子行增删保存刷新回读保持、空名拦截、任务中心 real 明示）+ `tests/wms-round108-deep13.spec.ts` 1 例（十一工作站页逐页 real 明示；frontend §106），round106 保存文案按 §106 口径适配，套件 101→**104 passed 零隔离**；数字见 `qa/reports/QA核验报告-第108轮-深挖十三轮黑盒.md`。
 - **第 109 轮 WMS 接线页腿**（2026-12-22）：`tests/wms-round109-wms.spec.ts` 3 例（到仓既有认领台账真列表刷新保持、基础数据产品目录尺寸回读无「目录未返回」、波次/上架真列表无错误；frontend §107-§109），wms/omp-round108 旧腿改接线后口径（明示条退役+台账呈现），套件 104→**107 passed 零隔离**；数字见 `qa/reports/QA核验报告-第109轮-WMS工作站页接线黑盒.md`。
 - **第 110 轮深挖十四轮页腿**（2026-12-23）：`tests/wms-round110-deep14.spec.ts` 1 例（认领台账分页总数/切 10 条/页翻页换行）+ `tests/omp-round110-deep14.spec.ts` 1 例（非免审客户待审产品尺寸/重量/体积重列呈现、旧注记退役；frontend §110），套件 107→**109 passed 零隔离**；数字见 `qa/reports/QA核验报告-第110轮-深挖十四轮黑盒.md`。
+- **第 111 轮深挖十五轮**（2026-12-23）：无页面面，E2E 无新增，套件维持 **109 passed 零隔离**；Cucumber 489 见 `qa/reports/QA核验报告-第111轮-深挖十五轮黑盒.md`。
+- **第 112 轮深挖十六轮**（2026-12-23）：无页面面，E2E 无新增，套件维持 **109 passed 零隔离**；Cucumber 496 passed + 1 隔离（D-112-01）见 `qa/reports/QA核验报告-第112轮-深挖十六轮黑盒.md`。
+- **第 113 轮 D-112-01 去隔离**（2026-12-23）：无页面面，E2E 无新增，套件维持 **109 passed 零隔离**；Cucumber 497 passed 零隔离见 `qa/reports/QA核验报告-第113轮-D-112-01去隔离.md`。
 - **第 107 轮深挖十二轮**（2026-12-22）：无页面面，E2E 无新增，套件维持 **101 passed 零隔离**（Cucumber 新卷 wp10-round107-deep12 4 场景 476 全绿）；数字见 `qa/reports/QA核验报告-第107轮-深挖十二轮黑盒.md`。
 - **第 103 轮 D-102-01 去隔离**（2026-12-22）：Backend 修复删库区前校验后 omp-round102 探针腿去 fixme 原断言复跑，E2E 95 passed + 1 隔离 → **96 passed 零隔离**；数字见 `qa/reports/QA核验报告-第103轮-D-102-01去隔离.md`。
 - **第 102 轮深挖十一轮腿**（2026-12-22）：`tests/omp-round102-deep11.spec.ts` 1 例（库区/库位新建落表/重码拦截/行删除消失、系统虚拟库位删除禁用+REST 直删 400 SYSTEM_OBJECT_PROTECTED）+ `tests/oms-round102-deep11.spec.ts` 2 例（认领页 real 回读真单/页面认领落服务端/刷新保持、店铺 UI 建店填值保留/落表/刷新仍在；frontend §102），**D-102-01** 删下有库位库区 HTTP 200 孤儿化库位 1 例 fixme 隔离，套件 92→95 passed + 1 隔离；数字见 `qa/reports/QA核验报告-第102轮-深挖十一轮黑盒.md`。

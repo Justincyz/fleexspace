@@ -29,7 +29,7 @@ public class InterceptionRequest extends BaseEntity {
         PACKED
     }
 
-    public enum Status { REQUESTED, COMPLETED, REJECTED }
+    public enum Status { REQUESTED, COMPLETED, REJECTED, CANCELLED }
 
     /** 完成方式（COMPLETED 时必填）：直接取消（货未动）/ 回库上架（货已动）。 */
     public enum CompletionMode { DIRECT_CANCEL, RETURN_TO_STOCK }

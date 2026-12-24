@@ -5,6 +5,8 @@ import com.fleexspace.common.error.ErrorCode;
 import com.fleexspace.inventory.service.InventoryService;
 import com.fleexspace.outbound.domain.OutboundException;
 import com.fleexspace.outbound.domain.OutboundOrder;
+import com.fleexspace.outbound.domain.InterceptionRequest;
+import com.fleexspace.outbound.repo.InterceptionRequestRepository;
 import com.fleexspace.outbound.repo.OutboundExceptionRepository;
 import com.fleexspace.outbound.repo.OutboundOrderRepository;
 import org.springframework.stereotype.Service;
@@ -19,6 +21,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class OutboundExceptionService {
 
     private final OutboundExceptionRepository exceptionRepository;
+    private final InterceptionRequestRepository interceptionRepository;
     private final OutboundOrderRepository orderRepository;
     private final InventoryService inventoryService;
     private final OutboundDocNoGenerator docNoGenerator;
@@ -26,11 +29,13 @@ public class OutboundExceptionService {
     private final com.fleexspace.platform.service.WarningEvaluationService warningEvaluationService;
 
     public OutboundExceptionService(OutboundExceptionRepository exceptionRepository,
+                                    InterceptionRequestRepository interceptionRepository,
                                     OutboundOrderRepository orderRepository,
                                     InventoryService inventoryService,
                                     OutboundDocNoGenerator docNoGenerator,
                                     com.fleexspace.platform.service.WarningEvaluationService warningEvaluationService) {
         this.exceptionRepository = exceptionRepository;
+        this.interceptionRepository = interceptionRepository;
         this.orderRepository = orderRepository;
         this.inventoryService = inventoryService;
         this.docNoGenerator = docNoGenerator;
@@ -132,6 +137,17 @@ public class OutboundExceptionService {
                 }
                 order.setOmsStatus(OutboundOrder.OmsStatus.CANCELLED);
                 order.setWmsStatus(OutboundOrder.WmsStatus.NOT_SYNCED);
+                // 深挖十六轮：截单中异常处置取消须同事务收口截单单——此前截单单
+                // 永久停在队列且确认路径因锁定已释放而死，成无主孤儿单
+                interceptionRepository.findByTenantIdAndOutboundOrderIdAndStatus(
+                                tenantId, order.getId(), InterceptionRequest.Status.REQUESTED)
+                        .ifPresent(req -> {
+                            req.setStatus(InterceptionRequest.Status.CANCELLED);
+                            req.setRejectReason("异常处置释放取消，截单单随订单取消收口");
+                            req.setUpdatedBy(operator);
+                            interceptionRepository.save(req);
+                        });
+                order.setInterceptionStatus(OutboundOrder.InterceptionStatus.NONE);
                 exception.setStatus(OutboundException.Status.CANCELLED);
             }
         }

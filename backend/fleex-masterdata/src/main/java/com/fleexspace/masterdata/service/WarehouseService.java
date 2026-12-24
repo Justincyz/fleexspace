@@ -1,5 +1,7 @@
 package com.fleexspace.masterdata.service;
 
+import com.fleexspace.common.domain.CurrencyCodes;
+
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
 import com.fleexspace.masterdata.domain.Location;
@@ -47,7 +49,7 @@ public class WarehouseService {
         w.setTenantId(tenantId);
         w.setCode(code);
         w.setName(name);
-        w.setCurrency(currency);
+        w.setCurrency(CurrencyCodes.normalize(currency));
         w.setTimezone(timezone);
         w.setAddress(address);
         w.setCreatedBy(operator);
@@ -69,7 +71,7 @@ public class WarehouseService {
         if (code != null && !code.equals(w.getCode())) {
             throw new BizException(ErrorCode.IMMUTABLE_FIELD, "仓库编码创建后不可改: " + w.getCode());
         }
-        if (currency != null && !currency.equals(w.getCurrency())) {
+        if (currency != null && !CurrencyCodes.normalize(currency).equals(w.getCurrency())) {
             throw new BizException(ErrorCode.IMMUTABLE_FIELD, "仓库结算币种创建后不可改: " + w.getCurrency());
         }
         if (name != null) {

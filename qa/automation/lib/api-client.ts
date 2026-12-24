@@ -531,10 +531,12 @@ export class FleexClient {
     );
   }
 
-  /** WMS 截单处理队列。 */
-  async interceptionQueue() {
+  /** WMS 截单处理队列（省略 warehouseId = 种子仓；隔离仓造景显式传仓）。 */
+  async interceptionQueue(warehouseId?: number) {
     const seed = loadSeedEnv();
-    return this.empGet(`/api/wms/interceptions/queue?warehouseId=${seed.WAREHOUSE_ID}`);
+    return this.empGet(
+      `/api/wms/interceptions/queue?warehouseId=${warehouseId ?? seed.WAREHOUSE_ID}`,
+    );
   }
 
   async confirmInterception(requestId: number) {
@@ -1494,6 +1496,12 @@ export class FleexClient {
   /** WMS 完成移库（第二步）：落目标库位行，目标质量按目标库区类型定死。 */
   async completeTransfer(transferId: number) {
     return this.empPost(`/api/wms/inventory/transfers/${transferId}/complete`);
+  }
+
+  /** WMS 移库单按仓列表（backend §142，契约 WMS v1.0.29；status 省略 = 全部，id 降序）。 */
+  async listTransfers(warehouseId: number, status?: string) {
+    const qs = status ? `&status=${encodeURIComponent(status)}` : '';
+    return this.empGet(`/api/wms/inventory/transfers?warehouseId=${warehouseId}${qs}`);
   }
 
   /** WMS 发起盘点（scopeType: PRODUCT / LOCATION；有锁定库存也允许开始，行即时冻结）。 */

@@ -13,7 +13,9 @@ import com.fleexspace.outbound.domain.OutboundOrder;
 import com.fleexspace.outbound.domain.OutboundParcel;
 import com.fleexspace.outbound.domain.ReturnToStockLine;
 import com.fleexspace.outbound.domain.ReturnToStockOrder;
+import com.fleexspace.outbound.domain.OutboundException;
 import com.fleexspace.outbound.repo.InterceptionRequestRepository;
+import com.fleexspace.outbound.repo.OutboundExceptionRepository;
 import com.fleexspace.outbound.repo.OutboundLineRepository;
 import com.fleexspace.outbound.repo.OutboundOrderRepository;
 import com.fleexspace.outbound.repo.OutboundParcelRepository;
@@ -46,6 +48,7 @@ public class InterceptionService {
     }
 
     private final InterceptionRequestRepository requestRepository;
+    private final OutboundExceptionRepository exceptionRepository;
     private final ReturnToStockOrderRepository returnOrderRepository;
     private final ReturnToStockLineRepository returnLineRepository;
     private final OutboundOrderRepository orderRepository;
@@ -58,6 +61,7 @@ public class InterceptionService {
     private final OutboundDocNoGenerator docNoGenerator;
 
     public InterceptionService(InterceptionRequestRepository requestRepository,
+                               OutboundExceptionRepository exceptionRepository,
                                ReturnToStockOrderRepository returnOrderRepository,
                                ReturnToStockLineRepository returnLineRepository,
                                OutboundOrderRepository orderRepository,
@@ -69,6 +73,7 @@ public class InterceptionService {
                                WaveService waveService,
                                OutboundDocNoGenerator docNoGenerator) {
         this.requestRepository = requestRepository;
+        this.exceptionRepository = exceptionRepository;
         this.returnOrderRepository = returnOrderRepository;
         this.returnLineRepository = returnLineRepository;
         this.orderRepository = orderRepository;
@@ -155,6 +160,15 @@ public class InterceptionService {
                     "截单单已终态，不可重复确认: " + request.getStatus());
         }
         OutboundOrder order = getOrder(tenantId, request.getOutboundOrderId());
+        // 深挖十六轮：异常单 OPEN / 订单异常或已取消时确认截单会使异常单成孤儿
+        // （处置回主线复活已取消单、释放取消卡死 OPEN），须先经异常单处置出清
+        if (order.getOmsStatus() == OutboundOrder.OmsStatus.ABNORMAL
+                || order.getOmsStatus() == OutboundOrder.OmsStatus.CANCELLED
+                || exceptionRepository.existsByTenantIdAndOutboundOrderIdAndStatus(
+                        tenantId, order.getId(), OutboundException.Status.OPEN)) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "订单存在待处置异常单，请先处置异常后再确认截单: " + order.getDocNo());
+        }
         if (request.getStage() == InterceptionRequest.Stage.PRE_WAVE) {
             inventoryService.releaseLock(tenantId, order.getDocNo(), operator);
             request.setCompletionMode(InterceptionRequest.CompletionMode.DIRECT_CANCEL);

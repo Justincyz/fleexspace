@@ -17,6 +17,7 @@ import {
   getApiClient,
   getWmsReturnToStock,
   interceptionFromDto,
+  interceptionStatusLabel,
   isRealApiMode,
   listWmsCustomers,
   listWmsInterceptionQueue,
@@ -30,7 +31,9 @@ import {
 } from '@fleex/shared'
 import { session, sessionContext } from '../session'
 
-/** §107 接线一：real 截单队列/确认/拒绝/回库单走服务端 */
+/** §107 接线一：real 截单队列/确认/拒绝/回库单走服务端；
+ * backend §142 截单单新终态 CANCELLED（异常处置收口）经已处置表呈现，
+ * 不回落待处理队列。 */
 const realMode = isRealApiMode()
 
 /**
@@ -56,6 +59,10 @@ const returns = ref<ReturnToStockRecord[]>(
 const loadError = ref('')
 const disabledCodes = ref<Set<string>>(new Set())
 const locationDirectory = ref<Map<number, string>>(new Map())
+const customerDirectoryRef = ref<Map<number, string>>(new Map())
+const outboundCodeByIdRef = ref<Map<number, string>>(new Map())
+/** 本会话确认/拒绝回读的终态单（队列面只回待处理，终态靠回读留痕呈现） */
+const sessionDisposed = ref<InterceptionRequestRecord[]>([])
 async function loadQueue() {
   const warehouseId = sessionContext().warehouseId
   if (warehouseId === undefined) {
@@ -71,7 +78,9 @@ async function loadQueue() {
       listWmsLocations(client, warehouseId),
     ])
     const customerDirectory = customerCodeDirectory(customers)
+    customerDirectoryRef.value = customerDirectory
     const outboundCodeById = new Map(outboundRows.map((r) => [r.order.id, r.order.docNo]))
+    outboundCodeByIdRef.value = outboundCodeById
     orders.value = outboundRows.map((r) =>
       wmsQueueRowFromDto(r, {
         warehouseCode: session.currentWarehouseCode,
@@ -107,6 +116,22 @@ watch(
   },
 )
 const queue = computed(() => wmsInterceptionQueue(requests.value))
+/** 已处置截单单（COMPLETED/REJECTED/CANCELLED 终态呈现，backend §142） */
+const disposed = computed(() => {
+  const seen = new Set<string>()
+  return [
+    ...sessionDisposed.value,
+    ...requests.value.filter((r) => r.status !== 'REQUESTED'),
+  ].filter((r) => !seen.has(r.id) && seen.add(r.id))
+})
+function rememberDisposed(dto: Parameters<typeof interceptionFromDto>[0]) {
+  const rec = interceptionFromDto(dto, {
+    outboundCodeById: outboundCodeByIdRef.value,
+    customerCodeById: customerDirectoryRef.value,
+    warehouseCode: session.currentWarehouseCode,
+  })
+  sessionDisposed.value = [rec, ...sessionDisposed.value.filter((r) => r.id !== rec.id)]
+}
 const disabledByOrder = computed(() => {
   const map = new Map<string, boolean>()
   for (const o of orders.value) {
@@ -138,6 +163,7 @@ async function doConfirm(req: InterceptionRequestRecord) {
   if (realMode) {
     try {
       const dto = await confirmWmsInterception(getApiClient(), Number(req.id))
+      rememberDisposed(dto)
       if (dto.returnToStockDocNo) {
         const rts = await getWmsReturnToStock(getApiClient(), Number(req.id))
         returns.value.unshift(
@@ -183,7 +209,12 @@ async function submitReject() {
     if (!req) return
     if (!rejectDialog.reason.trim()) return ElMessage.error('拒绝原因必填')
     try {
-      await rejectWmsInterception(getApiClient(), Number(req.id), rejectDialog.reason.trim())
+      const dto = await rejectWmsInterception(
+        getApiClient(),
+        Number(req.id),
+        rejectDialog.reason.trim(),
+      )
+      rememberDisposed(dto)
       rejectDialog.visible = false
       await loadQueue()
       ElMessage.success('截单已拒绝并落服务端')
@@ -251,6 +282,20 @@ async function submitReject() {
       </el-table-column>
     </el-table>
     <el-empty v-if="queue.length === 0" description="暂无待处理截单申请" />
+
+    <h3 class="section-title">已处置截单单</h3>
+    <el-table :data="disposed" border data-testid="wms-interception-disposed-table">
+      <el-table-column prop="id" label="申请号" width="150" />
+      <el-table-column prop="outboundCode" label="出库单号" width="160" />
+      <el-table-column label="阶段快照" width="110">
+        <template #default="{ row }">{{ stageLabel(row.stage) }}</template>
+      </el-table-column>
+      <el-table-column label="状态" width="220">
+        <template #default="{ row }">{{ interceptionStatusLabel(row.status) }}</template>
+      </el-table-column>
+      <el-table-column prop="rejectReason" label="拒绝原因" min-width="160" />
+    </el-table>
+    <el-empty v-if="disposed.length === 0" description="暂无已处置截单单" />
 
     <h3 class="section-title">回库上架单（截单确认产物）</h3>
     <el-table :data="returns" border data-testid="wms-interception-returns-table">

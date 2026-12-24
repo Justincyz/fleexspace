@@ -152,10 +152,14 @@ function saveSubAccount() {
 
 /** 子账号密码重置在 OMS 系统设置 → 账号管理（§8.3）；验证码发主账号手机 */
 async function resetPassword(row: SubAccountRecord) {
-  await confirmBox(`确认重置子账号 ${row.account} 的密码？验证码将发送到主账号手机。`, '重置密码', {
-    testId: 'oms-accounts-reset-password-dialog',
-    type: 'warning',
-  })
+  try {
+    await confirmBox(`确认重置子账号 ${row.account} 的密码？验证码将发送到主账号手机。`, '重置密码', {
+      testId: 'oms-accounts-reset-password-dialog',
+      type: 'warning',
+    })
+  } catch {
+    return // 深挖十七轮：取消不重置、无未处理 reject（与 OMP 客户重置同口径）
+  }
   ElMessage.success(`子账号 ${row.account} 密码已重置（Mock）`)
 }
 

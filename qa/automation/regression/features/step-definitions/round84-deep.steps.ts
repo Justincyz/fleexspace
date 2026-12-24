@@ -159,7 +159,8 @@ async function keywordLeg(world: FleexWorld, wild: string) {
   await makeInbound(world, inF.hit);
   await makeInbound(world, inF.control);
   await makeClaim(world, clF.hit);
-  await makeClaim(world, clF.control);
+  // §142 同仓活跃认领查重后，对照件须逐腿唯一（两腿对照号同形会撞查重）
+  await makeClaim(world, `${clF.control}${wild}`);
   await makeReturn(world, rtF.hit);
   await makeReturn(world, rtF.control);
   await makeEmployee(world, emF.hit);

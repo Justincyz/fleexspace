@@ -128,7 +128,8 @@ export interface InterceptionRequestRecord {
   customerCode: string
   warehouseCode: string
   stage: InterceptionStage
-  status: 'REQUESTED' | 'COMPLETED' | 'REJECTED'
+  /** CANCELLED = 截单中异常处置释放取消同事务收口终态（backend §142，契约 WMS v1.0.29） */
+  status: 'REQUESTED' | 'COMPLETED' | 'REJECTED' | 'CANCELLED'
   completionMode: 'DIRECT_CANCEL' | 'RETURN_TO_STOCK' | null
   rejectReason: string | null
   returnToStockDocNo: string | null
@@ -1021,6 +1022,16 @@ export function wmsInterceptionQueue(
       (r) => r.status === 'REQUESTED' && (!warehouseCode || r.warehouseCode === warehouseCode),
     )
     .sort((a, b) => a.createdAtIso.localeCompare(b.createdAtIso) || a.id.localeCompare(b.id))
+}
+
+/** 截单单状态中文呈现（CANCELLED 为异常处置收口终态，backend §142） */
+export function interceptionStatusLabel(status: InterceptionRequestRecord['status']): string {
+  return {
+    REQUESTED: '待处理',
+    COMPLETED: '已完成',
+    REJECTED: '已拒绝',
+    CANCELLED: '已取消（异常处置收口）',
+  }[status]
 }
 
 /**

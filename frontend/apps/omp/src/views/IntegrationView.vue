@@ -926,7 +926,10 @@ function upsertPlatformRow(conn: PlatformConnection) {
   const index = platformConnections.value.findIndex((c) => c.id === conn.id)
   if (index >= 0) platformConnections.value.splice(index, 1, { ...conn })
   else platformConnections.value = [{ ...conn }, ...platformConnections.value]
-  void loadPlatformHealth()
+  // 深挖十七轮：健康刷新失败落页内错误区，不留未处理 reject
+  void loadPlatformHealth().catch((error: unknown) => {
+    pageError.value = errorText(error)
+  })
 }
 
 // 登记平台连接
@@ -1321,18 +1324,22 @@ async function submitPlatformConfirm() {
 
 async function loadAll() {
   pageError.value = ''
-  try {
-    await loadDirectories()
-    await Promise.all([
-      loadConnections(),
-      loadPool(),
-      loadForecastPool(),
-      loadExceptions(),
-      loadMessages(),
-      loadPlatformConnections(),
-    ])
-  } catch (error) {
-    pageError.value = errorText(error)
+  // 深挖十七轮：各面独立加载、一面失败不拖死其余面（此前目录失败整页空白、
+  // Promise.all 首错即弃其余呈现）；失败原文汇总落页内错误区。
+  const results = await Promise.allSettled([
+    loadDirectories(),
+    loadConnections(),
+    loadPool(),
+    loadForecastPool(),
+    loadExceptions(),
+    loadMessages(),
+    loadPlatformConnections(),
+  ])
+  const failures = results.filter(
+    (r): r is PromiseRejectedResult => r.status === 'rejected',
+  )
+  if (failures.length) {
+    pageError.value = failures.map((f) => errorText(f.reason)).join('；')
   }
 }
 

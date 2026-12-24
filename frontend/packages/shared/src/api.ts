@@ -4045,8 +4045,9 @@ export function listWmsInventoryAdjustments(
 // 移库（D-49-01 修复 2026-12-12；契约 WMS 移库两段式，内核 TC-WP03-006/007）：
 // POST /api/wms/inventory/transfers {fromInventoryId*, toLocationId*, qty*,
 // docNo?} 创建即离源行进 IN_TRANSIT；POST /{id}/complete 落目标库位行、
-// 质量由目标库区类型定死。无移库单列表端点——页面同次操作串联两段，
-// 完成段失败保留移库单 id 供重试完成（异常必有落点，不悬空在途）。
+// 质量由目标库区类型定死。backend §142（契约 WMS v1.0.29）新增按仓
+// 列表 GET ?warehouseId=&status=（IN_TRANSIT/COMPLETED，id 降序）——
+// 在途单可经台账找回完成，不再只靠同次操作保留 id。
 // ---------------------------------------------------------------------------
 
 /** 与后端 TransferOrder 实体逐字对齐（batchNo 为 LocalDate 串） */
@@ -4086,6 +4087,18 @@ export function createWmsTransfer(
 /** 完成移库（第二段：落目标库位行）→ 移库单（COMPLETED）；非在途回 400 原文 */
 export function completeWmsTransfer(client: ApiClient, id: number): Promise<TransferOrderDto> {
   return client.post<TransferOrderDto>(`/api/wms/inventory/transfers/${id}/complete`)
+}
+
+/** 移库单按仓列表（backend §142 / WMS v1.0.29；在途出清找回路径，id 降序） */
+export function listWmsTransfers(
+  client: ApiClient,
+  warehouseId: number,
+  status?: 'IN_TRANSIT' | 'COMPLETED',
+): Promise<TransferOrderDto[]> {
+  return client.get<TransferOrderDto[]>('/api/wms/inventory/transfers', {
+    warehouseId,
+    ...(status ? { status } : {}),
+  })
 }
 
 export function transferOrderFromDto(
@@ -9700,7 +9713,7 @@ export function interceptionFromDto(
     customerCode: ctx.customerCodeById?.get(dto.customerId) ?? String(dto.customerId),
     warehouseCode: ctx.warehouseCode,
     stage: dto.stage as InterceptionRequestRecord['stage'],
-    status: (['REQUESTED', 'COMPLETED', 'REJECTED'].includes(dto.status)
+    status: (['REQUESTED', 'COMPLETED', 'REJECTED', 'CANCELLED'].includes(dto.status)
       ? dto.status
       : 'REQUESTED') as InterceptionRequestRecord['status'],
     completionMode:

@@ -1,8 +1,24 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · WMS 仓库作业端 API
-  version: 1.0.28
+  version: 1.0.30
   description: |
+    变更记录：1.0.30（2026-12-24，深挖十七轮，backend/README §143）
+    新增 1 个操作，WMS 操作数 119 → 120：POST /api/wms/inventory/
+    transfers/{id}/cancel 移库取消（在途量全量退回源行、终态
+    CANCELLED，盘点冻结期间拒绝）；GET transfers 列表 status 枚举
+    增 CANCELLED、新增 olderThanHours 在途滞留筛选（超时出清队列，
+    负值 400）。迁移第四十一支放宽移库状态 CHECK 含 CANCELLED。
+    Backend 按 AGENTS.md §6 升版，需知会 Frontend（移库页取消动作/
+    滞留筛选/CANCELLED 呈现）与 QA。实现与测试见 backend/README §143。
+    变更记录：1.0.29（2026-12-23，深挖十六轮，backend/README §142）
+    新增 1 个操作，WMS 操作数 118 → 119：GET /api/wms/inventory/
+    transfers?warehouseId=&status= 移库单按仓列表（在途出清找回路径，
+    id 降序）；修正移库新建 summary 陈旧文案（两段式在途口径）；
+    截单单状态新增终态 CANCELLED（截单中异常处置释放取消同事务收口，
+    队列不再残留孤儿单）。Backend 按 AGENTS.md §6 升版，需知会
+    Frontend（移库页改走列表找回、截单状态呈现）与 QA。实现与测试
+    见 backend/README §142。
     变更记录：1.0.28（2026-12-22，WMS 契约缺口补面，frontend/README
     §107/§108 登记）新增 3 个操作，WMS 操作数 115 → 118：GET
     /api/wms/waves?warehouseId=&status= 波次列表（行 {wave, orderCount}，
@@ -1630,9 +1646,20 @@ paths:
         '400': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
   /api/wms/inventory/transfers:
+    get:
+      tags: [inventory]
+      summary: 移库单按仓列表（status 可选 IN_TRANSIT/COMPLETED/CANCELLED，olderThanHours 可选在途滞留筛选，id 降序；在途出清找回路径，v1.0.29 新增、v1.0.30 扩）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: status, in: query, required: false, schema: {type: string, enum: [IN_TRANSIT, COMPLETED, CANCELLED]}}
+        - {name: olderThanHours, in: query, required: false, schema: {type: integer, minimum: 0}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
     post:
       tags: [inventory]
-      summary: 新建移库（创建即执行，无在途状态）
+      summary: 新建移库（两段式第一步，创建即扣源行、在途量由移库单承载）
       parameters: [$ref: '#/components/parameters/TenantId']
       requestBody:
         required: true
@@ -1653,6 +1680,14 @@ paths:
     post:
       tags: [inventory]
       summary: 完成移库
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/inventory/transfers/{id}/cancel:
+    post:
+      tags: [inventory]
+      summary: 取消移库（在途量全量退回源行，终态 CANCELLED；盘点冻结期间拒绝，v1.0.30 新增）
       parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
       responses:
         '200': {$ref: '#/components/responses/Ok'}

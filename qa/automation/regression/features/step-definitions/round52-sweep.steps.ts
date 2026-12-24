@@ -345,18 +345,34 @@ Then('店铺详情与列表均只回掩码与扩展属性且不含凭证原文',
 
 // ------------------------------------------------------------ R52-03 TC-WP10-001 日期腿
 
-When('仓库新建认领单并指定失效日为 {string}', async function (this: FleexWorld, expiry: string) {
+// §142 失效日须在 [仓时区今日, +30]：固定远期日期改动态 +10 天，
+// 两面同值不漂移断言口径不变。
+function warehouseDatePlus10(): string {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Los_Angeles',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date());
+  const get = (t: string) => Number(parts.find((x) => x.type === t)?.value);
+  return new Date(Date.UTC(get('year'), get('month') - 1, get('day') + 10))
+    .toISOString()
+    .slice(0, 10);
+}
+
+When('仓库新建认领单并指定失效日为仓时区今日加 10 天', async function (this: FleexWorld) {
   const res = await empCall(this, 'POST', '/api/wms/claims', {
     warehouseId: WH,
     trackingNo: uniq('R52-CLAIM-'),
     customerId: seed.CUSTOMER_ID,
-    expiryDate: expiry,
+    expiryDate: warehouseDatePlus10(),
   });
   mustOk(res, '建认领单');
   this.r52Claim = res.body.data;
 });
 
-Then('WMS 回读失效日为 {string}', async function (this: FleexWorld, expiry: string) {
+Then('WMS 回读失效日为仓时区今日加 10 天', async function (this: FleexWorld) {
+  const expiry = warehouseDatePlus10();
   const res = await empCall(this, 'GET', `/api/wms/claims/${this.r52Claim.id}`);
   mustOk(res, 'WMS 回读认领单');
   assert.equal((res.body.data as any).expiryDate, expiry, 'WMS 失效日应与指定日期逐字一致');
