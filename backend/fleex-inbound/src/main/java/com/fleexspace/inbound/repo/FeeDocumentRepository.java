@@ -41,10 +41,10 @@ public interface FeeDocumentRepository extends JpaRepository<FeeDocument, Long> 
     /**
      * 首页区间费用卡（WP-10 盘点 #7）：按 businessDate 落区间、逐币种汇总。
      * settled=false 为已产生（totalAmount）；settled=true 为已结算/已出账
-     * （settlementAmount 优先、空则 totalAmount）。状态集由服务层按口径下发。
+     * （totalAmount 账单总额口径，含手动调整额——深挖十六轮）。状态集由服务层按口径下发。
      */
     @Query("select f.currency, sum(case when :settled = true"
-            + " then coalesce(f.settlementAmount, f.totalAmount) else f.totalAmount end), count(f)"
+            + " then f.totalAmount else f.totalAmount end), count(f)" // 深挖十六轮：已结算含手动调整额，取 totalAmount
             + " from FeeDocument f"
             + " where f.tenantId = :tenantId"
             + " and (:customerId is null or f.customerId = :customerId)"

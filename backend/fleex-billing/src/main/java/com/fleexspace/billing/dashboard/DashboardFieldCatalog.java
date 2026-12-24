@@ -122,7 +122,7 @@ public final class DashboardFieldCatalog {
                     "区间内按 businessDate 计：已计价/已出账费用单（BILLED/POSTED）+ 未作废通用费用，逐币种单列不折算；通用费用无仓库归属，WMS 当前仓口径不计",
                     "费用单+通用费用", ALL, List.of(FEE_CALIBER), true, 210),
             f("fee_settled_by_currency", "已结算费用", "FEE", "费用", "币种金额", "AMOUNT_BY_CURRENCY",
-                    "区间内按 businessDate 计：已出账费用单（POSTED，settlementAmount 优先）+ 已出账通用费用，逐币种单列不折算",
+                    "区间内按 businessDate 计：已出账费用单（POSTED，totalAmount 账单总额口径含手动调整）+ 已出账通用费用，逐币种单列不折算",
                     "费用单+通用费用", ALL, List.of(), false, 220),
             f("fee_unbilled_by_currency", "未计费费用", "FEE", "费用", "币种金额", "AMOUNT_BY_CURRENCY",
                     "区间内未计费费用单（UNBILLED）逐币种合计", "费用单", OMP_OMS, List.of(), false, 230),

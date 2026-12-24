@@ -1,5 +1,7 @@
 package com.fleexspace.billing.service;
 
+import com.fleexspace.common.domain.CurrencyCodes;
+
 import com.fleexspace.billing.domain.BalanceFlow;
 import com.fleexspace.billing.domain.RechargeOrder;
 import com.fleexspace.billing.repo.RechargeOrderRepository;
@@ -58,9 +60,7 @@ public class RechargeService {
     public RechargeOrder submit(Long tenantId, Long customerId, String currency, BigDecimal amount,
                                 String serialNo, String voucherRef, String operator,
                                 String idempotencyKey) {
-        if (currency == null || currency.isBlank()) {
-            throw new BizException(ErrorCode.VALIDATION_FAILED, "充值币种必选");
-        }
+        currency = CurrencyCodes.normalize(currency);
         if (amount == null || amount.signum() <= 0) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "充值金额必须为正");
         }

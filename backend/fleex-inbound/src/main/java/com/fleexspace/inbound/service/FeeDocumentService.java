@@ -8,6 +8,8 @@ import com.fleexspace.inbound.domain.InboundLine;
 import com.fleexspace.inbound.domain.InboundOrder;
 import com.fleexspace.inbound.domain.ReturnOrder;
 import com.fleexspace.inbound.repo.FeeDocumentRepository;
+import com.fleexspace.inbound.repo.PutawayLineRepository;
+import com.fleexspace.inbound.repo.PutawayOrderRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -24,6 +26,8 @@ import java.util.List;
 public class FeeDocumentService {
 
     private final FeeDocumentRepository feeDocumentRepository;
+    private final PutawayOrderRepository putawayOrderRepository;
+    private final PutawayLineRepository putawayLineRepository;
     private final InboundFeeCalculator inboundFeeCalculator;
     private final ReturnFeeItemRegistry returnFeeItemRegistry;
     private final InboundDocNoGenerator docNoGenerator;
@@ -33,6 +37,8 @@ public class FeeDocumentService {
     private final org.springframework.beans.factory.ObjectProvider<ExceptionParcelFeeCalculator> exceptionParcelFeeCalculator;
 
     public FeeDocumentService(FeeDocumentRepository feeDocumentRepository,
+                              PutawayOrderRepository putawayOrderRepository,
+                              PutawayLineRepository putawayLineRepository,
                               InboundFeeCalculator inboundFeeCalculator,
                               ReturnFeeItemRegistry returnFeeItemRegistry,
                               InboundDocNoGenerator docNoGenerator,
@@ -41,6 +47,8 @@ public class FeeDocumentService {
                               org.springframework.beans.factory.ObjectProvider<DisposalFeeCalculator> disposalFeeCalculator,
                               org.springframework.beans.factory.ObjectProvider<ExceptionParcelFeeCalculator> exceptionParcelFeeCalculator) {
         this.feeDocumentRepository = feeDocumentRepository;
+        this.putawayOrderRepository = putawayOrderRepository;
+        this.putawayLineRepository = putawayLineRepository;
         this.inboundFeeCalculator = inboundFeeCalculator;
         this.returnFeeItemRegistry = returnFeeItemRegistry;
         this.docNoGenerator = docNoGenerator;
@@ -58,8 +66,19 @@ public class FeeDocumentService {
                 .findByTenantIdAndSourceTypeAndSourceIdAndSourceRef(tenantId, FeeDocument.SourceType.INBOUND,
                         order.getId(), order.getDocNo())
                 .orElseGet(() -> {
+                    // 深挖十六轮：补收量已并入行实收，补收在主上架完成前发生时主单基数
+                    // 须扣减补收上架计划量，否则补收量在补充单与主单双重计费
+                    java.util.Map<Long, Integer> topupByProduct = new java.util.HashMap<>();
+                    putawayOrderRepository.findByTenantIdAndInboundOrderId(tenantId, order.getId())
+                            .stream().filter(com.fleexspace.inbound.domain.PutawayOrder::isTopup)
+                            .forEach(po -> putawayLineRepository
+                                    .findByTenantIdAndPutawayOrderId(tenantId, po.getId())
+                                    .forEach(pl -> topupByProduct.merge(pl.getProductId(),
+                                            pl.getPlannedQty(), Integer::sum)));
                     List<InboundFeeCalculator.QtyBasis> basis = lines.stream()
-                            .map(l -> new InboundFeeCalculator.QtyBasis(l.getProductId(), l.getReceivedQty()))
+                            .map(l -> new InboundFeeCalculator.QtyBasis(l.getProductId(),
+                                    Math.max(0, l.getReceivedQty()
+                                            - topupByProduct.getOrDefault(l.getProductId(), 0))))
                             .toList();
                     List<FeeDocumentLine> docLines = inboundFeeCalculator.calculate(order, basis).stream()
                             .map(this::toLine)
@@ -79,7 +98,7 @@ public class FeeDocumentService {
                         order.getId(), putawayDocNo)
                 .orElseGet(() -> {
                     List<FeeDocumentLine> docLines = inboundFeeCalculator.calculate(order,
-                                    List.of(new InboundFeeCalculator.QtyBasis(productId, qty))).stream()
+                                    List.of(new InboundFeeCalculator.QtyBasis(productId, qty, true))).stream()
                             .map(this::toLine)
                             .toList();
                     return persist(tenantId, FeeDocument.SourceType.INBOUND, order.getId(), order.getDocNo(),

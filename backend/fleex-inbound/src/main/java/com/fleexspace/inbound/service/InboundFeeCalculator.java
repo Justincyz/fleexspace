@@ -12,7 +12,10 @@ import java.util.List;
 public interface InboundFeeCalculator {
 
     /** 计费数量基数（产品 × 件数）：主单按实收件数，补收单按补收件数。 */
-    record QtyBasis(Long productId, int qty) {
+    record QtyBasis(Long productId, int qty, boolean supplementary) {
+        public QtyBasis(Long productId, int qty) {
+            this(productId, qty, false);
+        }
     }
 
     record FeeLineDraft(String feeItemName, int qty, BigDecimal unitPrice, BigDecimal amount,

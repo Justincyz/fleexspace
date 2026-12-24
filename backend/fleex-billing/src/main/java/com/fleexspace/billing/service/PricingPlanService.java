@@ -1,5 +1,7 @@
 package com.fleexspace.billing.service;
 
+import com.fleexspace.common.domain.CurrencyCodes;
+
 import com.fleexspace.billing.domain.PlanFeeItem;
 import com.fleexspace.billing.domain.PricingPlan;
 import com.fleexspace.billing.repo.FeeItemRepository;
@@ -77,6 +79,7 @@ public class PricingPlanService {
             throw new BizException(ErrorCode.DUPLICATE_CODE,
                     "方案编码在该租户内已存在: " + plan.getCode());
         }
+        plan.setCurrency(CurrencyCodes.normalize(plan.getCurrency()));
         assertNoOverlap(tenantId, plan, null);
         plan.setTenantId(tenantId);
         plan.setStatus(PricingPlan.Status.DRAFT);

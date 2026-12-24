@@ -151,10 +151,28 @@ public class WmsInventoryController {
                 req.qty(), req.docNo(), "wms-operator"));
     }
 
+    /** 深挖十六轮：移库单按仓列表（在途出清找回路径），status 可选；
+     *  深挖十七轮加 olderThanHours 在途滞留筛选（超时出清队列）。 */
+    @GetMapping("/transfers")
+    public ApiResponse<java.util.List<TransferOrder>> listTransfers(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestParam Long warehouseId,
+            @RequestParam(required = false) TransferOrder.Status status,
+            @RequestParam(required = false) Integer olderThanHours) {
+        return ApiResponse.ok(inventoryService.listTransfers(tenantId, warehouseId, status, olderThanHours));
+    }
+
     @PostMapping("/transfers/{id}/complete")
     public ApiResponse<TransferOrder> completeTransfer(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                        @PathVariable Long id) {
         return ApiResponse.ok(inventoryService.completeTransfer(tenantId, id, "wms-operator"));
+    }
+
+    /** 深挖十七轮：移库取消——在途量全量退回源行，终态 CANCELLED。 */
+    @PostMapping("/transfers/{id}/cancel")
+    public ApiResponse<TransferOrder> cancelTransfer(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                     @PathVariable Long id) {
+        return ApiResponse.ok(inventoryService.cancelTransfer(tenantId, id, "wms-operator"));
     }
 
     public record StartStocktakeRequest(@NotNull(message = "客户不能为空") Long customerId, @NotNull(message = "仓库不能为空") Long warehouseId,

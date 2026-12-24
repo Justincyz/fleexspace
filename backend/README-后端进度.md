@@ -3651,3 +3651,32 @@ v1.0.35（无操作增减）。新增 `FlowPaginationTest` 1 例。需知会 Fro
 - **测试**：TDD 先红后绿，新增 8 例——`DeepSweep15InboundTest` 4（重复行累计超收、空收货、混收上架计划、销毁互斥；修复前 4 全红）、`DeepSweep15OutboundTest` 2（截断重确认、冻结可用量；修复前 1 红 1 错）、`DeepSweep15ReportTest` 1（报表仓库收窄）、`DeepSweep15DashboardTest` 1（null 币种 NPE + OMS 未审核账单；修复前 NPE 红）。后端全量（backend 根 `mvn -B -ntp -o -s $HOME/.m2/settings.xml -Dmaven.repo.local=$HOME/.m2/repository -DforkCount=1 test`，跑前查无并行 surefire）`BUILD SUCCESS`，`Total time: 22:53 min`，inventory 38 / inbound 70 / outbound 67 / billing 147 / integration 9 / integration-adapters 51 / fleex-app 459 = **841 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 833 只增不减，+8 本包新例）。
 - **未做与接续**：**QA 接**——收货重复行/混收、销毁互斥、截断重确认、OMS 报表越仓、看板 null 币种与未审核账单黑盒腿。无新增 TC-WP 编号，承接 TC-WP04-002 超收双闸、TC-WP05-001 截断确认、TC-WP01-004 仓库数据范围、TC-WP09-004 账单审核前不可见与异常必有落点原则。
 - **落档证据**：本节 + `InboundService.receive/finishReceiving`、`ReturnService.processDefectivePart/approveDestruction`、`OutboundService.submit/confirmTruncation/availablePositiveQty`、`InventoryReportService.periodAnalysis/ageAnalysis` 仓库集合重载、`OmsReportController` 两端点、`DashboardService.billUnwrittenOff/accumulate` 注释（深挖十五轮注记）+ 四测试类注释。
+
+## 142. 深挖十六轮·后端：§141 登记项逐项评估修实锤（2026-12-23，分支 feat/backend-deep-sweep16）
+
+- **深挖范围**：§141「登记不半修」十一项逐项代码审计（全部实锤），本轮修十项、登记一项。契约 WMS v1.0.28 → **v1.0.29**（移库列表新操作 118→119、截单 CANCELLED 终态），无迁移、无规格变更。
+- **实锤修复① 补收在主上架完成前双重计费**：补收量并入行实收后主单基数仍取全实收，补收量在补充单与主单双收（预报 5 实收 3 补收 2 合计计费 7 件）。`FeeDocumentService.generateForInbound` 基数扣减补收上架计划量；补充单箱数事实归零（`QtyBasis.supplementary` + `BillingFactsFactory`），按箱计费项不再把主单箱数在补充单重收。前置计费路径本就免疫。
+- **实锤修复② 分箱收货无箱唛幂等**：`InboundService.receiveBox` 同单同箱唛同参数重复提交幂等返回既有箱行不增实收，参数不一致明示冲突（单行锁内查重，并发串行化）。DB 唯一索引兜底归 Infra 迁移登记。
+- **实锤修复③ 认领失效日任意覆盖 + 同跟踪号重复**：失效日入参须落在 [仓时区今日, 今日+30]，过去/远期明示拒绝；已过失效日（到期任务未跑）不可认领；同仓同跟踪号（归一小写去空格）活跃单（待认领/已认领）重复建单拒绝并回既有单号，终态后同号再建放行。`ClaimChainTest.tc015` 缩比造景改走仓储直改日期，断言未弱化。
+- **实锤修复④ 换标累计超清点**：`RelabelWorkService.create` 累计口径——已完成 completedQty 合计 + 本次计划 ≤ 清点正品数，此前只看单张、完成后重建可超实物并多收按件费。
+- **实锤修复⑤ 截单中异常处置孤儿截单单**：`dispose(RELEASE_AND_CANCEL)` 同事务收口截单单（新终态 `CANCELLED` + 清订单截单位），队列不残留；反向 `confirmInterception` 在异常 OPEN/订单异常或已取消时拒绝并指引先处置异常。
+- **实锤修复⑥ 移库在途无列表出清**：新增 `GET /api/wms/inventory/transfers?warehouseId=&status=` 按仓列表（id 降序），契约修正移库新建陈旧 summary。取消退回/超时预警口径登记维持。
+- **实锤修复⑦ 盘点新粒度行绕冻结**：冻结由行级标记升范围级守卫——上架入账/移库落入前按盘点范围（产品/库位）查进行中盘点，覆盖即 `INVENTORY_FROZEN`；行级守卫保留。PRODUCT 范围并发竞态（开始盘点与并发上架无共同锁）登记维持。
+- **实锤修复⑧ 看板 windowDays 未生效/参数未校验**：未给 from/to 时公式字段以 windowDays 为统计窗口（给定区间以区间为准）；`saveConfig` 保存期校验未知参数、整数越界（windowDays 1~366 等）、feeCaliber 枚举非法明示拒绝。
+- **实锤修复⑨ 已结算漏手动调整额**：看板与首页已结算改取 `totalAmount`（账单总额口径含手动调整，POSTED 状态门保证已过账），不再取计费时点 `settlementAmount`；存量 POSTED 单追溯生效。
+- **实锤修复⑩ 币种大小写拆行**：共享规范化 `CurrencyCodes`（trim+大写+三位校验）接写入入口（方案/充值/授信/仓库/通用费用）与资金咽喉（`BalanceLedgerService` 过账/余额/流水），账单汇集比较规范化，看板逐币种读侧大写合并。存量数据 upper 回填 + 余额/授信重复键合并归 Infra 迁移登记（授信合并口径待总控）。
+- **登记不半修**：退件清点单行不限/少清点关单无差异落点（实锤；差异落点形态需新实体/迁移与口径定案——退件实物与预报逐 SKU 不符是常态，不可用单行硬上限/禁关单半修，待总控定差异表形态后整包做）；分箱唯一索引、币种存量迁移、移库取消/超时、盘点 PRODUCT 并发锁粒度同上登记。
+- **测试**：TDD 先红后绿，新增 12 例——`DeepSweep16InboundTest` 4（补收双收、箱唛幂等、认领失效/查重、换标累计；修复前 4 全红）、`DeepSweep16OutboundTest` 2（截单收口、异常 OPEN 拦确认截单）、`DeepSweep16InventoryTest` 3（产品/库位范围冻结、移库列表）、`DeepSweep16BillingTest` 3（已结算含调整、币种规范化、看板参数/windowDays）。后端全量 **853 全绿**（inventory 41 / inbound 74 / outbound 69 / billing 150 / integration 9 / adapters 51 / fleex-app 459；全量首跑 1 例旧造景撞新校验，改仓储直改日期后 fleex-app 全量复跑绿；基线 841 → 853 只增不减）。
+- **未做与接续**：**QA 接**——补收时序/箱唛幂等/认领查重/换标累计/截单收口/移库列表/盘点范围冻结/币种大小写/看板参数黑盒腿；**Frontend 接**——移库页改走列表找回、截单 CANCELLED 状态呈现（契约 WMS v1.0.29）。无新增 TC-WP 编号，承接 TC-WP04-001/014/015、TC-WP05-005、TC-WP06-006~009、TC-WP07-013 与异常必有落点原则。
+- **落档证据**：本节 + `FeeDocumentService.generateForInbound`、`InboundService.receiveBox`、`ClaimService.createClaim/claim`、`RelabelWorkService.create`、`OutboundExceptionService.dispose`、`InterceptionService.confirmInterception`、`InventoryService.assertNotInStocktakeScope/listTransfers`、`DashboardService.validateParams/windowCtx/feesByCurrency`、`CurrencyCodes` 注释（深挖十六轮注记）+ 四测试类注释 + contracts/wms.openapi.yaml v1.0.29 变更记录。
+
+## 143. 深挖十七轮·后端：移库取消/滞留出清 + 盘点并发共同锁 + 箱上架冻结收口（2026-12-24，分支 feat/backend-deep-sweep17）
+
+- **深挖范围**：§142 登记可修项（移库取消/超时、盘点 PRODUCT 并发锁粒度）+ 新深挖（箱库存入账路径）。契约 WMS v1.0.29 → **v1.0.30**（移库取消新操作 119→120、列表 status 枚举增 CANCELLED + olderThanHours 滞留筛选），迁移第四十一支（移库状态 CHECK 放宽含 CANCELLED，待 Infra 评审落定），无规格变更。退件清点差异落点（需新实体/口径定案）、分箱唯一索引与币种存量迁移（Infra 迁移项）维持登记。
+- **实锤修复① 移库取消退回**：在途移库此前只有完成一途，误建/目标不可达时在途量无出清路径。新增 `POST /api/wms/inventory/transfers/{id}/cancel`：移库单行锁串行化，在途量全量退回源行（原批次/原质量随源行粒度）、落 TRANSFER_IN 流水留痕、终态 `CANCELLED`；终态再取消/完成明示拒绝。源行处于盘点冻结/范围内时拒绝（退回击穿账面快照），待盘点出清后处理。锁序 移库单→源库位→产品→源行，与上架一致。
+- **实锤修复② 在途滞留超时可见**：移库列表新增 `olderThanHours` 筛选（创建时间早于 now-N 小时，负值 400 明示），超时在途单可成队列出清（取消/完成）。预警条件为领星实测闭集、无移库超时条件，不自创条件类型，滞留可见性走列表面。
+- **实锤修复③ 盘点 PRODUCT 范围并发竞态**：按产品盘点开始与并发上架无共同锁——上架范围检查通过后、盘点快照行集未纳入新粒度行时，新行逃逸冻结（§142 登记）。修复产品行锁作共同互斥点（`ProductRepository.findByTenantIdAndIdLocked`）：盘点开始（PRODUCT）取产品锁后快照；账本上架/移库落入/移库取消退回/箱上架统一锁序 库位→产品→账本行 后再查范围。LOCATION 范围原有库位锁串行化不变。
+- **实锤修复④ 箱上架绕盘点冻结（新深挖）**：`BoxInventoryService.putawayBox` 不走账本 putaway，§142 范围级守卫只接账本入账两路——盘点进行中同产品/同库位箱量照常入账，快照与仓租 BOX 分账错位。修复箱上架同调产品行锁 + `assertNotInStocktakeScope`（内核收口公开），被拦箱量不落库；拆箱转产品经账本 putaway 本就受守卫、事务回滚不扣箱。
+- **测试**：TDD 先红后绿，新增 5 例——`DeepSweep17InventoryTest` 4（取消退回全量+终态拒绝、冻结期取消拒绝、滞留筛选、盘点 vs 并发新粒度上架 8 轮不变量：全部行被本单冻结）、`DeepSweep17InboundTest` 1（箱上架冻结拒绝+不落库、他产品放行）；修复前新 API 缺失编译红 + 箱上架路径代码审计实锤。定向跑 `Tests run: 4 + 1, Failures: 0`。后端全量（backend 根 mvn -o -DforkCount=1，跑前查无并行 surefire）`BUILD SUCCESS`，`Total time: 48:10 min`，inventory 45 / inbound 75 / outbound 69 / billing 150 / integration 9 / adapters 51 / fleex-app 459 = **858 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 853 只增不减，+5 本包新例）。
+- **未做与接续**：**QA 接**——移库取消/滞留筛选/冻结期取消拒绝、箱上架冻结黑盒腿；**Frontend 接**——移库页取消动作、滞留筛选、CANCELLED 状态呈现（契约 WMS v1.0.30）；**Infra 接**——迁移第四十一支评审落定（空库全链/存量升级/约束探针）。无新增 TC-WP 编号，承接 TC-WP03-006/007 移库口径、TC-WP03-009 盘点与异常必有落点原则。
+- **落档证据**：本节 + `InventoryService.cancelTransfer/listTransfers/lockProductRow/assertNotInStocktakeScope`、`BoxInventoryService.putawayBox`、`ProductRepository.findByTenantIdAndIdLocked`、`TransferOrder.Status.CANCELLED` 注释（深挖十七轮注记）+ 两测试类注释 + contracts/wms.openapi.yaml v1.0.30 变更记录 + database/migrations/V20261224090000 迁移头注。

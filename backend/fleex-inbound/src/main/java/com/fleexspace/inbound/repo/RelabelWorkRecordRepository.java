@@ -16,6 +16,8 @@ public interface RelabelWorkRecordRepository extends JpaRepository<RelabelWorkRe
 
     List<RelabelWorkRecord> findByTenantIdAndReturnOrderIdOrderByIdAsc(Long tenantId, Long returnOrderId);
 
+    List<RelabelWorkRecord> findByTenantIdAndReturnLineId(Long tenantId, Long returnLineId);
+
     List<RelabelWorkRecord> findByTenantIdAndReturnLineIdAndStatusNot(Long tenantId, Long returnLineId,
                                                                         RelabelWorkRecord.Status status);
 

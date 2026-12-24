@@ -1,5 +1,7 @@
 package com.fleexspace.billing.service;
 
+import com.fleexspace.common.domain.CurrencyCodes;
+
 import com.fleexspace.billing.domain.GenericFeeRecord;
 import com.fleexspace.billing.repo.BillRepository;
 import com.fleexspace.billing.repo.GenericFeeRecordRepository;
@@ -180,15 +182,7 @@ public class GenericFeeRecordService {
     }
 
     private String normalizeCurrency(String currency) {
-        if (currency == null || currency.isBlank()) {
-            throw new BizException(ErrorCode.VALIDATION_FAILED, "币种不能为空");
-        }
-        String normalized = currency.trim().toUpperCase(Locale.ROOT);
-        if (!normalized.matches("[A-Z]{3}")) {
-            throw new BizException(ErrorCode.VALIDATION_FAILED,
-                    "币种须为三位字母代码（如 USD/EUR/CNY），收到: " + currency);
-        }
-        return normalized;
+        return CurrencyCodes.normalize(currency);
     }
 
     /** 关联单据存在性 + 客户归属校验：单据不存在回 404、归属他人回 400，不静默放行。 */

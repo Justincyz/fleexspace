@@ -66,11 +66,33 @@ public class ClaimService {
             throw new BizException(ErrorCode.VALIDATION_FAILED,
                     "认领单图片最多 " + MAX_IMAGES + " 张，当前 " + images.size() + " 张");
         }
+        // 深挖十六轮：失效日校验 + 同跟踪号活跃单查重。失效日系统口径为建单日
+        // （仓库时区）+30 天，入参显式给定时须落在 [今日, 今日+30]，过去日期
+        // 出生即过期、远期日期绕过 30 天留置口径，均明示拒绝。
+        LocalDate warehouseToday = warehouseToday(tenantId, cmd.warehouseId());
+        if (cmd.expiryDate() != null && (cmd.expiryDate().isBefore(warehouseToday)
+                || cmd.expiryDate().isAfter(warehouseToday.plusDays(EXPIRY_DAYS)))) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "认领单失效日期须在建单日与建单日+" + EXPIRY_DAYS + " 天之间: " + cmd.expiryDate());
+        }
+        String trackingNo = cmd.trackingNo() == null ? null : cmd.trackingNo().trim();
+        if (trackingNo == null || trackingNo.isBlank()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "认领单跟踪号不能为空");
+        }
+        // 同一物理包裹同仓只许一张活跃认领单（待认领/已认领），防双客户分别认领
+        // 转单双生库存费用；终态（已到期/已转单）后同号再建放行（承运商复用号）。
+        List<ClaimOrder> active = claimRepository.findActiveByWarehouseAndTrackingNo(tenantId,
+                cmd.warehouseId(), trackingNo.toLowerCase(java.util.Locale.ROOT),
+                List.of(ClaimOrder.Status.PENDING_CLAIM, ClaimOrder.Status.CLAIMED));
+        if (!active.isEmpty()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "该跟踪号在本仓已有活跃认领单 " + active.get(0).getDocNo() + "，不可重复建单");
+        }
         ClaimOrder claim = new ClaimOrder();
         claim.setTenantId(tenantId);
         claim.setDocNo(docNoGenerator.docNo(tenantId, "CLAIM", "IC"));
         claim.setWarehouseId(cmd.warehouseId());
-        claim.setTrackingNo(cmd.trackingNo());
+        claim.setTrackingNo(trackingNo);
         // D-20-01：契约 operationType 可空（nullable），省略时服务层设默认——常规建单类型
         // DIRECT_CREATE（批次 T 实测两类中的常规建单路径；UNPACK_COUNT 为拆包清点专用途，须显式传）。
         claim.setOperationType(cmd.operationType() != null ? cmd.operationType()
@@ -83,7 +105,7 @@ public class ClaimService {
         claim.setRemark(cmd.remark());
         claim.setImageUrls(new java.util.ArrayList<>(images));
         claim.setExpiryDate(cmd.expiryDate() != null ? cmd.expiryDate()
-                : warehouseToday(tenantId, cmd.warehouseId()).plusDays(EXPIRY_DAYS));
+                : warehouseToday.plusDays(EXPIRY_DAYS));
         claim.setStatus(ClaimOrder.Status.PENDING_CLAIM);
         claim.setCreatedBy(operator);
         claim.setUpdatedBy(operator);
@@ -98,6 +120,11 @@ public class ClaimService {
         }
         if (claim.getCustomerId() != null && !claim.getCustomerId().equals(customerId)) {
             throw new BizException(ErrorCode.FORBIDDEN, "该包裹已指定其他客户，不可认领");
+        }
+        // 深挖十六轮：已过失效日（到期任务未跑）不可认领，失效语义不依赖调度时点
+        if (warehouseToday(tenantId, claim.getWarehouseId()).isAfter(claim.getExpiryDate())) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "认领单已过失效日期 " + claim.getExpiryDate() + "，不可认领");
         }
         claim.setCustomerId(customerId);
         claim.setStatus(ClaimOrder.Status.CLAIMED);

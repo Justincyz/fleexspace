@@ -329,6 +329,20 @@ public class InboundService {
         InboundLine line = lineRepository.findByTenantIdAndInboundOrderIdLocked(tenantId, orderId).stream()
                 .filter(l -> l.getProductId().equals(productId)).findFirst()
                 .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "该产品不在入库单预报行内"));
+        // 深挖十六轮：箱唛幂等——同单同箱唛同参数重复提交（双击/重试/双扫）返回既有
+        // 箱行不增实收；同箱唛参数不一致明示冲突。已持单行锁，并发双提交串行化。
+        for (InboundBox existing : boxRepository.findByTenantIdAndInboundOrderId(tenantId, orderId)) {
+            if (existing.getBoxMarkNo() != null && existing.getBoxMarkNo().equals(boxMarkNo)) {
+                boolean sameParams = existing.getProductId().equals(productId)
+                        && existing.getQty() == qtyPerBox && existing.isAsBox() == asBox
+                        && java.util.Objects.equals(existing.getBoxBarcode(), boxBarcode);
+                if (!sameParams) {
+                    throw new BizException(ErrorCode.VALIDATION_FAILED,
+                            "箱唛 " + boxMarkNo + " 已在本单收货且参数不一致，不可重复收货");
+                }
+                return existing;
+            }
+        }
         checkOverReceipt(order, line, qtyPerBox, confirmOverReceipt);
         InboundBox box = new InboundBox();
         box.setTenantId(tenantId);

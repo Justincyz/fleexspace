@@ -18,6 +18,18 @@ public interface StocktakeOrderRepository extends JpaRepository<StocktakeOrder, 
 
     Optional<StocktakeOrder> findByTenantIdAndId(Long tenantId, Long id);
 
+    /** 深挖十六轮：盘点范围级冻结存在性——进行中盘点覆盖该产品或该库位。 */
+    @Query("select count(o) > 0 from StocktakeOrder o where o.tenantId = :tenantId"
+            + " and o.customerId = :customerId and o.warehouseId = :warehouseId"
+            + " and o.status = com.fleexspace.inventory.domain.StocktakeOrder.Status.IN_PROGRESS"
+            + " and ((o.scopeType = com.fleexspace.inventory.domain.StocktakeOrder.ScopeType.PRODUCT"
+            + " and o.productId = :productId)"
+            + " or (o.scopeType = com.fleexspace.inventory.domain.StocktakeOrder.ScopeType.LOCATION"
+            + " and o.locationId = :locationId))")
+    boolean existsInProgressCovering(@Param("tenantId") Long tenantId,
+            @Param("customerId") Long customerId, @Param("warehouseId") Long warehouseId,
+            @Param("productId") Long productId, @Param("locationId") Long locationId);
+
     /**
      * 盘点单列表（盘点单列表端点补面包新增）：仓库为必填维度（沿 WMS 仓库隔离口径），
      * status / scopeType / customerId 可选筛选（null = 不过滤），createdAt 时间窗

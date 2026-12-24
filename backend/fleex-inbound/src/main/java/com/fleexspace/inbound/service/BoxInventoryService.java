@@ -60,6 +60,11 @@ public class BoxInventoryService {
         // 深挖十轮：库位行锁作 grain find-or-create 互斥，既有行行锁取行防丢更新
         locationRepository.findByTenantIdAndIdLocked(tenantId, cmd.locationId())
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "库位不存在: " + cmd.locationId()));
+        // 深挖十七轮：箱上架不走账本 putaway，此前绕过盘点范围冻结——
+        // 产品行锁（锁序 库位→产品）+ 范围守卫与账本入账同口径收口。
+        inventoryService.lockProductRow(tenantId, cmd.productId());
+        inventoryService.assertNotInStocktakeScope(tenantId, cmd.customerId(), cmd.warehouseId(),
+                cmd.productId(), cmd.locationId(), "箱上架入账");
         BoxInventory row = boxRepository
                 .findByGrainLocked(
                         tenantId, cmd.customerId(), cmd.warehouseId(), cmd.productId(), cmd.locationId(),

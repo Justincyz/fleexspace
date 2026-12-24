@@ -24,7 +24,9 @@ public class TransferOrder extends BaseEntity {
         /** 在途（已离源库位、未落目标库位） */
         IN_TRANSIT,
         /** 已完成（已落目标库位） */
-        COMPLETED
+        COMPLETED,
+        /** 已取消（深挖十七轮 §143：在途量全量退回源行，终态） */
+        CANCELLED
     }
 
     @Column(name = "from_inventory_id", nullable = false)

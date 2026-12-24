@@ -76,22 +76,28 @@ class ClaimChainTest extends AbstractInboundTest {
         Product product = newProduct(customer, "SKU425-1");
         LocalDate yesterdayInLa = LocalDate.now(LA).minusDays(1);
 
-        // 单 A：待认领且已过失效日（缩比验证：显式给过期日）
+        // 深挖十六轮：失效日入参校验后缩比造景改走仓储直改日期（生产 API 不再
+        // 接受过去失效日）；认领/转单先行，再把失效日改到昨日模拟时间流逝。
         ClaimOrder a = claimService.createClaim(TENANT, new ClaimService.CreateClaimCommand(
                 fx.warehouse().getId(), "EXP-425-A", ClaimOrder.OperationType.DIRECT_CREATE,
-                customer.getId(), fx.virtualLocation().getId(), null, List.of(), yesterdayInLa), OPERATOR);
+                customer.getId(), fx.virtualLocation().getId(), null, List.of(), null), OPERATOR);
         // 单 B：已认领并转退件单（即使日期已过也不得到期）
         ClaimOrder b = claimService.createClaim(TENANT, new ClaimService.CreateClaimCommand(
                 fx.warehouse().getId(), "EXP-425-B", ClaimOrder.OperationType.DIRECT_CREATE,
-                customer.getId(), fx.virtualLocation().getId(), null, List.of(), yesterdayInLa), OPERATOR);
+                customer.getId(), fx.virtualLocation().getId(), null, List.of(), null), OPERATOR);
         claimService.claim(TENANT, b.getId(), customer.getId(), OMS_OPERATOR);
         ReturnOrder converted = claimService.convertToReturnOrder(TENANT, b.getId(), OPERATOR);
         assertEquals("EXP-425-B", converted.getTrackingNo());
         // 单 C：已认领未转单（客户已认领的包裹不进到期清理）
         ClaimOrder c = claimService.createClaim(TENANT, new ClaimService.CreateClaimCommand(
                 fx.warehouse().getId(), "EXP-425-C", ClaimOrder.OperationType.DIRECT_CREATE,
-                customer.getId(), fx.virtualLocation().getId(), null, List.of(), yesterdayInLa), OPERATOR);
+                customer.getId(), fx.virtualLocation().getId(), null, List.of(), null), OPERATOR);
         claimService.claim(TENANT, c.getId(), customer.getId(), OMS_OPERATOR);
+        for (ClaimOrder x : List.of(a, b, c)) {
+            ClaimOrder stored = claimRepository.findByTenantIdAndId(TENANT, x.getId()).orElseThrow();
+            stored.setExpiryDate(yesterdayInLa);
+            claimRepository.save(stored);
+        }
         // 单 D：未到期
         ClaimOrder d = claimService.createClaim(TENANT, new ClaimService.CreateClaimCommand(
                 fx.warehouse().getId(), "EXP-425-D", ClaimOrder.OperationType.DIRECT_CREATE,

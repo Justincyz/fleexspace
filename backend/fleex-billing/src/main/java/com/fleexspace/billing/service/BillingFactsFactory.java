@@ -84,7 +84,11 @@ public class BillingFactsFactory {
                 maxSkuWeightKg = unitWeight;
             }
         }
-        List<InboundBox> boxes = inboundBoxRepository.findByTenantIdAndInboundOrderId(tenantId, order.getId());
+        // 深挖十六轮：补收补充单箱数事实为 0（补收为散件），此前取全单箱明细
+        // 使按箱计费项在补充单上把主单箱数再收一遍
+        boolean supplementary = basis.stream().anyMatch(InboundFeeCalculator.QtyBasis::supplementary);
+        List<InboundBox> boxes = supplementary ? List.of()
+                : inboundBoxRepository.findByTenantIdAndInboundOrderId(tenantId, order.getId());
         List<BigDecimal> boxWeightsLb = new ArrayList<>();
         for (InboundBox box : boxes) {
             Product product = box.getProductId() == null ? null

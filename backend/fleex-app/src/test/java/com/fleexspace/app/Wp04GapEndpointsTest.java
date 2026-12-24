@@ -2,6 +2,7 @@ package com.fleexspace.app;
 
 import com.fleexspace.inbound.domain.BoxInventory;
 import com.fleexspace.inbound.domain.ClaimOrder;
+import com.fleexspace.inbound.repo.ClaimOrderRepository;
 import com.fleexspace.inbound.domain.InboundOrder;
 import com.fleexspace.inbound.repo.InboundLineRepository;
 import com.fleexspace.inbound.service.BoxInventoryService;
@@ -76,6 +77,8 @@ class Wp04GapEndpointsTest extends AbstractIntegrationTest {
     InboundLineRepository inboundLineRepository;
     @Autowired
     ClaimService claimService;
+    @Autowired
+    ClaimOrderRepository claimOrderRepository;
     @Autowired
     BoxInventoryService boxInventoryService;
     @Autowired
@@ -253,8 +256,11 @@ class Wp04GapEndpointsTest extends AbstractIntegrationTest {
     void claimExpiryManualTrigger_expiresOnlyOverduePendingClaims() throws Exception {
         Fx fx = scenario();
         LocalDate today = LocalDate.now(ZoneId.of("America/Los_Angeles"));
+        // 深挖十六轮：失效日入参校验后缩比造景改走仓储直改日期
         ClaimOrder overdue = claimService.createClaim(fx.tenantId(), new ClaimService.CreateClaimCommand(
-                fx.warehouseId(), "G04-TRK-OLD", null, null, null, null, null, today.minusDays(1)), OP);
+                fx.warehouseId(), "G04-TRK-OLD", null, null, null, null, null, null), OP);
+        overdue.setExpiryDate(today.minusDays(1));
+        claimOrderRepository.save(overdue);
         ClaimOrder fresh = claimService.createClaim(fx.tenantId(), new ClaimService.CreateClaimCommand(
                 fx.warehouseId(), "G04-TRK-NEW", null, null, null, null, null, today.plusDays(1)), OP);
 

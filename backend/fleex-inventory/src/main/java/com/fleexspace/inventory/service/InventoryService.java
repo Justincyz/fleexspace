@@ -18,6 +18,7 @@ import com.fleexspace.masterdata.domain.Location;
 import com.fleexspace.masterdata.domain.Warehouse;
 import com.fleexspace.masterdata.domain.Zone;
 import com.fleexspace.masterdata.repo.LocationRepository;
+import com.fleexspace.masterdata.repo.ProductRepository;
 import com.fleexspace.masterdata.repo.WarehouseRepository;
 import com.fleexspace.masterdata.repo.ZoneRepository;
 import org.springframework.stereotype.Service;
@@ -54,6 +55,7 @@ public class InventoryService {
     private final WarehouseRepository warehouseRepository;
     private final ZoneRepository zoneRepository;
     private final LocationRepository locationRepository;
+    private final ProductRepository productRepository;
     private final org.springframework.context.ApplicationEventPublisher eventPublisher;
 
     public InventoryService(InventoryRepository inventoryRepository,
@@ -65,6 +67,7 @@ public class InventoryService {
                             WarehouseRepository warehouseRepository,
                             ZoneRepository zoneRepository,
                             LocationRepository locationRepository,
+                            ProductRepository productRepository,
                             org.springframework.context.ApplicationEventPublisher eventPublisher) {
         this.inventoryRepository = inventoryRepository;
         this.txRepository = txRepository;
@@ -75,6 +78,7 @@ public class InventoryService {
         this.warehouseRepository = warehouseRepository;
         this.zoneRepository = zoneRepository;
         this.locationRepository = locationRepository;
+        this.productRepository = productRepository;
         this.eventPublisher = eventPublisher;
     }
 
@@ -151,6 +155,11 @@ public class InventoryService {
         // 既有行再经行锁取行后查盘点冻结——与盘点开始/提交同临界区串行化。
         locationRepository.findByTenantIdAndIdLocked(tenantId, cmd.locationId())
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "库位不存在: " + cmd.locationId()));
+        // 深挖十七轮：产品行锁与按产品盘点开始同互斥（锁序 库位→产品），
+        // 范围存在性检查与盘点快照纳入同临界区，新粒度行不再并发逃逸冻结。
+        lockProductRow(tenantId, cmd.productId());
+        assertNotInStocktakeScope(tenantId, cmd.customerId(), cmd.warehouseId(),
+                cmd.productId(), cmd.locationId(), "上架入账");
         Inventory row = inventoryRepository
                 .findByGrainLocked(
                         tenantId, cmd.customerId(), cmd.warehouseId(), cmd.productId(),
@@ -414,6 +423,9 @@ public class InventoryService {
         }
         locationRepository.findByTenantIdAndIdLocked(tenantId, order.getToLocationId())
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "目标库位不存在: " + order.getToLocationId()));
+        lockProductRow(tenantId, order.getProductId());
+        assertNotInStocktakeScope(tenantId, order.getCustomerId(), order.getWarehouseId(),
+                order.getProductId(), order.getToLocationId(), "移库落入");
         Inventory target = inventoryRepository
                 .findByGrainLocked(
                         tenantId, order.getCustomerId(), order.getWarehouseId(), order.getProductId(),
@@ -444,6 +456,43 @@ public class InventoryService {
         return transferRepository.save(order);
     }
 
+    /**
+     * 移库取消（深挖十七轮 §143，承接 §142 登记）：在途量全量退回源行
+     * （原批次/原质量随源行粒度），落 TRANSFER_IN 流水留痕，单据入终态
+     * CANCELLED。源行处于盘点冻结/范围内时拒绝——退回会击穿账面快照，
+     * 待盘点出清后取消或完成。锁序：移库单→源库位→产品→源行，与上架一致。
+     */
+    @Transactional
+    public TransferOrder cancelTransfer(Long tenantId, Long transferId, String operator) {
+        TransferOrder order = transferRepository.findByTenantIdAndIdLocked(tenantId, transferId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "移库单不存在: " + transferId));
+        if (order.getStatus() != TransferOrder.Status.IN_TRANSIT) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "只有在途移库单可取消，当前状态: " + order.getStatus());
+        }
+        Inventory probe = inventoryRepository.findByTenantIdAndId(tenantId, order.getFromInventoryId())
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                        "源库存行不存在: " + order.getFromInventoryId()));
+        locationRepository.findByTenantIdAndIdLocked(tenantId, probe.getLocationId())
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "源库位不存在: " + probe.getLocationId()));
+        lockProductRow(tenantId, order.getProductId());
+        assertNotInStocktakeScope(tenantId, order.getCustomerId(), order.getWarehouseId(),
+                order.getProductId(), probe.getLocationId(), "移库取消退回");
+        Inventory source = getRowForUpdate(tenantId, order.getFromInventoryId());
+        assertNotStocktakeFrozen(source, "移库取消退回");
+        int[] before = snapshot(source);
+        source.setQtyTotal(source.getQtyTotal() + order.getQty());
+        source.setQtyAvailable(source.getQtyAvailable() + order.getQty());
+        source.setUpdatedBy(operator);
+        Inventory saved = inventoryRepository.save(source);
+        writeTx(tenantId, saved, InventoryTransaction.TxType.TRANSFER_IN,
+                "TRANSFER", order.getDocNo(), order.getQty(), order.getQty(), 0, before, operator,
+                "移库取消退回");
+        order.setStatus(TransferOrder.Status.CANCELLED);
+        order.setUpdatedBy(operator);
+        return transferRepository.save(order);
+    }
+
     // ---------------------------------------------------------------- 盘点
 
     /**
@@ -459,6 +508,9 @@ public class InventoryService {
                 if (productId == null) {
                     throw new BizException(ErrorCode.VALIDATION_FAILED, "按产品盘点必须给 productId");
                 }
+                // 深挖十七轮：产品行锁与上架/移库落入/箱上架同互斥——快照行集
+                // 与并发入账串行化（此前无共同锁，新粒度行可逃逸冻结）。
+                lockProductRow(tenantId, productId);
                 yield inventoryRepository.findByTenantIdAndCustomerIdAndWarehouseIdAndProductId(
                         tenantId, customerId, warehouseId, productId);
             }
@@ -627,6 +679,53 @@ public class InventoryService {
 
     /** 深挖十轮：盘点冻结守卫收口——冻结行一切数量变更（调整/次品出仓/上架/移库落入）一律拒绝，
      *  与锁定候选排除、扣减/移库源行既有口径一致，保护账面快照不被击穿。 */
+    /**
+     * 深挖十六轮：盘点冻结范围级守卫——冻结原为行级标记，新粒度行（换库位/
+     * 新批次/新产品）id=null 恒绕过，账面快照被击穿。入账前按盘点范围
+     * （产品/库位）查进行中盘点，覆盖即拒绝；行级守卫保留。
+     */
+    /** 深挖十七轮：产品行锁收口（锁序 库位→产品→账本行），箱上架同调。 */
+    public void lockProductRow(Long tenantId, Long productId) {
+        productRepository.findByTenantIdAndIdLocked(tenantId, productId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "产品不存在: " + productId));
+    }
+
+    public void assertNotInStocktakeScope(Long tenantId, Long customerId, Long warehouseId,
+                                           Long productId, Long locationId, String action) {
+        if (stocktakeRepository.existsInProgressCovering(tenantId, customerId, warehouseId,
+                productId, locationId)) {
+            throw new BizException(ErrorCode.INVENTORY_FROZEN,
+                    "目标处于盘点冻结范围内，不可" + action);
+        }
+    }
+
+    /** 深挖十六轮：移库单按仓列表——在途量脱离账本，须有列表找回凭 id 出清。 */
+    @Transactional(readOnly = true)
+    public java.util.List<TransferOrder> listTransfers(Long tenantId, Long warehouseId,
+                                                       TransferOrder.Status status) {
+        return listTransfers(tenantId, warehouseId, status, null);
+    }
+
+    /**
+     * 深挖十七轮：在途滞留筛选——olderThanHours 非空时只回创建时间早于
+     * now-olderThanHours 的单（超时出清队列；预警条件为领星实测闭集、
+     * 无移库超时条件，不自创，滞留可见性走列表面）。
+     */
+    @Transactional(readOnly = true)
+    public java.util.List<TransferOrder> listTransfers(Long tenantId, Long warehouseId,
+                                                       TransferOrder.Status status,
+                                                       Integer olderThanHours) {
+        if (olderThanHours == null) {
+            return transferRepository.listByWarehouse(tenantId, warehouseId, status);
+        }
+        if (olderThanHours < 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "olderThanHours 不得为负: " + olderThanHours);
+        }
+        return transferRepository.listByWarehouseCreatedBefore(tenantId, warehouseId, status,
+                Instant.now().minusSeconds(olderThanHours * 3600L));
+    }
+
     private void assertNotStocktakeFrozen(Inventory row, String action) {
         if (row.getId() != null && row.getStocktakeId() != null) {
             throw new BizException(ErrorCode.INVENTORY_FROZEN,

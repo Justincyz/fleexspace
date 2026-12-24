@@ -1,5 +1,7 @@
 package com.fleexspace.billing.service;
 
+import com.fleexspace.common.domain.CurrencyCodes;
+
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
 import com.fleexspace.masterdata.domain.Customer;
@@ -39,6 +41,7 @@ public class CustomerCreditService {
     @Transactional
     public CustomerCreditLimit setCreditLimit(Long tenantId, Long customerId, String currency,
                                               BigDecimal limit, LocalDate expiryDate, String operator) {
+        currency = CurrencyCodes.normalize(currency);
         customerRepository.findByTenantIdAndId(tenantId, customerId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "客户不存在: " + customerId));
         CustomerCreditLimit line = creditLimitRepository

@@ -76,9 +76,15 @@ public class RelabelWorkService {
         if (cmd.plannedQty() <= 0) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "计划换标件数必须大于 0");
         }
-        if (cmd.plannedQty() > line.getCountedGoodQty()) {
+        // 深挖十六轮：累计口径——已完成作业 completedQty 合计 + 本次计划不得超过
+        // 清点正品数，此前只看单张，完成后重建可超实物并多收按件换标费
+        int completedSum = recordRepository.findByTenantIdAndReturnLineId(tenantId, line.getId())
+                .stream().filter(r -> r.getStatus() == RelabelWorkRecord.Status.COMPLETED)
+                .mapToInt(RelabelWorkRecord::getCompletedQty).sum();
+        if (completedSum + cmd.plannedQty() > line.getCountedGoodQty()) {
             throw new BizException(ErrorCode.VALIDATION_FAILED,
-                    "计划换标件数不得超过清点正品数 " + line.getCountedGoodQty());
+                    "计划换标件数累计不得超过清点正品数 " + line.getCountedGoodQty()
+                            + "（已完成 " + completedSum + "）");
         }
         boolean hasOpen = !recordRepository.findByTenantIdAndReturnLineIdAndStatusNot(
                 tenantId, line.getId(), RelabelWorkRecord.Status.COMPLETED).isEmpty();

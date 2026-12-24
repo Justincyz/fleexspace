@@ -23,6 +23,14 @@ public interface ClaimOrderRepository extends JpaRepository<ClaimOrder, Long> {
 
     List<ClaimOrder> findByTenantIdAndStatus(Long tenantId, ClaimOrder.Status status);
 
+    /** 深挖十六轮：同仓同跟踪号活跃单查重（跟踪号归一小写去空格后比对）。 */
+    @Query("select c from ClaimOrder c where c.tenantId = :tenantId and c.warehouseId = :warehouseId"
+            + " and lower(trim(c.trackingNo)) = :normalizedTrackingNo and c.status in :statuses")
+    List<ClaimOrder> findActiveByWarehouseAndTrackingNo(@Param("tenantId") Long tenantId,
+            @Param("warehouseId") Long warehouseId,
+            @Param("normalizedTrackingNo") String normalizedTrackingNo,
+            @Param("statuses") Collection<ClaimOrder.Status> statuses);
+
     /**
      * OMP 认领单列表（租户维度监管，盘点 A25）：status / customerId / warehouseId
      * 可选筛选（null = 不过滤），keywordPattern 为服务层组装的大小写不敏感 like

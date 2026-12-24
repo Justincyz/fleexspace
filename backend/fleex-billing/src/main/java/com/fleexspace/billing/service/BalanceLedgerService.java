@@ -1,5 +1,7 @@
 package com.fleexspace.billing.service;
 
+import com.fleexspace.common.domain.CurrencyCodes;
+
 import com.fleexspace.billing.domain.BalanceFlow;
 import com.fleexspace.billing.repo.BalanceFlowRepository;
 import com.fleexspace.common.error.BizException;
@@ -42,6 +44,7 @@ public class BalanceLedgerService {
     public BigDecimal post(Long tenantId, Long customerId, String currency, BalanceFlow.Type type,
                            BigDecimal delta, String refType, Long refId, String refDocNo,
                            String note, String operator) {
+        currency = CurrencyCodes.normalize(currency);
         Customer customer = customerRepository.findByTenantIdAndIdForUpdate(tenantId, customerId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "客户不存在: " + customerId));
         BigDecimal after = customer.getBalances().getOrDefault(currency, BigDecimal.ZERO).add(delta);
@@ -104,7 +107,8 @@ public class BalanceLedgerService {
 
     @Transactional(readOnly = true)
     public List<BalanceFlow> flowsForCustomer(Long tenantId, Long customerId, String currency) {
-        return flowRepository.findByTenantIdAndCustomerIdAndCurrencyOrderByIdAsc(tenantId, customerId, currency);
+        return flowRepository.findByTenantIdAndCustomerIdAndCurrencyOrderByIdAsc(tenantId, customerId,
+                CurrencyCodes.normalize(currency));
     }
 
     public record FlowPage(List<BalanceFlow> items, long total, int page, int size) {}
@@ -116,14 +120,14 @@ public class BalanceLedgerService {
         int sz = Math.min(200, Math.max(1, size));
         Page<BalanceFlow> result = currency == null
                 ? flowRepository.findByTenantIdAndCustomerIdOrderByIdAsc(tenantId, customerId, PageRequest.of(p, sz))
-                : flowRepository.findByTenantIdAndCustomerIdAndCurrencyOrderByIdAsc(tenantId, customerId, currency, PageRequest.of(p, sz));
+                : flowRepository.findByTenantIdAndCustomerIdAndCurrencyOrderByIdAsc(tenantId, customerId, CurrencyCodes.normalize(currency), PageRequest.of(p, sz));
         return new FlowPage(result.getContent(), result.getTotalElements(), p, sz);
     }
 
     @Transactional(readOnly = true)
     public BigDecimal balanceOf(Long tenantId, Long customerId, String currency) {
         return customerRepository.findByTenantIdAndId(tenantId, customerId)
-                .map(c -> c.getBalances().getOrDefault(currency, BigDecimal.ZERO))
+                .map(c -> c.getBalances().getOrDefault(CurrencyCodes.normalize(currency), BigDecimal.ZERO))
                 .orElse(BigDecimal.ZERO);
     }
 }

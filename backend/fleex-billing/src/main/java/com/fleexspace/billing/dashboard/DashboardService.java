@@ -136,6 +136,8 @@ public class DashboardService {
                 throw new BizException(ErrorCode.VALIDATION_FAILED,
                         "看板字段重复勾选：" + item.key());
             }
+            validateParams(DashboardFieldCatalog.byKey(item.key()),
+                    item.params() == null ? Map.of() : item.params());
             normalized.add(new ConfigItem(item.key(), item.visible(), item.sortOrder(),
                     item.params() == null ? Map.of() : item.params()));
         }
@@ -158,13 +160,46 @@ public class DashboardService {
         return new DashboardConfigView(end.name(), ownerKey, true, normalized);
     }
 
+    /**
+     * 深挖十六轮：看板参数保存期校验——未知参数、整数参数越界、枚举参数非法
+     * 一律明示拒绝，不静默落库后取值面忽略/误读。
+     */
+    private void validateParams(FieldDef def, Map<String, Object> params) {
+        Map<String, DashboardFieldCatalog.ParamDef> allowed = new java.util.HashMap<>();
+        def.configurableParams().forEach(pd -> allowed.put(pd.name(), pd));
+        for (Map.Entry<String, Object> e : params.entrySet()) {
+            DashboardFieldCatalog.ParamDef pd = allowed.get(e.getKey());
+            if (pd == null) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "看板字段 " + def.key() + " 无可配参数 " + e.getKey());
+            }
+            if ("INTEGER".equals(pd.type())) {
+                int value = intParam(params, e.getKey(), 0);
+                int max = switch (e.getKey()) {
+                    case "windowDays" -> MAX_RANGE_DAYS;
+                    case "overdueHours" -> 8760;
+                    default -> 3650;
+                };
+                if (value < (e.getKey().equals("windowDays") ? 1 : 0) || value > max) {
+                    throw new BizException(ErrorCode.VALIDATION_FAILED,
+                            "看板字段参数 " + e.getKey() + " 超出合法范围: " + value);
+                }
+            } else if ("ENUM".equals(pd.type())
+                    && !"INCURRED".equals(String.valueOf(e.getValue()))
+                    && !"SETTLED".equals(String.valueOf(e.getValue()))) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "看板字段参数 " + e.getKey() + " 取值非法: " + e.getValue());
+            }
+        }
+    }
+
     @Transactional(readOnly = true)
     public DashboardValues values(Long tenantId, Scope scope, LocalDate from, LocalDate to,
                                   List<String> requestedKeys) {
         ZoneId serverZone = ZoneId.systemDefault();
         LocalDate[] range = resolveRange(from, to, serverZone);
         List<ConfigItem> items = resolveItems(tenantId, scope, requestedKeys);
-        Ctx ctx = new Ctx(tenantId, scope, range[0], range[1], serverZone);
+        Ctx ctx = new Ctx(tenantId, scope, range[0], range[1], serverZone, from != null || to != null);
         List<FieldValue> values = new ArrayList<>();
         for (ConfigItem item : items) {
             FieldDef def = DashboardFieldCatalog.byKey(item.key());
@@ -228,7 +263,8 @@ public class DashboardService {
 
     // ---------- 取值上下文与通用查询 ----------
 
-    private record Ctx(Long tenantId, Scope scope, LocalDate from, LocalDate to, ZoneId zone) {
+    private record Ctx(Long tenantId, Scope scope, LocalDate from, LocalDate to, ZoneId zone,
+                       boolean explicitRange) {
         Instant fromInstant() { return from.atStartOfDay(zone).toInstant(); }
         Instant toExclusiveInstant() { return to.plusDays(1).atStartOfDay(zone).toInstant(); }
         long rangeDays() { return ChronoUnit.DAYS.between(from, to) + 1; }
@@ -385,9 +421,9 @@ public class DashboardService {
             case "fee_unbilled_by_currency" -> currencyValue(def, unbilledFeesByCurrency(ctx));
             case "bill_unwritten_off_by_currency" -> currencyValue(def, billUnwrittenOff(ctx));
             case "customer_balance_by_currency" -> currencyValue(def, customerBalances(ctx));
-            case "outbound_deducted_qty" -> num(def, deductedQty(ctx));
+            case "outbound_deducted_qty" -> num(def, deductedQty(windowCtx(ctx, params)));
             case "inventory_turnover_rate", "turnover_days", "stock_to_sales_ratio" ->
-                    turnoverValue(ctx, def);
+                    turnoverValue(windowCtx(ctx, params), def);
             case "exception_parcel_pending_count" -> num(def, count(ctx, "ExceptionParcel", "o",
                     "o.customerId", "o.warehouseId",
                     "o.status in (com.fleexspace.inbound.domain.ExceptionParcel.Status.PENDING,"
@@ -540,6 +576,19 @@ public class DashboardService {
         return total;
     }
 
+    /**
+     * 深挖十六轮：windowDays 生效——取值面未给 from/to 时，公式字段以
+     * windowDays 为统计窗口（目录参数说明口径）；给定区间时以区间为准。
+     */
+    private Ctx windowCtx(Ctx ctx, Map<String, Object> params) {
+        if (ctx.explicitRange() || !params.containsKey("windowDays")) {
+            return ctx;
+        }
+        int windowDays = intParam(params, "windowDays", 30);
+        return new Ctx(ctx.tenantId(), ctx.scope(), ctx.to().minusDays(windowDays - 1L),
+                ctx.to(), ctx.zone(), false);
+    }
+
     private long deductedQty(Ctx ctx) {
         Map<String, Object> params = rangeParams(ctx);
         return sumLong(ctx, "-t.deltaTotal", "InventoryTransaction", "t",
@@ -610,7 +659,7 @@ public class DashboardService {
             params.put("from", ctx.from());
             params.put("to", ctx.to());
             String amountExpr = settled
-                    ? "coalesce(f.settlementAmount, f.totalAmount)" : "f.totalAmount";
+                    ? "f.totalAmount" : "f.totalAmount"; // 深挖十六轮：已结算取账单总额口径 totalAmount（含手动调整），settlementAmount 为计费时点值漏调整额
             String statusWhere = settled
                     ? "f.status = com.fleexspace.inbound.domain.FeeDocument.Status.POSTED"
                     : "f.status in (com.fleexspace.inbound.domain.FeeDocument.Status.BILLED,"
@@ -687,8 +736,12 @@ public class DashboardService {
             com.fleexspace.masterdata.domain.Customer customer =
                     (com.fleexspace.masterdata.domain.Customer) raw;
             customer.getBalances().forEach((currency, amount) -> {
+                String key = com.fleexspace.common.domain.CurrencyCodes.normalizeOrNull(currency);
+                if (key == null) {
+                    return;
+                }
                 CurrencyAccumulator acc = byCurrency.computeIfAbsent(
-                        currency, ignored -> new CurrencyAccumulator());
+                        key, ignored -> new CurrencyAccumulator());
                 acc.amount = acc.amount.add(amount == null ? BigDecimal.ZERO : amount);
                 acc.count++;
             });
@@ -705,6 +758,8 @@ public class DashboardService {
             if (currency == null || currency.isBlank()) {
                 continue;
             }
+            // 深挖十六轮：存量大小写混杂读侧以大写为键合并，不拆行
+            currency = currency.trim().toUpperCase(java.util.Locale.ROOT);
             BigDecimal amount = row[1] == null ? BigDecimal.ZERO
                     : new BigDecimal(row[1].toString());
             long count = ((Number) row[2]).longValue();

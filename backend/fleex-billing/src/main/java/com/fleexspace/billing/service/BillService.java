@@ -1,5 +1,7 @@
 package com.fleexspace.billing.service;
 
+import com.fleexspace.common.domain.CurrencyCodes;
+
 import com.fleexspace.billing.domain.AsyncTask;
 import com.fleexspace.billing.domain.BalanceFlow;
 import com.fleexspace.billing.domain.Bill;
@@ -151,8 +153,8 @@ public class BillService {
                         "费用单 " + doc.getDocNo() + " 无计费币种落痕，不可汇集");
             }
             if (currency == null) {
-                currency = doc.getCurrency();
-            } else if (!currency.equals(doc.getCurrency())) {
+                currency = CurrencyCodes.normalize(doc.getCurrency());
+            } else if (!currency.equals(CurrencyCodes.normalize(doc.getCurrency()))) {
                 throw new BizException(ErrorCode.VALIDATION_FAILED, "汇集费用单币种不一致，不可生成同一账单");
             }
             LocalDate date = doc.getBusinessDate() != null ? doc.getBusinessDate() : LocalDate.now();
@@ -175,8 +177,8 @@ public class BillService {
                         "通用费用记录 " + record.getDocNo() + " 非未出账状态（" + record.getStatus() + "），不可汇集");
             }
             if (currency == null) {
-                currency = record.getCurrency();
-            } else if (!currency.equals(record.getCurrency())) {
+                currency = CurrencyCodes.normalize(record.getCurrency());
+            } else if (!currency.equals(CurrencyCodes.normalize(record.getCurrency()))) {
                 throw new BizException(ErrorCode.VALIDATION_FAILED, "汇集单据币种不一致，不可生成同一账单");
             }
             LocalDate date = record.getBusinessDate();
