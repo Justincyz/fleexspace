@@ -1,5 +1,6 @@
 package com.fleexspace.api.omp;
 
+import com.fleexspace.api.omp.service.OmpActorResolver;
 import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.masterdata.domain.Location;
 import com.fleexspace.masterdata.domain.Warehouse;
@@ -25,9 +26,11 @@ import java.util.List;
 public class WarehouseController {
 
     private final WarehouseService warehouseService;
+    private final OmpActorResolver actorResolver;
 
-    public WarehouseController(WarehouseService warehouseService) {
+    public WarehouseController(WarehouseService warehouseService, OmpActorResolver actorResolver) {
         this.warehouseService = warehouseService;
+        this.actorResolver = actorResolver;
     }
 
     public record CreateWarehouseRequest(@NotBlank(message = "仓库编码不能为空") String code, @NotBlank(message = "仓库名称不能为空") String name,
@@ -47,17 +50,21 @@ public class WarehouseController {
 
     @PostMapping("/warehouses")
     public ApiResponse<Warehouse> createWarehouse(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                  @RequestHeader(value = "Authorization", required = false) String authorization,
                                                   @Valid @RequestBody CreateWarehouseRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(warehouseService.createWarehouse(tenantId, req.code(), req.name(),
-                req.currency(), req.timezone(), req.address(), "omp-admin"));
+                req.currency(), req.timezone(), req.address(), operator));
     }
 
     @PutMapping("/warehouses/{id}")
     public ApiResponse<Warehouse> updateWarehouse(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                  @RequestHeader(value = "Authorization", required = false) String authorization,
                                                   @PathVariable Long id,
                                                   @Valid @RequestBody UpdateWarehouseRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(warehouseService.updateWarehouse(tenantId, id, req.code(), req.name(),
-                req.currency(), req.timezone(), req.address(), req.enabled(), "omp-admin"));
+                req.currency(), req.timezone(), req.address(), req.enabled(), operator));
     }
 
     @GetMapping("/warehouses")
@@ -77,16 +84,20 @@ public class WarehouseController {
     /** 删除库区（TC-WP02-009）：系统虚拟库区回 400 SYSTEM_OBJECT_PROTECTED（服务层口径，全局异常映射实测 400）。 */
     @DeleteMapping("/zones/{zoneId}")
     public ApiResponse<Void> deleteZone(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                        @RequestHeader(value = "Authorization", required = false) String authorization,
                                         @PathVariable Long zoneId) {
-        warehouseService.deleteZone(tenantId, zoneId, "omp-admin");
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        warehouseService.deleteZone(tenantId, zoneId, operator);
         return ApiResponse.ok(null);
     }
 
     /** 删除库位（TC-WP02-009）：系统虚拟库位回 400 SYSTEM_OBJECT_PROTECTED（服务层口径，全局异常映射实测 400）。 */
     @DeleteMapping("/locations/{locationId}")
     public ApiResponse<Void> deleteLocation(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                            @RequestHeader(value = "Authorization", required = false) String authorization,
                                             @PathVariable Long locationId) {
-        warehouseService.deleteLocation(tenantId, locationId, "omp-admin");
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        warehouseService.deleteLocation(tenantId, locationId, operator);
         return ApiResponse.ok(null);
     }
 
@@ -102,9 +113,11 @@ public class WarehouseController {
 
     @PostMapping("/warehouses/{warehouseId}/zones")
     public ApiResponse<Zone> createZone(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                        @RequestHeader(value = "Authorization", required = false) String authorization,
                                         @PathVariable Long warehouseId,
                                         @Valid @RequestBody CreateZoneRequest req) {
-        return ApiResponse.ok(warehouseService.createZone(tenantId, warehouseId, req.code(), req.type(), "omp-admin"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(warehouseService.createZone(tenantId, warehouseId, req.code(), req.type(), operator));
     }
 
     @GetMapping("/warehouses/{warehouseId}/zones")
@@ -115,9 +128,11 @@ public class WarehouseController {
 
     @PostMapping("/zones/{zoneId}/locations")
     public ApiResponse<Location> createLocation(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                @RequestHeader(value = "Authorization", required = false) String authorization,
                                                 @PathVariable Long zoneId,
                                                 @Valid @RequestBody CreateLocationRequest req) {
-        return ApiResponse.ok(warehouseService.createLocation(tenantId, zoneId, req.code(), req.systemVirtual(), "omp-admin"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(warehouseService.createLocation(tenantId, zoneId, req.code(), req.systemVirtual(), operator));
     }
 
     @GetMapping("/zones/{zoneId}/locations")

@@ -1,5 +1,6 @@
 package com.fleexspace.api.omp;
 
+import com.fleexspace.api.omp.service.OmpActorResolver;
 import com.fleexspace.billing.domain.BillingSettings;
 import com.fleexspace.billing.service.BillingSettingsService;
 import com.fleexspace.common.api.ApiResponse;
@@ -24,9 +25,11 @@ import java.util.Set;
 public class BillingSettingsController {
 
     private final BillingSettingsService settingsService;
+    private final OmpActorResolver actorResolver;
 
-    public BillingSettingsController(BillingSettingsService settingsService) {
+    public BillingSettingsController(BillingSettingsService settingsService, OmpActorResolver actorResolver) {
         this.settingsService = settingsService;
+        this.actorResolver = actorResolver;
     }
 
     /** 前置计费设置入参：customerIds 可空/空集 = 全客户（服务层既有口径）。 */
@@ -42,8 +45,10 @@ public class BillingSettingsController {
     /** 前置计费开关/名单维护（TC-WP07-025 设值腿）：整项替换开关与名单，返回保存后设置。 */
     @PostMapping("/pre-charge")
     public ApiResponse<BillingSettings> updatePreCharge(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                        @RequestHeader(value = "Authorization", required = false) String authorization,
                                                         @Valid @RequestBody UpdatePreChargeRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(settingsService.updatePreCharge(tenantId, req.preChargeEnabled(),
-                req.preChargeCustomerIds(), "omp-admin"));
+                req.preChargeCustomerIds(), operator));
     }
 }

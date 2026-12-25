@@ -1,5 +1,6 @@
 package com.fleexspace.api.omp;
 
+import com.fleexspace.api.omp.service.OmpActorResolver;
 import com.fleexspace.billing.domain.FeeItem;
 import com.fleexspace.billing.domain.FeeItemCondition;
 import com.fleexspace.billing.service.FeeItemService;
@@ -35,9 +36,11 @@ import java.util.Set;
 public class FeeItemController {
 
     private final FeeItemService feeItemService;
+    private final OmpActorResolver actorResolver;
 
-    public FeeItemController(FeeItemService feeItemService) {
+    public FeeItemController(FeeItemService feeItemService, OmpActorResolver actorResolver) {
         this.feeItemService = feeItemService;
+        this.actorResolver = actorResolver;
     }
 
     public record ConditionRequest(FeeItemCondition.Field field, FeeItemCondition.Operator operator,
@@ -62,14 +65,17 @@ public class FeeItemController {
 
     @PostMapping
     public ApiResponse<FeeItem> create(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                       @RequestHeader(value = "Authorization", required = false) String authorization,
                                        @Valid @RequestBody SaveFeeItemRequest req) {
-        return ApiResponse.ok(feeItemService.createFeeItem(tenantId, toEntity(req), toRules(req), "omp-admin"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(feeItemService.createFeeItem(tenantId, toEntity(req), toRules(req), operator));
     }
 
     @PutMapping("/{id}")
-    public ApiResponse<FeeItem> update(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+    public ApiResponse<FeeItem> update(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id,
                                        @Valid @RequestBody SaveFeeItemRequest req) {
-        return ApiResponse.ok(feeItemService.updateFeeItem(tenantId, id, toEntity(req), toRules(req), "omp-admin"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(feeItemService.updateFeeItem(tenantId, id, toEntity(req), toRules(req), operator));
     }
 
     /** 回读条件视图：与 ConditionRequest 同形（field/operator/value）。 */

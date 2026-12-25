@@ -121,6 +121,13 @@ public class BillService {
         }
         List<Long> docIds = feeDocIds == null ? List.of() : feeDocIds;
         List<Long> recordIds = genericFeeRecordIds == null ? List.of() : genericFeeRecordIds;
+        // 深挖十八轮：重复 id 此前只 sorted 不去重——同一单据两份都过状态校验，
+        // 总额双计、调整/通用费用双过账，废弃只冲回一遍差额永久留余额。明示拒绝。
+        if (docIds.size() != new java.util.HashSet<>(docIds).size()
+                || recordIds.size() != new java.util.HashSet<>(recordIds).size()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "生成账单的费用单/通用费用记录 id 不得重复");
+        }
         if (docIds.isEmpty() && recordIds.isEmpty()) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "生成账单须至少选择一张费用单或一条通用费用记录");
         }
@@ -229,6 +236,13 @@ public class BillService {
                             + (record.getRemark() == null ? "" : "（" + record.getRemark() + "）")
                             + "，账单 " + bill.getDocNo(), operator);
         }
+        // 深挖十八轮审计完整性：账单五动作中生成此前唯一无审计（汇集+过账无痕）
+        auditService.record(tenantId, "EMPLOYEE", operator, "BILL_GENERATED",
+                "Bill", String.valueOf(bill.getId()),
+                "docNo=" + bill.getDocNo() + " customerId=" + customerId
+                        + " total=" + bill.getTotalAmount().toPlainString()
+                        + " currency=" + bill.getCurrency()
+                        + " feeDocs=" + docs.size() + " genericFees=" + records.size());
         return bill;
     }
 
@@ -258,7 +272,10 @@ public class BillService {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
                     "仅对账中账单可由 OMS 确认（须先经 OMP 审核），当前: " + bill.getStatus());
         }
-        bill.setStatus(Bill.Status.RECONCILED);
+        // 深挖十八轮：零/负总额账单无应收可核，确认即关闭（此前确认后任何正核销
+        // 都超总额、又不可废弃，永停 RECONCILED 无出清路径）
+        bill.setStatus(bill.getTotalAmount().signum() <= 0
+                ? Bill.Status.WRITTEN_OFF : Bill.Status.RECONCILED);
         bill.setUpdatedBy(operator);
         bill = billRepository.save(bill);
         auditService.record(tenantId, "CUSTOMER", operator, "BILL_CONFIRMED",
@@ -289,6 +306,12 @@ public class BillService {
         }
         if (amount == null || amount.signum() <= 0) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "核销金额必须为正");
+        }
+        // 深挖十八轮：先行级舍入再校验——此前未舍入比总额、落库才 setScale，
+        // 9.99999 落 10.0000 转全额核销而审计记 9.99999；0.00001 落 0 无进展报成功
+        amount = amount.setScale(4, RoundingMode.HALF_UP);
+        if (amount.signum() == 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "核销金额舍入后为零（行级 4 位）");
         }
         BigDecimal after = bill.getWrittenOffAmount().add(amount);
         if (after.compareTo(bill.getTotalAmount()) > 0) {

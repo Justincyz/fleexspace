@@ -39,6 +39,14 @@ public record FreightFacts(
         insuredAmount = insuredAmount == null ? BigDecimal.ZERO : insuredAmount;
     }
 
+    /** 深挖二十轮：同 FeeFacts，物流费事实重建以单据业务日覆盖。 */
+    public FreightFacts withBusinessDate(LocalDate date) {
+        return date == null || date.equals(businessDate) ? this
+                : new FreightFacts(customerId, warehouseId, date, channelCode, destinationZip,
+                        destinationCountry, destinationState, addressType, parcels,
+                        insuredAmount, pieceQty);
+    }
+
     public static Builder builder() {
         return new Builder();
     }

@@ -3,6 +3,8 @@ package com.fleexspace.billing.freight.service;
 import com.fleexspace.billing.freight.domain.FreightBand;
 import com.fleexspace.billing.freight.domain.WeightUnit;
 import com.fleexspace.billing.freight.repo.FreightBandRepository;
+import com.fleexspace.billing.freight.repo.FreightRepository;
+import com.fleexspace.billing.freight.repo.FreightTemplateRepository;
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
 import org.springframework.stereotype.Service;
@@ -38,9 +40,15 @@ public class BandImportService {
     }
 
     private final FreightBandRepository bandRepository;
+    private final FreightRepository freightRepository;
+    private final FreightTemplateRepository templateRepository;
 
-    public BandImportService(FreightBandRepository bandRepository) {
+    public BandImportService(FreightBandRepository bandRepository,
+                             FreightRepository freightRepository,
+                             FreightTemplateRepository templateRepository) {
         this.bandRepository = bandRepository;
+        this.freightRepository = freightRepository;
+        this.templateRepository = templateRepository;
     }
 
     /** 原始结束重量换算到目标单位（未定标）。 */
@@ -59,6 +67,17 @@ public class BandImportService {
     public ImportResult importBands(Long tenantId, FreightBand.OwnerType ownerType, Long ownerId,
                                     WeightUnit targetUnit, List<ImportRow> rows,
                                     boolean overwriteConfirmed, String operator) {
+        // 深挖二十七轮：空 rows 此前校验零错误后删全部既有段写 0 行静默清表；
+        // owner 不校验落孤儿段行。整表替换前先明示拒绝。
+        if (rows == null || rows.isEmpty()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "导入行不能为空：空导入不得清空既有重量段表");
+        }
+        boolean ownerExists = ownerType == FreightBand.OwnerType.TEMPLATE
+                ? templateRepository.findByTenantIdAndId(tenantId, ownerId).isPresent()
+                : freightRepository.findByTenantIdAndId(tenantId, ownerId).isPresent();
+        if (!ownerExists) {
+            throw new BizException(ErrorCode.NOT_FOUND, "重量段表归属对象不存在: " + ownerType + "/" + ownerId);
+        }
         List<FreightBand> existing = bandRepository.findByTenantIdAndOwnerTypeAndOwnerId(tenantId, ownerType, ownerId);
         if (!existing.isEmpty() && !overwriteConfirmed) {
             throw new BizException(ErrorCode.CONFIRMATION_REQUIRED,
@@ -87,6 +106,11 @@ public class BandImportService {
                 errors.add("第 " + row.rowNo() + " 行：分区价格不能为空");
                 continue;
             }
+            // 深挖二十三轮：负段价落负运费行应收倒贴，整批明示失败
+            if (row.priceByZone().values().stream().anyMatch(v -> v.signum() < 0)) {
+                errors.add("第 " + row.rowNo() + " 行：分区价格不得为负");
+                continue;
+            }
             if (row.endWeight().stripTrailingZeros().scale() > 3) {
                 errors.add("第 " + row.rowNo() + " 行：结束重量 " + row.endWeight().toPlainString()
                         + " 超过 3 位小数，整文件导入失败（请按导入模板的 3 位口径修正，如 0.0625 → 0.063）");
@@ -94,6 +118,10 @@ public class BandImportService {
             }
             BigDecimal end = convert(row.endWeight(), row.unit(), targetUnit)
                     .setScale(3, RoundingMode.HALF_UP);
+            if (end.signum() <= 0) {
+                errors.add("第 " + row.rowNo() + " 行：结束重量换算定标后为 0，零段不得导入");
+                continue;
+            }
             for (Map.Entry<String, BigDecimal> price : row.priceByZone().entrySet()) {
                 Map<BigDecimal, Integer> zoneEnds = seenEnds.computeIfAbsent(price.getKey(), k -> new TreeMap<>());
                 Integer prevRow = zoneEnds.putIfAbsent(end, row.rowNo());

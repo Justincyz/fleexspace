@@ -1,5 +1,6 @@
 package com.fleexspace.api.omp;
 
+import com.fleexspace.api.omp.service.OmpActorResolver;
 import com.fleexspace.billing.domain.AsyncTask;
 import com.fleexspace.billing.service.AsyncTaskExecutor;
 import com.fleexspace.billing.service.FeeDocumentAdjustmentService;
@@ -35,15 +36,17 @@ public class FeeDocumentController {
     private final FeeDocumentAdjustmentService adjustmentService;
     private final FeeDocumentRecalculationService recalculationService;
     private final AsyncTaskExecutor taskExecutor;
+    private final OmpActorResolver actorResolver;
 
     public FeeDocumentController(FeeDocumentService feeDocumentService,
                                  FeeDocumentAdjustmentService adjustmentService,
                                  FeeDocumentRecalculationService recalculationService,
-                                 AsyncTaskExecutor taskExecutor) {
+                                 AsyncTaskExecutor taskExecutor, OmpActorResolver actorResolver) {
         this.feeDocumentService = feeDocumentService;
         this.adjustmentService = adjustmentService;
         this.recalculationService = recalculationService;
         this.taskExecutor = taskExecutor;
+        this.actorResolver = actorResolver;
     }
 
     public record AddAdjustmentRequest(Long feeItemId, @NotBlank(message = "费用名称不能为空") String name, @NotNull(message = "金额不能为空") BigDecimal amount) {
@@ -62,16 +65,18 @@ public class FeeDocumentController {
 
     @PostMapping("/{id}/adjustments")
     public ApiResponse<FeeDocumentAdjustmentService.AdjustmentResult> addAdjustment(
-            @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+            @RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id,
             @Valid @RequestBody AddAdjustmentRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(adjustmentService.addAdjustment(tenantId, id, req.feeItemId(), req.name(),
-                req.amount(), "omp-admin"));
+                req.amount(), operator));
     }
 
     /** 重新计费：经任务中心异步执行器执行，响应为任务记录（失败时 failureReason 明示原因）。 */
     @PostMapping("/{id}/recalculate")
-    public ApiResponse<AsyncTask> recalculate(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id) {
-        AsyncTask task = taskExecutor.submit(() -> recalculationService.recalculate(tenantId, id, "omp-admin")).join();
+    public ApiResponse<AsyncTask> recalculate(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        AsyncTask task = taskExecutor.submit(() -> recalculationService.recalculate(tenantId, id, operator)).join();
         return ApiResponse.ok(task);
     }
 }

@@ -117,9 +117,11 @@ public class EmployeeController {
 
     @PostMapping("/roles")
     public ApiResponse<PlatformRole> createRole(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                @RequestHeader(value = "Authorization", required = false) String authorization,
                                                 @Valid @RequestBody CreateRoleRequest req) {
         return ApiResponse.ok(employeeService.createRole(tenantId, req.name(),
-                req.ompPermissions(), req.wmsPermissions()));
+                req.ompPermissions(), req.wmsPermissions(),
+                actor(tenantId, authorization).account()));
     }
 
     /** 平台角色详情视图（契约缺口三面）：权限集排序回读供勾选树呈现，列表候选面仍 id+name。 */
@@ -159,9 +161,11 @@ public class EmployeeController {
     @PostMapping("/employees")
     public ApiResponse<EmployeeResponsibilityService.EmployeeView> createEmployee(
             @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
             @Valid @RequestBody CreateEmployeeRequest req) {
         Employee saved = employeeService.createEmployee(tenantId, req.account(), req.name(),
-                req.password(), req.roleId(), req.superiorEmployeeId());
+                req.password(), req.roleId(), req.superiorEmployeeId(),
+                actor(tenantId, authorization).account());
         return ApiResponse.ok(responsibilityService.employeeView(tenantId, saved));
     }
 

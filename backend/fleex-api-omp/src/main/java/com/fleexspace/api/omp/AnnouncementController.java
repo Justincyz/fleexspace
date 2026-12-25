@@ -44,15 +44,14 @@ import java.util.Set;
  * 权限树六节点（公告详情 OMP-7.2.1 / 搜索 7.2.2 / 编辑 7.2.3 / 发布 7.2.4 /
  * 废弃 7.2.5 / 新建 7.2.6）：附件上传/移除绑定编辑或新建、追溯下载绑定
  * 公告详情，服务端经 OmpActorResolver 真正校验（评估 §1.3 缺口收口）；
- * 公告本体六操作维持过渡口径（固定操作者落痕），不在本包扩围。
+ * 公告本体操作人经 OmpActorResolver 取令牌员工账号落痕（深挖二十五轮，
+ * legacy 无令牌回落 omp-admin，旧固定标识 omp-operator 退役）。
  * **公告无删除操作**——废弃即终态；附件移除仅草稿期（行留痕 REMOVED）。
  * 公告保存不再接收附件元数据（双写退役），附件走草稿子资源逐个上传。
  */
 @RestController
 @RequestMapping("/api/omp/announcements")
 public class AnnouncementController {
-
-    private static final String OPERATOR = "omp-operator";
 
     private final AnnouncementService announcementService;
     private final AnnouncementAttachmentService attachmentService;
@@ -150,30 +149,38 @@ public class AnnouncementController {
 
     @PostMapping
     public ApiResponse<AnnouncementView> create(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                @RequestHeader(value = "Authorization", required = false) String authorization,
                                                 @Valid @RequestBody SaveAnnouncementRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(view(tenantId,
-                announcementService.create(tenantId, toCommand(tenantId, req), OPERATOR)));
+                announcementService.create(tenantId, toCommand(tenantId, req), operator)));
     }
 
     /** 编辑：仅草稿可改，已发布/已废弃的拦截原文由服务层回示。 */
     @PutMapping("/{id}")
     public ApiResponse<AnnouncementView> update(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                @RequestHeader(value = "Authorization", required = false) String authorization,
                                                 @PathVariable Long id,
                                                 @Valid @RequestBody SaveAnnouncementRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(view(tenantId,
-                announcementService.update(tenantId, id, toCommand(tenantId, req), OPERATOR)));
+                announcementService.update(tenantId, id, toCommand(tenantId, req), operator)));
     }
 
     @PostMapping("/{id}/publish")
     public ApiResponse<AnnouncementView> publish(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                 @RequestHeader(value = "Authorization", required = false) String authorization,
                                                  @PathVariable Long id) {
-        return ApiResponse.ok(view(tenantId, announcementService.publish(tenantId, id, OPERATOR)));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(view(tenantId, announcementService.publish(tenantId, id, operator)));
     }
 
     @PostMapping("/{id}/discard")
     public ApiResponse<AnnouncementView> discard(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                 @RequestHeader(value = "Authorization", required = false) String authorization,
                                                  @PathVariable Long id) {
-        return ApiResponse.ok(view(tenantId, announcementService.discard(tenantId, id, OPERATOR)));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(view(tenantId, announcementService.discard(tenantId, id, operator)));
     }
 
     // ---------- 附件子资源（草稿上传/移除、追溯下载） ----------

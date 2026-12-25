@@ -53,6 +53,8 @@ public class FuelRateTableService {
         // D-20-01 同类排查：periodTo 省略 = 开放区间，服务层按迁移定案口径落哨兵值，
         // 不许直传 null 落 NOT NULL 列回 500。
         LocalDate effectiveTo = periodTo == null ? OPEN_ENDED_SENTINEL : periodTo;
+        // 深挖二十三轮：ratePct 必填非负（此前负值放行、服务直调 null 引擎 NPE）
+        FreightParamValidator.requirePresentNonNegative("燃油费率行", "费率", ratePct);
         if (periodFrom == null || effectiveTo.isBefore(periodFrom)) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "费率行生效区间非法");
         }

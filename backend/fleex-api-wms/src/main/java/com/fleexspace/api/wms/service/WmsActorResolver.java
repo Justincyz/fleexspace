@@ -15,6 +15,10 @@ import java.util.Set;
  * WMS 操作者解析（与 OMP 端 OmpActorResolver 同口径，D0019 B16② 首页数据面
  * 权限门引入）：Bearer 令牌 → 员工 + 角色 WMS 权限集（按端取集，两棵树不串）；
  * 无令牌 → 过渡期系统管理员（legacy 模式由过滤器放行，权限全通）。
+ *
+ * <p>深挖二十五轮：WMS 全部写面 operator 硬编码（内联 wms-operator
+ * 共 63 处）统一改经本解析器取账号落痕，legacy 无令牌统一回落
+ * wms-admin；不新增 covers() 权限门。</p>
  */
 @Component
 public class WmsActorResolver {

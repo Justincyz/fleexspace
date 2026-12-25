@@ -1,5 +1,6 @@
 package com.fleexspace.api.wms;
 
+import com.fleexspace.api.wms.service.WmsActorResolver;
 import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.outbound.domain.InterceptionRequest;
 import com.fleexspace.outbound.domain.OutboundException;
@@ -42,15 +43,17 @@ public class WmsOutboundController {
     private final ReviewService reviewService;
     private final InterceptionService interceptionService;
     private final OutboundExceptionService exceptionService;
+    private final WmsActorResolver actorResolver;
 
     public WmsOutboundController(OutboundService outboundService, WaveService waveService,
                                  ReviewService reviewService, InterceptionService interceptionService,
-                                 OutboundExceptionService exceptionService) {
+                                 OutboundExceptionService exceptionService, WmsActorResolver actorResolver) {
         this.outboundService = outboundService;
         this.waveService = waveService;
         this.reviewService = reviewService;
         this.interceptionService = interceptionService;
         this.exceptionService = exceptionService;
+        this.actorResolver = actorResolver;
     }
 
     // ---------------------------------------------------------- 队列与订单
@@ -92,9 +95,11 @@ public class WmsOutboundController {
 
     @PostMapping("/wave-rules")
     public ApiResponse<WaveRule> createWaveRule(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                @RequestHeader(value = "Authorization", required = false) String authorization,
                                                 @Valid @RequestBody CreateWaveRuleRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(waveService.createRule(tenantId, req.name(), req.warehouseId(),
-                req.maxOrdersPerWave(), req.allowPartialWave(), "wms-operator"));
+                req.maxOrdersPerWave(), req.allowPartialWave(), operator));
     }
 
     /**
@@ -111,14 +116,18 @@ public class WmsOutboundController {
 
     @PostMapping("/waves/manual")
     public ApiResponse<WaveOrder> createManualWave(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                   @RequestHeader(value = "Authorization", required = false) String authorization,
                                                    @Valid @RequestBody List<Long> orderIds) {
-        return ApiResponse.ok(waveService.createManualWave(tenantId, orderIds, "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(waveService.createManualWave(tenantId, orderIds, operator));
     }
 
     @PostMapping("/wave-rules/{ruleId}/generate")
     public ApiResponse<WaveOrder> generateRuleWave(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                   @RequestHeader(value = "Authorization", required = false) String authorization,
                                                    @PathVariable Long ruleId) {
-        return ApiResponse.ok(waveService.generateRuleWave(tenantId, ruleId, "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(waveService.generateRuleWave(tenantId, ruleId, operator));
     }
 
     @GetMapping("/waves/{id}")
@@ -135,20 +144,26 @@ public class WmsOutboundController {
 
     @PostMapping("/waves/{id}/complete-picking")
     public ApiResponse<WaveOrder> completePicking(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                  @RequestHeader(value = "Authorization", required = false) String authorization,
                                                   @PathVariable Long id) {
-        return ApiResponse.ok(waveService.completePicking(tenantId, id, "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(waveService.completePicking(tenantId, id, operator));
     }
 
     @PostMapping("/waves/mark-abnormal")
     public ApiResponse<OutboundOrder> markAbnormalInWave(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                         @RequestHeader(value = "Authorization", required = false) String authorization,
                                                          @RequestParam Long orderId) {
-        return ApiResponse.ok(waveService.markAbnormalInWave(tenantId, orderId, "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(waveService.markAbnormalInWave(tenantId, orderId, operator));
     }
 
     @PostMapping("/waves/remove-abnormal")
     public ApiResponse<OutboundOrder> removeAbnormal(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                     @RequestHeader(value = "Authorization", required = false) String authorization,
                                                      @RequestParam Long orderId) {
-        return ApiResponse.ok(waveService.removeAbnormal(tenantId, orderId, "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(waveService.removeAbnormal(tenantId, orderId, operator));
     }
 
     // ---------------------------------------------------------- 复核 / 称重打包 / 出库
@@ -157,24 +172,27 @@ public class WmsOutboundController {
     }
 
     @PostMapping("/outbound-orders/{id}/review-scan")
-    public ApiResponse<OutboundOrder> reviewScan(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+    public ApiResponse<OutboundOrder> reviewScan(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id,
                                                  @Valid @RequestBody ScanItemRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(reviewService.scanItem(tenantId, id, req.code(),
-                req.channel() == null ? ReviewService.EntryChannel.SCAN : req.channel(), "wms-operator"));
+                req.channel() == null ? ReviewService.EntryChannel.SCAN : req.channel(), operator));
     }
 
     @PostMapping("/outbound-orders/{id}/inspect")
-    public ApiResponse<OutboundOrder> inspect(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id) {
-        return ApiResponse.ok(reviewService.inspectOrder(tenantId, id, "wms-operator"));
+    public ApiResponse<OutboundOrder> inspect(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(reviewService.inspectOrder(tenantId, id, operator));
     }
 
     public record WeighRequest(@NotNull(message = "实际重量不能为空") BigDecimal actualWeightKg) {
     }
 
     @PostMapping("/outbound-orders/{id}/weigh")
-    public ApiResponse<OutboundOrder> weigh(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+    public ApiResponse<OutboundOrder> weigh(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id,
                                             @Valid @RequestBody WeighRequest req) {
-        return ApiResponse.ok(outboundService.weigh(tenantId, id, req.actualWeightKg(), "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(outboundService.weigh(tenantId, id, req.actualWeightKg(), operator));
     }
 
     public record ParcelRequest(@NotNull(message = "包裹重量不能为空") BigDecimal weightKg, BigDecimal lengthCm, BigDecimal widthCm,
@@ -182,40 +200,49 @@ public class WmsOutboundController {
     }
 
     @PostMapping("/outbound-orders/{id}/pack")
-    public ApiResponse<List<OutboundParcel>> pack(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+    public ApiResponse<List<OutboundParcel>> pack(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id,
                                                   @Valid @RequestBody List<ParcelRequest> parcels) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         List<OutboundService.ParcelSpec> specs = parcels == null ? List.of() : parcels.stream()
                 .map(p -> new OutboundService.ParcelSpec(p.weightKg(), p.lengthCm(), p.widthCm(), p.heightCm(),
                         p.trackingNo()))
                 .toList();
-        return ApiResponse.ok(outboundService.pack(tenantId, id, specs, "wms-operator"));
+        return ApiResponse.ok(outboundService.pack(tenantId, id, specs, operator));
     }
 
     @PostMapping("/outbound-orders/{id}/parcels/{parcelNo}/remove")
     public ApiResponse<OutboundParcel> removeParcel(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                    @RequestHeader(value = "Authorization", required = false) String authorization,
                                                     @PathVariable Long id, @PathVariable int parcelNo) {
-        return ApiResponse.ok(outboundService.removeParcel(tenantId, id, parcelNo, "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(outboundService.removeParcel(tenantId, id, parcelNo, operator));
     }
 
     @PostMapping("/outbound-orders/{id}/complete")
     public ApiResponse<OutboundOrder> completeOutbound(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                       @RequestHeader(value = "Authorization", required = false) String authorization,
                                                        @PathVariable Long id) {
-        return ApiResponse.ok(outboundService.completeOutbound(tenantId, id, "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(outboundService.completeOutbound(tenantId, id, operator));
     }
 
     @PostMapping("/outbound-orders/{id}/quick-complete")
     public ApiResponse<OutboundOrder> quickOutbound(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                    @RequestHeader(value = "Authorization", required = false) String authorization,
                                                     @PathVariable Long id) {
-        return ApiResponse.ok(outboundService.quickOutbound(tenantId, id, "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(outboundService.quickOutbound(tenantId, id, operator));
     }
 
     // ---------------------------------------------------------- 截单
 
     @PostMapping("/outbound-orders/{id}/request-interception")
     public ApiResponse<InterceptionRequest> requestInterception(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                                @RequestHeader(value = "Authorization", required = false) String authorization,
                                                                 @PathVariable Long id,
                                                                 @RequestParam String reason) {
-        return ApiResponse.ok(interceptionService.requestInterception(tenantId, id, reason, "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(interceptionService.requestInterception(tenantId, id, reason, operator));
     }
 
     @GetMapping("/interceptions/queue")
@@ -226,16 +253,20 @@ public class WmsOutboundController {
 
     @PostMapping("/interceptions/{requestId}/confirm")
     public ApiResponse<InterceptionRequest> confirmInterception(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                                @RequestHeader(value = "Authorization", required = false) String authorization,
                                                                 @PathVariable Long requestId) {
-        return ApiResponse.ok(interceptionService.confirmInterception(tenantId, requestId, "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(interceptionService.confirmInterception(tenantId, requestId, operator));
     }
 
     @PostMapping("/interceptions/{requestId}/reject")
     public ApiResponse<InterceptionRequest> rejectInterception(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                               @RequestHeader(value = "Authorization", required = false) String authorization,
                                                                @PathVariable Long requestId,
                                                                @RequestParam String rejectReason) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(interceptionService.rejectInterception(tenantId, requestId, rejectReason,
-                "wms-operator"));
+                operator));
     }
 
     @GetMapping("/interceptions/{requestId}/return-to-stock")
@@ -248,8 +279,10 @@ public class WmsOutboundController {
 
     @PostMapping("/outbound-orders/{id}/confirm-abnormal")
     public ApiResponse<OutboundException> confirmAbnormal(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                          @RequestHeader(value = "Authorization", required = false) String authorization,
                                                           @PathVariable Long id, @RequestParam String reason) {
-        return ApiResponse.ok(exceptionService.confirmAbnormal(tenantId, id, reason, "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(exceptionService.confirmAbnormal(tenantId, id, reason, operator));
     }
 
     public record DisposeRequest(@NotNull(message = "处置方式不能为空") OutboundException.Disposition disposition, String note) {
@@ -257,9 +290,11 @@ public class WmsOutboundController {
 
     @PostMapping("/outbound-exceptions/{exceptionId}/dispose")
     public ApiResponse<OutboundException> dispose(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                  @RequestHeader(value = "Authorization", required = false) String authorization,
                                                   @PathVariable Long exceptionId,
                                                   @Valid @RequestBody DisposeRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(exceptionService.dispose(tenantId, exceptionId, req.disposition(), req.note(),
-                "wms-operator"));
+                operator));
     }
 }

@@ -1,5 +1,6 @@
 package com.fleexspace.api.omp;
 
+import com.fleexspace.api.omp.service.OmpActorResolver;
 import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.platform.domain.SourcePlatform;
 import com.fleexspace.platform.service.StoreService;
@@ -27,9 +28,11 @@ import java.util.List;
 public class OmpSourcePlatformController {
 
     private final StoreService storeService;
+    private final OmpActorResolver actorResolver;
 
-    public OmpSourcePlatformController(StoreService storeService) {
+    public OmpSourcePlatformController(StoreService storeService, OmpActorResolver actorResolver) {
         this.storeService = storeService;
+        this.actorResolver = actorResolver;
     }
 
     public record CreateSourceRequest(@NotBlank(message = "来源编码不能为空") String code, @NotBlank(message = "来源名称不能为空") String name,
@@ -39,9 +42,11 @@ public class OmpSourcePlatformController {
 
     @PostMapping
     public ApiResponse<SourcePlatform> create(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                              @RequestHeader(value = "Authorization", required = false) String authorization,
                                               @Valid @RequestBody CreateSourceRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(storeService.createSource(tenantId, req.code(), req.name(),
-                req.sourceType(), req.adapterId(), req.authorizable(), "omp-admin"));
+                req.sourceType(), req.adapterId(), req.authorizable(), operator));
     }
 
     /** 来源列表：sourceType 必填（PLATFORM / ERP 分面读取，与服务层口径一致）。 */

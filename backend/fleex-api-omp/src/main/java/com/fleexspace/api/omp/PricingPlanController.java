@@ -1,5 +1,6 @@
 package com.fleexspace.api.omp;
 
+import com.fleexspace.api.omp.service.OmpActorResolver;
 import com.fleexspace.billing.domain.PlanFeeItem;
 import com.fleexspace.billing.domain.PlanRentTable;
 import com.fleexspace.billing.domain.PricingPlan;
@@ -40,12 +41,14 @@ public class PricingPlanController {
     private final PricingPlanService planService;
     private final RentService rentService;
     private final FreightService freightService;
+    private final OmpActorResolver actorResolver;
 
     public PricingPlanController(PricingPlanService planService, RentService rentService,
-                                 FreightService freightService) {
+                                 FreightService freightService, OmpActorResolver actorResolver) {
         this.planService = planService;
         this.rentService = rentService;
         this.freightService = freightService;
+        this.actorResolver = actorResolver;
     }
 
     public record CreatePlanRequest(@NotBlank(message = "方案编码不能为空") String code, @NotBlank(message = "方案名称不能为空") String name, PricingPlan.Type type,
@@ -85,7 +88,9 @@ public class PricingPlanController {
 
     @PostMapping
     public ApiResponse<PricingPlan> create(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                           @RequestHeader(value = "Authorization", required = false) String authorization,
                                            @Valid @RequestBody CreatePlanRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         PricingPlan plan = new PricingPlan();
         plan.setCode(req.code());
         plan.setName(req.name());
@@ -96,7 +101,7 @@ public class PricingPlanController {
         plan.setValidFrom(req.validFrom());
         plan.setValidTo(req.validTo());
         plan.setFuelPct(req.fuelPct());
-        return ApiResponse.ok(planService.createPlan(tenantId, plan, "omp-admin"));
+        return ApiResponse.ok(planService.createPlan(tenantId, plan, operator));
     }
 
     @GetMapping
@@ -110,30 +115,36 @@ public class PricingPlanController {
     }
 
     @PostMapping("/{id}/approve")
-    public ApiResponse<PricingPlan> approve(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id) {
-        return ApiResponse.ok(planService.approvePlan(tenantId, id, "omp-admin"));
+    public ApiResponse<PricingPlan> approve(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(planService.approvePlan(tenantId, id, operator));
     }
 
     @PostMapping("/{id}/discard")
-    public ApiResponse<PricingPlan> discard(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+    public ApiResponse<PricingPlan> discard(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id,
                                             @RequestParam(defaultValue = "false") boolean confirmed) {
-        return ApiResponse.ok(planService.discardPlan(tenantId, id, confirmed, "omp-admin"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(planService.discardPlan(tenantId, id, confirmed, operator));
     }
 
     @PostMapping("/{id}/validity")
     public ApiResponse<PricingPlan> updateValidity(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                   @RequestHeader(value = "Authorization", required = false) String authorization,
                                                    @PathVariable Long id,
                                                    @Valid @RequestBody UpdateValidityRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(planService.updateValidity(tenantId, id, req.validFrom(), req.validTo(),
-                req.confirmed(), "omp-admin"));
+                req.confirmed(), operator));
     }
 
     @PostMapping("/{id}/fee-items")
     public ApiResponse<PlanFeeItem> attachFeeItem(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                  @RequestHeader(value = "Authorization", required = false) String authorization,
                                                   @PathVariable Long id,
                                                   @Valid @RequestBody AttachFeeItemRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(planService.attachFeeItem(tenantId, id, req.feeItemId(), req.adjustmentType(),
-                req.adjustmentValue(), req.adjustmentInput(), req.confirmed(), "omp-admin"));
+                req.adjustmentValue(), req.adjustmentInput(), req.confirmed(), operator));
     }
 
     /** 调整换算预览（配置期明示）：前端在保存前调用展示「实际倍率 ×0.012」类文案。 */
@@ -150,13 +161,15 @@ public class PricingPlanController {
      */
     @PostMapping("/{id}/rent-tables")
     public ApiResponse<RentService.RentTableSaveResult> saveRentTable(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                                      @RequestHeader(value = "Authorization", required = false) String authorization,
                                                                       @PathVariable Long id,
                                                                       @Valid @RequestBody SaveRentTableRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         List<RentService.TierInput> tiers = req.tiers().stream()
                 .map(t -> new RentService.TierInput(t.fromAgeDays(), t.toAgeDays(), t.monthlyRates()))
                 .toList();
         return ApiResponse.ok(rentService.saveRentTable(tenantId, id, req.inventoryType(),
-                req.minBillableVolumeCbm(), tiers, "omp-admin"));
+                req.minBillableVolumeCbm(), tiers, operator));
     }
 
     /** 方案仓租表查询（TC-WP07-018~021 回读面）：未配置回 404 明示，不返回空壳。 */
@@ -173,9 +186,11 @@ public class PricingPlanController {
      */
     @PostMapping("/{id}/freights")
     public ApiResponse<PlanFreight> attachFreight(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                  @RequestHeader(value = "Authorization", required = false) String authorization,
                                                   @PathVariable Long id,
                                                   @Valid @RequestBody AttachFreightRequest req) {
-        return ApiResponse.ok(freightService.attachToPlan(tenantId, id, req.freightId(), "omp-admin"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(freightService.attachToPlan(tenantId, id, req.freightId(), operator));
     }
 
     /** 方案已挂载物流费清单（回读面）：方案不存在回 400 明示。 */
@@ -188,8 +203,10 @@ public class PricingPlanController {
     /** 方案解绑物流费：未挂载回 400 明示，不静默成功；回执为被解绑的挂载行。 */
     @DeleteMapping("/{id}/freights/{freightId}")
     public ApiResponse<PlanFreight> detachFreight(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                  @RequestHeader(value = "Authorization", required = false) String authorization,
                                                   @PathVariable Long id, @PathVariable Long freightId) {
-        return ApiResponse.ok(freightService.detachFromPlan(tenantId, id, freightId, "omp-admin"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(freightService.detachFromPlan(tenantId, id, freightId, operator));
     }
 
     /** 无生效方案客户清单（建方案时的客户下拉口径）。 */

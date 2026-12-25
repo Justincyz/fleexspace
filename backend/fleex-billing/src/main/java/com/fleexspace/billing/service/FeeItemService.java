@@ -296,6 +296,40 @@ public class FeeItemService {
                         throw new BizException(ErrorCode.VALIDATION_FAILED,
                                 "费用项「" + item.getName() + "」条件变量「" + cd.field() + "」的条件值不能为空");
                     }
+                    // 深挖二十七轮：条件值类型保存期校验——数值非数字此前计费期
+                    // NumberFormatException 整单崩，布尔 yes/字符串 GT 静默永假。
+                    switch (cd.field()) {
+                        case MAX_SKU_WEIGHT_KG, MAX_SKU_WEIGHT_LB -> {
+                            try {
+                                new BigDecimal(cd.value().trim());
+                            } catch (NumberFormatException e) {
+                                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                                        "费用项「" + item.getName() + "」条件变量「" + cd.field()
+                                                + "」为数值型，条件值须为数字: " + cd.value());
+                            }
+                        }
+                        case HAS_RELABEL_WORK -> {
+                            if (!"true".equalsIgnoreCase(cd.value().trim())
+                                    && !"false".equalsIgnoreCase(cd.value().trim())) {
+                                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                                        "费用项「" + item.getName() + "」条件变量「" + cd.field()
+                                                + "」为布尔型，条件值须为 true/false: " + cd.value());
+                            }
+                            if (cd.operator() != FeeItemCondition.Operator.EQ
+                                    && cd.operator() != FeeItemCondition.Operator.NE) {
+                                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                                        "费用项「" + item.getName() + "」布尔条件仅支持 EQ/NE 算子");
+                            }
+                        }
+                        default -> {
+                            if (cd.operator() != FeeItemCondition.Operator.EQ
+                                    && cd.operator() != FeeItemCondition.Operator.NE) {
+                                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                                        "费用项「" + item.getName() + "」条件变量「" + cd.field()
+                                                + "」为字符串型，仅支持 EQ/NE 算子（其余永假）");
+                            }
+                        }
+                    }
                     if (!BillableFieldRegistry.isEnterable(cd.field())) {
                         BillableFieldRegistry.FieldMeta meta = BillableFieldRegistry.meta(cd.field());
                         throw new BizException(ErrorCode.VALIDATION_FAILED,
@@ -322,6 +356,11 @@ public class FeeItemService {
                 if (td.unitPrice().signum() < 0) {
                     throw new BizException(ErrorCode.VALIDATION_FAILED,
                             "费用项「" + item.getName() + "」分档单价不得为负");
+                }
+                // 深挖二十三轮：rangeTo 负值（rangeFrom=null 时倒置检查不触发）永不命中静默 0 费
+                if (td.rangeTo() != null && td.rangeTo().signum() <= 0) {
+                    throw new BizException(ErrorCode.VALIDATION_FAILED,
+                            "费用项「" + item.getName() + "」分档区间上限必须为正数");
                 }
                 if (td.rangeFrom() != null && td.rangeFrom().signum() < 0) {
                     throw new BizException(ErrorCode.VALIDATION_FAILED,

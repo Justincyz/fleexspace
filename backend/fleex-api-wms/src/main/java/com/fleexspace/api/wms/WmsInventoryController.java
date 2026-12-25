@@ -1,5 +1,6 @@
 package com.fleexspace.api.wms;
 
+import com.fleexspace.api.wms.service.WmsActorResolver;
 import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.inbound.domain.BoxInventory;
 import com.fleexspace.inbound.domain.DefectiveDisposal;
@@ -49,14 +50,16 @@ public class WmsInventoryController {
     private final InventoryService inventoryService;
     private final BoxInventoryService boxInventoryService;
     private final DefectiveDisposalService defectiveDisposalService;
+    private final WmsActorResolver actorResolver;
 
     public WmsInventoryController(InventoryQueryService queryService, InventoryService inventoryService,
                                   BoxInventoryService boxInventoryService,
-                                  DefectiveDisposalService defectiveDisposalService) {
+                                  DefectiveDisposalService defectiveDisposalService, WmsActorResolver actorResolver) {
         this.queryService = queryService;
         this.inventoryService = inventoryService;
         this.boxInventoryService = boxInventoryService;
         this.defectiveDisposalService = defectiveDisposalService;
+        this.actorResolver = actorResolver;
     }
 
     @GetMapping("/stock")
@@ -117,12 +120,14 @@ public class WmsInventoryController {
      */
     @PostMapping("/adjustments")
     public ApiResponse<Inventory> createAdjustment(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                   @RequestHeader(value = "Authorization", required = false) String authorization,
                                                    @Valid @RequestBody CreateAdjustmentRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         String docNo = req.docNo() == null || req.docNo().isBlank()
                 ? "ADJ-" + req.inventoryId() + "-" + System.currentTimeMillis()
                 : req.docNo();
         return ApiResponse.ok(inventoryService.adjust(tenantId, req.inventoryId(), req.delta(), docNo,
-                "wms-operator"));
+                operator));
     }
 
     /**
@@ -146,9 +151,11 @@ public class WmsInventoryController {
 
     @PostMapping("/transfers")
     public ApiResponse<TransferOrder> createTransfer(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                     @RequestHeader(value = "Authorization", required = false) String authorization,
                                                      @Valid @RequestBody CreateTransferRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(inventoryService.createTransfer(tenantId, req.fromInventoryId(), req.toLocationId(),
-                req.qty(), req.docNo(), "wms-operator"));
+                req.qty(), req.docNo(), operator));
     }
 
     /** 深挖十六轮：移库单按仓列表（在途出清找回路径），status 可选；
@@ -164,15 +171,19 @@ public class WmsInventoryController {
 
     @PostMapping("/transfers/{id}/complete")
     public ApiResponse<TransferOrder> completeTransfer(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                       @RequestHeader(value = "Authorization", required = false) String authorization,
                                                        @PathVariable Long id) {
-        return ApiResponse.ok(inventoryService.completeTransfer(tenantId, id, "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(inventoryService.completeTransfer(tenantId, id, operator));
     }
 
     /** 深挖十七轮：移库取消——在途量全量退回源行，终态 CANCELLED。 */
     @PostMapping("/transfers/{id}/cancel")
     public ApiResponse<TransferOrder> cancelTransfer(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                     @RequestHeader(value = "Authorization", required = false) String authorization,
                                                      @PathVariable Long id) {
-        return ApiResponse.ok(inventoryService.cancelTransfer(tenantId, id, "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(inventoryService.cancelTransfer(tenantId, id, operator));
     }
 
     public record StartStocktakeRequest(@NotNull(message = "客户不能为空") Long customerId, @NotNull(message = "仓库不能为空") Long warehouseId,
@@ -182,9 +193,11 @@ public class WmsInventoryController {
 
     @PostMapping("/stocktakes")
     public ApiResponse<StocktakeOrder> startStocktake(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                      @RequestHeader(value = "Authorization", required = false) String authorization,
                                                       @Valid @RequestBody StartStocktakeRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(inventoryService.startStocktake(tenantId, req.customerId(), req.warehouseId(),
-                req.scopeType(), req.productId(), req.locationId(), "wms-operator"));
+                req.scopeType(), req.productId(), req.locationId(), operator));
     }
 
     /**
@@ -219,15 +232,19 @@ public class WmsInventoryController {
 
     @PostMapping("/stocktakes/{id}/submit")
     public ApiResponse<StocktakeOrder> submitStocktake(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                       @RequestHeader(value = "Authorization", required = false) String authorization,
                                                        @PathVariable Long id,
                                                        @Valid @RequestBody Map<Long, Integer> countedByInventoryId) {
-        return ApiResponse.ok(inventoryService.submitStocktake(tenantId, id, countedByInventoryId, "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(inventoryService.submitStocktake(tenantId, id, countedByInventoryId, operator));
     }
 
     @PostMapping("/stocktakes/{id}/cancel")
     public ApiResponse<StocktakeOrder> cancelStocktake(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                       @RequestHeader(value = "Authorization", required = false) String authorization,
                                                        @PathVariable Long id) {
-        return ApiResponse.ok(inventoryService.cancelStocktake(tenantId, id, "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(inventoryService.cancelStocktake(tenantId, id, operator));
     }
 
     // ---------------------------------------------------------- 箱库存（契约 WMS v1.0.10 新增）
@@ -247,9 +264,11 @@ public class WmsInventoryController {
     /** 拆箱转产品（TC-WP04-016 转换腿）：按整箱扣减箱库存，件数（箱数 × 每箱件数）入产品库存（同库位、同批次）。 */
     @PostMapping("/boxes/{id}/convert")
     public ApiResponse<BoxInventory> convertBox(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                @RequestHeader(value = "Authorization", required = false) String authorization,
                                                 @PathVariable Long id,
                                                 @Valid @RequestBody ConvertBoxRequest req) {
-        return ApiResponse.ok(boxInventoryService.convertToProducts(tenantId, id, req.boxes(), "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(boxInventoryService.convertToProducts(tenantId, id, req.boxes(), operator));
     }
 
     // ---------------------------------------------------------- 次品弃置（契约 WMS v1.0.15 新增，D0010）
@@ -266,9 +285,11 @@ public class WmsInventoryController {
      */
     @PostMapping("/defective-disposals")
     public ApiResponse<DefectiveDisposal> requestDisposal(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                          @RequestHeader(value = "Authorization", required = false) String authorization,
                                                           @Valid @RequestBody RequestDisposalRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(defectiveDisposalService.requestDisposal(tenantId, req.inventoryId(), req.qty(),
-                req.destination(), req.remark(), req.confirmed(), "wms-operator"));
+                req.destination(), req.remark(), req.confirmed(), operator));
     }
 
     /**
@@ -277,15 +298,19 @@ public class WmsInventoryController {
      */
     @PostMapping("/defective-disposals/{id}/approve")
     public ApiResponse<DefectiveDisposal> approveDisposal(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                          @RequestHeader(value = "Authorization", required = false) String authorization,
                                                           @PathVariable Long id) {
-        return ApiResponse.ok(defectiveDisposalService.approveDisposal(tenantId, id, "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(defectiveDisposalService.approveDisposal(tenantId, id, operator));
     }
 
     /** 弃置审批驳回：弃置单落 REJECTED 终态，库存不动。 */
     @PostMapping("/defective-disposals/{id}/reject")
     public ApiResponse<DefectiveDisposal> rejectDisposal(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                         @RequestHeader(value = "Authorization", required = false) String authorization,
                                                          @PathVariable Long id) {
-        return ApiResponse.ok(defectiveDisposalService.rejectDisposal(tenantId, id, "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(defectiveDisposalService.rejectDisposal(tenantId, id, operator));
     }
 
     /** 弃置单详情；不存在/跨租户回 404。 */

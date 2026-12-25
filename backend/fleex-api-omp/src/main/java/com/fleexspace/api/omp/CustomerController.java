@@ -1,12 +1,12 @@
 package com.fleexspace.api.omp;
 
+import com.fleexspace.api.omp.service.OmpActorResolver;
 import com.fleexspace.billing.service.CustomerCreditService;
 import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
 import com.fleexspace.masterdata.domain.Customer;
 import com.fleexspace.masterdata.domain.CustomerCreditLimit;
-import com.fleexspace.masterdata.service.AuthTokenService;
 import com.fleexspace.masterdata.service.CustomerService;
 import com.fleexspace.masterdata.service.OmsSessionService;
 import com.fleexspace.platform.domain.OmsAccount;
@@ -48,16 +48,16 @@ public class CustomerController {
     private final CustomerCreditService creditService;
     private final OmsAccountService omsAccountService;
     private final OmsSessionService omsSessionService;
-    private final AuthTokenService authTokenService;
+    private final OmpActorResolver actorResolver;
 
     public CustomerController(CustomerService customerService, CustomerCreditService creditService,
                               OmsAccountService omsAccountService, OmsSessionService omsSessionService,
-                              AuthTokenService authTokenService) {
+                              OmpActorResolver actorResolver) {
         this.customerService = customerService;
         this.creditService = creditService;
         this.omsAccountService = omsAccountService;
         this.omsSessionService = omsSessionService;
-        this.authTokenService = authTokenService;
+        this.actorResolver = actorResolver;
     }
 
     public record CreateCustomerRequest(@NotBlank(message = "客户名称不能为空") String name, String company, String country,
@@ -81,19 +81,47 @@ public class CustomerController {
 
     @PostMapping
     public ApiResponse<Customer> create(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                        @RequestHeader(value = "Authorization", required = false) String authorization,
                                         @Valid @RequestBody CreateCustomerRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         CustomerService.CreateCustomerCommand cmd = new CustomerService.CreateCustomerCommand(
                 req.name(), req.company(), req.country(), req.adminAccount(), req.adminPassword(),
                 req.adminEmail(), req.adminPhone(), req.productReviewExempt(),
                 req.usableWarehouseIds(), req.contactEmail(), req.contactPhone());
-        return ApiResponse.ok(customerService.createCustomer(tenantId, cmd, "omp-admin"));
+        return ApiResponse.ok(customerService.createCustomer(tenantId, cmd, operator));
+    }
+
+    /** 客户资料更新入参（深挖二十轮，契约 OMP v1.0.56）：null 维不改、空串清除可空维。 */
+    public record UpdateCustomerRequest(String name, String company, String country,
+                                        Boolean productReviewExempt, Set<Long> usableWarehouseIds,
+                                        String contactEmail, String contactPhone) {
+    }
+
+    /**
+     * 客户资料更新（承接 frontend §114 登记：编辑此前无更新端点、real 行按钮禁用）：
+     * 只动资料维——code/adminAccount 不可改、status/预警/授信/限制下单各有专用面。
+     * 操作人取令牌身份（无令牌过渡口径回落 omp-admin，同 SSO 先例），审计可追责到人。
+     */
+    @PostMapping("/{id}")
+    public ApiResponse<Customer> update(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                        @RequestHeader(value = "Authorization", required = false)
+                                        String authorization,
+                                        @PathVariable Long id,
+                                        @Valid @RequestBody UpdateCustomerRequest req) {
+        CustomerService.UpdateCustomerCommand cmd = new CustomerService.UpdateCustomerCommand(
+                req.name(), req.company(), req.country(), req.productReviewExempt(),
+                req.usableWarehouseIds(), req.contactEmail(), req.contactPhone());
+        return ApiResponse.ok(customerService.updateCustomer(
+                tenantId, id, cmd, actorResolver.resolve(tenantId, authorization).account()));
     }
 
     @PostMapping("/{id}/status")
     public ApiResponse<Customer> changeStatus(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                              @RequestHeader(value = "Authorization", required = false) String authorization,
                                               @PathVariable Long id,
                                               @Valid @RequestBody ChangeStatusRequest req) {
-        return ApiResponse.ok(customerService.changeStatus(tenantId, id, req.target(), "omp-admin"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(customerService.changeStatus(tenantId, id, req.target(), operator));
     }
 
     @GetMapping
@@ -123,9 +151,11 @@ public class CustomerController {
      */
     @PostMapping("/{id}/warning-balance")
     public ApiResponse<Customer> setWarningBalance(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                   @RequestHeader(value = "Authorization", required = false) String authorization,
                                                    @PathVariable Long id,
                                                    @Valid @RequestBody SetWarningBalanceRequest req) {
-        return ApiResponse.ok(customerService.updateWarningBalance(tenantId, id, req.warningBalance(), "omp-admin"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(customerService.updateWarningBalance(tenantId, id, req.warningBalance(), operator));
     }
 
     /** 客户授信矩阵查询（TC-WP07-024）：按币种逐行（D0006），客户不存在回 404（经授信服务校验）。 */
@@ -139,10 +169,12 @@ public class CustomerController {
     /** 授信行设定（TC-WP07-024）：新增或覆盖该币种行，其他币种行不受影响；落操作日志（服务层）。 */
     @PostMapping("/{id}/credit-limits")
     public ApiResponse<CustomerCreditLimit> setCreditLimit(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                           @RequestHeader(value = "Authorization", required = false) String authorization,
                                                            @PathVariable Long id,
                                                            @Valid @RequestBody SetCreditLimitRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(creditService.setCreditLimit(tenantId, id, req.currency(),
-                req.limitAmount(), req.expiryDate(), "omp-admin"));
+                req.limitAmount(), req.expiryDate(), operator));
     }
 
     /** OMP 代管重置 OMS 账号密码入参（与 OMS 账号管理重置同服务入口）。 */
@@ -160,8 +192,10 @@ public class CustomerController {
      */
     @DeleteMapping("/{id}")
     public ApiResponse<Customer> softDelete(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                            @RequestHeader(value = "Authorization", required = false) String authorization,
                                             @PathVariable Long id) {
-        customerService.softDeleteCustomer(tenantId, id, "omp-admin");
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        customerService.softDeleteCustomer(tenantId, id, operator);
         return ApiResponse.ok(customerService.getCustomer(tenantId, id));
     }
 
@@ -172,15 +206,17 @@ public class CustomerController {
      */
     @PostMapping("/{id}/oms-accounts/{account}/reset-password")
     public ApiResponse<Void> resetOmsPassword(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                              @RequestHeader(value = "Authorization", required = false) String authorization,
                                               @PathVariable Long id,
                                               @PathVariable String account,
                                               @Valid @RequestBody ResetOmsPasswordRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         customerService.getCustomer(tenantId, id);
         OmsAccount target = omsAccountService.getAccount(tenantId, account);
         if (!target.getCustomerId().equals(id)) {
             throw new BizException(ErrorCode.ACCOUNT_NOT_FOUND, "账号不存在: " + account);
         }
-        omsAccountService.resetPassword(tenantId, account, req.newPassword(), "omp-admin");
+        omsAccountService.resetPassword(tenantId, account, req.newPassword(), operator);
         return ApiResponse.ok();
     }
 
@@ -188,28 +224,18 @@ public class CustomerController {
      * 跳转 OMS 登录 SSO 发起（TC-WP01-009）：免密、免强制改密、免二次验证，直接签发
      * 客户管理员会话；同一员工对其他客户的既有 SSO 会话被挤下线（互斥，服务层既有口径）；
      * 停用客户拦截回 403 ACCOUNT_DISABLED 原文。发起人账号优先取令牌身份（SSO 互斥以
-     * 发起人为键，须为真实员工账号）；无令牌的过渡口径回落 "omp-admin"（与其他 OMP
-     * 控制器 operator 硬编码先例一致）。
+     * 发起人为键，须为真实员工账号）；无令牌的过渡口径经 OmpActorResolver
+     * 回落 omp-admin（深挖二十五轮全仓统一）。
      */
     @PostMapping("/{id}/sso-login")
     public ApiResponse<SsoLoginView> ssoLogin(@RequestHeader("X-Tenant-Id") Long tenantId,
                                               @RequestHeader(value = "Authorization", required = false)
                                               String authorization,
                                               @PathVariable Long id) {
-        String operator = operatorAccount(authorization);
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         OmsSessionService.LoginOutcome outcome = omsSessionService.ssoLogin(tenantId, id, operator);
         return ApiResponse.ok(new SsoLoginView(outcome.account(), outcome.sessionToken(),
                 outcome.bearerToken(), outcome.stage().name()));
     }
 
-    /** 发起人账号解析：带 Bearer 令牌时以令牌身份为准（令牌无效则由解析异常透出，不静默回落）。 */
-    private String operatorAccount(String authorization) {
-        if (authorization != null && authorization.startsWith("Bearer ")) {
-            String token = authorization.substring("Bearer ".length()).trim();
-            if (!token.isEmpty()) {
-                return authTokenService.resolve(token).account();
-            }
-        }
-        return "omp-admin";
-    }
 }

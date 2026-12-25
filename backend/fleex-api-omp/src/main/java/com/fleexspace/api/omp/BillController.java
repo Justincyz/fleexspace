@@ -1,5 +1,6 @@
 package com.fleexspace.api.omp;
 
+import com.fleexspace.api.omp.service.OmpActorResolver;
 import com.fleexspace.billing.domain.AsyncTask;
 import com.fleexspace.billing.domain.Bill;
 import com.fleexspace.billing.domain.GenericFeeRecord;
@@ -36,10 +37,12 @@ public class BillController {
 
     private final BillService billService;
     private final AsyncTaskExecutor taskExecutor;
+    private final OmpActorResolver actorResolver;
 
-    public BillController(BillService billService, AsyncTaskExecutor taskExecutor) {
+    public BillController(BillService billService, AsyncTaskExecutor taskExecutor, OmpActorResolver actorResolver) {
         this.billService = billService;
         this.taskExecutor = taskExecutor;
+        this.actorResolver = actorResolver;
     }
 
     /** generateDate 可选（契约 OMP v1.0.29）：省略 = 服务端当日，未来日拒绝。 */
@@ -66,9 +69,11 @@ public class BillController {
 
     @PostMapping
     public ApiResponse<Bill> generate(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                      @RequestHeader(value = "Authorization", required = false) String authorization,
                                       @Valid @RequestBody GenerateBillRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(billService.generateBill(tenantId, req.customerId(), req.feeDocIds(),
-                req.genericFeeRecordIds(), req.generateDate(), "omp-admin"));
+                req.genericFeeRecordIds(), req.generateDate(), operator));
     }
 
     @GetMapping
@@ -96,25 +101,29 @@ public class BillController {
     }
 
     @PostMapping("/{id}/audit")
-    public ApiResponse<Bill> audit(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id) {
-        return ApiResponse.ok(billService.auditBill(tenantId, id, "omp-admin"));
+    public ApiResponse<Bill> audit(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(billService.auditBill(tenantId, id, operator));
     }
 
     @PostMapping("/{id}/write-off")
-    public ApiResponse<Bill> writeOff(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+    public ApiResponse<Bill> writeOff(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id,
                                       @Valid @RequestBody WriteOffRequest req) {
-        return ApiResponse.ok(billService.writeOff(tenantId, id, req.amount(), "omp-admin"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(billService.writeOff(tenantId, id, req.amount(), operator));
     }
 
     @PostMapping("/{id}/discard")
-    public ApiResponse<Bill> discard(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id) {
-        return ApiResponse.ok(billService.discardBill(tenantId, id, "omp-admin"));
+    public ApiResponse<Bill> discard(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(billService.discardBill(tenantId, id, operator));
     }
 
     /** 账单导出：经任务中心异步执行器执行，响应为任务记录（SUCCESS 时含 fileName/fileContent）。 */
     @PostMapping("/{id}/export")
-    public ApiResponse<AsyncTask> export(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id) {
-        AsyncTask task = taskExecutor.submit(() -> billService.exportBill(tenantId, id, "omp-admin")).join();
+    public ApiResponse<AsyncTask> export(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        AsyncTask task = taskExecutor.submit(() -> billService.exportBill(tenantId, id, operator)).join();
         return ApiResponse.ok(task);
     }
 }

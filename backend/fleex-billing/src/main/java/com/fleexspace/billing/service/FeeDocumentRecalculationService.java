@@ -10,6 +10,7 @@ import com.fleexspace.common.error.ErrorCode;
 import com.fleexspace.inbound.domain.FeeDocument;
 import com.fleexspace.inbound.domain.FeeDocumentLine;
 import com.fleexspace.inbound.repo.FeeDocumentRepository;
+import com.fleexspace.platform.service.AuditService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -38,6 +39,7 @@ public class FeeDocumentRecalculationService {
     private final BillingFeeDocumentEnricher enricher;
     private final BalanceLedgerService ledgerService;
     private final TaskCenterService taskCenterService;
+    private final AuditService auditService;
 
     public FeeDocumentRecalculationService(FeeDocumentRepository feeDocumentRepository,
                                            PricingPlanService planService,
@@ -45,7 +47,8 @@ public class FeeDocumentRecalculationService {
                                            FreightCalculationService freightCalculationService,
                                            BillingFeeDocumentEnricher enricher,
                                            BalanceLedgerService ledgerService,
-                                           TaskCenterService taskCenterService) {
+                                           TaskCenterService taskCenterService,
+                                           AuditService auditService) {
         this.feeDocumentRepository = feeDocumentRepository;
         this.planService = planService;
         this.calculationService = calculationService;
@@ -53,6 +56,7 @@ public class FeeDocumentRecalculationService {
         this.enricher = enricher;
         this.ledgerService = ledgerService;
         this.taskCenterService = taskCenterService;
+        this.auditService = auditService;
     }
 
     @Transactional
@@ -97,6 +101,14 @@ public class FeeDocumentRecalculationService {
         if (doc.getSourceType() == FeeDocument.SourceType.OUTBOUND && rebuilt.freightFacts() != null) {
             FreightCalculationService.FreightResult freight = freightCalculationService
                     .calculate(tenantId, plan, rebuilt.freightFacts());
+            // 深挖十八轮：重算时点配置已变，UNZONED/OVERWEIGHT 此前静默丢物流费行
+            // 并报 SUCCESS 差额全额退回。NO_FREIGHT（方案未挂该渠道）为正常不计，
+            // 其余非 OK 任务失败明示、不改单据不轧差。
+            if (freight.status() == FreightCalculationService.Status.UNZONED
+                    || freight.status() == FreightCalculationService.Status.OVERWEIGHT) {
+                return failed(tenantId, source,
+                        "物流费重算失败（" + freight.status() + "），原费用单未变更", operator);
+            }
             if (freight.status() == FreightCalculationService.Status.OK) {
                 for (FreightCalculationService.CalcLine line : freight.lines()) {
                     newLines.add(receivableLine(doc, null, line.name(), line.qty(), line.unitPrice(),
@@ -105,6 +117,7 @@ public class FeeDocumentRecalculationService {
             }
         }
         BigDecimal oldSettlement = doc.getSettlementAmount() == null ? BigDecimal.ZERO : doc.getSettlementAmount();
+        String oldCurrency = doc.getCurrency();
         boolean wasBilled = doc.getStatus() == FeeDocument.Status.BILLED;
         BigDecimal newSettlement = newLines.stream().map(FeeDocumentLine::getAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add).setScale(4, RoundingMode.HALF_UP);
@@ -119,16 +132,40 @@ public class FeeDocumentRecalculationService {
         doc.setUpdatedBy(operator);
         doc = feeDocumentRepository.save(doc);
         if (wasBilled) {
-            BigDecimal delta = newSettlement.subtract(oldSettlement);
-            if (delta.signum() != 0) {
-                ledgerService.post(tenantId, doc.getCustomerId(), doc.getCurrency(),
-                        BalanceFlow.Type.RECALC_DELTA, delta.negate(), "FEE_DOCUMENT", doc.getId(),
-                        doc.getDocNo(), "重新计费差额轧差（" + oldSettlement.toPlainString()
-                                + " → " + newSettlement.toPlainString() + "）", operator);
+            // 深挖十八轮：换币种重算此前只以新币种轧差额，旧币种已扣永不冲回。
+            // 币种变化时旧币种全额冲回 + 新币种全额扣；同币种维持差额轧差。
+            if (oldCurrency != null && !oldCurrency.equalsIgnoreCase(doc.getCurrency())) {
+                if (oldSettlement.signum() != 0) {
+                    ledgerService.post(tenantId, doc.getCustomerId(), oldCurrency,
+                            BalanceFlow.Type.RECALC_DELTA, oldSettlement, "FEE_DOCUMENT", doc.getId(),
+                            doc.getDocNo(), "重新计费换币种：旧币种冲回（" + oldCurrency + " "
+                                    + oldSettlement.toPlainString() + "）", operator);
+                }
+                if (newSettlement.signum() != 0) {
+                    ledgerService.post(tenantId, doc.getCustomerId(), doc.getCurrency(),
+                            BalanceFlow.Type.RECALC_DELTA, newSettlement.negate(), "FEE_DOCUMENT",
+                            doc.getId(), doc.getDocNo(), "重新计费换币种：新币种扣款（"
+                                    + doc.getCurrency() + " " + newSettlement.toPlainString() + "）",
+                            operator);
+                }
+            } else {
+                BigDecimal delta = newSettlement.subtract(oldSettlement);
+                if (delta.signum() != 0) {
+                    ledgerService.post(tenantId, doc.getCustomerId(), doc.getCurrency(),
+                            BalanceFlow.Type.RECALC_DELTA, delta.negate(), "FEE_DOCUMENT", doc.getId(),
+                            doc.getDocNo(), "重新计费差额轧差（" + oldSettlement.toPlainString()
+                                    + " → " + newSettlement.toPlainString() + "）", operator);
+                }
             }
         } else {
             ledgerService.postFeeCharge(tenantId, doc, operator);
         }
+        // 深挖十八轮审计完整性：重算改结算额+轧差过账此前只有任务中心记录
+        auditService.record(tenantId, "EMPLOYEE", operator, "FEE_DOCUMENT_RECALCULATED",
+                "FEE_DOCUMENT", doc.getDocNo(),
+                "重新计费 " + (oldCurrency == null ? "" : oldCurrency + " ")
+                        + oldSettlement.toPlainString() + " → " + doc.getCurrency() + " "
+                        + newSettlement.toPlainString());
         return taskCenterService.record(tenantId, AsyncTask.Type.RECALCULATION, AsyncTask.Status.SUCCESS,
                 source, 1, 1, 0, null, null, null, operator);
     }

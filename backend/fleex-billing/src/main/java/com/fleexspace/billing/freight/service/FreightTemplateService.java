@@ -20,7 +20,7 @@ import java.math.BigDecimal;
 public class FreightTemplateService {
 
     public record TemplateInput(String name, FreightMethod method, WeightUnit unitSystem,
-                                int divisor, boolean weightCarry, Long zoneSchemeId,
+                                Integer divisor, boolean weightCarry, Long zoneSchemeId,
                                 BigDecimal overageUnitPrice, BigDecimal overageMaxWeight,
                                 VolumetricTriggerMode volumetricTriggerMode,
                                 BigDecimal volumetricVolumeThreshold, BigDecimal volumetricMultipleThreshold,
@@ -29,7 +29,7 @@ public class FreightTemplateService {
 
         /** WP-08 兼容构造（P0005 管线参数取默认：触发 = 总是、无步长覆盖、无最低计费重）。 */
         public TemplateInput(String name, FreightMethod method, WeightUnit unitSystem,
-                             int divisor, boolean weightCarry, Long zoneSchemeId,
+                             Integer divisor, boolean weightCarry, Long zoneSchemeId,
                              BigDecimal overageUnitPrice, BigDecimal overageMaxWeight) {
             this(name, method, unitSystem, divisor, weightCarry, zoneSchemeId,
                     overageUnitPrice, overageMaxWeight, null, null, null, null, null, null);
@@ -58,7 +58,15 @@ public class FreightTemplateService {
         if (input.unitSystem() != null) {
             template.setUnitSystem(input.unitSystem());
         }
-        template.setDivisor(input.divisor());
+        // 深挖二十三轮：divisor 省略保留缺省/既有（此前 primitive int 省略即 0
+        // 覆盖缺省 5000，体积重静默归 0）；数值校验统一收口
+        FreightParamValidator.validatePipelineParams("运费模板「" + input.name() + "」",
+                input.divisor(), input.overageUnitPrice(), input.overageMaxWeight(),
+                input.volumetricVolumeThreshold(), input.volumetricMultipleThreshold(),
+                input.volumetricActualThreshold(), input.carryStep(), input.minBillingWeight());
+        if (input.divisor() != null) {
+            template.setDivisor(input.divisor());
+        }
         template.setWeightCarry(input.weightCarry());
         template.setZoneSchemeId(input.zoneSchemeId());
         template.setOverageUnitPrice(input.overageUnitPrice());

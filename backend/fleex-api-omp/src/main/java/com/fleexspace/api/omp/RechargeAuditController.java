@@ -1,5 +1,6 @@
 package com.fleexspace.api.omp;
 
+import com.fleexspace.api.omp.service.OmpActorResolver;
 import com.fleexspace.billing.domain.RechargeOrder;
 import com.fleexspace.billing.domain.RechargeVoucherAttachment;
 import com.fleexspace.billing.service.RechargeService;
@@ -34,11 +35,13 @@ public class RechargeAuditController {
 
     private final RechargeService rechargeService;
     private final RechargeVoucherService rechargeVoucherService;
+    private final OmpActorResolver actorResolver;
 
     public RechargeAuditController(RechargeService rechargeService,
-                                   RechargeVoucherService rechargeVoucherService) {
+                                   RechargeVoucherService rechargeVoucherService, OmpActorResolver actorResolver) {
         this.rechargeService = rechargeService;
         this.rechargeVoucherService = rechargeVoucherService;
+        this.actorResolver = actorResolver;
     }
 
     public record CorrectRequest(@NotNull(message = "修正金额不能为空") BigDecimal amount, String serialNo) {
@@ -53,21 +56,24 @@ public class RechargeAuditController {
     }
 
     @PostMapping("/{id}/correct")
-    public ApiResponse<RechargeOrder> correct(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+    public ApiResponse<RechargeOrder> correct(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id,
                                               @Valid @RequestBody CorrectRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(rechargeService.correctBeforeAudit(tenantId, id, req.amount(), req.serialNo(),
-                "omp-admin"));
+                operator));
     }
 
     @PostMapping("/{id}/approve")
-    public ApiResponse<RechargeOrder> approve(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id) {
-        return ApiResponse.ok(rechargeService.approve(tenantId, id, "omp-admin"));
+    public ApiResponse<RechargeOrder> approve(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(rechargeService.approve(tenantId, id, operator));
     }
 
     @PostMapping("/{id}/reject")
-    public ApiResponse<RechargeOrder> reject(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+    public ApiResponse<RechargeOrder> reject(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id,
                                              @Valid @RequestBody RejectRequest req) {
-        return ApiResponse.ok(rechargeService.reject(tenantId, id, req.note(), "omp-admin"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(rechargeService.reject(tenantId, id, req.note(), operator));
     }
 
     /** 充值凭证附件呈现（最小披露，storage_key 永不回前端）。 */
@@ -92,10 +98,11 @@ public class RechargeAuditController {
     /** OMP 审核面凭证下载代理：仅 READY，隔离 404。 */
     @GetMapping("/{id}/voucher/{attachmentId}/download")
     public ResponseEntity<InputStreamResource> downloadVoucher(
-            @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+            @RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id,
             @PathVariable Long attachmentId) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         RechargeVoucherService.Download download =
-                rechargeVoucherService.downloadForOmp(tenantId, id, attachmentId, "omp-admin");
+                rechargeVoucherService.downloadForOmp(tenantId, id, attachmentId, operator);
         ContentDisposition disposition = ContentDisposition.attachment()
                 .filename(download.fileName(), StandardCharsets.UTF_8)
                 .build();

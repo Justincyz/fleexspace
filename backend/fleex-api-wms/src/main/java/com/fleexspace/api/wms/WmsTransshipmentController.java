@@ -1,5 +1,6 @@
 package com.fleexspace.api.wms;
 
+import com.fleexspace.api.wms.service.WmsActorResolver;
 import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.outbound.domain.TransshipmentOrder;
 import com.fleexspace.outbound.service.TransshipmentService;
@@ -28,9 +29,11 @@ import java.util.List;
 public class WmsTransshipmentController {
 
     private final TransshipmentService transshipmentService;
+    private final WmsActorResolver actorResolver;
 
-    public WmsTransshipmentController(TransshipmentService transshipmentService) {
+    public WmsTransshipmentController(TransshipmentService transshipmentService, WmsActorResolver actorResolver) {
         this.transshipmentService = transshipmentService;
+        this.actorResolver = actorResolver;
     }
 
     @GetMapping
@@ -52,10 +55,12 @@ public class WmsTransshipmentController {
 
     @PostMapping("/{id}/lines/{lineId}/receive-boxes")
     public ApiResponse<TransshipmentOrder> receiveBoxes(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                        @RequestHeader(value = "Authorization", required = false) String authorization,
                                                         @PathVariable Long id, @PathVariable Long lineId,
                                                         @Valid @RequestBody ReceiveBoxesRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(transshipmentService.receiveBoxesInOrder(tenantId, id, lineId,
-                req.boxCount(), "wms-operator"));
+                req.boxCount(), operator));
     }
 
     public record ShipLineRequest(Integer relabelQty) {
@@ -63,10 +68,12 @@ public class WmsTransshipmentController {
 
     @PostMapping("/{id}/lines/{lineId}/ship-line")
     public ApiResponse<TransshipmentOrder> shipLine(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                    @RequestHeader(value = "Authorization", required = false) String authorization,
                                                     @PathVariable Long id, @PathVariable Long lineId,
                                                     @Valid @RequestBody(required = false) ShipLineRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         int relabelQty = req == null || req.relabelQty() == null ? 0 : req.relabelQty();
         return ApiResponse.ok(transshipmentService.shipLineInOrder(tenantId, id, lineId,
-                relabelQty, "wms-operator"));
+                relabelQty, operator));
     }
 }

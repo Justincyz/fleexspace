@@ -2,7 +2,9 @@ package com.fleexspace.api.oms;
 
 import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.outbound.domain.OutboundException;
+import com.fleexspace.outbound.domain.InterceptionRequest;
 import com.fleexspace.outbound.domain.OutboundOrder;
+import com.fleexspace.outbound.service.InterceptionService;
 import com.fleexspace.outbound.service.OutboundService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -33,9 +35,12 @@ import java.util.List;
 public class OmsOutboundController {
 
     private final OutboundService outboundService;
+    private final InterceptionService interceptionService;
 
-    public OmsOutboundController(OutboundService outboundService) {
+    public OmsOutboundController(OutboundService outboundService,
+                                 InterceptionService interceptionService) {
         this.outboundService = outboundService;
+        this.interceptionService = interceptionService;
     }
 
     public record LineRequest(@NotNull(message = "产品不能为空") Long productId, int qty) {
@@ -96,6 +101,19 @@ public class OmsOutboundController {
     public ApiResponse<OutboundOrder> cancelDraft(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                   @PathVariable Long id, @RequestParam String account) {
         return ApiResponse.ok(outboundService.cancelDraftForCustomer(tenantId, account, id));
+    }
+
+    /**
+     * OMS 发起截单（深挖二十轮，契约 OMS v1.0.39）：本客户仓库处理中订单落
+     * WMS 截单队列；他客户 id 404；重复发起/已出库/异常中由服务层明示拒绝。
+     */
+    @PostMapping("/{id}/request-interception")
+    public ApiResponse<InterceptionRequest> requestInterception(
+            @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+            @RequestParam String account,
+            @RequestParam(required = false) String reason) {
+        return ApiResponse.ok(interceptionService.requestInterceptionForCustomer(
+                tenantId, account, id, reason));
     }
 
     @PostMapping("/{id}/change-zip")

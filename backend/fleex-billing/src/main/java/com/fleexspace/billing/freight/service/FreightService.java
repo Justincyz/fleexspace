@@ -11,6 +11,7 @@ import com.fleexspace.billing.freight.domain.PlanFreight;
 import com.fleexspace.billing.freight.domain.ZoneRow;
 import com.fleexspace.billing.freight.domain.ZoneScheme;
 import com.fleexspace.billing.freight.repo.FreightBandRepository;
+import com.fleexspace.billing.freight.repo.FuelRateTableRepository;
 import com.fleexspace.billing.freight.repo.FreightRepository;
 import com.fleexspace.billing.freight.repo.FreightSurchargeRepository;
 import com.fleexspace.billing.freight.repo.FreightTemplateRepository;
@@ -24,6 +25,7 @@ import com.fleexspace.billing.freight.repo.ZoneSchemeRepository;
 import com.fleexspace.billing.repo.PricingPlanRepository;
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.platform.service.AuditService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -67,6 +69,8 @@ public class FreightService {
     private final SurchargeProvinceRateRepository provinceRateRepository;
     private final PlanFreightRepository planFreightRepository;
     private final PricingPlanRepository planRepository;
+    private final FuelRateTableRepository fuelRateTableRepository;
+    private final AuditService auditService;
 
     public FreightService(FreightRepository freightRepository, FreightTemplateRepository templateRepository,
                           ZoneSchemeRepository schemeRepository, ZoneRowRepository schemeRowRepository,
@@ -74,7 +78,9 @@ public class FreightService {
                           FreightZoneParamRepository paramRepository, FreightSurchargeRepository surchargeRepository,
                           SurchargeWindowRepository windowRepository,
                           SurchargeProvinceRateRepository provinceRateRepository,
-                          PlanFreightRepository planFreightRepository, PricingPlanRepository planRepository) {
+                          PlanFreightRepository planFreightRepository, PricingPlanRepository planRepository,
+                          FuelRateTableRepository fuelRateTableRepository,
+                          AuditService auditService) {
         this.freightRepository = freightRepository;
         this.templateRepository = templateRepository;
         this.schemeRepository = schemeRepository;
@@ -87,6 +93,8 @@ public class FreightService {
         this.provinceRateRepository = provinceRateRepository;
         this.planFreightRepository = planFreightRepository;
         this.planRepository = planRepository;
+        this.fuelRateTableRepository = fuelRateTableRepository;
+        this.auditService = auditService;
     }
 
     /** 从模板生成物流费：全量深拷贝（计费参数 + 分区行 + 段表 + 分区参数）。 */
@@ -122,6 +130,12 @@ public class FreightService {
     /** 无模板直建物流费（分区行/段表后续单独维护）。 */
     @Transactional
     public Freight createDirect(Long tenantId, Freight freight, String operator) {
+        // 深挖二十三轮：管线参数数值校验（divisor≤0 体积重静默归 0、负值改写计费）
+        FreightParamValidator.validatePipelineParams("物流费「" + freight.getName() + "」",
+                freight.getDivisor(), freight.getOverageUnitPrice(), freight.getOverageMaxWeight(),
+                freight.getVolumetricVolumeThreshold(), freight.getVolumetricMultipleThreshold(),
+                freight.getVolumetricActualThreshold(), freight.getCarryStep(),
+                freight.getMinBillingWeight());
         freight.setTenantId(tenantId);
         freight.setCreatedBy(operator);
         freight.setUpdatedBy(operator);
@@ -258,6 +272,10 @@ public class FreightService {
         surcharge.setUpdatedBy(operator);
         surcharge = surchargeRepository.save(surcharge);
         replaceSurchargeSubRows(tenantId, surcharge.getId(), windows, provinceRates, operator);
+        // 深挖十八轮审计完整性：运费定价整包此前零审计，改价无从追责
+        auditService.record(tenantId, "EMPLOYEE", operator, "FREIGHT_SURCHARGE_CREATED",
+                "Freight", String.valueOf(freight.getId()),
+                "新增附加费「" + surcharge.getName() + "」物流费=" + freight.getName());
         return outcome(freight);
     }
 
@@ -312,7 +330,87 @@ public class FreightService {
         surcharge.setUpdatedBy(operator);
         surchargeRepository.save(surcharge);
         replaceSurchargeSubRows(tenantId, surcharge.getId(), windows, provinceRates, operator);
+        auditService.record(tenantId, "EMPLOYEE", operator, "FREIGHT_SURCHARGE_UPDATED",
+                "Freight", String.valueOf(freight.getId()),
+                "编辑附加费「" + surcharge.getName() + "」物流费=" + freight.getName());
         return outcome(freight);
+    }
+
+    /** 分区参数六字段符号校验（深挖二十三轮）：负值落负运费行；按方式必填不做
+     * （参数可先于方式切换预配，缺失时引擎回 OVERWEIGHT 明示）。 */
+    private void validateZoneParam(FreightZoneParam param) {
+        String owner = "分区参数「" + param.getZoneCode() + "」";
+        FreightParamValidator.requireNonNegative(owner, "基础费", param.getBaseFee());
+        FreightParamValidator.requireNonNegative(owner, "单价", param.getUnitPrice());
+        FreightParamValidator.requireNonNegative(owner, "最低收费", param.getMinCharge());
+        FreightParamValidator.requireNonNegative(owner, "首重", param.getFirstWeight());
+        FreightParamValidator.requireNonNegative(owner, "首重价", param.getFirstPrice());
+        FreightParamValidator.requireNonNegative(owner, "续重单价", param.getContinuedUnitPrice());
+    }
+
+    /**
+     * 附加费数值矩阵校验（深挖二十三轮，§145 登记）：按 category×calcType×
+     * conditionType 必填+非负——此前 PER_WEIGHT amount=null 计费 NPE、FIXED
+     * amount=null 静默不收、PERCENT/TAX ratePct=null 静默按 0 落行、负额
+     * 冲减应收、EXTERNAL 燃油无表静默 0 且抑制方案级燃油。保险基数死规则：
+     * 保险金额无单据录入字段、实扣恒 0，启用保存明示拒绝（停用保存放行，
+     * 存量可编辑关闭；枚举与试算路径保留，字段落地后放开）；pctBase 类目
+     * 白名单外组合引擎静默按基础运费算，保存期拒绝不静默改义。
+     */
+    private void validateSurchargeNumbers(Long tenantId, FreightSurcharge s) {
+        String owner = "附加费「" + s.getName() + "」";
+        FreightSurcharge.Category category = s.getCategory() == null
+                ? FreightSurcharge.Category.GENERAL : s.getCategory();
+        FreightSurcharge.CalcType calcType = s.getCalcType() == null
+                ? FreightSurcharge.CalcType.FIXED : s.getCalcType();
+        FreightParamValidator.requireNonNegative(owner, "金额", s.getAmount());
+        FreightParamValidator.requireNonNegative(owner, "比例", s.getRatePct());
+        FreightParamValidator.requireNonNegative(owner, "住宅额", s.getResidentialAmount());
+        FreightParamValidator.requireNonNegative(owner, "商业额", s.getCommercialAmount());
+        FreightParamValidator.requireNonNegative(owner, "折扣系数", s.getDiscountFactor());
+        FreightParamValidator.requireNonNegative(owner, "最低计费重", s.getMinBillingWeight());
+        // 深挖二十七轮：ADDRESS_TYPE 仅 GENERAL 地址定价；FUEL/TAX 引擎忽略地址额
+        // 只用比例/费率表，此前存成死配置实扣恒 0 且抑制方案级燃油。
+        if (s.getConditionType() == FreightSurcharge.ConditionType.ADDRESS_TYPE
+                && category != FreightSurcharge.Category.GENERAL) {
+            throw FreightParamValidator.invalid(owner + "地址类型条件仅适用于一般附加费，"
+                    + category + " 类目引擎不消费住宅/商业额（死配置），保存拒绝");
+        }
+        if (s.getConditionType() == FreightSurcharge.ConditionType.ADDRESS_TYPE) {
+            FreightParamValidator.requirePresentNonNegative(owner, "住宅额", s.getResidentialAmount());
+            FreightParamValidator.requirePresentNonNegative(owner, "商业额", s.getCommercialAmount());
+        } else if (category == FreightSurcharge.Category.FUEL
+                && s.getRateSource() == FreightSurcharge.RateSource.EXTERNAL) {
+            if (s.getRateTableId() == null) {
+                throw FreightParamValidator.invalid(owner + "外挂燃油费率表不能为空");
+            }
+            fuelRateTableRepository.findByTenantIdAndId(tenantId, s.getRateTableId())
+                    .orElseThrow(() -> FreightParamValidator.invalid(
+                            owner + "外挂燃油费率表不存在: " + s.getRateTableId()));
+        } else if (calcType == FreightSurcharge.CalcType.PERCENT
+                || category == FreightSurcharge.Category.TAX
+                || category == FreightSurcharge.Category.FUEL) {
+            FreightParamValidator.requirePresentNonNegative(owner, "比例", s.getRatePct());
+        } else {
+            FreightParamValidator.requirePresentNonNegative(owner, "金额", s.getAmount());
+        }
+        if (s.getPctBase() != null) {
+            boolean allowed = switch (category) {
+                case GENERAL, FUEL -> s.getPctBase() == FreightSurcharge.PercentBase.BASE_FREIGHT
+                        || s.getPctBase() == FreightSurcharge.PercentBase.FREIGHT_INCL_SURCHARGES;
+                case TAX -> s.getPctBase() == FreightSurcharge.PercentBase.BASE_FREIGHT
+                        || s.getPctBase() == FreightSurcharge.PercentBase.FREIGHT_INCL_SURCHARGES_AND_FUEL
+                        || s.getPctBase() == FreightSurcharge.PercentBase.INSURED_AMOUNT;
+            };
+            if (!allowed) {
+                throw FreightParamValidator.invalid(owner + "百分比基数与类目不匹配: "
+                        + category + "/" + s.getPctBase() + "（引擎将静默按基础运费计，保存拒绝）");
+            }
+            if (s.getPctBase() == FreightSurcharge.PercentBase.INSURED_AMOUNT && s.isEnabled()) {
+                throw FreightParamValidator.invalid(owner
+                        + "保险金额基数无单据录入字段、实扣恒为 0，暂禁止保存启用（字段落地后放开）");
+            }
+        }
     }
 
     /** 附加费保存/编辑共用校验：子行必填与省州重复、calcFuel 前置（excludeId 为编辑自身，校验时不计）。 */
@@ -320,6 +418,7 @@ public class FreightService {
                                    List<com.fleexspace.billing.freight.domain.SurchargeWindow> windows,
                                    List<com.fleexspace.billing.freight.domain.SurchargeProvinceRate> provinceRates,
                                    Long excludeId) {
+        validateSurchargeNumbers(tenantId, surcharge);
         // D-20-01 同类排查：生效窗口起止、省州费率的省份/费率均落 NOT NULL 列且无自然
         // 缺省——省略须明示拦截（400），不许直传 null 落库回 500。
         for (var w : windows == null ? List.<com.fleexspace.billing.freight.domain.SurchargeWindow>of() : windows) {
@@ -337,6 +436,9 @@ public class FreightService {
             // 请求内省份重复前置拦截（第十九支 DB 兜底 uq_bl_surcharge_province_rate 的
             // 服务层配合）：同省两行计费命中不确定，保存前明示 400，不许落库撞约束回 500。
             // 精确等值口径与 DB 唯一约束及计费命中 String.equals 一致，不做大小写/空白归一。
+            // 深挖二十三轮：省州费率负值落负税行，保存期拦截
+            FreightParamValidator.requireNonNegative(
+                    "附加费「" + surcharge.getName() + "」", "省州费率", r.getRatePct());
             if (!seenProvinces.add(r.getProvince())) {
                 throw new BizException(ErrorCode.VALIDATION_FAILED,
                         "附加费「" + surcharge.getName() + "」省州费率省份重复: " + r.getProvince()
@@ -425,7 +527,11 @@ public class FreightService {
         link.setFreightId(freightId);
         link.setCreatedBy(operator);
         link.setUpdatedBy(operator);
-        return planFreightRepository.save(link);
+        link = planFreightRepository.save(link);
+        auditService.record(tenantId, "EMPLOYEE", operator, "FREIGHT_ATTACHED_TO_PLAN",
+                "PricingPlan", String.valueOf(planId),
+                "方案挂载物流费「" + freight.getName() + "」渠道=" + freight.getChannelCode());
+        return link;
     }
 
     /**
@@ -443,6 +549,8 @@ public class FreightService {
                 .findFirst()
                 .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "方案未挂载该物流费，无法解绑"));
         planFreightRepository.deleteByTenantIdAndPlanIdAndFreightId(tenantId, planId, freightId);
+        auditService.record(tenantId, "EMPLOYEE", operator, "FREIGHT_DETACHED_FROM_PLAN",
+                "PricingPlan", String.valueOf(planId), "方案解绑物流费 freightId=" + freightId);
         return link;
     }
 
@@ -481,6 +589,7 @@ public class FreightService {
     @Transactional
     public FreightZoneParam saveZoneParam(Long tenantId, FreightBand.OwnerType ownerType, Long ownerId,
                                           FreightZoneParam input, String operator) {
+        validateZoneParam(input);
         assertParamOwner(tenantId, ownerType, ownerId);
         FreightZoneParam param = paramRepository
                 .findByTenantIdAndOwnerTypeAndOwnerIdAndZoneCode(tenantId, ownerType, ownerId, input.getZoneCode())
@@ -612,6 +721,7 @@ public class FreightService {
     /** 供段表/参数直写（公式型/首续重参数维护走此入口，段表导入走 BandImportService）。 */
     @Transactional
     public void saveZoneParam(Long tenantId, FreightZoneParam param, String operator) {
+        validateZoneParam(param);
         param.setTenantId(tenantId);
         param.setCreatedBy(operator);
         param.setUpdatedBy(operator);

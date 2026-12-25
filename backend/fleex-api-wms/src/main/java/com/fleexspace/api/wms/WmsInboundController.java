@@ -1,5 +1,6 @@
 package com.fleexspace.api.wms;
 
+import com.fleexspace.api.wms.service.WmsActorResolver;
 import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.inbound.domain.ClaimOrder;
 import com.fleexspace.inbound.domain.InboundBox;
@@ -58,6 +59,7 @@ public class WmsInboundController {
     private final ReturnService returnService;
     private final InboundSettingsService inboundSettingsService;
     private final TransshipmentGuardService transshipmentGuardService;
+    private final WmsActorResolver actorResolver;
 
     public WmsInboundController(ArrivalScanService arrivalScanService, InboundService inboundService,
                                 InboundQueryService inboundQueryService, PutawayService putawayService,
@@ -66,7 +68,7 @@ public class WmsInboundController {
                                 ClaimQueryService claimQueryService,
                                 ReturnService returnService,
                                 InboundSettingsService inboundSettingsService,
-                                TransshipmentGuardService transshipmentGuardService) {
+                                TransshipmentGuardService transshipmentGuardService, WmsActorResolver actorResolver) {
         this.arrivalScanService = arrivalScanService;
         this.inboundService = inboundService;
         this.inboundQueryService = inboundQueryService;
@@ -77,6 +79,7 @@ public class WmsInboundController {
         this.returnService = returnService;
         this.inboundSettingsService = inboundSettingsService;
         this.transshipmentGuardService = transshipmentGuardService;
+        this.actorResolver = actorResolver;
     }
 
     // ---------------------------------------------------------- 入库单列表（契约 WMS v1.0.2 新增）
@@ -104,9 +107,11 @@ public class WmsInboundController {
 
     @PostMapping("/arrival-scans")
     public ApiResponse<ArrivalScanService.ScanResult> scan(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                           @RequestHeader(value = "Authorization", required = false) String authorization,
                                                            @RequestParam Long warehouseId,
                                                            @RequestParam @NotBlank(message = "条码不能为空") String barcode) {
-        return ApiResponse.ok(arrivalScanService.scan(tenantId, warehouseId, barcode, "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(arrivalScanService.scan(tenantId, warehouseId, barcode, operator));
     }
 
     public record ReceiveLineRequest(@NotNull(message = "入库单行不能为空") Long lineId, int qty) {
@@ -118,12 +123,14 @@ public class WmsInboundController {
 
     @PostMapping("/inbound-orders/receive")
     public ApiResponse<InboundOrder> receive(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                             @RequestHeader(value = "Authorization", required = false) String authorization,
                                              @Valid @RequestBody ReceiveRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         InboundService.ReceiveCommand cmd = new InboundService.ReceiveCommand(req.orderId(),
                 req.lines() == null ? List.of() : req.lines().stream()
                         .map(l -> new InboundService.ReceiveLine(l.lineId(), l.qty())).toList(),
                 req.confirmOverReceipt());
-        return ApiResponse.ok(inboundService.receive(tenantId, cmd, "wms-operator"));
+        return ApiResponse.ok(inboundService.receive(tenantId, cmd, operator));
     }
 
     public record ReceiveBoxRequest(@NotNull(message = "入库单不能为空") Long orderId, @NotBlank(message = "箱唛号不能为空") String boxMarkNo, @NotNull(message = "产品不能为空") Long productId,
@@ -132,23 +139,29 @@ public class WmsInboundController {
 
     @PostMapping("/inbound-orders/receive-box")
     public ApiResponse<InboundBox> receiveBox(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                              @RequestHeader(value = "Authorization", required = false) String authorization,
                                               @Valid @RequestBody ReceiveBoxRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(inboundService.receiveBox(tenantId, req.orderId(), req.boxMarkNo(), req.productId(),
                 req.qty(), req.confirmOverReceipt(),
-                req.boxBarcode() == null ? req.boxMarkNo() : req.boxBarcode(), req.asBox(), "wms-operator"));
+                req.boxBarcode() == null ? req.boxMarkNo() : req.boxBarcode(), req.asBox(), operator));
     }
 
     @PostMapping("/inbound-orders/{id}/finish-receiving")
     public ApiResponse<InboundOrder> finishReceiving(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                     @RequestHeader(value = "Authorization", required = false) String authorization,
                                                      @PathVariable Long id) {
-        return ApiResponse.ok(inboundService.finishReceiving(tenantId, id, "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(inboundService.finishReceiving(tenantId, id, operator));
     }
 
     @PostMapping("/inbound-orders/{orderId}/topup")
     public ApiResponse<PutawayOrder> receiveTopup(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                  @RequestHeader(value = "Authorization", required = false) String authorization,
                                                   @PathVariable Long orderId, @RequestParam Long lineId,
                                                   @RequestParam int qty) {
-        return ApiResponse.ok(inboundService.receiveTopup(tenantId, orderId, lineId, qty, "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(inboundService.receiveTopup(tenantId, orderId, lineId, qty, operator));
     }
 
     // ---------------------------------------------------------- 上架
@@ -183,10 +196,12 @@ public class WmsInboundController {
 
     @PostMapping("/putaway-orders/{id}/complete-line")
     public ApiResponse<PutawayOrder> completePutawayLine(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                         @RequestHeader(value = "Authorization", required = false) String authorization,
                                                          @PathVariable Long id,
                                                          @Valid @RequestBody CompletePutawayLineRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(putawayService.completeLine(tenantId, id, req.lineId(), req.locationId(), req.qty(),
-                "wms-operator"));
+                operator));
     }
 
     // ---------------------------------------------------------- 新品维护
@@ -203,10 +218,12 @@ public class WmsInboundController {
 
     @PostMapping("/new-products/{productId}/maintain")
     public ApiResponse<Product> maintainProduct(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                @RequestHeader(value = "Authorization", required = false) String authorization,
                                                 @PathVariable Long productId,
                                                 @Valid @RequestBody MaintainProductRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(newProductService.maintain(tenantId, productId, req.lengthCm(), req.widthCm(),
-                req.heightCm(), req.weightKg(), "wms-operator"));
+                req.heightCm(), req.weightKg(), operator));
     }
 
     // ---------------------------------------------------------- 认领
@@ -236,11 +253,13 @@ public class WmsInboundController {
 
     @PostMapping("/claims")
     public ApiResponse<ClaimOrder> createClaim(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                               @RequestHeader(value = "Authorization", required = false) String authorization,
                                                @Valid @RequestBody CreateClaimRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         ClaimService.CreateClaimCommand cmd = new ClaimService.CreateClaimCommand(
                 req.warehouseId(), req.trackingNo(), req.operationType(), req.customerId(),
                 req.stagingLocationId(), req.remark(), req.imageUrls(), req.expiryDate());
-        return ApiResponse.ok(claimService.createClaim(tenantId, cmd, "wms-operator"));
+        return ApiResponse.ok(claimService.createClaim(tenantId, cmd, operator));
     }
 
     @GetMapping("/claims/{id}")
@@ -250,49 +269,59 @@ public class WmsInboundController {
 
     @PostMapping("/claims/{id}/convert-to-return")
     public ApiResponse<ReturnOrder> convertToReturn(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                    @RequestHeader(value = "Authorization", required = false) String authorization,
                                                     @PathVariable Long id) {
-        return ApiResponse.ok(claimService.convertToReturnOrder(tenantId, id, "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(claimService.convertToReturnOrder(tenantId, id, operator));
     }
 
     @PostMapping("/claims/{id}/convert-to-fba-inbound")
     public ApiResponse<InboundOrder> convertToFbaInbound(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                         @RequestHeader(value = "Authorization", required = false) String authorization,
                                                          @PathVariable Long id) {
-        return ApiResponse.ok(claimService.convertToFbaInbound(tenantId, id, "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(claimService.convertToFbaInbound(tenantId, id, operator));
     }
 
     // ---------------------------------------------------------- 退件作业
 
     @PostMapping("/return-orders/{id}/register-arrival")
     public ApiResponse<ReturnOrder> registerArrival(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                    @RequestHeader(value = "Authorization", required = false) String authorization,
                                                     @PathVariable Long id) {
-        return ApiResponse.ok(returnService.registerArrival(tenantId, id, "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(returnService.registerArrival(tenantId, id, operator));
     }
 
     public record CountRequest(@NotNull(message = "退货单行不能为空") Long lineId, int goodQty, int defectiveQty) {
     }
 
     @PostMapping("/return-orders/{id}/count")
-    public ApiResponse<ReturnOrder> count(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+    public ApiResponse<ReturnOrder> count(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id,
                                           @Valid @RequestBody CountRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(returnService.count(tenantId, id, req.lineId(), req.goodQty(), req.defectiveQty(),
-                "wms-operator"));
+                operator));
     }
 
     @PostMapping("/return-orders/{id}/close-counting")
     public ApiResponse<ReturnOrder> closeCounting(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                  @RequestHeader(value = "Authorization", required = false) String authorization,
                                                   @PathVariable Long id,
                                                   @RequestParam(defaultValue = "false") boolean confirm) {
-        return ApiResponse.ok(returnService.closeCounting(tenantId, id, confirm, "wms-operator"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(returnService.closeCounting(tenantId, id, confirm, operator));
     }
 
     public record ProcessPartRequest(@NotNull(message = "退货单行不能为空") Long lineId, @NotNull(message = "库位不能为空") Long locationId) {
     }
 
     @PostMapping("/return-orders/{id}/process-good")
-    public ApiResponse<ReturnOrder> processGood(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+    public ApiResponse<ReturnOrder> processGood(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id,
                                                 @Valid @RequestBody ProcessPartRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(returnService.processGoodPart(tenantId, id, req.lineId(), req.locationId(),
-                "wms-operator"));
+                operator));
     }
 
     public record ProcessDefectiveRequest(@NotNull(message = "退货单行不能为空") Long lineId,
@@ -303,10 +332,12 @@ public class WmsInboundController {
 
     @PostMapping("/return-orders/{id}/process-defective")
     public ApiResponse<ReturnOrder> processDefective(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                     @RequestHeader(value = "Authorization", required = false) String authorization,
                                                      @PathVariable Long id,
                                                      @Valid @RequestBody ProcessDefectiveRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(returnService.processDefectivePart(tenantId, id, req.lineId(), req.dispositionCode(),
-                req.locationId(), req.destination(), "wms-operator"));
+                req.locationId(), req.destination(), operator));
     }
 
     public record RequestDestructionRequest(@NotNull(message = "退货单行不能为空") Long lineId, @NotNull(message = "库位不能为空") Long locationId, boolean confirmed) {
@@ -314,22 +345,25 @@ public class WmsInboundController {
 
     @PostMapping("/return-orders/{id}/request-destruction")
     public ApiResponse<com.fleexspace.inbound.domain.DestructionAudit> requestDestruction(
-            @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+            @RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id,
             @Valid @RequestBody RequestDestructionRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(returnService.requestDestruction(tenantId, id, req.lineId(), req.locationId(),
-                req.confirmed(), "wms-operator"));
+                req.confirmed(), operator));
     }
 
     @PostMapping("/destruction-audits/{auditId}/approve")
     public ApiResponse<com.fleexspace.inbound.domain.DestructionAudit> approveDestruction(
-            @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long auditId) {
-        return ApiResponse.ok(returnService.approveDestruction(tenantId, auditId, "wms-operator"));
+            @RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long auditId) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(returnService.approveDestruction(tenantId, auditId, operator));
     }
 
     @PostMapping("/destruction-audits/{auditId}/reject")
     public ApiResponse<com.fleexspace.inbound.domain.DestructionAudit> rejectDestruction(
-            @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long auditId) {
-        return ApiResponse.ok(returnService.rejectDestruction(tenantId, auditId, "wms-operator"));
+            @RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long auditId) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(returnService.rejectDestruction(tenantId, auditId, operator));
     }
 
     // ---------------------------------------------------------- 入库设置（仓库级，契约 WMS v1.0.10 新增）
@@ -351,9 +385,11 @@ public class WmsInboundController {
     /** 超收开关设置（TC-WP04-002 开启腿）：开启后收货超收仍须收货员二次确认（服务层双闸口径不变）。 */
     @PostMapping("/inbound-settings/over-receipt")
     public ApiResponse<InboundWarehouseSettings> setOverReceipt(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                                @RequestHeader(value = "Authorization", required = false) String authorization,
                                                                 @Valid @RequestBody SetOverReceiptRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(inboundSettingsService.setAllowOverReceipt(tenantId, req.warehouseId(),
-                req.allowOverReceipt(), "wms-operator"));
+                req.allowOverReceipt(), operator));
     }
 
     // ---------------------------------------------------------- 转运选箱引导（契约 WMS v1.0.10 新增）

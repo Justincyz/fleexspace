@@ -10,7 +10,10 @@ import com.fleexspace.inbound.domain.InboundOrder;
 import com.fleexspace.inbound.domain.ReturnOrder;
 import com.fleexspace.inbound.repo.InboundLineRepository;
 import com.fleexspace.inbound.repo.InboundOrderRepository;
+import com.fleexspace.inbound.repo.PutawayLineRepository;
+import com.fleexspace.inbound.repo.PutawayOrderRepository;
 import com.fleexspace.inbound.repo.ReturnLineRepository;
+import com.fleexspace.inbound.service.InboundFeeCalculator;
 import com.fleexspace.inbound.service.FeeDocumentEnricher;
 import com.fleexspace.outbound.domain.OutboundOrder;
 import com.fleexspace.outbound.repo.OutboundLineRepository;
@@ -54,10 +57,13 @@ public class BillingFeeDocumentEnricher implements FeeDocumentEnricher {
     private final OutboundLineRepository outboundLineRepository;
     private final OutboundParcelRepository outboundParcelRepository;
     private final ReturnLineRepository returnLineRepository;
+    private final PutawayOrderRepository putawayOrderRepository;
+    private final PutawayLineRepository putawayLineRepository;
     private final com.fleexspace.inbound.repo.ReturnOrderRepository returnOrderRepository;
     private final com.fleexspace.inbound.repo.DefectiveDisposalRepository defectiveDisposalRepository;
     private final com.fleexspace.inbound.repo.ExceptionParcelRepository exceptionParcelRepository;
     private final com.fleexspace.inbound.repo.DispositionStateRepository dispositionStateRepository;
+    private final com.fleexspace.platform.service.WarningEventService warningEventService;
 
     public BillingFeeDocumentEnricher(PricingPlanService planService,
                                       FeeCalculationService calculationService,
@@ -70,10 +76,13 @@ public class BillingFeeDocumentEnricher implements FeeDocumentEnricher {
                                       OutboundLineRepository outboundLineRepository,
                                       OutboundParcelRepository outboundParcelRepository,
                                       ReturnLineRepository returnLineRepository,
+                                      PutawayOrderRepository putawayOrderRepository,
+                                      PutawayLineRepository putawayLineRepository,
                                       com.fleexspace.inbound.repo.ReturnOrderRepository returnOrderRepository,
                                       com.fleexspace.inbound.repo.DefectiveDisposalRepository defectiveDisposalRepository,
                                       com.fleexspace.inbound.repo.ExceptionParcelRepository exceptionParcelRepository,
-                                      com.fleexspace.inbound.repo.DispositionStateRepository dispositionStateRepository) {
+                                      com.fleexspace.inbound.repo.DispositionStateRepository dispositionStateRepository,
+                                      com.fleexspace.platform.service.WarningEventService warningEventService) {
         this.planService = planService;
         this.calculationService = calculationService;
         this.freightCalculationService = freightCalculationService;
@@ -85,10 +94,13 @@ public class BillingFeeDocumentEnricher implements FeeDocumentEnricher {
         this.outboundLineRepository = outboundLineRepository;
         this.outboundParcelRepository = outboundParcelRepository;
         this.returnLineRepository = returnLineRepository;
+        this.putawayOrderRepository = putawayOrderRepository;
+        this.putawayLineRepository = putawayLineRepository;
         this.returnOrderRepository = returnOrderRepository;
         this.defectiveDisposalRepository = defectiveDisposalRepository;
         this.exceptionParcelRepository = exceptionParcelRepository;
         this.dispositionStateRepository = dispositionStateRepository;
+        this.warningEventService = warningEventService;
     }
 
     @Override
@@ -108,6 +120,25 @@ public class BillingFeeDocumentEnricher implements FeeDocumentEnricher {
         if (receivable.kind() == PricingPlanService.ResolutionKind.FOUND) {
             doc.setPlanId(receivable.plan().getId());
             doc.setCurrency(receivable.plan().getCurrency());
+            // 深挖二十三轮生成侧未定价门控（§145 登记）：此前 UNZONED/OVERWEIGHT
+            // 静默丢物流费行、单据照常 BILLED 过账漏收无落点（提交校验覆盖源为
+            // 全租户并集、校验/生成计费重不同源、提交后改配置三路可达）。现以
+            // 同源事实复算：未定价保留方案落痕与操作费行、不转 BILLED 不过账
+            // （沿无方案 UNBILLED 先例），落 FREIGHT_UNPRICED 预警；配置修正后
+            // 重新计费全额过账出清。NO_FREIGHT（未挂渠道）维持合法不计。
+            if (doc.getSourceType() == FeeDocument.SourceType.OUTBOUND) {
+                RebuiltFacts rebuilt = rebuildFacts(doc);
+                if (rebuilt != null && rebuilt.freightFacts() != null) {
+                    FreightCalculationService.FreightResult freight = freightCalculationService
+                            .calculate(tenantId, receivable.plan(), rebuilt.freightFacts());
+                    if (freight.status() == FreightCalculationService.Status.UNZONED
+                            || freight.status() == FreightCalculationService.Status.OVERWEIGHT) {
+                        recordFreightUnpriced(doc, freight);
+                        enrichCostSide(doc, operator);
+                        return;
+                    }
+                }
+            }
             BigDecimal settlement = doc.getLines().stream()
                     .filter(l -> l.getSide() != FeeDocumentLine.Side.COST)
                     .map(FeeDocumentLine::getAmount)
@@ -118,6 +149,24 @@ public class BillingFeeDocumentEnricher implements FeeDocumentEnricher {
             ledgerService.postFeeCharge(tenantId, doc, operator);
         }
         enrichCostSide(doc, operator);
+    }
+
+    /** 未定价预警落点（异常必有落点）：同费用单未处理预警去重。 */
+    private void recordFreightUnpriced(FeeDocument doc,
+                                       FreightCalculationService.FreightResult freight) {
+        String key = "feeDoc=" + doc.getDocNo();
+        boolean already = warningEventService.listByCustomer(doc.getTenantId(), doc.getCustomerId())
+                .stream().anyMatch(w -> "FREIGHT_UNPRICED".equals(w.getWarningType())
+                        && !w.isHandled() && w.getMessage() != null
+                        && w.getMessage().contains(key));
+        if (already) {
+            return;
+        }
+        warningEventService.record(doc.getTenantId(), "FREIGHT_UNPRICED", doc.getCustomerId(),
+                "出库物流费未定价（" + freight.status() + "）" + key
+                        + " outboundId=" + doc.getSourceId()
+                        + " warnings=" + freight.warnings()
+                        + "（费用单保持未计费未过账，修正分区/段表配置后重新计费出清）");
     }
 
     /**
@@ -136,12 +185,15 @@ public class BillingFeeDocumentEnricher implements FeeDocumentEnricher {
                 doc.getCustomerId(), doc.getWarehouseId(), PricingPlan.Type.PAYABLE, businessDate);
         if (payable.kind() != PricingPlanService.ResolutionKind.FOUND) {
             doc.setCostStatus(FeeDocument.CostStatus.NOT_CALCULATED);
+            // 深挖二十轮：转未计成本须清旧成本额，不呈现陈旧成本
+            doc.setCostTotalAmount(null);
             doc.setCostNote(COST_NOT_CALCULATED_NOTE);
             return;
         }
         RebuiltFacts rebuilt = rebuildFacts(doc);
         if (rebuilt == null || rebuilt.facts() == null) {
             doc.setCostStatus(FeeDocument.CostStatus.NOT_CALCULATED);
+            doc.setCostTotalAmount(null);
             doc.setCostNote(COST_NOT_CALCULATED_NOTE);
             return;
         }
@@ -154,10 +206,13 @@ public class BillingFeeDocumentEnricher implements FeeDocumentEnricher {
             case RENT -> Set.of();
         };
         BigDecimal costTotal = BigDecimal.ZERO;
+        java.util.List<FeeDocumentLine> addedCostLines = new java.util.ArrayList<>();
         for (FeeCalculationService.CalculatedLine line : calculationService
                 .calculate(tenantId, payable.plan(), rebuilt.facts(), categories)) {
-            doc.getLines().add(costLine(tenantId, operator, line.feeItemId(), line.feeItemName(), line.qty(),
-                    line.unitPrice(), line.amount(), line.calcTrace()));
+            FeeDocumentLine costLine = costLine(tenantId, operator, line.feeItemId(),
+                    line.feeItemName(), line.qty(), line.unitPrice(), line.amount(), line.calcTrace());
+            doc.getLines().add(costLine);
+            addedCostLines.add(costLine);
             costTotal = costTotal.add(line.amount());
         }
         // 物流费成本侧重放（WP-09 补齐 WP-08 留项）：仅出库单，应付方案挂载的物流费按同一事实重演
@@ -170,6 +225,16 @@ public class BillingFeeDocumentEnricher implements FeeDocumentEnricher {
                             line.amount(), "成本侧物流费重放：" + line.calcTrace()));
                     costTotal = costTotal.add(line.amount());
                 }
+            } else if (freight.status() == FreightCalculationService.Status.UNZONED
+                    || freight.status() == FreightCalculationService.Status.OVERWEIGHT) {
+                // 深挖二十三轮：成本侧未定价此前丢行后无条件标 CALCULATED，
+                // 利润按缺成本虚高。现撤本次成本行、标未计成本明示状态。
+                doc.getLines().removeAll(addedCostLines);
+                doc.setCostStatus(FeeDocument.CostStatus.NOT_CALCULATED);
+                doc.setCostTotalAmount(null);
+                doc.setCostNote("未计成本：应付物流费未定价（" + freight.status()
+                        + "），利润口径不可用（修正配置后重新计费）");
+                return;
             }
         }
         doc.setCostTotalAmount(costTotal.setScale(4, RoundingMode.HALF_UP));
@@ -215,6 +280,19 @@ public class BillingFeeDocumentEnricher implements FeeDocumentEnricher {
     }
 
     public RebuiltFacts rebuildFacts(FeeDocument doc) {
+        RebuiltFacts rebuilt = rebuildFactsAtToday(doc);
+        if (rebuilt == null || doc.getBusinessDate() == null) {
+            return rebuilt;
+        }
+        // 深挖二十轮：重建事实业务日恒为今天，跨附加费窗口/燃油期重算金额漂移；
+        // 以单据业务日覆盖（方案解析本就按业务日，事实须同日）
+        return new RebuiltFacts(
+                rebuilt.facts() == null ? null : rebuilt.facts().withBusinessDate(doc.getBusinessDate()),
+                rebuilt.freightFacts() == null ? null
+                        : rebuilt.freightFacts().withBusinessDate(doc.getBusinessDate()));
+    }
+
+    private RebuiltFacts rebuildFactsAtToday(FeeDocument doc) {
         Long tenantId = doc.getTenantId();
         return switch (doc.getSourceType()) {
             case INBOUND -> {
@@ -222,8 +300,41 @@ public class BillingFeeDocumentEnricher implements FeeDocumentEnricher {
                 if (order == null) {
                     yield null;
                 }
-                yield new RebuiltFacts(factsFactory.forInboundLines(tenantId, order,
-                        inboundLineRepository.findByTenantIdAndInboundOrderId(tenantId, order.getId())), null);
+                // 深挖二十轮：事实重建与生成侧同口径（§142 只修生成侧）——此前不分
+                // 主单/补充单按实收全量重建，成本侧重演与重新计费把补收量双收。
+                // 补充单（supplementary，sourceRef=补收上架单号）：基数 = 该补收
+                // 上架单计划量、箱数 0；找不到对应上架单回 null（未计成本明示，
+                // 不拿全单实收冒充）。主单：实收扣全部补收计划量。
+                var putaways = putawayOrderRepository
+                        .findByTenantIdAndInboundOrderId(tenantId, order.getId());
+                if (doc.isSupplementary()) {
+                    var topup = putaways.stream()
+                            .filter(po -> po.isTopup() && po.getDocNo() != null
+                                    && po.getDocNo().equals(doc.getSourceRef()))
+                            .findFirst().orElse(null);
+                    if (topup == null) {
+                        yield null;
+                    }
+                    var basis = putawayLineRepository
+                            .findByTenantIdAndPutawayOrderId(tenantId, topup.getId()).stream()
+                            .map(pl -> new InboundFeeCalculator.QtyBasis(
+                                    pl.getProductId(), pl.getPlannedQty(), true))
+                            .toList();
+                    yield new RebuiltFacts(factsFactory.forInbound(tenantId, order, basis), null);
+                }
+                java.util.Map<Long, Integer> topupByProduct = new java.util.HashMap<>();
+                putaways.stream().filter(com.fleexspace.inbound.domain.PutawayOrder::isTopup)
+                        .forEach(po -> putawayLineRepository
+                                .findByTenantIdAndPutawayOrderId(tenantId, po.getId())
+                                .forEach(pl -> topupByProduct.merge(pl.getProductId(),
+                                        pl.getPlannedQty(), Integer::sum)));
+                var basis = inboundLineRepository
+                        .findByTenantIdAndInboundOrderId(tenantId, order.getId()).stream()
+                        .map(l -> new InboundFeeCalculator.QtyBasis(l.getProductId(),
+                                Math.max(0, l.getReceivedQty()
+                                        - topupByProduct.getOrDefault(l.getProductId(), 0))))
+                        .toList();
+                yield new RebuiltFacts(factsFactory.forInbound(tenantId, order, basis), null);
             }
             case OUTBOUND -> {
                 OutboundOrder order = outboundOrderRepository.findByTenantIdAndId(tenantId, doc.getSourceId()).orElse(null);

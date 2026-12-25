@@ -1,5 +1,6 @@
 package com.fleexspace.app.config;
 
+import com.fleexspace.billing.service.AttachmentOrphanReconcileService;
 import com.fleexspace.billing.service.CustomerCreditService;
 import com.fleexspace.billing.service.PricingPlanService;
 import com.fleexspace.billing.service.RentService;
@@ -57,6 +58,7 @@ public class ScheduledJobs {
     private final PlatformInventoryAutoPushService platformInventoryAutoPushService;
     private final PlatformHealthService platformHealthService;
     private final AttachmentCapacityService attachmentCapacityService;
+    private final AttachmentOrphanReconcileService attachmentOrphanReconcileService;
 
     @Value("${fleex.scheduling.jobs.claim-expiry.enabled:true}")
     private boolean claimExpiryEnabled;
@@ -76,6 +78,8 @@ public class ScheduledJobs {
     private boolean platformHealthEnabled;
     @Value("${fleex.scheduling.jobs.attachment-capacity.enabled:true}")
     private boolean attachmentCapacityEnabled;
+    @Value("${fleex.scheduling.jobs.attachment-orphan-reconcile.enabled:true}")
+    private boolean attachmentOrphanReconcileEnabled;
     @Value("${fleex.scheduling.jobs.platform-order-rules.enabled:true}")
     private boolean platformOrderRulesEnabled;
 
@@ -93,7 +97,8 @@ public class ScheduledJobs {
                          ForecastPoolService forecastPoolService,
                          PlatformInventoryAutoPushService platformInventoryAutoPushService,
                          PlatformHealthService platformHealthService,
-                         AttachmentCapacityService attachmentCapacityService) {
+                         AttachmentCapacityService attachmentCapacityService,
+                         AttachmentOrphanReconcileService attachmentOrphanReconcileService) {
         this.tenantRepository = tenantRepository;
         this.claimService = claimService;
         this.pricingPlanService = pricingPlanService;
@@ -109,6 +114,7 @@ public class ScheduledJobs {
         this.platformInventoryAutoPushService = platformInventoryAutoPushService;
         this.platformHealthService = platformHealthService;
         this.attachmentCapacityService = attachmentCapacityService;
+        this.attachmentOrphanReconcileService = attachmentOrphanReconcileService;
     }
 
     /** 认领单到期（创建 +30 天，WP-04 接续点）：每日 03:10 逐租户过期处理。 */
@@ -220,6 +226,22 @@ public class ScheduledJobs {
         }
         runPerTenant("attachment-capacity", tenantId ->
                 attachmentCapacityService.patrol(tenantId, OPERATOR).alertRaised() ? 1 : 0);
+    }
+
+    /**
+     * 附件卷孤儿对账（深挖二十三轮）：默认每日 08:50 全局一轮（键空间全局，
+     * 不逐租户）；dry-run 默认开，env 关闭后才真删超宽限期孤儿。
+     */
+    @Scheduled(cron = "${fleex.scheduling.jobs.attachment-orphan-reconcile.cron:0 50 8 * * *}")
+    public void reconcileAttachmentOrphans() {
+        if (!attachmentOrphanReconcileEnabled) {
+            return;
+        }
+        try {
+            attachmentOrphanReconcileService.reconcileConfigured(OPERATOR);
+        } catch (RuntimeException e) {
+            log.warn("附件孤儿对账失败", e);
+        }
     }
 
     /** 延时订单规则到期应用（TC-WP10-012）：默认每 10 分钟逐租户运行到期规则。 */

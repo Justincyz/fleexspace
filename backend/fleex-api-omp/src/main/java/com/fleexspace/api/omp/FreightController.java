@@ -1,5 +1,6 @@
 package com.fleexspace.api.omp;
 
+import com.fleexspace.api.omp.service.OmpActorResolver;
 import com.fleexspace.billing.freight.domain.Freight;
 import com.fleexspace.billing.freight.domain.FreightBand;
 import com.fleexspace.billing.freight.domain.FreightMethod;
@@ -53,16 +54,18 @@ public class FreightController {
     private final BandImportService bandImportService;
     private final FuelRateTableService fuelRateTableService;
     private final BillingTrialService trialService;
+    private final OmpActorResolver actorResolver;
 
     public FreightController(ZoneSchemeService zoneSchemeService, FreightTemplateService templateService,
                              FreightService freightService, BandImportService bandImportService,
-                             FuelRateTableService fuelRateTableService, BillingTrialService trialService) {
+                             FuelRateTableService fuelRateTableService, BillingTrialService trialService, OmpActorResolver actorResolver) {
         this.zoneSchemeService = zoneSchemeService;
         this.templateService = templateService;
         this.freightService = freightService;
         this.bandImportService = bandImportService;
         this.fuelRateTableService = fuelRateTableService;
         this.trialService = trialService;
+        this.actorResolver = actorResolver;
     }
 
     // ---------------------------------------------------------- 分区方案
@@ -86,19 +89,22 @@ public class FreightController {
 
     @PostMapping("/zone-schemes")
     public ApiResponse<ZoneSchemeService.SaveResult> saveZoneScheme(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                                    @RequestHeader(value = "Authorization", required = false) String authorization,
                                                                     @Valid @RequestBody SaveZoneSchemeRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(zoneSchemeService.saveScheme(tenantId, req.schemeId(), req.name(), req.country(),
-                toRowInputs(req.rows()), "omp-admin"));
+                toRowInputs(req.rows()), operator));
     }
 
     @PostMapping("/zone-schemes/quick-import")
     public ApiResponse<ZoneSchemeService.SaveResult> quickImportZoneScheme(
-            @RequestHeader("X-Tenant-Id") Long tenantId, @Valid @RequestBody SaveZoneSchemeRequest req) {
+            @RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @Valid @RequestBody SaveZoneSchemeRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(zoneSchemeService.quickImport(tenantId, req.schemeId(), req.name(), req.country(),
                 req.rows() == null ? "" : req.rows().stream()
                         .map(r -> r.zoneCode() + "," + nz(r.zipFrom()) + "," + nz(r.zipTo()))
                         .reduce((a, b) -> a + "\n" + b).orElse(""),
-                "omp-admin"));
+                operator));
     }
 
     @GetMapping("/zone-schemes/{id}/rows")
@@ -109,7 +115,7 @@ public class FreightController {
     // ---------------------------------------------------------- 运费模板
 
     public record SaveTemplateRequest(Long templateId, @NotBlank(message = "模板名称不能为空") String name, FreightMethod method,
-                                      WeightUnit unitSystem, int divisor, boolean weightCarry,
+                                      WeightUnit unitSystem, Integer divisor, boolean weightCarry,
                                       Long zoneSchemeId, BigDecimal overageUnitPrice,
                                       BigDecimal overageMaxWeight,
                                       com.fleexspace.billing.freight.domain.VolumetricTriggerMode volumetricTriggerMode,
@@ -126,13 +132,15 @@ public class FreightController {
 
     @PostMapping("/templates")
     public ApiResponse<FreightTemplate> saveTemplate(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                     @RequestHeader(value = "Authorization", required = false) String authorization,
                                                      @Valid @RequestBody SaveTemplateRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         FreightTemplateService.TemplateInput input = new FreightTemplateService.TemplateInput(
                 req.name(), req.method(), req.unitSystem(), req.divisor(), req.weightCarry(),
                 req.zoneSchemeId(), req.overageUnitPrice(), req.overageMaxWeight(),
                 req.volumetricTriggerMode(), req.volumetricVolumeThreshold(), req.volumetricMultipleThreshold(),
                 req.volumetricActualThreshold(), req.carryStep(), req.minBillingWeight());
-        return ApiResponse.ok(templateService.save(tenantId, req.templateId(), input, "omp-admin"));
+        return ApiResponse.ok(templateService.save(tenantId, req.templateId(), input, operator));
     }
 
     @GetMapping("/templates/{id}")
@@ -159,14 +167,18 @@ public class FreightController {
 
     @PostMapping("/freights/from-template")
     public ApiResponse<Freight> createFromTemplate(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                   @RequestHeader(value = "Authorization", required = false) String authorization,
                                                    @Valid @RequestBody CreateFromTemplateRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(freightService.createFromTemplate(tenantId, req.templateId(), req.name(),
-                req.channelCode(), "omp-admin"));
+                req.channelCode(), operator));
     }
 
     @PostMapping("/freights")
     public ApiResponse<Freight> createDirect(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                             @RequestHeader(value = "Authorization", required = false) String authorization,
                                              @Valid @RequestBody CreateFreightRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         Freight freight = new Freight();
         freight.setName(req.name());
         freight.setChannelCode(req.channelCode());
@@ -192,7 +204,7 @@ public class FreightController {
         freight.setVolumetricActualThreshold(req.volumetricActualThreshold());
         freight.setCarryStep(req.carryStep());
         freight.setMinBillingWeight(req.minBillingWeight());
-        return ApiResponse.ok(freightService.createDirect(tenantId, freight, "omp-admin"));
+        return ApiResponse.ok(freightService.createDirect(tenantId, freight, operator));
     }
 
     /** 物流费列表（QA B6 注记小项：此前无列表端点，场景只能凭回执 id 逐个回读）。 */
@@ -215,9 +227,11 @@ public class FreightController {
 
     @PostMapping("/freights/{id}/zone-rows")
     public ApiResponse<FreightService.SaveOutcome> replaceZoneRows(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                                   @RequestHeader(value = "Authorization", required = false) String authorization,
                                                                    @PathVariable Long id,
                                                                    @Valid @RequestBody List<ZoneRowRequest> rows) {
-        return ApiResponse.ok(freightService.replaceZoneRows(tenantId, id, toRowInputs(rows), "omp-admin"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(freightService.replaceZoneRows(tenantId, id, toRowInputs(rows), operator));
     }
 
     @GetMapping("/freights/{id}/sync-status")
@@ -228,8 +242,10 @@ public class FreightController {
 
     @PostMapping("/freights/{id}/sync-from-template")
     public ApiResponse<FreightService.SaveOutcome> syncFromTemplate(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                                    @RequestHeader(value = "Authorization", required = false) String authorization,
                                                                     @PathVariable Long id) {
-        return ApiResponse.ok(freightService.syncFromTemplate(tenantId, id, "omp-admin"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(freightService.syncFromTemplate(tenantId, id, operator));
     }
 
     @GetMapping("/freights/{id}/bands")
@@ -258,10 +274,12 @@ public class FreightController {
 
     @PostMapping("/templates/{id}/zone-params")
     public ApiResponse<FreightZoneParam> saveTemplateZoneParam(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                               @RequestHeader(value = "Authorization", required = false) String authorization,
                                                                @PathVariable Long id,
                                                                @Valid @RequestBody ZoneParamRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(freightService.saveZoneParam(tenantId, FreightBand.OwnerType.TEMPLATE, id,
-                toZoneParam(req), "omp-admin"));
+                toZoneParam(req), operator));
     }
 
     @GetMapping("/templates/{id}/zone-params")
@@ -272,10 +290,12 @@ public class FreightController {
 
     @PostMapping("/freights/{id}/zone-params")
     public ApiResponse<FreightZoneParam> saveFreightZoneParam(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                              @RequestHeader(value = "Authorization", required = false) String authorization,
                                                               @PathVariable Long id,
                                                               @Valid @RequestBody ZoneParamRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(freightService.saveZoneParam(tenantId, FreightBand.OwnerType.FREIGHT, id,
-                toZoneParam(req), "omp-admin"));
+                toZoneParam(req), operator));
     }
 
     @GetMapping("/freights/{id}/zone-params")
@@ -308,18 +328,21 @@ public class FreightController {
 
     @PostMapping("/freights/{id}/bands/import")
     public ApiResponse<BandImportService.ImportResult> importFreightBands(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                                          @RequestHeader(value = "Authorization", required = false) String authorization,
                                                                           @PathVariable Long id,
                                                                           @Valid @RequestBody ImportBandsRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(bandImportService.importBands(tenantId, FreightBand.OwnerType.FREIGHT, id,
-                req.targetUnit(), toImportRows(req), req.overwriteConfirmed(), "omp-admin"));
+                req.targetUnit(), toImportRows(req), req.overwriteConfirmed(), operator));
     }
 
     @PostMapping("/templates/{id}/bands/import")
     public ApiResponse<BandImportService.ImportResult> importTemplateBands(
-            @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+            @RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id,
             @Valid @RequestBody ImportBandsRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(bandImportService.importBands(tenantId, FreightBand.OwnerType.TEMPLATE, id,
-                req.targetUnit(), toImportRows(req), req.overwriteConfirmed(), "omp-admin"));
+                req.targetUnit(), toImportRows(req), req.overwriteConfirmed(), operator));
     }
 
     // ---------------------------------------------------------- 附加费
@@ -345,9 +368,11 @@ public class FreightController {
 
     @PostMapping("/surcharges")
     public ApiResponse<FreightService.SaveOutcome> saveSurcharge(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                                 @RequestHeader(value = "Authorization", required = false) String authorization,
                                                                  @Valid @RequestBody SaveSurchargeRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(freightService.saveSurcharge(tenantId, toSurcharge(req),
-                toWindows(req), toProvinceRates(req), "omp-admin"));
+                toWindows(req), toProvinceRates(req), operator));
     }
 
     /** 附加费按 id 回读（剩余契约面补齐）：本体 + 窗口 + 省州费率装配，不存在/他租户回 400 明示。 */
@@ -360,10 +385,12 @@ public class FreightController {
     /** 附加费按 id 编辑（剩余契约面补齐）：原地更新不新建，freightId 不可迁挂，子行全量替换。 */
     @PostMapping("/surcharges/{id}")
     public ApiResponse<FreightService.SaveOutcome> updateSurcharge(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                                   @RequestHeader(value = "Authorization", required = false) String authorization,
                                                                    @PathVariable Long id,
                                                                    @Valid @RequestBody SaveSurchargeRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(freightService.updateSurcharge(tenantId, id, toSurcharge(req),
-                toWindows(req), toProvinceRates(req), "omp-admin"));
+                toWindows(req), toProvinceRates(req), operator));
     }
 
     private FreightSurcharge toSurcharge(SaveSurchargeRequest req) {
@@ -437,16 +464,18 @@ public class FreightController {
 
     @PostMapping("/fuel-rate-tables")
     public ApiResponse<com.fleexspace.billing.freight.domain.FuelRateTable> createFuelTable(
-            @RequestHeader("X-Tenant-Id") Long tenantId, @Valid @RequestBody CreateFuelTableRequest req) {
-        return ApiResponse.ok(fuelRateTableService.createTable(tenantId, req.sourceCode(), req.name(), "omp-admin"));
+            @RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @Valid @RequestBody CreateFuelTableRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(fuelRateTableService.createTable(tenantId, req.sourceCode(), req.name(), operator));
     }
 
     @PostMapping("/fuel-rate-tables/{id}/rows")
     public ApiResponse<com.fleexspace.billing.freight.domain.FuelRateRow> appendFuelRow(
-            @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+            @RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id,
             @Valid @RequestBody AppendFuelRowRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(fuelRateTableService.appendRow(tenantId, id, req.periodFrom(), req.periodTo(),
-                req.ratePct(), "omp-admin"));
+                req.ratePct(), operator));
     }
 
     @GetMapping("/fuel-rate-tables/{id}/rows")
@@ -464,7 +493,7 @@ public class FreightController {
                                @NotNull(message = "业务日期不能为空") LocalDate businessDate, @NotNull(message = "实际重量不能为空") BigDecimal actualWeightKg,
                                BigDecimal lengthCm, BigDecimal widthCm, BigDecimal heightCm,
                                String recipientZip, String recipientCountry, String recipientState,
-                               FreightFacts.AddressType addressType, int qty, BigDecimal insuredAmount,
+                               FreightFacts.AddressType addressType, int qty, @PositiveOrZero(message = "保险金额不能为负") BigDecimal insuredAmount,
                                List<@NotNull(message = "逐箱重量不能为空") @PositiveOrZero(message = "逐箱重量不能为负") BigDecimal> boxWeightsLb) {
     }
 

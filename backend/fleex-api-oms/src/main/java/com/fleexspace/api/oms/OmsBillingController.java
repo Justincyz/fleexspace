@@ -244,7 +244,7 @@ public class OmsBillingController {
                                @NotNull(message = "业务日期不能为空") LocalDate businessDate, @NotNull(message = "实际重量不能为空") BigDecimal actualWeightKg,
                                BigDecimal lengthCm, BigDecimal widthCm, BigDecimal heightCm,
                                String recipientZip, String recipientCountry, String recipientState,
-                               FreightFacts.AddressType addressType, int qty, BigDecimal insuredAmount,
+                               FreightFacts.AddressType addressType, int qty, @PositiveOrZero(message = "保险金额不能为负") BigDecimal insuredAmount,
                                List<@NotNull(message = "逐箱重量不能为空") @PositiveOrZero(message = "逐箱重量不能为负") BigDecimal> boxWeightsLb) {
     }
 

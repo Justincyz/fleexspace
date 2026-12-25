@@ -1,5 +1,6 @@
 package com.fleexspace.api.wms;
 
+import com.fleexspace.api.wms.service.WmsActorResolver;
 import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.inbound.domain.DispositionState;
 import com.fleexspace.inbound.service.DispositionStateService;
@@ -30,9 +31,11 @@ import java.util.List;
 public class WmsDispositionStateController {
 
     private final DispositionStateService dispositionStateService;
+    private final WmsActorResolver actorResolver;
 
-    public WmsDispositionStateController(DispositionStateService dispositionStateService) {
+    public WmsDispositionStateController(DispositionStateService dispositionStateService, WmsActorResolver actorResolver) {
         this.dispositionStateService = dispositionStateService;
+        this.actorResolver = actorResolver;
     }
 
     @GetMapping
@@ -52,10 +55,12 @@ public class WmsDispositionStateController {
 
     @PostMapping
     public ApiResponse<DispositionState> create(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                @RequestHeader(value = "Authorization", required = false) String authorization,
                                                 @Valid @RequestBody CreateDispositionStateRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(dispositionStateService.create(tenantId, req.code(), req.name(), req.actionType(),
                 req.targetPart(), req.scope(), req.billingAction(), req.destinationRequired(), req.sortOrder(),
-                "wms-operator"));
+                operator));
     }
 
     public record UpdateDispositionStateRequest(String name, String billingAction,
@@ -65,9 +70,11 @@ public class WmsDispositionStateController {
 
     @PutMapping("/{id}")
     public ApiResponse<DispositionState> update(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                @RequestHeader(value = "Authorization", required = false) String authorization,
                                                 @PathVariable Long id,
                                                 @Valid @RequestBody UpdateDispositionStateRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(dispositionStateService.update(tenantId, id, req.name(), req.billingAction(),
-                req.destinationRequired(), req.sortOrder(), req.enabled(), "wms-operator"));
+                req.destinationRequired(), req.sortOrder(), req.enabled(), operator));
     }
 }

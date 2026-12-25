@@ -1,5 +1,6 @@
 package com.fleexspace.api.omp;
 
+import com.fleexspace.api.omp.service.OmpActorResolver;
 import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.platform.domain.ExchangeRate;
 import com.fleexspace.platform.service.AuditService;
@@ -35,21 +36,21 @@ import java.util.List;
  * <p>范围注记：品牌设置按 D0011 关闭、公告按 P0010 待批——两者服务层虽在，
  * 本控制器不设任何品牌/公告映射。汇率仅为自维护参考表：计费链无跨币种换算
  * （规格 §2.3 / P0008），本面不接任何计费路径。
- * 操作人沿本仓 REST 层过渡口径以固定标识落痕（与 WarningRuleController 同款），
- * 严格身份由令牌过滤器在部署口径下保证。
+ * 操作人经 OmpActorResolver 取令牌员工账号落痕（深挖二十五轮，legacy
+ * 无令牌回落 omp-admin）。
  */
 @RestController
 @RequestMapping("/api/omp/exchange-rates")
 public class ExchangeRateController {
 
-    private static final String OPERATOR = "omp-operator";
-
     private final SystemSettingService settingService;
     private final AuditService auditService;
+    private final OmpActorResolver actorResolver;
 
-    public ExchangeRateController(SystemSettingService settingService, AuditService auditService) {
+    public ExchangeRateController(SystemSettingService settingService, AuditService auditService, OmpActorResolver actorResolver) {
         this.settingService = settingService;
         this.auditService = auditService;
+        this.actorResolver = actorResolver;
     }
 
     /** 汇率回读视图：updatedAt = 上次更新时间（TC-WP01-014 留痕要求）。 */
@@ -81,15 +82,18 @@ public class ExchangeRateController {
     /** 汇率维护（新增/编辑同口径）：同币对已存在即原地更新，返回保存后视图。 */
     @PostMapping
     public ApiResponse<ExchangeRateView> save(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                              @RequestHeader(value = "Authorization", required = false) String authorization,
                                               @Valid @RequestBody SaveExchangeRateRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(ExchangeRateView.of(settingService.upsertRate(
-                tenantId, req.fromCurrency(), req.toCurrency(), req.rate(), OPERATOR)));
+                tenantId, req.fromCurrency(), req.toCurrency(), req.rate(), operator)));
     }
 
     /** 汇率删除：租户内不存在（含他租户 id）回 404「汇率不存在」。 */
     @DeleteMapping("/{id}")
-    public ApiResponse<Void> delete(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id) {
-        settingService.deleteRate(tenantId, id, OPERATOR);
+    public ApiResponse<Void> delete(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        settingService.deleteRate(tenantId, id, operator);
         return ApiResponse.ok(null);
     }
 

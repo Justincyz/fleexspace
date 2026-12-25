@@ -132,7 +132,9 @@ public class BillingFactsFactory {
         BigDecimal linesVolumeCm3 = BigDecimal.ZERO;
         BigDecimal maxSkuWeightKg = null;
         for (OutboundLine line : context.lines()) {
-            int lineQty = line.getConfirmedQty() > 0 ? line.getConfirmedQty() : line.getRequestedQty();
+            // 深挖二十轮：确认量如实计——分配为 0 的行此前按请求量计费（多行部分截断时多收）；
+            // 建单即 confirmed=requested，试算不受影响
+            int lineQty = Math.max(0, line.getConfirmedQty());
             qty += lineQty;
             Product product = products.get(line.getProductId());
             if (product == null) {
@@ -141,7 +143,8 @@ public class BillingFactsFactory {
             BigDecimal unitWeight = unitWeightKg(product);
             linesWeightKg = linesWeightKg.add(unitWeight.multiply(BigDecimal.valueOf(lineQty)));
             linesVolumeCm3 = linesVolumeCm3.add(unitVolumeCm3(product).multiply(BigDecimal.valueOf(lineQty)));
-            if (maxSkuWeightKg == null || unitWeight.compareTo(maxSkuWeightKg) > 0) {
+            // 深挖二十七轮：确认量 0 行不计最大单品重（§145 漏网面，未发货重货不触发超重费）
+            if (lineQty > 0 && (maxSkuWeightKg == null || unitWeight.compareTo(maxSkuWeightKg) > 0)) {
                 maxSkuWeightKg = unitWeight;
             }
         }
@@ -168,7 +171,8 @@ public class BillingFactsFactory {
                 .channelCode(order.getChannelCode())
                 .channelType(order.getChannelType() == null ? null : order.getChannelType().name())
                 .qty(qty)
-                .skuKindCount((int) context.lines().stream().map(OutboundLine::getProductId).distinct().count())
+                .skuKindCount((int) context.lines().stream().filter(l -> l.getConfirmedQty() > 0)
+                        .map(OutboundLine::getProductId).distinct().count())
                 .actualWeightKg(hasParcelFacts && parcelWeightKg.signum() > 0 ? parcelWeightKg : linesWeightKg)
                 .totalVolumeCm3(hasParcelFacts && parcelVolumeCm3.signum() > 0 ? parcelVolumeCm3 : linesVolumeCm3)
                 .maxSkuWeightKg(maxSkuWeightKg)

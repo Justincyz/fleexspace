@@ -1,5 +1,6 @@
 package com.fleexspace.api.omp;
 
+import com.fleexspace.api.omp.service.OmpActorResolver;
 import com.fleexspace.billing.service.CustomerCreditService;
 import com.fleexspace.billing.service.RentService;
 import com.fleexspace.common.api.ApiResponse;
@@ -26,12 +27,14 @@ public class OmpOpsController {
     private final ClaimService claimService;
     private final RentService rentService;
     private final CustomerCreditService creditService;
+    private final OmpActorResolver actorResolver;
 
     public OmpOpsController(ClaimService claimService, RentService rentService,
-                            CustomerCreditService creditService) {
+                            CustomerCreditService creditService, OmpActorResolver actorResolver) {
         this.claimService = claimService;
         this.rentService = rentService;
         this.creditService = creditService;
+        this.actorResolver = actorResolver;
     }
 
     /** 手动触发一次认领到期的返回体：本次到期单数。 */
@@ -56,8 +59,9 @@ public class OmpOpsController {
      * 口径与定时任务完全一致；返回本次到期单数。
      */
     @PostMapping("/claim-expiry/run")
-    public ApiResponse<ClaimExpiryRunResult> runClaimExpiry(@RequestHeader("X-Tenant-Id") Long tenantId) {
-        return ApiResponse.ok(new ClaimExpiryRunResult(claimService.expireClaims(tenantId, "omp-admin")));
+    public ApiResponse<ClaimExpiryRunResult> runClaimExpiry(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(new ClaimExpiryRunResult(claimService.expireClaims(tenantId, operator)));
     }
 
     /**
@@ -67,12 +71,14 @@ public class OmpOpsController {
      */
     @PostMapping("/rent-settlement/run")
     public ApiResponse<RentSettlementRunResult> runRentSettlement(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                                  @RequestHeader(value = "Authorization", required = false) String authorization,
                                                                   @Valid @RequestBody(required = false)
                                                                   RentSettlementRunRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         LocalDate rentDate = req == null || req.rentDate() == null
                 ? LocalDate.now().minusDays(1) : req.rentDate();
         return ApiResponse.ok(new RentSettlementRunResult(rentDate,
-                rentService.generateDailyRent(tenantId, rentDate, "omp-admin")));
+                rentService.generateDailyRent(tenantId, rentDate, operator)));
     }
 
     /**
@@ -81,8 +87,9 @@ public class OmpOpsController {
      * service 方法：到期行逐币种清零并落操作日志，未到期行不动；返回本次清零行数。
      */
     @PostMapping("/credit-expiry/run")
-    public ApiResponse<CreditExpiryRunResult> runCreditExpiry(@RequestHeader("X-Tenant-Id") Long tenantId) {
+    public ApiResponse<CreditExpiryRunResult> runCreditExpiry(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(new CreditExpiryRunResult(
-                creditService.expireCreditLimits(tenantId, LocalDate.now(), "omp-admin")));
+                creditService.expireCreditLimits(tenantId, LocalDate.now(), operator)));
     }
 }

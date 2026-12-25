@@ -15,6 +15,10 @@ import java.util.Set;
  * OMP 操作者解析（与 EmployeeController.actor 同口径，抽为共用组件供
  * 后续 OMP 面复用）：Bearer 令牌 → 员工 + 角色 OMP 权限集；无令牌 →
  * 过渡期系统管理员（legacy 模式由过滤器放行，权限全通）。
+ *
+ * <p>深挖二十五轮：OMP 全部写面 operator 硬编码（内联 omp-admin 与公告/
+ * 预警规则/汇率常量 omp-operator 共 70 处）统一改经本解析器取账号落痕，
+ * legacy 无令牌统一回落 omp-admin；不新增 covers() 权限门。</p>
  */
 @Component
 public class OmpActorResolver {

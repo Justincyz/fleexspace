@@ -67,6 +67,15 @@ public record FeeFacts(
         return kg.divide(KG_PER_LB, 6, RoundingMode.HALF_UP);
     }
 
+    /** 深挖二十轮：事实重建以单据业务日覆盖（附加费窗口/燃油费率按业务日取，不随重算日漂移）。 */
+    public FeeFacts withBusinessDate(LocalDate date) {
+        return date == null || date.equals(businessDate) ? this
+                : new FeeFacts(customerId, warehouseId, date, channelCode, channelType, qty, boxQty,
+                        boxWeightsLb, skuKindCount, actualWeightKg, totalVolumeCm3, actualWeightLb,
+                        maxSkuWeightKg, maxSkuWeightLb, relabelQty, countedQty, disposedQty,
+                        hasRelabelWork, arrivalType, loadingType, dispositionQuantities);
+    }
+
     public static Builder builder() {
         return new Builder();
     }

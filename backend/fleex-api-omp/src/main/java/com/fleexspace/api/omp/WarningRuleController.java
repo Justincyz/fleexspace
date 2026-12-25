@@ -1,5 +1,6 @@
 package com.fleexspace.api.omp;
 
+import com.fleexspace.api.omp.service.OmpActorResolver;
 import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.platform.domain.WarningConditionSpec;
 import com.fleexspace.platform.domain.WarningRule;
@@ -26,19 +27,19 @@ import java.util.List;
  * <p>密钥口径（D0011）：webhook 地址即凭证——视图只出 remindTargetMasked（固定掩码）+
  * remindTargetLength + 是否已设置，永不回明文。更新入参 remindTarget 未提供（null）=
  * 保留原值、空串 = 清空、非空 = 换新（服务层口径，见 WarningRuleService）。
- * 操作人沿本仓 REST 层过渡口径以固定标识落痕（与 WMS 面 "wms-operator" 同款），
- * 严格身份由令牌过滤器在部署口径下保证。
+ * 操作人经 OmpActorResolver 取令牌员工账号落痕（深挖二十五轮，legacy
+ * 无令牌回落 omp-admin）。
  */
 @RestController
 @RequestMapping("/api/omp/warning-rules")
 public class WarningRuleController {
 
-    private static final String OPERATOR = "omp-operator";
-
     private final WarningRuleService ruleService;
+    private final OmpActorResolver actorResolver;
 
-    public WarningRuleController(WarningRuleService ruleService) {
+    public WarningRuleController(WarningRuleService ruleService, OmpActorResolver actorResolver) {
         this.ruleService = ruleService;
+        this.actorResolver = actorResolver;
     }
 
     public record WarningRuleView(Long id, String name, String remindType, boolean remindTargetPresent,
@@ -84,37 +85,45 @@ public class WarningRuleController {
 
     @PostMapping
     public ApiResponse<WarningRuleView> create(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                               @RequestHeader(value = "Authorization", required = false) String authorization,
                                                @Valid @RequestBody SaveWarningRuleRequest req) {
-        WarningRule rule = ruleService.create(tenantId, toCommand(req), OPERATOR);
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        WarningRule rule = ruleService.create(tenantId, toCommand(req), operator);
         return ApiResponse.ok(WarningRuleView.of(rule, ruleService.conditionsOf(rule)));
     }
 
     @PutMapping("/{id}")
     public ApiResponse<WarningRuleView> update(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                               @RequestHeader(value = "Authorization", required = false) String authorization,
                                                @PathVariable Long id,
                                                @Valid @RequestBody SaveWarningRuleRequest req) {
-        WarningRule rule = ruleService.update(tenantId, id, toCommand(req), OPERATOR);
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        WarningRule rule = ruleService.update(tenantId, id, toCommand(req), operator);
         return ApiResponse.ok(WarningRuleView.of(rule, ruleService.conditionsOf(rule)));
     }
 
     @PostMapping("/{id}/enabled")
     public ApiResponse<WarningRuleView> setEnabled(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                   @RequestHeader(value = "Authorization", required = false) String authorization,
                                                    @PathVariable Long id,
                                                    @Valid @RequestBody SetEnabledRequest req) {
-        WarningRule rule = ruleService.setEnabled(tenantId, id, req.enabled(), OPERATOR);
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        WarningRule rule = ruleService.setEnabled(tenantId, id, req.enabled(), operator);
         return ApiResponse.ok(WarningRuleView.of(rule, ruleService.conditionsOf(rule)));
     }
 
     @DeleteMapping("/{id}")
-    public ApiResponse<Void> delete(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id) {
-        ruleService.delete(tenantId, id, OPERATOR);
+    public ApiResponse<Void> delete(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        ruleService.delete(tenantId, id, operator);
         return ApiResponse.ok(null);
     }
 
     /** 测试推送：WEBHOOK 试发验 errcode、结果原文返回；SYSTEM_NOTICE 生成测试消息入队。 */
     @PostMapping("/{id}/test-push")
-    public ApiResponse<TestPushView> testPush(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id) {
-        WarningRuleService.TestPushOutcome outcome = ruleService.testPush(tenantId, id, OPERATOR);
+    public ApiResponse<TestPushView> testPush(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        WarningRuleService.TestPushOutcome outcome = ruleService.testPush(tenantId, id, operator);
         return ApiResponse.ok(new TestPushView(outcome.remindType(), outcome.success(),
                 outcome.errcode(), outcome.message(), outcome.warningMessageId()));
     }

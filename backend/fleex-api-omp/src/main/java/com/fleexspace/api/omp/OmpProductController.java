@@ -1,5 +1,6 @@
 package com.fleexspace.api.omp;
 
+import com.fleexspace.api.omp.service.OmpActorResolver;
 import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.masterdata.domain.Product;
 import com.fleexspace.masterdata.service.ProductService;
@@ -29,9 +30,11 @@ import java.util.List;
 public class OmpProductController {
 
     private final ProductService productService;
+    private final OmpActorResolver actorResolver;
 
-    public OmpProductController(ProductService productService) {
+    public OmpProductController(ProductService productService, OmpActorResolver actorResolver) {
         this.productService = productService;
+        this.actorResolver = actorResolver;
     }
 
     public record RejectProductRequest(@NotBlank(message = "驳回原因不能为空") String reason) {
@@ -48,15 +51,19 @@ public class OmpProductController {
     /** 产品审核通过（TC-WP02-004）：仅待审核可通过，其余状态回 409 ILLEGAL_STATE_TRANSITION。 */
     @PostMapping("/{id}/approve")
     public ApiResponse<Product> approve(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                        @RequestHeader(value = "Authorization", required = false) String authorization,
                                         @PathVariable Long id) {
-        return ApiResponse.ok(productService.approveProduct(tenantId, id, "omp-admin"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(productService.approveProduct(tenantId, id, operator));
     }
 
     /** 产品审核驳回（TC-WP02-004）：原因必填（空回 400），驳回后状态与原因对 OMS 可见。 */
     @PostMapping("/{id}/reject")
     public ApiResponse<Product> reject(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                       @RequestHeader(value = "Authorization", required = false) String authorization,
                                        @PathVariable Long id,
                                        @Valid @RequestBody RejectProductRequest req) {
-        return ApiResponse.ok(productService.rejectProduct(tenantId, id, req.reason(), "omp-admin"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(productService.rejectProduct(tenantId, id, req.reason(), operator));
     }
 }

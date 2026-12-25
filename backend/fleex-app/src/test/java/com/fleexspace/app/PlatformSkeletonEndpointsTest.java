@@ -148,7 +148,7 @@ class PlatformSkeletonEndpointsTest extends AbstractIntegrationTest {
         private PlatformCanonical.PlatformOrderRecord order(String id, String sku,
                                                             boolean fulfillable) {
             return new PlatformCanonical.PlatformOrderRecord(id, "#1001", "UNFULFILLED/PAID",
-                    fulfillable, fulfillable ? null : "平台仓单硬排除",
+                    fulfillable, false, fulfillable ? null : "平台仓单硬排除",
                     "gid://shopify/Location/9", "gid://shopify/FulfillmentOrder/1",
                     "Buyer", "US", "CA", "LA", "1 Main", "90001",
                     new BigDecimal("19.99"), "USD",

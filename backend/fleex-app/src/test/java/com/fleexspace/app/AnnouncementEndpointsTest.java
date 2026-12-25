@@ -142,7 +142,7 @@ class AnnouncementEndpointsTest extends AbstractIntegrationTest {
         assertEquals("ALL", created.path("audience").asText());
         assertTrue(created.path("permanent").asBoolean());
         assertEquals(0, created.path("attachments").size());
-        assertEquals("omp-operator", created.path("createdBy").asText());
+        assertEquals("omp-admin", created.path("createdBy").asText());
 
         // 草稿可编辑
         mockMvc.perform(put("/api/omp/announcements/" + id).header("X-Tenant-Id", tid)

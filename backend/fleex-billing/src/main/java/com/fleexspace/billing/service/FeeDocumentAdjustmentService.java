@@ -75,6 +75,10 @@ public class FeeDocumentAdjustmentService {
             lineName = name;
         }
         BigDecimal amt = amount.setScale(4, RoundingMode.HALF_UP);
+        if (amt.signum() == 0) {
+            // 深挖十八轮：微额舍入归零此前落 0 元调整行且 adjusted=true 锁死重算
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "调整金额舍入后为零（行级 4 位）");
+        }
         FeeDocumentLine line = new FeeDocumentLine();
         line.setTenantId(tenantId);
         line.setSide(FeeDocumentLine.Side.RECEIVABLE);

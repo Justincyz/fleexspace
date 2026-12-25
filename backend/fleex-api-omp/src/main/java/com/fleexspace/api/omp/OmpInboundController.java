@@ -1,5 +1,6 @@
 package com.fleexspace.api.omp;
 
+import com.fleexspace.api.omp.service.OmpActorResolver;
 import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.inbound.domain.InboundDiscrepancy;
 import com.fleexspace.inbound.domain.InboundOrder;
@@ -30,10 +31,12 @@ public class OmpInboundController {
 
     private final InboundService inboundService;
     private final InboundQueryService queryService;
+    private final OmpActorResolver actorResolver;
 
-    public OmpInboundController(InboundService inboundService, InboundQueryService queryService) {
+    public OmpInboundController(InboundService inboundService, InboundQueryService queryService, OmpActorResolver actorResolver) {
         this.inboundService = inboundService;
         this.queryService = queryService;
+        this.actorResolver = actorResolver;
     }
 
     /**
@@ -58,25 +61,30 @@ public class OmpInboundController {
     }
 
     @PostMapping("/{id}/approve")
-    public ApiResponse<InboundOrder> approve(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id) {
-        return ApiResponse.ok(inboundService.approve(tenantId, id, "omp-admin"));
+    public ApiResponse<InboundOrder> approve(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(inboundService.approve(tenantId, id, operator));
     }
 
     @PostMapping("/{id}/reject")
-    public ApiResponse<InboundOrder> reject(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id) {
-        return ApiResponse.ok(inboundService.reject(tenantId, id, "omp-admin"));
+    public ApiResponse<InboundOrder> reject(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(inboundService.reject(tenantId, id, operator));
     }
 
     @PostMapping("/{id}/cancel")
-    public ApiResponse<InboundOrder> cancel(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id) {
-        return ApiResponse.ok(inboundService.cancel(tenantId, id, "omp-admin"));
+    public ApiResponse<InboundOrder> cancel(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(inboundService.cancel(tenantId, id, operator));
     }
 
     /** 完成取消（TC-WP04-004 终态腿）：仅 CANCELLING 可完成，落终态 CANCELLED；非 CANCELLING 回 409。 */
     @PostMapping("/{id}/complete-cancel")
     public ApiResponse<InboundOrder> completeCancel(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                    @RequestHeader(value = "Authorization", required = false) String authorization,
                                                     @PathVariable Long id) {
-        return ApiResponse.ok(inboundService.completeCancel(tenantId, id, "omp-admin"));
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(inboundService.completeCancel(tenantId, id, operator));
     }
 
     @GetMapping("/{id}/discrepancies")
