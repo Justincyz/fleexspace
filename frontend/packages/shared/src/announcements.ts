@@ -807,6 +807,7 @@ export async function uploadAnnouncementAttachmentLocal(
   announcementId: number,
   file: AnnouncementAttachmentUploadFile,
   onProgress?: (progress: AnnouncementAttachmentUploadProgress) => void,
+  options: { capacityLimitBytes?: number; voucherBytes?: number } = {},
 ): Promise<
   AnnouncementLocalResult<{ rows: AnnouncementRecord[]; attachment: AnnouncementAttachment }>
 > {
@@ -823,6 +824,16 @@ export async function uploadAnnouncementAttachmentLocal(
   const bytes = await readAnnouncementAttachmentFileBytes(file)
   const validated = validateAnnouncementAttachmentBytes(checkedName.value, bytes)
   if (!validated.ok || !validated.value) return announcementFail(validated.code, validated.message)
+  // 容量共池守卫（backend §148）：公告+凭证合并计量，超限拒收同后端原文
+  const capacityLimit = options.capacityLimitBytes ?? ATTACHMENT_CAPACITY_DEFAULT_LIMIT_BYTES
+  const capacityUsed =
+    attachmentCapacityLocal(rows, { voucherBytes: options.voucherBytes }).usedBytes
+  if (capacityUsed + validated.value.sizeBytes > capacityLimit) {
+    return announcementFail(
+      'VALIDATION_FAILED',
+      `附件卷租户容量已达上限，拒绝新上传: usedBytes=${capacityUsed}, incomingBytes=${validated.value.sizeBytes}, limitBytes=${capacityLimit}`,
+    )
+  }
   const chunkSize = 256 * 1024
   for (let loaded = chunkSize; loaded < bytes.length; loaded += chunkSize) {
     onProgress?.({
@@ -1053,7 +1064,7 @@ export const MOCK_ANNOUNCEMENTS: AnnouncementRecord[] = [
     ],
     status: 'PUBLISHED',
     publishedAtIso: '2026-12-08T02:00:00.000Z',
-    createdBy: 'omp-operator',
+    createdBy: 'omp-admin',
     createdAtIso: '2026-12-07T08:30:00.000Z',
     updatedAtIso: '2026-12-08T02:00:00.000Z',
   },
@@ -1069,7 +1080,7 @@ export const MOCK_ANNOUNCEMENTS: AnnouncementRecord[] = [
     attachments: [],
     status: 'PUBLISHED',
     publishedAtIso: '2026-12-09T03:00:00.000Z',
-    createdBy: 'omp-operator',
+    createdBy: 'omp-admin',
     createdAtIso: '2026-12-09T01:20:00.000Z',
     updatedAtIso: '2026-12-09T03:00:00.000Z',
   },
@@ -1095,7 +1106,7 @@ export const MOCK_ANNOUNCEMENTS: AnnouncementRecord[] = [
     ],
     status: 'PUBLISHED',
     publishedAtIso: '2026-12-09T05:00:00.000Z',
-    createdBy: 'omp-operator',
+    createdBy: 'omp-admin',
     createdAtIso: '2026-12-09T04:10:00.000Z',
     updatedAtIso: '2026-12-09T05:00:00.000Z',
   },
@@ -1131,7 +1142,7 @@ export const MOCK_ANNOUNCEMENTS: AnnouncementRecord[] = [
     ],
     status: 'DRAFT',
     publishedAtIso: null,
-    createdBy: 'omp-operator',
+    createdBy: 'omp-admin',
     createdAtIso: '2026-12-10T01:00:00.000Z',
     updatedAtIso: '2026-12-10T01:00:00.000Z',
   },
@@ -1146,7 +1157,7 @@ export const MOCK_ANNOUNCEMENTS: AnnouncementRecord[] = [
     attachments: [],
     status: 'DISCARDED',
     publishedAtIso: '2026-11-20T02:00:00.000Z',
-    createdBy: 'omp-operator',
+    createdBy: 'omp-admin',
     createdAtIso: '2026-11-19T06:00:00.000Z',
     updatedAtIso: '2026-12-01T02:00:00.000Z',
   },
@@ -1217,8 +1228,9 @@ export function sanitizeAnnouncementHtml(html: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// 附件卷租户容量水位（backend §114，契约 OMP v1.0.47，D0014 容量口径）：
-// 已用 = READY + QUARANTINED 附件 sizeBytes 合计（REMOVED 文件体已删、
+// 附件卷租户容量水位（backend §114，契约 OMP v1.0.47，D0014 容量口径；
+// 深挖二十六轮对齐 backend §148）：公告附件与充值凭证共用同一存储卷，
+// 已用 = 两类 READY + QUARANTINED sizeBytes 合计（REMOVED 文件体已删、
 // LEGACY_UNAVAILABLE 无文件体均不计）；阈值默认 2GiB、告警水位 80%
 // （env 可调、数值待 Justin 定，mock 同默认）；等级 NORMAL / WARN
 // （≥80%）/ EXCEEDED（≥100%，uploadBlocked 超限阻新上传）。巡检达
@@ -1249,6 +1261,9 @@ export const ATTACHMENT_CAPACITY_DEFAULT_WARN_RATIO = 0.8
 
 export interface AttachmentCapacityStatus {
   usedBytes: number
+  /** mock 分项（backend §148 共池）；real DTO 无分项字段，页面不估算 */
+  announcementBytes?: number
+  voucherBytes?: number
   limitBytes: number
   warnBytes: number
   usageRatio: number
@@ -1267,6 +1282,8 @@ export interface AttachmentCapacityPatrolResult {
 export interface AttachmentCapacityOptions {
   limitBytes?: number
   warnRatio?: number
+  /** 充值凭证已用字节（READY+QUARANTINED，backend §148 共池计量） */
+  voucherBytes?: number
 }
 
 function capacityLimits(options: AttachmentCapacityOptions): { limit: number; warn: number } {
@@ -1283,20 +1300,24 @@ function capacityLevel(used: number, limit: number, warn: number): AttachmentCap
   return used >= warn ? 'WARN' : 'NORMAL'
 }
 
-/** mock 水位：已用只计 READY+QUARANTINED，等级/阻上传同后端 AttachmentCapacityService */
+/** mock 水位：公告+凭证共池（backend §148），只计 READY+QUARANTINED，等级/阻上传同后端 */
 export function attachmentCapacityLocal(
   rows: AnnouncementRecord[],
   options: AttachmentCapacityOptions = {},
 ): AttachmentCapacityStatus {
   const { limit, warn } = capacityLimits(options)
-  let used = 0
+  let announcementBytes = 0
   for (const row of rows) {
     for (const att of row.attachments) {
-      if (att.status === 'READY' || att.status === 'QUARANTINED') used += att.sizeBytes
+      if (att.status === 'READY' || att.status === 'QUARANTINED') announcementBytes += att.sizeBytes
     }
   }
+  const voucherBytes = Math.max(0, options.voucherBytes ?? 0)
+  const used = announcementBytes + voucherBytes
   return {
     usedBytes: used,
+    announcementBytes,
+    voucherBytes,
     limitBytes: limit,
     warnBytes: warn,
     usageRatio: used / limit,
@@ -1330,4 +1351,23 @@ export function formatCapacitySize(sizeBytes: number): string {
   if (sizeBytes < 1024 * 1024) return `${(sizeBytes / 1024).toFixed(1)} KB`
   if (sizeBytes < 1024 * 1024 * 1024) return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`
   return `${(sizeBytes / (1024 * 1024 * 1024)).toFixed(1)} GB`
+}
+
+/** 容量拒收识别（backend §148）：后端 VALIDATION_FAILED + 原文「附件卷租户容量已达上限」 */
+export function isAttachmentCapacityExceededError(error: unknown): boolean {
+  const message =
+    error instanceof Error
+      ? error.message
+      : error !== null &&
+          typeof error === 'object' &&
+          typeof (error as { message?: unknown }).message === 'string'
+        ? (error as { message: string }).message
+        : ''
+  return message.includes('附件卷租户容量已达上限')
+}
+
+/** 容量拒收出清提示：原文由 pageErrorText 保留，本提示只补共池口径与出清路径 */
+export function attachmentCapacityErrorHint(error: unknown): string | null {
+  if (!isAttachmentCapacityExceededError(error)) return null
+  return '公告附件与充值凭证共池计量，容量已满：请联系运营扩容调阈值，或处置存量附件/凭证后重试'
 }

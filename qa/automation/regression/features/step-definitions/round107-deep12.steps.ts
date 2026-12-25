@@ -216,7 +216,7 @@ Then('仓租三类分账语义正确', { timeout: 180000 }, async function (this
   await inboundPutaway(this, ctx, pid, 0, { count: 2, perBox: 5 });
   await defectiveStock(this, ctx, pid, 10);
 
-  const rentDate = daysFromNow(1);
+  const rentDate = daysFromNow(0); // §144 未来日拒绝：当日结算（库龄 1 天同档同额）
   mustOk(await this.client.runRentSettlement(rentDate), '仓租日结');
   const docs = await rentDocs(this, ctx, rentDate);
   assert.equal(docs.length, 3, `三类仓租单应恰 3 张，实际 ${docs.length}：${JSON.stringify(docs.map((d) => [d.sourceRef, d.totalAmount]))}`);
@@ -242,7 +242,7 @@ Then('最小计费体积当日合计语义正确', { timeout: 180000 }, async fu
   await inboundPutaway(this, ctx, p1, 10);
   await inboundPutaway(this, ctx, p2, 10);
 
-  const rentDate = daysFromNow(1);
+  const rentDate = daysFromNow(0); // §144 未来日拒绝：当日结算（库龄 1 天同档同额）
   mustOk(await this.client.runRentSettlement(rentDate), '仓租日结');
   const docs = await rentDocs(this, ctx, rentDate);
   assert.equal(docs.length, 1, `仓租单应恰 1 张，实际 ${docs.length}`);

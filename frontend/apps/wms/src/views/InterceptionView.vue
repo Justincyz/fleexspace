@@ -29,6 +29,7 @@ import {
   returnToStockFromDto,
   wmsQueueRowFromDto,
 } from '@fleex/shared'
+import { useDirtyFormDialog } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 
 /** §107 接线一：real 截单队列/确认/拒绝/回库单走服务端；
@@ -198,10 +199,21 @@ async function doConfirm(req: InterceptionRequestRecord) {
 }
 
 const rejectDialog = reactive({ visible: false, requestId: '', reason: '' })
+// 深挖二十六轮：拒绝截单弹窗脏守卫（visible/requestId 不入快照）
+const {
+  markClean: markRejectClean,
+  onClosed: onRejectClosed,
+  beforeClose: rejectBeforeClose,
+  requestClose: requestCloseReject,
+} = useDirtyFormDialog(() => (rejectDialog.visible ? { reason: rejectDialog.reason } : null), {
+  leave: 'wms-interception-reject-dirty-leave-dialog',
+  close: 'wms-interception-reject-dirty-close-dialog',
+})
 function openReject(req: InterceptionRequestRecord) {
   rejectDialog.requestId = req.id
   rejectDialog.reason = ''
   rejectDialog.visible = true
+  markRejectClean()
 }
 async function submitReject() {
   const req = requests.value.find((r) => r.id === rejectDialog.requestId)
@@ -215,6 +227,7 @@ async function submitReject() {
         rejectDialog.reason.trim(),
       )
       rememberDisposed(dto)
+      markRejectClean()
       rejectDialog.visible = false
       await loadQueue()
       ElMessage.success('截单已拒绝并落服务端')
@@ -229,6 +242,7 @@ async function submitReject() {
   if (!res.ok) return ElMessage.error(res.message)
   replaceRequest(res.request)
   replaceOrder(res.order)
+  markRejectClean()
   rejectDialog.visible = false
   ElMessage.success(res.message)
 }
@@ -317,6 +331,8 @@ async function submitReject() {
       title="拒绝截单"
       width="420px"
       data-testid="wms-interception-reject-dialog"
+      :before-close="rejectBeforeClose"
+      @closed="onRejectClosed"
     >
       <el-form label-width="80px">
         <el-form-item label="拒绝原因">
@@ -330,7 +346,7 @@ async function submitReject() {
       <template #footer>
         <el-button
           data-testid="wms-interception-dialog-cancel"
-          @click="rejectDialog.visible = false"
+          @click="requestCloseReject(() => (rejectDialog.visible = false))"
           >取消</el-button
         >
         <el-button

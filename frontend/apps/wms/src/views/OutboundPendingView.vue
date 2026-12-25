@@ -62,6 +62,16 @@ const realRows = ref<WmsQueueRow[]>([])
 const realShippedRows = ref<WmsQueueRow[]>([])
 /** real 模式列表加载失败明示区（错误码 + 后端文案原文） */
 const loadError = ref('')
+/** 深挖二十二轮：客户目录失败独立收集落既有错误区，刷新失败保留旧目录 */
+const directoryErrors = ref<Record<string, string>>({})
+const directoryError = computed(() => Object.values(directoryErrors.value).join('；'))
+function setDirectoryError(key: string, message: string | null) {
+  const next = { ...directoryErrors.value }
+  if (message) next[key] = message
+  else delete next[key]
+  directoryErrors.value = next
+}
+
 /** real 模式客户目录（挂载时留存，详情映射回填客户代码用） */
 const customerDirectory = ref<Map<number, string>>(new Map())
 /** real 模式行级详情缓存（单号 → 详情映射行，展开时按需拉取、拉过不重复拉） */
@@ -110,9 +120,15 @@ async function loadLists() {
     return
   }
   const client = getApiClient()
-  const customers = await listWmsCustomers(client).catch(() => [])
-  const directory = customerCodeDirectory(customers)
-  customerDirectory.value = directory
+  const customers = await listWmsCustomers(client).catch((error: unknown) => {
+    setDirectoryError('customers', `客户目录加载失败：${pageErrorText(error)}`)
+    return null
+  })
+  if (customers) {
+    customerDirectory.value = customerCodeDirectory(customers)
+    setDirectoryError('customers', null)
+  }
+  const directory = customerDirectory.value
   try {
     const dtos = await listWmsProcessingQueue(client, warehouseId)
     realRows.value = dtos.map((dto) =>
@@ -207,8 +223,8 @@ function batchManualWave() {
   <div>
     <h2 class="page-title">{{ tab === 'shipped' ? '已出库列表' : '一件代发 · 待处理' }}</h2>
     <el-alert
-      v-if="loadError"
-      :title="loadError"
+      v-if="loadError || directoryError"
+      :title="[loadError, directoryError].filter(Boolean).join('；')"
       type="error"
       show-icon
       class="load-error"

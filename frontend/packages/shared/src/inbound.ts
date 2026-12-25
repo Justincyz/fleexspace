@@ -31,6 +31,10 @@ import { isExpiredOnWarehouseDate } from './time'
 // ---------------------------------------------------------------------------
 
 export interface InboundLine {
+  /** real 服务端行 id（receive 按 lineId 寻址、增量提交；mock 缺省，照 PutawayLine 先例） */
+  id?: number
+  /** real 服务端产品 id（SKU 经目录回填；mock 缺省） */
+  productId?: number
   sku: string
   forecastQty: number
   receivedQty: number
@@ -71,6 +75,11 @@ export interface InboundOrderRecord {
    * 地堆；null = 未录入（无默认值，整柜卸货费 LOADING_TYPE 条件对 null 不命中）
    */
   loadingType: string | null
+  /**
+   * 收货阻塞原因留痕（单头 blockedReason 原文，如新品维护门拦截文案；
+   * real 由 DTO 映射、mock 缺省/null = 无阻塞）
+   */
+  blockedReason?: string | null
 }
 
 export const MOCK_INBOUND_ORDERS: InboundOrderRecord[] = [
@@ -872,7 +881,7 @@ export const MOCK_TRANSSHIPMENT_ORDERS: TransshipmentOrderRecord[] = [
         'PENDING_RECEIPT',
         'PARTIALLY_RECEIVED',
         '行 MUSETESTSKU01 收 1 箱',
-        'wms-operator',
+        'wms-admin',
         '2026-12-07T03:10:00Z',
       ),
     ],
@@ -922,7 +931,7 @@ export const MOCK_TRANSSHIPMENT_ORDERS: TransshipmentOrderRecord[] = [
         'PENDING_RECEIPT',
         'PARTIALLY_RECEIVED',
         '行 MUSETESTSKU01 收 1 箱',
-        'wms-operator',
+        'wms-admin',
         '2026-12-07T04:00:00Z',
       ),
       mockTrace(
@@ -930,7 +939,7 @@ export const MOCK_TRANSSHIPMENT_ORDERS: TransshipmentOrderRecord[] = [
         'PARTIALLY_RECEIVED',
         'RECEIVED',
         '行 MUSETESTSKU02 收 2 箱',
-        'wms-operator',
+        'wms-admin',
         '2026-12-07T04:05:00Z',
       ),
     ],
@@ -969,7 +978,7 @@ export const MOCK_TRANSSHIPMENT_ORDERS: TransshipmentOrderRecord[] = [
         'PENDING_RECEIPT',
         'RECEIVED',
         '行 MUSETESTSKU01 收 2 箱',
-        'wms-operator',
+        'wms-admin',
         '2026-12-06T03:00:00Z',
       ),
       mockTrace(
@@ -977,7 +986,7 @@ export const MOCK_TRANSSHIPMENT_ORDERS: TransshipmentOrderRecord[] = [
         'RECEIVED',
         'SHIPPED',
         '行 MUSETESTSKU01 出库，换标 4 件',
-        'wms-operator',
+        'wms-admin',
         '2026-12-06T05:00:00Z',
       ),
     ],
@@ -3071,8 +3080,10 @@ export interface TransferOrderRecord {
   fromQuality: string
   toQuality: string
   qty: number
-  /** IN_TRANSIT 在途 / COMPLETED 已完成（后端枚举名原文） */
+  /** IN_TRANSIT 在途 / COMPLETED 已完成 / CANCELLED 已取消（后端枚举名原文，§143） */
   status: string
+  /** 创建时间（real 服务端回读；mock 本地生成时刻；滞留筛选口径） */
+  createdAt?: string | null
 }
 
 /**
@@ -3186,6 +3197,7 @@ export function transferInventoryLocal(
     toQuality,
     qty: input.qty,
     status: 'COMPLETED',
+    createdAt: new Date(ctx.nowMs).toISOString(),
   }
   return { ok: true, code: null, message: '移库完成', rows: nextRows, order }
 }
@@ -3703,8 +3715,8 @@ export const MOCK_RELABEL_WORK_RECORDS: RelabelWorkRecordLocal[] = [
     plannedQty: 2,
     completedQty: 0,
     status: 'PROCESSING',
-    createdBy: 'wms-operator',
-    updatedBy: 'wms-operator',
+    createdBy: 'wms-admin',
+    updatedBy: 'wms-admin',
     createdAt: '2026-12-08T03:00:00Z',
     updatedAt: '2026-12-08T03:30:00Z',
   },
@@ -3721,8 +3733,8 @@ export const MOCK_RELABEL_WORK_RECORDS: RelabelWorkRecordLocal[] = [
     plannedQty: 3,
     completedQty: 3,
     status: 'COMPLETED',
-    createdBy: 'wms-operator',
-    updatedBy: 'wms-operator',
+    createdBy: 'wms-admin',
+    updatedBy: 'wms-admin',
     createdAt: '2026-12-07T03:00:00Z',
     updatedAt: '2026-12-07T05:00:00Z',
   },
@@ -3739,8 +3751,8 @@ export const MOCK_RELABEL_WORK_RECORDS: RelabelWorkRecordLocal[] = [
     plannedQty: 1,
     completedQty: 0,
     status: 'PENDING',
-    createdBy: 'wms-operator',
-    updatedBy: 'wms-operator',
+    createdBy: 'wms-admin',
+    updatedBy: 'wms-admin',
     createdAt: '2026-12-08T04:00:00Z',
     updatedAt: '2026-12-08T04:00:00Z',
   },
@@ -3862,8 +3874,8 @@ export function createRelabelWorkRecordLocal(
     plannedQty: input.plannedQty,
     completedQty: 0,
     status: 'PENDING',
-    createdBy: 'wms-operator',
-    updatedBy: 'wms-operator',
+    createdBy: 'wms-admin',
+    updatedBy: 'wms-admin',
     createdAt: input.nowIso,
     updatedAt: input.nowIso,
   }

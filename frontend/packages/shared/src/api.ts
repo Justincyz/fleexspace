@@ -1168,6 +1168,8 @@ export interface CustomerDto {
   warningBalance: number | string | null
   orderLimitAmount: number | string | null
   frozenAmount: number | string | null
+  contactEmail?: string | null
+  contactPhone?: string | null
 }
 
 const CUSTOMER_STATUS_FROM_API: Record<string, CustomerStatus> = {
@@ -1187,6 +1189,8 @@ export function createOmpCustomer(
     adminPassword: string
     productReviewExempt?: boolean
     usableWarehouseIds?: number[]
+    contactEmail?: string | null
+    contactPhone?: string | null
   },
 ): Promise<CustomerDto> {
   return client.post<CustomerDto>('/api/omp/customers', payload)
@@ -1194,6 +1198,37 @@ export function createOmpCustomer(
 
 export function listOmpCustomers(client: ApiClient): Promise<CustomerDto[]> {
   return client.get<CustomerDto[]>('/api/omp/customers')
+}
+
+/**
+ * 客户资料更新（契约 OMP v1.0.56，backend §145）：null 维不改、空串清除
+ * 可空维（company/country/contactEmail/contactPhone）、名称空白 400、
+ * 可用仓库须本租户真实仓库、软删 409；code/adminAccount/status/财务
+ * 字段不在本面（各有专用端点）。
+ */
+export function updateOmpCustomer(
+  client: ApiClient,
+  id: number,
+  payload: {
+    name?: string | null
+    company?: string | null
+    country?: string | null
+    productReviewExempt?: boolean | null
+    usableWarehouseIds?: number[] | null
+    contactEmail?: string | null
+    contactPhone?: string | null
+  },
+): Promise<CustomerDto> {
+  return client.post<CustomerDto>(`/api/omp/customers/${id}`, payload)
+}
+
+/** 客户状态变更（契约既有面；深挖十九轮接线，target 枚举与后端对位） */
+export function changeOmpCustomerStatus(
+  client: ApiClient,
+  id: number,
+  target: 'PENDING_ACTIVATION' | 'ACTIVE' | 'DISABLED',
+): Promise<CustomerDto> {
+  return client.post<CustomerDto>(`/api/omp/customers/${id}/status`, { target })
 }
 
 /** 与后端 CustomerPage 记录逐字对齐（OMP v1.0.4 分页变体响应） */
@@ -1245,6 +1280,8 @@ export function customerFromDto(
     usableWarehouses: (dto.usableWarehouseIds ?? []).map(
       (id) => warehouseCodeById?.get(id) ?? `ID:${id}`,
     ),
+    contactEmail: dto.contactEmail ?? '',
+    contactPhone: dto.contactPhone ?? '',
     productReviewExempt: dto.productReviewExempt,
     status: CUSTOMER_STATUS_FROM_API[dto.status] ?? '可用',
     balances,
@@ -2396,6 +2433,8 @@ export function inboundOrderFromDto(
     createdAtIso: dto.createdAt ?? '',
     preCharge: false,
     loadingType: dto.loadingType,
+    // 单头阻塞原因原文透传（新品维护门等拦截留痕，页面映射呈现不改写）
+    blockedReason: dto.blockedReason,
   }
 }
 
@@ -2620,11 +2659,48 @@ export function getWmsInboundOrderDetail(
   return client.get<InboundOrderDetailDto>(`/api/wms/inbound-orders/${id}`, { warehouseId })
 }
 
+/**
+ * 按行收货（契约 WMS v1.0.30，深挖二十二轮接线）：POST
+ * /api/wms/inbound-orders/receive，qty 为**增量**（非累计），仅
+ * SUBMITTED/RECEIVING、qty>0、lines 非空；超收双闸（仓库开关 + 本参
+ * confirmOverReceipt 二次确认）服务端复检，新品门回
+ * NEW_PRODUCT_MAINTENANCE_REQUIRED。无幂等键——页面 submitting 守卫防双发。
+ * receive-box / topup 不在本包。
+ */
+export interface ReceiveWmsInboundOrderPayload {
+  orderId: number
+  lines: { lineId: number; qty: number }[]
+  confirmOverReceipt: boolean
+}
+
+export function receiveWmsInboundOrder(
+  client: ApiClient,
+  payload: ReceiveWmsInboundOrderPayload,
+): Promise<InboundOrderDto> {
+  return client.post<InboundOrderDto>('/api/wms/inbound-orders/receive', payload)
+}
+
+/**
+ * 结束收货（契约 WMS v1.0.30）：POST /api/wms/inbound-orders/{id}/
+ * finish-receiving，**无业务 body**（客户端边界统一 '{}'，既有口径）；仅
+ * RECEIVING，生成差异/上架单并转 RECEIVED。
+ */
+export function finishWmsInboundReceiving(
+  client: ApiClient,
+  id: number,
+): Promise<InboundOrderDto> {
+  return client.post<InboundOrderDto>(`/api/wms/inbound-orders/${id}/finish-receiving`)
+}
+
 export function inboundLineFromDto(
   dto: InboundLineDto,
   skuByProductId?: ReadonlyMap<number, string>,
 ): InboundLine {
   return {
+    // 行 id/productId 透传（深挖二十二轮：receive 按 lineId 增量提交寻址，
+    // 此前丢弃 DTO id 致收货写端点无从接线；照 PutawayLine 先例）
+    id: dto.id,
+    productId: dto.productId,
     // 入库行 DTO 只有 productId、无 SKU 字段：经产品目录回填（目录端点接线包
     // 2026-12-08：WMS 产品目录已补齐，backend/README §35），目录未命中时如实
     // 呈现数值 ID，不臆造 SKU
@@ -4047,7 +4123,9 @@ export function listWmsInventoryAdjustments(
 // docNo?} 创建即离源行进 IN_TRANSIT；POST /{id}/complete 落目标库位行、
 // 质量由目标库区类型定死。backend §142（契约 WMS v1.0.29）新增按仓
 // 列表 GET ?warehouseId=&status=（IN_TRANSIT/COMPLETED，id 降序）——
-// 在途单可经台账找回完成，不再只靠同次操作保留 id。
+// 在途单可经台账找回完成，不再只靠同次操作保留 id。backend §143
+// （契约 WMS v1.0.30）新增 POST /{id}/cancel（在途量全量退回源行、
+// 终态 CANCELLED，盘点冻结期间拒绝）与 olderThanHours 在途滞留筛选。
 // ---------------------------------------------------------------------------
 
 /** 与后端 TransferOrder 实体逐字对齐（batchNo 为 LocalDate 串） */
@@ -4089,15 +4167,22 @@ export function completeWmsTransfer(client: ApiClient, id: number): Promise<Tran
   return client.post<TransferOrderDto>(`/api/wms/inventory/transfers/${id}/complete`)
 }
 
-/** 移库单按仓列表（backend §142 / WMS v1.0.29；在途出清找回路径，id 降序） */
+/** 取消移库（backend §143 / WMS v1.0.30：在途量全量退回源行、终态 CANCELLED；终态再取消/盘点冻结回 400 原文） */
+export function cancelWmsTransfer(client: ApiClient, id: number): Promise<TransferOrderDto> {
+  return client.post<TransferOrderDto>(`/api/wms/inventory/transfers/${id}/cancel`)
+}
+
+/** 移库单按仓列表（backend §142 / WMS v1.0.29；在途出清找回路径，id 降序；§143 status 扩 CANCELLED、olderThanHours 在途滞留筛选） */
 export function listWmsTransfers(
   client: ApiClient,
   warehouseId: number,
-  status?: 'IN_TRANSIT' | 'COMPLETED',
+  status?: 'IN_TRANSIT' | 'COMPLETED' | 'CANCELLED',
+  olderThanHours?: number,
 ): Promise<TransferOrderDto[]> {
   return client.get<TransferOrderDto[]>('/api/wms/inventory/transfers', {
     warehouseId,
     ...(status ? { status } : {}),
+    ...(olderThanHours !== undefined ? { olderThanHours } : {}),
   })
 }
 
@@ -4122,6 +4207,7 @@ export function transferOrderFromDto(
     toQuality: dto.toQuality,
     qty: dto.qty,
     status: dto.status,
+    createdAt: dto.createdAt ?? null,
   }
 }
 
@@ -5936,7 +6022,7 @@ export interface AuditLogFilter {
   category?: AuditLogCategory
   /** EMPLOYEE / OMS_ACCOUNT / SYSTEM（等值筛选） */
   actorType?: string
-  /** 动作/对象/操作者/detail 包含匹配（不分大小写，空白不下发） */
+  /** 动作/对象/操作者包含匹配（backend §145 收窄：不含 detail；不分大小写，空白不下发） */
   keyword?: string
   targetType?: string
   targetId?: string
@@ -7624,7 +7710,7 @@ export function downloadOmpAnnouncementAttachment(
   )
 }
 
-/** 与后端 AttachmentCapacityService.CapacityStatus 逐字对齐（backend §114） */
+/** 与后端 AttachmentCapacityService.CapacityStatus 逐字对齐（backend §114/§148：usedBytes 含充值凭证共池，无分项字段） */
 export interface AttachmentCapacityDto {
   tenantId: number
   usedBytes: number
@@ -7645,7 +7731,7 @@ export interface AttachmentCapacityPatrolDto {
   alertRaised: boolean
 }
 
-/** 附件卷租户容量水位（权限公告详情 OMP-7.2.1；阈值默认 2GiB/80%） */
+/** 附件卷租户容量水位（权限公告详情 OMP-7.2.1；阈值默认 2GiB/80%；usedBytes 公告+凭证共池） */
 export function getOmpAttachmentCapacity(client: ApiClient): Promise<AttachmentCapacityDto> {
   return client.get<AttachmentCapacityDto>('/api/omp/announcements/attachment-capacity')
 }
@@ -9057,6 +9143,22 @@ export function changeOmsOutboundChannel(
     channelCode: input.channelCode,
     channelType: input.channelType,
     labelFileRef: input.labelFileRef,
+  })
+}
+
+/**
+ * OMS 发起截单（契约 OMS v1.0.39，backend §145）：本客户仓库处理中订单
+ * 落 WMS 截单队列 REQUESTED，他客户 id 404、重复发起/已出库/异常中明示拒绝。
+ */
+export function requestOmsInterception(
+  client: ApiClient,
+  account: string,
+  id: number,
+  reason?: string,
+): Promise<unknown> {
+  return client.post<unknown>(`/api/oms/outbound-orders/${id}/request-interception`, {}, {
+    account,
+    reason,
   })
 }
 

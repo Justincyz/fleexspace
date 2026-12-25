@@ -1499,9 +1499,15 @@ export class FleexClient {
   }
 
   /** WMS 移库单按仓列表（backend §142，契约 WMS v1.0.29；status 省略 = 全部，id 降序）。 */
-  async listTransfers(warehouseId: number, status?: string) {
+  async listTransfers(warehouseId: number, status?: string, olderThanHours?: number) {
     const qs = status ? `&status=${encodeURIComponent(status)}` : '';
-    return this.empGet(`/api/wms/inventory/transfers?warehouseId=${warehouseId}${qs}`);
+    const older = olderThanHours !== undefined ? `&olderThanHours=${olderThanHours}` : '';
+    return this.empGet(`/api/wms/inventory/transfers?warehouseId=${warehouseId}${qs}${older}`);
+  }
+
+  /** WMS 取消在途移库（backend §143，契约 WMS v1.0.30）：在途量全量退回源行，终态 CANCELLED。 */
+  async cancelTransfer(transferId: number) {
+    return this.empPost(`/api/wms/inventory/transfers/${transferId}/cancel`);
   }
 
   /** WMS 发起盘点（scopeType: PRODUCT / LOCATION；有锁定库存也允许开始，行即时冻结）。 */

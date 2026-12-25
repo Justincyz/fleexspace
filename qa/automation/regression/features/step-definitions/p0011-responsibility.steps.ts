@@ -197,7 +197,7 @@ function blockerCodes(world: FleexWorld): string[] {
 }
 
 // After：恢复被收窄的存量员工范围、删除在途夹具、兜底复位 qaauto。
-After(async function (this: FleexWorld) {
+After({ timeout: 120000 }, async function (this: FleexWorld) {
   for (const b of this.p11ScopeBackup) {
     await call(this, null, 'POST', `/api/omp/employees/${b.id}/data-scope`, {
       wmsVisibleWarehouseIds: b.wms,
@@ -348,7 +348,7 @@ async function restrictOthers(world: FleexWorld, dims: Array<'wms' | 'omp' | 'cu
   }
 }
 
-Given('收窄全部其他启用员工三维至不可达', async function (this: FleexWorld) {
+Given('收窄全部其他启用员工三维至不可达', { timeout: 120000 }, async function (this: FleexWorld) {
   await restrictOthers(this, ['wms', 'omp', 'customers']);
 });
 

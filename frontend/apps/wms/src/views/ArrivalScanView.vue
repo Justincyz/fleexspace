@@ -24,6 +24,7 @@ import {
   scanWmsArrival,
   type LocationDirectoryEntryDto,
 } from '@fleex/shared'
+import { useDirtyFormDialog } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 
 /** §109 真列表：real 扫码/认领创建走服务端，台账走 GET /api/wms/claims 本仓列表面 */
@@ -167,12 +168,23 @@ const claimForm = reactive({
   remark: '',
   imageCount: 0,
 })
+// 深挖二十六轮：创建认领单弹窗脏守卫（tracker+离开+关闭路）
+const {
+  markClean: markClaimClean,
+  onClosed: onClaimClosed,
+  beforeClose: claimBeforeClose,
+  requestClose: requestCloseClaim,
+} = useDirtyFormDialog(() => (claimDialog.value ? { ...claimForm } : null), {
+  leave: 'wms-arrival-scan-claim-dirty-leave-dialog',
+  close: 'wms-arrival-scan-claim-dirty-close-dialog',
+})
 const todayWarehouse = computed(() => dateInTimeZone(new Date().toISOString(), warehouseTz.value))
 const defaultExpiry = computed(() => claimExpiryFrom(todayWarehouse.value))
 
 function openClaim() {
   claimForm.trackingNo = scanCode.value.trim()
   claimDialog.value = true
+  markClaimClean()
 }
 
 async function submitClaim() {
@@ -198,6 +210,7 @@ async function submitClaim() {
         imageUrls: [],
         expiryDate: defaultExpiry.value,
       })
+      markClaimClean()
       claimDialog.value = false
       claimsPage.value = 1
       await loadDirectories()
@@ -222,6 +235,7 @@ async function submitClaim() {
     imageCount: claimForm.imageCount,
     warehouseCode: session.currentWarehouseCode,
   })
+  markClaimClean()
   claimDialog.value = false
   ElMessage.success('认领单已创建（认领本身不收费）；失效日期为建单日 +30 天，单字段三端同显')
 }
@@ -351,6 +365,8 @@ function landing(c: ClaimRecord) {
       title="创建认领单"
       width="520px"
       data-testid="wms-arrival-scan-claim-dialog"
+      :before-close="claimBeforeClose"
+      @closed="onClaimClosed"
     >
       <el-form :model="claimForm" label-width="100px">
         <el-form-item label="跟踪号">
@@ -408,7 +424,9 @@ function landing(c: ClaimRecord) {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button data-testid="wms-arrival-scan-dialog-cancel" @click="claimDialog = false"
+        <el-button
+          data-testid="wms-arrival-scan-dialog-cancel"
+          @click="requestCloseClaim(() => (claimDialog = false))"
           >取消</el-button
         >
         <el-button type="primary" data-testid="wms-arrival-scan-dialog-confirm" @click="submitClaim"

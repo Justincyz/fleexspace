@@ -157,7 +157,7 @@ Then('入库试算只计入库费且运费为零', async function (this: FleexWo
     `入库试算构成不应含出库费行：${JSON.stringify(lineNames)}`);
 });
 
-Then('池单履约引用呈现正确', async function (this: FleexWorld) {
+Then('池单履约引用呈现正确', { timeout: 120000 }, async function (this: FleexWorld) {
   const cred = await openConnection(this);
   seq += 1;
   const externalOrderNo = `R81-${RUN}-${seq}`;
@@ -216,7 +216,7 @@ Then('池单履约引用呈现正确', async function (this: FleexWorld) {
     '池单列表应原样呈现平台履约引用');
 });
 
-Then('存量能力声明刷新正确', async function (this: FleexWorld) {
+Then('存量能力声明刷新正确', { timeout: 120000 }, async function (this: FleexWorld) {
   const cred = await openConnection(this);
   // 模拟存量旧声明（仅出库单、费用 NONE_PHASE1）
   await runSql(

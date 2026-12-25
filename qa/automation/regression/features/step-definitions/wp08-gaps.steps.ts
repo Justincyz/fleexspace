@@ -443,6 +443,10 @@ When(
       calcType: 'PERCENT',
       ratePct,
       pctBase,
+      // 深挖二十三轮 §147 保险基数死规则：INSURED_AMOUNT 启用保存
+      // 明示拒绝（无录入字段实扣恒 0），存量口径停用保存放行；
+      // 启用拒绝本身由第 120 轮 R120-03 钉，本卷试算断言随之适配。
+      ...(pctBase === 'INSURED_AMOUNT' ? { enabled: false } : {}),
     });
     mustOk(res, `保存税费 ${name}`);
     this.wp08Result = res;
@@ -752,6 +756,13 @@ Then('试算含税费行 {string}', function (this: FleexWorld, name: string) {
     trialLine(this, 'TAX', name),
     `试算应含税费行「${name}」，实际：${JSON.stringify(this.wp08Trial.lines)}`,
   ).toBeTruthy();
+});
+
+Then('试算不含税费行 {string}', function (this: FleexWorld, name: string) {
+  expect(
+    trialLine(this, 'TAX', name),
+    `试算不应含税费行「${name}」，实际：${JSON.stringify(this.wp08Trial.lines)}`,
+  ).toBeFalsy();
 });
 
 Then('试算含操作费行 {string}', function (this: FleexWorld, name: string) {

@@ -63,7 +63,12 @@ test.describe('第 89 轮 · 充值幂等双击只落一单', () => {
     expect(rechargePosts, '双击充值 POST 应恰为 1 次').toBe(1);
     expect(idempotencyKeys[0], '充值 POST 应带 Idempotency-Key').toBeTruthy();
 
-    // 成功后同载荷再充：意图已清换新键，落第二单
+    // 成功后表单已清（深挖十九轮 §114：防双击第二击落第二单）
+    await expect(page.getByTestId('oms-recharge-amount-input')).toHaveValue('');
+    await expect(page.getByTestId('oms-recharge-serial-input')).toHaveValue('');
+    // 重填同载荷再充：意图已清换新键，落第二单
+    await fillByTestId(page, 'oms-recharge-amount-input', '0.01');
+    await fillByTestId(page, 'oms-recharge-serial-input', serialNo);
     await page.getByTestId('oms-recharge-submit').click();
     await expect(rows).toHaveCount(before + 2);
     expect(rechargePosts, '再充后充值 POST 应恰为 2 次').toBe(2);

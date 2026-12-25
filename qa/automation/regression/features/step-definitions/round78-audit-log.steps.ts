@@ -158,15 +158,22 @@ Then(
       '批量汇总不得记录 resolution 自由文本',
     );
 
-    const config = await queryAudit(this, {
+    // §145 keyword 收窄（不搜 detail）：carrierMark 只在 detail，
+    // 改按 action+操作者查询后客户端以 detail 标记定位本卷行。
+    const configPage = await queryAudit(this, {
       category: 'CONFIGURATION',
       actorType: 'EMPLOYEE',
-      keyword: carrierMark,
+      action: 'WAREHOUSE_ROUTING_CONFIG_UPDATED',
+      keyword: auditAccount,
+      size: '200',
     });
-    assert.equal(config.total, 1, `CONFIGURATION 应恰选仓配置一条：total=${config.total}`);
-    assert.equal(config.items[0].action, 'WAREHOUSE_ROUTING_CONFIG_UPDATED');
-    assert.equal(config.items[0].category, 'CONFIGURATION');
-    assert.equal(config.items[0].actorAccount, auditAccount);
+    const configItems = configPage.items.filter((i: any) =>
+      String(i.detail ?? '').includes(carrierMark),
+    );
+    assert.equal(configItems.length, 1, `CONFIGURATION 应恰选仓配置一条：${configItems.length}`);
+    assert.equal(configItems[0].action, 'WAREHOUSE_ROUTING_CONFIG_UPDATED');
+    assert.equal(configItems[0].category, 'CONFIGURATION');
+    assert.equal(configItems[0].actorAccount, auditAccount);
 
     const conn = await queryAudit(this, {
       category: 'CONNECTION',

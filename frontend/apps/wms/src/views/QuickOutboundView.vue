@@ -85,8 +85,12 @@ function blockerText(order: OutboundOrderRecord): string {
     .join('；')
 }
 
+/** 批量运行守卫（深挖十九轮：逐项循环中途重触发会重发已落定单） */
+const running = ref(false)
 async function runQuick(codes: string[]) {
+  if (running.value) return
   if (codes.length === 0) return ElMessage.error('请先勾选订单')
+  running.value = true
   try {
     await confirmBox(
       `确认对 ${codes.length} 单执行快捷出库？拦截单将逐单明示、不静默跳过。`,
@@ -98,6 +102,7 @@ async function runQuick(codes: string[]) {
       },
     )
   } catch {
+    running.value = false
     return
   }
   for (const code of codes) {
@@ -119,9 +124,12 @@ async function runQuick(codes: string[]) {
     if (res.ok) ElMessage.success(`${code}：${res.message}`)
     else ElMessage.error(`${code}：${res.message}`)
   }
-  if (realMode) {
-    selectedCodes.value = []
-    await loadOrders()
+  // 双模式均清勾选：mock 此前保留，重跑已出库单（completeOutbound 亦已拦终态）
+  selectedCodes.value = []
+  try {
+    if (realMode) await loadOrders()
+  } finally {
+    running.value = false
   }
 }
 </script>
@@ -139,6 +147,8 @@ async function runQuick(codes: string[]) {
     />
     <el-button
       type="primary"
+      :loading="running"
+      :disabled="running"
       data-testid="wms-quick-outbound-batch-submit"
       @click="runQuick(selectedCodes)"
       >批量快捷出库（已选 {{ selectedCodes.length }}）</el-button
@@ -169,6 +179,7 @@ async function runQuick(codes: string[]) {
           <el-button
             size="small"
             type="primary"
+            :disabled="running"
             :data-testid="`wms-quick-outbound-row-submit-${row.code}`"
             @click="runQuick([row.code])"
             >快捷出库</el-button

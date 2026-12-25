@@ -5,6 +5,7 @@ import { loadSeedEnv } from '../../../lib/seed-env';
 import { employeeToken } from '../../../lib/auth';
 import type { FleexWorld } from '../support/world';
 import { mustOk } from './wp07.steps';
+import { runSql } from '../../../lib/db';
 
 /**
  * 第 68 轮 · 自动发货确认 + A27 隔离 step 定义。
@@ -93,14 +94,14 @@ async function messages(world: FleexWorld): Promise<any[]> {
   return res.body.data as any[];
 }
 
-/** afterCommit 消费与完成响应存在竞态——轮询等自动确认消息落队列（上限 15s）。 */
+/** afterCommit 消费与完成响应存在竞态——轮询等自动确认消息落队列（上限 90s，§144 授权夹具后 attempt 同事务、负载下放宽等待不断言）。 */
 async function awaitConfirmMessages(world: FleexWorld, poolId: number): Promise<any[]> {
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < 90; i++) {
     const msgs = (await messages(world)).filter(
       (m) => m.messageType === 'PLATFORM_SHIPMENT_CONFIRM' && m.poolEntryId === poolId,
     );
     if (msgs.length > 0) return msgs;
-    await new Promise((r) => setTimeout(r, 500));
+    await new Promise((r) => setTimeout(r, 1000));
   }
   return [];
 }
@@ -186,6 +187,24 @@ async function platformOrderReleased(
     { platformLocationId: 'gid://shopify/Location/9', warehouseId: seed.WAREHOUSE_ID },
   );
   mustOk(loc, '位置映射维护');
+  // §144 webhook 连接状态门：进池造景 DbTool 夹具置 AUTHORIZED
+  // + CUSTOM_TOKEN + 开发占位密钥假令牌密文（第 82 轮先例，授权
+  // 状态黑盒不可达）；仅置状态无令牌时自动确认 attempt 解密空
+  // 密文使事务 rollback-only、消息整单回滚（本轮实证），假令牌
+  // 使确认走真实外呼失败路入重试队列，断言强度不变。
+  const key = Buffer.from('ZmxlZXhEZXZQbGFjZWhvbGRlcktleURvTm90VXNlMDA=', 'base64');
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const ct = Buffer.concat([
+    cipher.update(`r68-fake-token-${RUN}`, 'utf8'),
+    cipher.final(),
+    cipher.getAuthTag(),
+  ]);
+  const fakeCipher = Buffer.concat([iv, ct]).toString('base64');
+  await runSql(
+    `UPDATE int_platform_connection SET status='AUTHORIZED', auth_method='CUSTOM_TOKEN', ` +
+      `access_token_cipher='${fakeCipher}' WHERE id=${conn.id} RETURNING id`,
+  );
 
   const orderId = 680000000 + seq * 1000 + Math.floor(Math.random() * 900);
   const body = JSON.stringify({

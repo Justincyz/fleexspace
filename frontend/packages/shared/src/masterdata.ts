@@ -273,6 +273,9 @@ export interface CustomerRecord {
   /** ★ 客户管理员账号，创建后不可改 */
   adminAccount: string
   usableWarehouses: string[]
+  /** 客户联系方式（资料层，backend §145 更新面；mock 样例可缺省） */
+  contactEmail?: string
+  contactPhone?: string
   /** 产品免审开关：开则该客户产品免 OMP 审核直接已审核 */
   productReviewExempt: boolean
   status: CustomerStatus
@@ -1209,7 +1212,8 @@ export interface AuditLogLocalFilter {
 /**
  * 与服务端 pageLogs 同语义：分类先 trim + 大写后等值（非法分类在 mock
  * 自然无命中，real 由后端 400 明示），操作者类型/对象/动作/操作者等值，
- * 关键词 trim 后对动作/对象类型/对象 ID/操作者/detail 不分大小写包含，
+ * 关键词 trim 后对动作/对象类型/对象 ID/操作者不分大小写包含（backend §145
+ * 语义收窄：不搜 detail 原文，防存量敏感值存在性预言机），
  * 空白不过滤；时间窗闭区间、id 降序后分页。不改入参顺序。
  */
 export function filterAuditLogsLocal(
@@ -1230,7 +1234,7 @@ export function filterAuditLogsLocal(
     .filter(
       (row) =>
         !keyword ||
-        [row.action, row.targetType, row.targetId, row.actorAccount, row.detail].some((value) =>
+        [row.action, row.targetType, row.targetId, row.actorAccount].some((value) =>
           (value ?? '').toLowerCase().includes(keyword),
         ),
     )
@@ -1248,7 +1252,7 @@ export function filterAuditLogsLocal(
 // - upsertRate：校验顺序与后端一致（BV 文案在前：币种空 → 汇率空 →
 //   汇率 ≤ 0；服务层同币对守卫在后）；同币对已存在即原地更新（id /
 //   createdAt 不变、rate 与 updatedAt 刷新），否则新建；两种情形均落
-//   审计 EXCHANGE_RATE_UPDATED（操作人沿后端过渡口径 omp-operator、
+//   审计 EXCHANGE_RATE_UPDATED（操作人取会话账号，legacy 回落 omp-admin，backend §148、
 //   detail = FROM->TO=rate）。
 // - deleteRate：物理删除 + 审计 EXCHANGE_RATE_DELETED；不存在回
 //   NOT_FOUND「汇率不存在: {id}」（与后端 404 不泄露口径同文）。
@@ -1307,7 +1311,7 @@ export const MOCK_EXCHANGE_RATE_LOGS: AuditLogRecord[] = [
   {
     id: 204,
     actorType: 'EMPLOYEE',
-    actorAccount: 'omp-operator',
+    actorAccount: 'omp-admin',
     category: 'CONFIGURATION',
     action: 'EXCHANGE_RATE_UPDATED',
     targetType: 'ExchangeRate',
@@ -1318,7 +1322,7 @@ export const MOCK_EXCHANGE_RATE_LOGS: AuditLogRecord[] = [
   {
     id: 203,
     actorType: 'EMPLOYEE',
-    actorAccount: 'omp-operator',
+    actorAccount: 'omp-admin',
     category: 'CONFIGURATION',
     action: 'EXCHANGE_RATE_UPDATED',
     targetType: 'ExchangeRate',
@@ -1329,7 +1333,7 @@ export const MOCK_EXCHANGE_RATE_LOGS: AuditLogRecord[] = [
   {
     id: 202,
     actorType: 'EMPLOYEE',
-    actorAccount: 'omp-operator',
+    actorAccount: 'omp-admin',
     category: 'CONFIGURATION',
     action: 'EXCHANGE_RATE_UPDATED',
     targetType: 'ExchangeRate',
@@ -1340,7 +1344,7 @@ export const MOCK_EXCHANGE_RATE_LOGS: AuditLogRecord[] = [
   {
     id: 201,
     actorType: 'EMPLOYEE',
-    actorAccount: 'omp-operator',
+    actorAccount: 'omp-admin',
     category: 'CONFIGURATION',
     action: 'EXCHANGE_RATE_DELETED',
     targetType: 'ExchangeRate',
@@ -1391,7 +1395,7 @@ export interface ExchangeRateUpsertOutcome {
 export function upsertExchangeRateLocal(
   rows: ExchangeRateRecord[],
   input: { fromCurrency: string; toCurrency: string; rate: number | null },
-  ctx: { nextId: number; nextLogId: number; nowIso: string },
+  ctx: { nextId: number; nextLogId: number; nowIso: string; actor?: string },
 ): ExchangeRateLocalResult<{ rows: ExchangeRateRecord[]; outcome: ExchangeRateUpsertOutcome }> {
   const from = input.fromCurrency ?? ''
   const to = input.toCurrency ?? ''
@@ -1416,7 +1420,7 @@ export function upsertExchangeRateLocal(
   const log: AuditLogRecord = {
     id: ctx.nextLogId,
     actorType: 'EMPLOYEE',
-    actorAccount: 'omp-operator',
+    actorAccount: ctx.actor ?? 'omp-admin',
     category: 'CONFIGURATION',
     action: 'EXCHANGE_RATE_UPDATED',
     targetType: 'ExchangeRate',
@@ -1444,14 +1448,14 @@ export interface ExchangeRateDeleteOutcome {
 export function deleteExchangeRateLocal(
   rows: ExchangeRateRecord[],
   id: number,
-  ctx: { nextLogId: number; nowIso: string },
+  ctx: { nextLogId: number; nowIso: string; actor?: string },
 ): ExchangeRateLocalResult<{ rows: ExchangeRateRecord[]; outcome: ExchangeRateDeleteOutcome }> {
   const existing = rows.find((row) => row.id === id)
   if (!existing) return exchangeRateFail('NOT_FOUND', `汇率不存在: ${id}`)
   const log: AuditLogRecord = {
     id: ctx.nextLogId,
     actorType: 'EMPLOYEE',
-    actorAccount: 'omp-operator',
+    actorAccount: ctx.actor ?? 'omp-admin',
     category: 'CONFIGURATION',
     action: 'EXCHANGE_RATE_DELETED',
     targetType: 'ExchangeRate',

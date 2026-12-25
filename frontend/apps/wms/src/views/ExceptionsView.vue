@@ -53,6 +53,7 @@ import {
   type ProductDirectoryEntryDto,
   pageErrorText,
 } from '@fleex/shared'
+import { useDirtyFormDialog } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 
 /**
@@ -114,6 +115,15 @@ function dispositionLabel(code: string | null): string {
   const state = dispStates.value.find((s) => s.code === code)
   return state ? `${state.name}（${state.code}）` : code
 }
+/**
+ * 深挖二十二轮：处置状态集与登记目录（客户/产品/库位）加载失败独立收集、
+ * 明示原文，不再吞成空集冒充「未启用 / 请选落点」；刷新失败保留旧目录。
+ */
+const dispositionStatesError = ref('')
+const registerDirectoryErrors = ref<Record<string, string>>({})
+const registerDirectoryError = computed(() =>
+  Object.values(registerDirectoryErrors.value).join('；'),
+)
 const customerDirectory = ref<Map<number, string>>(new Map())
 /** real 模式目录（队列 / 详情回填与登记、处置弹窗下拉共用） */
 const customerOptions = ref<CustomerDto[]>([])
@@ -172,35 +182,69 @@ async function loadQueue() {
     return
   }
   const client = getApiClient()
-  try {
-    const [dtos, customers, products, locations, states] = await Promise.all([
-      listWmsExceptionParcels(client, warehouseId, {
-        type: typeFilter.value || undefined,
-        status: statusFilter.value,
-      }),
-      listWmsCustomers(client).catch(() => []),
-      listWmsProducts(client, warehouseId).catch(() => []),
-      listWmsLocations(client, warehouseId).catch(() => []),
-      listDispositionStates(client).catch(() => [] as DispositionStateDto[]),
-    ])
+  // 主队列与各目录独立 catch：一处失败不丢其余数据，目录失败收集后落各自错误区
+  const dirErrors: Record<string, string> = {}
+  let mainError: unknown = null
+  const [dtos, customers, products, locations, states] = await Promise.all([
+    listWmsExceptionParcels(client, warehouseId, {
+      type: typeFilter.value || undefined,
+      status: statusFilter.value,
+    }).catch((error: unknown) => {
+      mainError = error
+      return null
+    }),
+    listWmsCustomers(client).catch((error: unknown) => {
+      dirErrors.customers = `客户目录加载失败：${pageErrorText(error)}`
+      return null
+    }),
+    listWmsProducts(client, warehouseId).catch((error: unknown) => {
+      dirErrors.products = `产品目录加载失败：${pageErrorText(error)}`
+      return null
+    }),
+    listWmsLocations(client, warehouseId).catch((error: unknown) => {
+      dirErrors.locations = `库位目录加载失败：${pageErrorText(error)}`
+      return null
+    }),
+    listDispositionStates(client).catch((error: unknown) => {
+      dirErrors.states = `处置状态集目录加载失败：${pageErrorText(error)}`
+      return null
+    }),
+  ])
+  // 目录成功才替换、失败保留旧目录；错误落区（处置弹窗 / 登记弹窗）
+  if (states) {
     dispStates.value = states
-    const directory = customerCodeDirectory(customers)
-    customerDirectory.value = directory
+    dispositionStatesError.value = ''
+  } else if (dirErrors.states) {
+    dispositionStatesError.value = dirErrors.states
+  }
+  registerDirectoryErrors.value = {
+    ...(dirErrors.customers ? { customers: dirErrors.customers } : {}),
+    ...(dirErrors.products ? { products: dirErrors.products } : {}),
+    ...(dirErrors.locations ? { locations: dirErrors.locations } : {}),
+  }
+  if (customers) {
+    customerDirectory.value = customerCodeDirectory(customers)
     customerOptions.value = customers
+  }
+  if (products) {
     productEntries.value = products
-    locationEntries.value = locations
     skuDirectory.value = productSkuDirectory(products)
+  }
+  if (locations) {
+    locationEntries.value = locations
     locationDirectory.value = locationCodeDirectory(locations)
+  }
+  if (dtos) {
     realRows.value = dtos.map((dto) =>
       exceptionQueueItemFromDto(dto, {
         warehouseCode: session.currentWarehouseCode,
-        customerCodeById: directory,
+        customerCodeById: customerDirectory.value,
         skuByProductId: skuDirectory.value,
       }),
     )
     pageError.value = ''
-  } catch (error) {
-    showError('异常件队列加载失败', error)
+  } else if (mainError) {
+    showError('异常件队列加载失败', mainError)
   }
 }
 
@@ -292,6 +336,43 @@ const registerDialog = reactive({
   error: '',
 })
 
+/** 登记弹窗错误区合成：提交错误 + 目录加载失败（目录失败不被打开弹窗清掉） */
+const registerErrorText = computed(() => {
+  if (!registerDialog.error) return registerDirectoryError.value
+  if (!registerDirectoryError.value || registerDialog.error.includes(registerDirectoryError.value))
+    return registerDialog.error
+  return `${registerDialog.error}；${registerDirectoryError.value}`
+})
+
+// 深挖二十六轮：登记异常件弹窗脏守卫（visible/error 不入快照）
+const {
+  markClean: markRegisterClean,
+  onClosed: onRegisterClosed,
+  beforeClose: registerBeforeClose,
+  requestClose: requestCloseRegister,
+} = useDirtyFormDialog(
+  () =>
+    registerDialog.visible
+      ? {
+          type: registerDialog.type,
+          qty: registerDialog.qty,
+          locationCode: registerDialog.locationCode,
+          locationId: registerDialog.locationId,
+          trackingNo: registerDialog.trackingNo,
+          customerCode: registerDialog.customerCode,
+          customerId: registerDialog.customerId,
+          sku: registerDialog.sku,
+          productId: registerDialog.productId,
+          sourceDocNo: registerDialog.sourceDocNo,
+          remark: registerDialog.remark,
+        }
+      : null,
+  {
+    leave: 'wms-exceptions-register-dirty-leave-dialog',
+    close: 'wms-exceptions-register-dirty-close-dialog',
+  },
+)
+
 function openRegister() {
   registerDialog.type = 'DAMAGED'
   registerDialog.qty = 1
@@ -306,9 +387,19 @@ function openRegister() {
   registerDialog.remark = ''
   registerDialog.error = ''
   registerDialog.visible = true
+  markRegisterClean()
 }
 
 async function submitRegister() {
+  // 落点库位必填：库位目录失败且未选落点时报根因拦截，不冒充「请选落点」、不发请求
+  if (
+    realMode &&
+    registerDirectoryErrors.value.locations &&
+    registerDialog.locationId === undefined
+  ) {
+    registerDialog.error = `${registerDirectoryErrors.value.locations}；落点库位必填，库位目录恢复后请重新选择落点再登记`
+    return
+  }
   const errors = validateExceptionParcelInput({
     type: registerDialog.type,
     locationCode: realMode
@@ -341,6 +432,7 @@ async function submitRegister() {
         sourceDocNo: registerDialog.sourceDocNo.trim() || null,
         remark: registerDialog.remark.trim() || null,
       })
+      markRegisterClean()
       registerDialog.visible = false
       ElMessage.success(`异常件已登记：${created.docNo}（落点必填，登记即入队并留痕）`)
       await loadQueue()
@@ -375,6 +467,7 @@ async function submitRegister() {
     return
   }
   mockParcels.value.unshift(res.parcel)
+  markRegisterClean()
   registerDialog.visible = false
   ElMessage.success(`异常件已登记：${res.parcel.docNo}（落点必填，登记即入队并留痕）`)
 }
@@ -555,6 +648,28 @@ const selectedIsPutawayDefective = computed(
   () => selectedDispositionState.value?.actionType === 'PUTAWAY_DEFECTIVE',
 )
 
+// 深挖二十六轮：确认异常处置弹窗脏守卫（visible/rowKey/error 不入快照）
+const {
+  markClean: markDispositionClean,
+  onClosed: onDispositionClosed,
+  beforeClose: dispositionBeforeClose,
+  requestClose: requestCloseDisposition,
+} = useDirtyFormDialog(
+  () =>
+    dispositionDialog.visible
+      ? {
+          dispositionCode: dispositionDialog.dispositionCode,
+          destination: dispositionDialog.destination,
+          defectiveLocationCode: dispositionDialog.defectiveLocationCode,
+          defectiveLocationId: dispositionDialog.defectiveLocationId,
+        }
+      : null,
+  {
+    leave: 'wms-exceptions-disposition-dirty-leave-dialog',
+    close: 'wms-exceptions-disposition-dirty-close-dialog',
+  },
+)
+
 function openDisposition(row: ExceptionQueueRow) {
   dispositionRow = row
   dispositionDialog.rowKey = row.key
@@ -564,11 +679,24 @@ function openDisposition(row: ExceptionQueueRow) {
   dispositionDialog.defectiveLocationId = undefined
   dispositionDialog.error = ''
   dispositionDialog.visible = true
+  markDispositionClean()
 }
 
 async function submitDisposition() {
   const row = dispositionRow
   if (!row) return
+  // 处置状态集加载失败 / 未选去向：弹窗明示拦截，不发处置请求
+  if (dispositionStatesError.value) {
+    dispositionDialog.error = `${dispositionStatesError.value}；处置暂不可用，请重试`
+    return
+  }
+  if (!dispositionDialog.dispositionCode) {
+    dispositionDialog.error =
+      exceptionDispositionOptions.value.length === 0
+        ? '处置状态配置集暂无启用的异常件面状态：请先在「次品处理」页处置状态配置中启用'
+        : '请选择处置去向'
+    return
+  }
   dispositionDialog.error = ''
   const code = dispositionDialog.dispositionCode
   const destination = dispositionDialog.destination.trim() || null
@@ -581,6 +709,7 @@ async function submitDisposition() {
           : null,
         destination,
       })
+      markDispositionClean()
       dispositionDialog.visible = false
       pageError.value = ''
       ElMessage.success(`已确认处置并关闭（${dispositionLabel(code)}）`)
@@ -616,6 +745,7 @@ async function submitDisposition() {
   }
   replaceMockParcel(res.parcel)
   if (detailParcel.value?.id === res.parcel.id) detailParcel.value = res.parcel
+  markDispositionClean()
   dispositionDialog.visible = false
   ElMessage.success(res.message)
 }
@@ -633,12 +763,30 @@ const destructionDialog = reactive({
 })
 let destructionRow: ExceptionQueueRow | null = null
 
+// 深挖二十六轮：销毁申请弹窗脏守卫（有二次确认勾选+备注输入，非纯确认；visible/error 不入快照）
+const {
+  markClean: markDestructionClean,
+  onClosed: onDestructionClosed,
+  beforeClose: destructionBeforeClose,
+  requestClose: requestCloseDestruction,
+} = useDirtyFormDialog(
+  () =>
+    destructionDialog.visible
+      ? { confirmed: destructionDialog.confirmed, remark: destructionDialog.remark }
+      : null,
+  {
+    leave: 'wms-exceptions-destruction-dirty-leave-dialog',
+    close: 'wms-exceptions-destruction-dirty-close-dialog',
+  },
+)
+
 function openDestruction(row: ExceptionQueueRow) {
   destructionRow = row
   destructionDialog.confirmed = false
   destructionDialog.remark = ''
   destructionDialog.error = ''
   destructionDialog.visible = true
+  markDestructionClean()
 }
 
 async function submitDestruction() {
@@ -656,6 +804,7 @@ async function submitDestruction() {
         confirmed: true,
         remark: destructionDialog.remark.trim() || null,
       })
+      markDestructionClean()
       destructionDialog.visible = false
       pageError.value = ''
       ElMessage.success('销毁申请已提交，进入待审批（DESTRUCTION_PENDING）')
@@ -681,6 +830,7 @@ async function submitDestruction() {
   }
   replaceMockParcel(res.parcel)
   if (detailParcel.value?.id === res.parcel.id) detailParcel.value = res.parcel
+  markDestructionClean()
   destructionDialog.visible = false
   ElMessage.success(res.message)
 }
@@ -879,12 +1029,14 @@ function gotoDiscrepancy() {
       title="登记现场异常件"
       width="520px"
       data-testid="wms-exceptions-register-dialog"
+      :before-close="registerBeforeClose"
+      @closed="onRegisterClosed"
     >
       <el-alert
-        v-if="registerDialog.error"
+        v-if="registerErrorText"
         type="error"
         :closable="false"
-        :title="registerDialog.error"
+        :title="registerErrorText"
         data-testid="wms-exceptions-register-error"
         class="dialog-error"
       />
@@ -1005,7 +1157,7 @@ function gotoDiscrepancy() {
       <template #footer>
         <el-button
           data-testid="wms-exceptions-register-cancel"
-          @click="registerDialog.visible = false"
+          @click="requestCloseRegister(() => (registerDialog.visible = false))"
           >取消</el-button
         >
         <el-button
@@ -1107,6 +1259,8 @@ function gotoDiscrepancy() {
       title="确认异常处置"
       width="480px"
       data-testid="wms-exceptions-disposition-dialog"
+      :before-close="dispositionBeforeClose"
+      @closed="onDispositionClosed"
     >
       <el-alert
         v-if="dispositionDialog.error"
@@ -1114,6 +1268,14 @@ function gotoDiscrepancy() {
         :closable="false"
         :title="dispositionDialog.error"
         data-testid="wms-exceptions-disposition-error"
+        class="dialog-error"
+      />
+      <el-alert
+        v-if="dispositionStatesError"
+        type="error"
+        :closable="false"
+        :title="`${dispositionStatesError}；处置暂不可用，请重试`"
+        data-testid="wms-exceptions-disposition-states-error"
         class="dialog-error"
       />
       <el-form label-width="100px">
@@ -1131,7 +1293,10 @@ function gotoDiscrepancy() {
               {{ s.name }}（{{ s.code }}）
             </el-radio>
           </el-radio-group>
-          <p v-if="exceptionDispositionOptions.length === 0" class="note">
+          <p
+            v-if="exceptionDispositionOptions.length === 0 && !dispositionStatesError"
+            class="note"
+          >
             处置状态配置集暂无启用的异常件面状态：请先在「次品处理」页处置状态配置中启用。
           </p>
           <el-alert
@@ -1199,11 +1364,12 @@ function gotoDiscrepancy() {
       <template #footer>
         <el-button
           data-testid="wms-exceptions-disposition-cancel"
-          @click="dispositionDialog.visible = false"
+          @click="requestCloseDisposition(() => (dispositionDialog.visible = false))"
           >取消</el-button
         >
         <el-button
           type="primary"
+          :disabled="!!dispositionStatesError"
           data-testid="wms-exceptions-disposition-confirm"
           @click="submitDisposition"
           >确认处置并关闭</el-button
@@ -1217,6 +1383,8 @@ function gotoDiscrepancy() {
       title="申请销毁（二次确认）"
       width="480px"
       data-testid="wms-exceptions-destruction-dialog"
+      :before-close="destructionBeforeClose"
+      @closed="onDestructionClosed"
     >
       <el-alert
         type="warning"
@@ -1251,7 +1419,7 @@ function gotoDiscrepancy() {
       <template #footer>
         <el-button
           data-testid="wms-exceptions-destruction-cancel"
-          @click="destructionDialog.visible = false"
+          @click="requestCloseDestruction(() => (destructionDialog.visible = false))"
           >取消</el-button
         >
         <el-button

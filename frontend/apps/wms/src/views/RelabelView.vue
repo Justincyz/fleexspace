@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import { useDirtyFormDialog } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 import {
   completeWmsRelabelWork,
@@ -235,12 +236,23 @@ const completeDialog = reactive({
   qty: undefined as number | undefined,
 })
 const completeError = ref('')
+// 深挖二十六轮：完成换标弹窗脏守卫（visible/recordId 不入快照，completeError 不入）
+const {
+  markClean: markCompleteClean,
+  onClosed: onCompleteClosed,
+  beforeClose: completeBeforeClose,
+  requestClose: requestCloseComplete,
+} = useDirtyFormDialog(() => (completeDialog.visible ? { qty: completeDialog.qty } : null), {
+  leave: 'wms-relabel-complete-dirty-leave-dialog',
+  close: 'wms-relabel-complete-dirty-close-dialog',
+})
 
 function openComplete(row: RelabelWorkRecordDto) {
   completeDialog.visible = true
   completeDialog.recordId = row.id
   completeDialog.qty = row.plannedQty
   completeError.value = ''
+  markCompleteClean()
 }
 
 async function submitComplete() {
@@ -254,6 +266,7 @@ async function submitComplete() {
     try {
       const next = await completeWmsRelabelWork(getApiClient(), id, completeDialog.qty)
       replaceRecord(next)
+      markCompleteClean()
       completeDialog.visible = false
       ElMessage.success(`换标作业 ${next.docNo} 已完成`)
     } catch (error) {
@@ -272,6 +285,7 @@ async function submitComplete() {
     return
   }
   replaceRecord(result.record)
+  markCompleteClean()
   completeDialog.visible = false
   ElMessage.success(`换标作业 ${result.record.docNo} 已完成`)
 }
@@ -390,7 +404,14 @@ async function submitComplete() {
       </el-form>
     </el-card>
 
-    <el-dialog v-model="completeDialog.visible" title="完成换标作业" width="420px">
+    <el-dialog
+      v-model="completeDialog.visible"
+      title="完成换标作业"
+      width="420px"
+      data-testid="wms-relabel-complete-dialog"
+      :before-close="completeBeforeClose"
+      @closed="onCompleteClosed"
+    >
       <el-form label-width="110px">
         <el-form-item label="实际换标件数">
           <el-input-number
@@ -405,6 +426,11 @@ async function submitComplete() {
         </p>
       </el-form>
       <template #footer>
+        <el-button
+          data-testid="wms-relabel-complete-cancel-btn"
+          @click="requestCloseComplete(() => (completeDialog.visible = false))"
+          >取消</el-button
+        >
         <el-button
           data-testid="wms-relabel-complete-confirm-btn"
           type="primary"

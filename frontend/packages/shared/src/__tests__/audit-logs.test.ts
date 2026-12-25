@@ -74,7 +74,7 @@ describe('OMP 审计日志分类/关键词查询面', () => {
     expect(url).toContain('size=20')
   })
 
-  it('mock：分类/操作者类型等值与关键词五字段包含匹配同后端语义', () => {
+  it('mock：分类/操作者类型等值与关键词四字段包含匹配同后端语义（§145 不含 detail）', () => {
     expect(
       filterAuditLogsLocal(MOCK_AUDIT_LOGS, { category: 'BATCH' }, 0, 50).items.map(
         (row) => row.id,
@@ -85,12 +85,12 @@ describe('OMP 审计日志分类/关键词查询面', () => {
         (row) => row.id,
       ),
     ).toEqual([101])
-    // keyword 分别命中 detail / action / targetType / targetId / actorAccount，且不分大小写
+    // keyword 分别命中 action / targetType / targetId / actorAccount，且不分大小写；detail-only 子串零命中（§145）
     expect(
       filterAuditLogsLocal(MOCK_AUDIT_LOGS, { keyword: ' total=3 ' }, 0, 50).items.map(
         (row) => row.id,
       ),
-    ).toEqual([107])
+    ).toEqual([])
     expect(
       filterAuditLogsLocal(MOCK_AUDIT_LOGS, { keyword: 'custom_token' }, 0, 50).items.map(
         (row) => row.id,
@@ -117,7 +117,7 @@ describe('OMP 审计日志分类/关键词查询面', () => {
     expect(
       filterAuditLogsLocal(
         MOCK_AUDIT_LOGS,
-        { category: 'CONFIGURATION', actorType: 'EMPLOYEE', keyword: 'zone' },
+        { category: 'CONFIGURATION', actorType: 'EMPLOYEE', keyword: 'routing' },
         0,
         50,
       ).items.map((row) => row.id),

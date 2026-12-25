@@ -42,9 +42,11 @@ import {
   type DispositionScope,
   type DispositionStateDto,
   type DispositionTargetPart,
+  type LocationDirectoryEntryDto,
   type LocationStockRecord,
   pageErrorText,
 } from '@fleex/shared'
+import { useDirtyFormDialog } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 
 /**
@@ -154,6 +156,17 @@ const createForm = reactive({
   sortOrder: 4,
 })
 
+// 深挖二十六轮：新增处置状态弹窗脏守卫（tracker+离开+关闭路；createError 不入快照）
+const {
+  markClean: markCreateClean,
+  onClosed: onCreateClosed,
+  beforeClose: createBeforeClose,
+  requestClose: requestCloseCreate,
+} = useDirtyFormDialog(() => (createDialog.value ? { ...createForm } : null), {
+  leave: 'wms-disposition-state-create-dirty-leave-dialog',
+  close: 'wms-disposition-state-create-dirty-close-dialog',
+})
+
 function openStateCreate() {
   Object.assign(createForm, {
     code: '',
@@ -168,6 +181,7 @@ function openStateCreate() {
   })
   createError.value = ''
   createDialog.value = true
+  markCreateClean()
 }
 
 /** 适用面切换：异常件面无正/次品清点分流，适用部分随面固定为次品部分 */
@@ -199,6 +213,7 @@ async function submitStateCreate() {
         )
       }
       ElMessage.success(`处置状态「${created.name}（${created.code}）」已新增`)
+      markCreateClean()
       createDialog.value = false
     } catch (error) {
       createError.value = errorText(error)
@@ -216,6 +231,7 @@ async function submitStateCreate() {
     (a, b) => a.sortOrder - b.sortOrder || a.id - b.id,
   )
   ElMessage.success(`处置状态「${res.value.name}（${res.value.code}）」已新增`)
+  markCreateClean()
   createDialog.value = false
 }
 
@@ -230,6 +246,17 @@ const editForm = reactive({
   enabled: true,
 })
 
+// 深挖二十六轮：编辑处置状态弹窗脏守卫（editTarget/editError 不入快照）
+const {
+  markClean: markEditClean,
+  onClosed: onEditClosed,
+  beforeClose: editBeforeClose,
+  requestClose: requestCloseEdit,
+} = useDirtyFormDialog(() => (editDialog.value ? { ...editForm } : null), {
+  leave: 'wms-disposition-state-edit-dirty-leave-dialog',
+  close: 'wms-disposition-state-edit-dirty-close-dialog',
+})
+
 function openStateEdit(row: DispositionStateDto) {
   editTarget.value = row
   Object.assign(editForm, {
@@ -241,6 +268,7 @@ function openStateEdit(row: DispositionStateDto) {
   })
   editError.value = ''
   editDialog.value = true
+  markEditClean()
 }
 
 async function submitStateEdit() {
@@ -259,6 +287,7 @@ async function submitStateEdit() {
       const saved = await updateDispositionState(getApiClient(), target.id, patch)
       states.value = states.value.map((s) => (s.id === saved.id ? saved : s))
       ElMessage.success(`处置状态「${saved.name}（${saved.code}）」已保存`)
+      markEditClean()
       editDialog.value = false
     } catch (error) {
       editError.value = errorText(error)
@@ -274,6 +303,7 @@ async function submitStateEdit() {
     s.id === res.value?.id ? (res.value as DispositionStateDto) : s,
   )
   ElMessage.success(`处置状态「${res.value.name}（${res.value.code}）」已保存`)
+  markEditClean()
   editDialog.value = false
 }
 
@@ -347,20 +377,56 @@ function mockDirectories() {
   ])
 }
 
+const stockError = ref('')
+/** 深挖二十二轮：客户/产品/库位目录失败独立收集落次品库存错误区，刷新失败保留旧目录 */
+const directoryErrors = ref<Record<string, string>>({})
+const directoryError = computed(() => Object.values(directoryErrors.value).join('；'))
+function setDirectoryError(key: string, message: string | null) {
+  const next = { ...directoryErrors.value }
+  if (message) next[key] = message
+  else delete next[key]
+  directoryErrors.value = next
+}
+const locationEntries = ref<LocationDirectoryEntryDto[]>([])
 async function loadDisposalSupport() {
   const warehouseId = currentWarehouseId.value
   if (warehouseId === undefined) return
   const client = getApiClient()
+  // 深挖十九轮：次品库存行加载失败明示（此前 catch null 呈空表，
+  // 与「无次品库存」不可区分）
   const [customers, products, locations, page] = await Promise.all([
-    listWmsCustomers(client).catch(() => []),
-    listWmsProducts(client, warehouseId).catch(() => []),
-    listWmsLocations(client, warehouseId).catch(() => []),
-    listWmsLocationStock(client, { warehouseId, page: 0, size: 200 }).catch(() => null),
+    listWmsCustomers(client).catch((error: unknown) => {
+      setDirectoryError('customers', `客户目录加载失败：${errorText(error)}`)
+      return null
+    }),
+    listWmsProducts(client, warehouseId).catch((error: unknown) => {
+      setDirectoryError('products', `产品目录加载失败：${errorText(error)}`)
+      return null
+    }),
+    listWmsLocations(client, warehouseId).catch((error: unknown) => {
+      setDirectoryError('locations', `库位目录加载失败：${errorText(error)}`)
+      return null
+    }),
+    listWmsLocationStock(client, { warehouseId, page: 0, size: 200 }).catch((error) => {
+      stockError.value = `次品库存行加载失败（空表不代表无次品）：${errorText(error)}`
+      return null
+    }),
   ])
-  customerDirectory.value = customerCodeDirectory(customers)
-  skuDirectory.value = productSkuDirectory(products)
-  locationDirectory.value = locationCodeDirectory(locations)
-  const locationById = new Map(locations.map((e) => [e.id, e] as const))
+  if (page) stockError.value = ''
+  if (customers) {
+    customerDirectory.value = customerCodeDirectory(customers)
+    setDirectoryError('customers', null)
+  }
+  if (products) {
+    skuDirectory.value = productSkuDirectory(products)
+    setDirectoryError('products', null)
+  }
+  if (locations) {
+    locationDirectory.value = locationCodeDirectory(locations)
+    locationEntries.value = locations
+    setDirectoryError('locations', null)
+  }
+  const locationById = new Map((locations ?? locationEntries.value).map((e) => [e.id, e] as const))
   realRows.value = (page?.items ?? []).map((dto) =>
     locationStockFromDto(dto, {
       customerCodeById: customerDirectory.value,
@@ -603,6 +669,14 @@ watch(
 <template>
   <div>
     <h2 class="page-title">次品处理（{{ session.currentWarehouseCode }}）</h2>
+    <el-alert
+      v-if="stockError || directoryError"
+      type="error"
+      :closable="false"
+      :title="[stockError, directoryError].filter(Boolean).join('；')"
+      data-testid="wms-disposition-stock-error"
+      style="margin-bottom: 12px"
+    />
     <el-tabs v-model="activeTab" data-testid="wms-disposition-tabs">
       <el-tab-pane label="次品弃置单" name="disposals" data-testid="wms-disposition-tab-disposals">
         <h3 class="section-title">发起弃置申请（库存次品行）</h3>
@@ -937,6 +1011,8 @@ watch(
       title="新增处置状态"
       width="560px"
       data-testid="wms-disposition-state-create-dialog"
+      :before-close="createBeforeClose"
+      @closed="onCreateClosed"
     >
       <el-form :model="createForm" label-width="110px">
         <el-form-item label="状态代码">
@@ -1028,7 +1104,10 @@ watch(
         data-testid="wms-disposition-state-create-error"
       />
       <template #footer>
-        <el-button data-testid="wms-disposition-state-create-cancel" @click="createDialog = false">
+        <el-button
+          data-testid="wms-disposition-state-create-cancel"
+          @click="requestCloseCreate(() => (createDialog = false))"
+        >
           取消
         </el-button>
         <el-button
@@ -1047,6 +1126,8 @@ watch(
       title="编辑处置状态"
       width="560px"
       data-testid="wms-disposition-state-edit-dialog"
+      :before-close="editBeforeClose"
+      @closed="onEditClosed"
     >
       <el-form v-if="editTarget" :model="editForm" label-width="110px">
         <el-form-item label="状态代码">
@@ -1103,7 +1184,9 @@ watch(
         data-testid="wms-disposition-state-edit-error"
       />
       <template #footer>
-        <el-button data-testid="wms-disposition-state-edit-cancel" @click="editDialog = false"
+        <el-button
+          data-testid="wms-disposition-state-edit-cancel"
+          @click="requestCloseEdit(() => (editDialog = false))"
           >取消</el-button
         >
         <el-button

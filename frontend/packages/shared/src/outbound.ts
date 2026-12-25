@@ -913,6 +913,24 @@ export function completeOutbound(order: OutboundOrderRecord): {
   errorCode: string | null
   order: OutboundOrderRecord
 } {
+  // 深挖十九轮：已出库/已取消为终态，再完成明示拒绝——此前 mock 快捷
+  // 出库重跑已出库单仍报成功并重生成费用单号（real 靠后端状态机拦）。
+  if (order.omsStatus === 'shipped' || order.wmsStatus === 'shipped') {
+    return {
+      ok: false,
+      message: `订单 ${order.code} 已出库，不可重复出库完成`,
+      errorCode: 'ALREADY_SHIPPED',
+      order,
+    }
+  }
+  if (order.omsStatus === 'cancelled') {
+    return {
+      ok: false,
+      message: `订单 ${order.code} 已取消，不可出库完成`,
+      errorCode: 'ORDER_CANCELLED',
+      order,
+    }
+  }
   const blockers = shipBlockers(order)
   if (blockers.length) {
     return { ok: false, message: blockers[0].message, errorCode: blockers[0].errorCode, order }

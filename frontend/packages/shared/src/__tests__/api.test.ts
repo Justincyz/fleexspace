@@ -599,8 +599,8 @@ describe('DTO → Record 映射', () => {
       customerCodeById: new Map([[11, '5PAE001']]),
     })
     expect(record.lines).toEqual([
-      { sku: '61', forecastQty: 10, receivedQty: 7, putawayQty: 7 },
-      { sku: '62', forecastQty: 4, receivedQty: 4, putawayQty: 2 },
+      { id: 51, productId: 61, sku: '61', forecastQty: 10, receivedQty: 7, putawayQty: 7 },
+      { id: 52, productId: 62, sku: '62', forecastQty: 4, receivedQty: 4, putawayQty: 2 },
     ])
     // 产品目录命中时 SKU 用目录值
     const withDirectory = inboundDetailToOrder(detail, {
@@ -1526,7 +1526,7 @@ describe('WMS 异常件处理端点组（契约 WMS v1.0.7，后端 §25.4）', 
           toStatus: 'PENDING',
           detail: '落点 MUSEKW01，件数 2',
           remark: null,
-          createdBy: 'wms-operator',
+          createdBy: 'wms-admin',
           createdAt: '2026-12-07T03:20:00Z',
         },
         {
@@ -1537,7 +1537,7 @@ describe('WMS 异常件处理端点组（契约 WMS v1.0.7，后端 §25.4）', 
           toStatus: 'CLOSED',
           detail: '处置去向：TO_DEFECTIVE',
           remark: null,
-          createdBy: 'wms-operator',
+          createdBy: 'wms-admin',
           createdAt: '2026-12-07T05:00:00Z',
         },
       ],
@@ -1554,7 +1554,7 @@ describe('WMS 异常件处理端点组（契约 WMS v1.0.7，后端 §25.4）', 
     expect(record.defectiveLocationCode).toBe('ID:302')
     expect(record.registeredAtIso).toBe('2026-12-07T03:20:00Z')
     expect(record.actions.map((a) => a.action)).toEqual(['REGISTER', 'CONFIRM_DISPOSITION'])
-    expect(record.actions[1]?.createdBy).toBe('wms-operator')
+    expect(record.actions[1]?.createdBy).toBe('wms-admin')
   })
 })
 
@@ -1583,7 +1583,7 @@ describe('处置簇端点（D0010，契约 WMS v1.0.17，后端 §42/§56）', (
     qty: 1,
     destination: '有资质回收商',
     remark: null,
-    operator: 'wms-operator',
+    operator: 'wms-admin',
     approver: null,
     status: 'PENDING_APPROVAL',
     requestedAt: '2026-12-08T03:20:00Z',
@@ -2015,7 +2015,14 @@ describe('OMS 入库读面与动作（契约 v1.0.13 接真包 + v1.0.14 real �
     expect(record.code).toBe('IB2612090001')
     expect(record.status).toBe('received')
     expect(record.lines).toEqual([
-      { sku: 'MUSETESTSKU01', forecastQty: 10, receivedQty: 7, putawayQty: 3 },
+      {
+        id: 51,
+        productId: 31,
+        sku: 'MUSETESTSKU01',
+        forecastQty: 10,
+        receivedQty: 7,
+        putawayQty: 3,
+      },
     ])
     expect(record.boxes).toEqual([
       {

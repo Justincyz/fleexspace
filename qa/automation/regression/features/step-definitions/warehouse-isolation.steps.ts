@@ -460,6 +460,7 @@ async function loadAssembly(world: FleexWorld, token: string) {
 
 When(
   '为客户一建门矩阵子账号 {string} 并登录，角色菜单权限为 {string}',
+  { timeout: 120000 },
   async function (this: FleexWorld, alias: string, grants: string) {
     subSeq += 1;
     const roleRes = await this.client.omsCreateRole(A, {

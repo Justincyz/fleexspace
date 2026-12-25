@@ -1163,11 +1163,10 @@ Then('OMS 流水与 OMP 流水逐项一致', async function (this: FleexWorld) {
 // ------------------------------------------------------------ 仓租费用单（014）
 
 When(
-  'WP-09 保存方案 {string} 仓租表（单档 1 天起不限，结算次月费率 {float}）',
+  'WP-09 保存方案 {string} 仓租表（单档 1 天起不限，结算当月费率 {float}）',
   async function (this: FleexWorld, planCode: string, rate: number) {
-    const tomorrow = new Date();
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    const month = tomorrow.getMonth() + 1;
+    // §144 仓租未来日拒绝：当日结算，费率月取当月
+    const month = new Date().getMonth() + 1;
     const res = await this.client.saveRentTable(this.wp07Plans[planCode], {
       inventoryType: 'PRODUCT',
       tiers: [{ fromAgeDays: 1, toAgeDays: null, monthlyRates: { [String(month)]: rate } }],
@@ -1176,15 +1175,13 @@ When(
   },
 );
 
-When('运营触发次日仓租结算', async function (this: FleexWorld) {
-  const tomorrow = new Date();
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  this.wp09RentDate = isoDate(tomorrow);
+When('运营触发当日仓租结算', async function (this: FleexWorld) {
+  this.wp09RentDate = isoDate(new Date());
   mustOk(await this.client.runRentSettlement(this.wp09RentDate), '触发仓租结算');
 });
 
 Then(
-  '隔离仓次日仓租费用单已生成：来源 RENT、状态 {string}、业务日期为结算日，且在可出账列表内',
+  '隔离仓当日仓租费用单已生成：来源 RENT、状态 {string}、业务日期为结算日，且在可出账列表内',
   async function (this: FleexWorld, status: string) {
     const res = await this.client.feeDocuments(CID);
     mustOk(res, '费用单列表');

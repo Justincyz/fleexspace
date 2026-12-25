@@ -30,6 +30,7 @@ import {
   type WaveRecord,
   isRealApiMode,
 } from '@fleex/shared'
+import { useDirtyFormDialog } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 
 /** §109 真列表：real 波次台账走 GET /api/wms/waves（含空波次），生成/完成/异常标记走服务端 */
@@ -135,8 +136,25 @@ const dialog = reactive({
   allowPartial: false,
   picker: '仓库操作员A',
 })
+// 深挖二十六轮：生成波次弹窗脏守卫（visible 不入快照）
+const {
+  markClean: markWaveClean,
+  onClosed: onWaveClosed,
+  beforeClose: waveBeforeClose,
+  requestClose: requestCloseWave,
+} = useDirtyFormDialog(
+  () =>
+    dialog.visible
+      ? { capacity: dialog.capacity, allowPartial: dialog.allowPartial, picker: dialog.picker }
+      : null,
+  {
+    leave: 'wms-wave-create-dirty-leave-dialog',
+    close: 'wms-wave-create-dirty-close-dialog',
+  },
+)
 function openGenerate() {
   dialog.visible = true
+  markWaveClean()
 }
 async function submitGenerate() {
   if (realMode) {
@@ -151,6 +169,7 @@ async function submitGenerate() {
         allowPartialWave: dialog.allowPartial,
       })
       const wave = await generateWmsRuleWave(client, rule.id)
+      markWaveClean()
       dialog.visible = false
       ElMessage.success(`已生成波次 ${wave.docNo}（截单处理中订单已硬排除）`)
       await loadReal()
@@ -178,6 +197,7 @@ async function submitGenerate() {
   }
   waves.value.push(res.wave)
   orders.value = res.orders
+  markWaveClean()
   dialog.visible = false
   ElMessage.success(res.message)
 }
@@ -362,6 +382,8 @@ async function doMarkAbnormal() {
       title="生成波次"
       width="440px"
       data-testid="wms-wave-create-dialog"
+      :before-close="waveBeforeClose"
+      @closed="onWaveClosed"
     >
       <el-form label-width="110px">
         <el-form-item label="容量（单）">
@@ -386,7 +408,9 @@ async function doMarkAbnormal() {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button data-testid="wms-wave-create-cancel" @click="dialog.visible = false"
+        <el-button
+          data-testid="wms-wave-create-cancel"
+          @click="requestCloseWave(() => (dialog.visible = false))"
           >取消</el-button
         >
         <el-button type="primary" data-testid="wms-wave-create-confirm" @click="submitGenerate"

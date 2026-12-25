@@ -224,7 +224,7 @@ describe('目录构建与 DTO → Record 回填映射', () => {
       afterTotal: 10,
       afterAvailable: 6,
       afterLocked: 4,
-      operator: 'wms-operator',
+      operator: 'wms-admin',
       remark: null,
       occurredAt: '2026-12-07T03:00:00Z',
       warehouseLocalTime: '2026-12-06T19:00:00',

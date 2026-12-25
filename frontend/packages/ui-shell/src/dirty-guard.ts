@@ -1,6 +1,11 @@
 import { onBeforeUnmount, onMounted } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
-import { dirtyLeaveMessage, guardBeforeUnload } from '@fleex/shared'
+import {
+  createDirtyTracker,
+  dirtyCloseMessage,
+  dirtyLeaveMessage,
+  guardBeforeUnload,
+} from '@fleex/shared'
 import { confirmBox } from './confirm.js'
 
 type ConfirmFn = typeof confirmBox
@@ -31,4 +36,98 @@ export function useDirtyLeaveGuard(
       return false
     }
   })
+}
+
+/** Element Plus el-dialog before-close 回调签名：调 done() 才关，done(true)/不调留窗 */
+export type DirtyDialogBeforeClose = (done: (cancel?: boolean) => void) => void
+
+export interface DirtyDialogCloseOptions {
+  /** 关闭确认文案，默认 dirtyCloseMessage() */
+  message?: string
+  /** 保存进行中判定：busy 时不关也不弹确认，防确认丢弃与保存成功竞态 */
+  busy?: () => boolean
+  confirm?: ConfirmFn
+}
+
+/**
+ * 脏弹窗关闭守卫（深挖二十四轮·前端）：补 useDirtyLeaveGuard 管不到的
+ * 弹窗关闭路——X/ESC/遮罩走 el-dialog :before-close，取消按钮走
+ * requestClose(() => visible = false)，两路共用同一 confirmDiscard。
+ * 干净同步放行零延迟；脏时确认（取消留窗）；确认未决期间防重入
+ * （ESC 关确认框可能同时触发底层弹窗 ESC 监听，不叠第二个确认框）。
+ * 保存成功程序化置 visible=false 不触发 before-close，不误拦——
+ * 保存路径不要改走 requestClose。
+ */
+export function useDirtyDialogClose(
+  isDirty: () => boolean,
+  testId: string,
+  options: DirtyDialogCloseOptions = {},
+): {
+  beforeClose: DirtyDialogBeforeClose
+  requestClose: (close: () => void) => Promise<boolean>
+} {
+  const confirm = options.confirm ?? confirmBox
+  let pending = false
+  async function confirmDiscard(): Promise<boolean> {
+    if (options.busy?.()) return false
+    if (!isDirty()) return true
+    if (pending) return false
+    pending = true
+    try {
+      await confirm(options.message ?? dirtyCloseMessage(), '未保存修改', {
+        type: 'warning',
+        testId,
+      })
+      return true
+    } catch {
+      return false
+    } finally {
+      pending = false
+    }
+  }
+  const beforeClose: DirtyDialogBeforeClose = (done) => {
+    if (options.busy?.()) {
+      done(true)
+      return
+    }
+    if (!isDirty()) {
+      done()
+      return
+    }
+    if (pending) return
+    void confirmDiscard().then((ok) => (ok ? done() : done(true)))
+  }
+  async function requestClose(close: () => void): Promise<boolean> {
+    if (!(await confirmDiscard())) return false
+    close()
+    return true
+  }
+  return { beforeClose, requestClose }
+}
+
+/**
+ * P1 编辑弹窗一站式脏守卫（深挖二十六轮·前端）：快照 tracker + 离开
+ * 守卫 + 关闭路。snapshot 关闭时回 null、打开时回表单值（排除
+ * visible/error/选项源）；打开填值后 markClean 设基线，保存成功
+ * markClean，el-dialog @closed 绑 onClosed 重设基线防关后假脏。
+ * 取消按钮走 requestClose(() => visible = false)，X/ESC/遮罩走
+ * :before-close。testId 沿 …-dirty-leave-dialog / …-dirty-close-dialog。
+ */
+export function useDirtyFormDialog<T>(
+  snapshot: () => T,
+  testIds: { leave: string; close: string },
+  options: DirtyDialogCloseOptions = {},
+): {
+  isDirty: () => boolean
+  markClean: () => void
+  onClosed: () => void
+  beforeClose: DirtyDialogBeforeClose
+  requestClose: (close: () => void) => Promise<boolean>
+} {
+  const tracker = createDirtyTracker(snapshot())
+  const isDirty = () => tracker.isDirty(snapshot())
+  useDirtyLeaveGuard(isDirty, testIds.leave, options.confirm)
+  const { beforeClose, requestClose } = useDirtyDialogClose(isDirty, testIds.close, options)
+  const markClean = () => tracker.markClean(snapshot())
+  return { isDirty, markClean, onClosed: markClean, beforeClose, requestClose }
 }

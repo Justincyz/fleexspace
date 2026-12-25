@@ -1380,3 +1380,135 @@ export async function createPendingProductFixture(): Promise<{ sku: string }> {
   }
   return { sku };
 }
+
+/**
+ * 第 115 轮移库夹具（frontend §113 页面腿）：种子仓内入库上架 7 件后
+ * 建一张在途移库单（移 3 件至另一库位，docNo 唯一），页面断言以
+ * docNo 为锚。目标库位不足两个可用位时经 OMP 在正品区补建一位。
+ */
+export async function createTransferFixture(): Promise<{ id: number; docNo: string }> {
+  const token = await employeeToken();
+  const oms = await omsAdminToken();
+  const suffix = r62Suffix();
+  const docNo = `R115-TF-${suffix}`;
+  const inbound = await api<{ id: number }>(
+    'POST',
+    `/api/oms/inbound-orders?account=${encodeURIComponent(OMS_CUSTOMER.account)}`,
+    {
+      token: oms,
+      body: {
+        customerId: SEED_CUSTOMER_ID,
+        warehouseId: SEED_WAREHOUSE_ID,
+        arrivalType: 'CARTON',
+        trackingNo: `R115-IN-${suffix}`,
+        lines: [{ productId: SEED_PRODUCT_ID, forecastQty: 7 }],
+      },
+    },
+  );
+  await api(
+    'POST',
+    `/api/oms/inbound-orders/${inbound.id}/submit?account=${encodeURIComponent(OMS_CUSTOMER.account)}`,
+    { token: oms },
+  );
+  await api('POST', `/api/omp/inbound-orders/${inbound.id}/approve`, { token });
+  const detail = await api<{ lines: Array<{ id: number }> }>(
+    'GET',
+    `/api/wms/inbound-orders/${inbound.id}?warehouseId=${SEED_WAREHOUSE_ID}`,
+    { token },
+  );
+  await api('POST', '/api/wms/inbound-orders/receive', {
+    token,
+    body: { orderId: inbound.id, lines: [{ lineId: detail.lines[0].id, qty: 7 }], confirmOverReceipt: false },
+  });
+  await api('POST', `/api/wms/inbound-orders/${inbound.id}/finish-receiving`, { token });
+  const zones = await api<Array<{ id: number; type: string; systemVirtual: boolean }>>(
+    'GET',
+    `/api/omp/warehouses/${SEED_WAREHOUSE_ID}/zones`,
+    { token },
+  );
+  const positive = zones.find((z) => z.type === 'POSITIVE' && !z.systemVirtual);
+  if (!positive) throw new Error('种子仓未找到正品库区');
+  let locations = await api<Array<{ id: number; systemVirtual: boolean; enabled: boolean }>>(
+    'GET',
+    `/api/omp/zones/${positive.id}/locations`,
+    { token },
+  );
+  let usable = locations.filter((l) => !l.systemVirtual && l.enabled);
+  if (usable.length < 2) {
+    await api('POST', `/api/omp/zones/${positive.id}/locations`, {
+      token,
+      body: { code: `R115-KW-${suffix}`, systemVirtual: false },
+    });
+    locations = await api('GET', `/api/omp/zones/${positive.id}/locations`, { token });
+    usable = locations.filter((l) => !l.systemVirtual && l.enabled);
+  }
+  if (usable.length < 2) throw new Error('种子正品区可用库位不足两个');
+  const [sourceLoc, targetLoc] = usable;
+  const pos = await api<Array<{ id: number }>>(
+    'GET',
+    `/api/wms/inbound-orders/${inbound.id}/putaway-orders`,
+    { token },
+  );
+  for (const po of pos) {
+    const lines = await api<Array<{ id: number; plannedQty: number; doneQty: number }>>(
+      'GET',
+      `/api/wms/putaway-orders/${po.id}/lines`,
+      { token },
+    );
+    for (const line of lines) {
+      const rest = line.plannedQty - line.doneQty;
+      if (rest > 0) {
+        await api('POST', `/api/wms/putaway-orders/${po.id}/complete-line`, {
+          token,
+          body: { lineId: line.id, locationId: sourceLoc.id, qty: rest },
+        });
+      }
+    }
+  }
+  const stock = await api<{ items?: Array<{ id: number; qtyTotal: number }> } | Array<{ id: number; qtyTotal: number }>>(
+    'GET',
+    `/api/wms/inventory/location-stock?warehouseId=${SEED_WAREHOUSE_ID}&customerId=${SEED_CUSTOMER_ID}&productId=${SEED_PRODUCT_ID}&locationId=${sourceLoc.id}&page=0&size=50`,
+    { token },
+  );
+  const rows = Array.isArray(stock) ? stock : (stock.items ?? []);
+  const row = rows.find((r) => r.qtyTotal >= 3);
+  if (!row) throw new Error('源库位未找到可移库库存行');
+  const transfer = await api<{ id: number; docNo: string; status: string }>(
+    'POST',
+    '/api/wms/inventory/transfers',
+    { token, body: { fromInventoryId: row.id, toLocationId: targetLoc.id, qty: 3, docNo } },
+  );
+  if (transfer.status !== 'IN_TRANSIT') throw new Error(`移库单应 IN_TRANSIT，实际 ${transfer.status}`);
+  return { id: transfer.id, docNo: transfer.docNo ?? docNo };
+}
+
+/**
+ * 第 117 轮：经 OMP REST 建隔离客户（唯一名/账号），客户编辑
+ * 页面腿的预置——断言全走页面，编辑保存走真实更新端点。
+ */
+export async function createCustomerFixture(): Promise<{
+  id: number;
+  code: string;
+  name: string;
+}> {
+  const token = await employeeToken();
+  const run = Date.now().toString(36).toLowerCase();
+  const name = `R117页面客户-${run}`;
+  const created = await api<{ id: number; code: string; name: string }>(
+    'POST',
+    '/api/omp/customers',
+    {
+      token,
+      body: {
+        name,
+        adminAccount: `r117e2e${run}`,
+        adminPassword: 'R117E2e!2345',
+        email: `r117e2e${run}@example.com`,
+        phone: '13900000000',
+        overseasWarehouseCustomer: true,
+        usableWarehouseIds: [SEED_WAREHOUSE_ID],
+      },
+    },
+  );
+  return { id: created.id, code: created.code, name: created.name ?? name };
+}

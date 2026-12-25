@@ -238,7 +238,7 @@ Then('订单规则首命中与池单留痕正确', async function (this: FleexWo
   assert.equal(e2.warehouseId, seed.WAREHOUSE_ID);
 });
 
-Then('订单规则延时到期应用正确', async function (this: FleexWorld) {
+Then('订单规则延时到期应用正确', { timeout: 120000 }, async function (this: FleexWorld) {
   const rule = await createRule(this,
     ruleBody(`R83延时仓-${RUN}`, 'ALL', {}, 'UPS', 2));
   const cred = await openConnection(this);

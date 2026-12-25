@@ -131,15 +131,23 @@ const currentWarehouseId = computed<number | undefined>(() => sessionContext().w
 
 async function loadDispositionSupport() {
   const client = getApiClient()
+  // 深挖二十二轮：处置状态集与库位目录失败收集后一并落 dispError 区，
+  // 刷新失败保留旧目录，不吞成空集
+  const errors: string[] = []
   try {
     dispStates.value = await listDispositionStates(client, 'RETURN_LINE')
   } catch (error) {
-    dispError.value = `处置状态加载失败：${errorText(error)}`
+    errors.push(`处置状态集目录加载失败：${errorText(error)}`)
   }
   const warehouseId = currentWarehouseId.value
   if (warehouseId !== undefined) {
-    locationEntries.value = await listWmsLocations(client, warehouseId).catch(() => [])
+    try {
+      locationEntries.value = await listWmsLocations(client, warehouseId)
+    } catch (error) {
+      errors.push(`库位目录加载失败：${errorText(error)}`)
+    }
   }
+  dispError.value = errors.join('；')
 }
 
 async function submitRealDefective() {

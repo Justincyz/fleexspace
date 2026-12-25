@@ -95,7 +95,7 @@ const VIEW_DTO: TransshipmentViewDto = {
       fromStatus: 'PARTIALLY_RECEIVED',
       toStatus: 'PARTIALLY_RECEIVED',
       remark: '未收齐禁止出库关单：行 MUSETESTSKU01 已收 1/2 箱',
-      createdBy: 'wms-operator',
+      createdBy: 'wms-admin',
       createdAt: '2026-12-07T03:30:00Z',
     },
   ],
@@ -204,7 +204,7 @@ describe('转运 DTO → 页面记录映射', () => {
     expect(record.traces[0]).toMatchObject({
       action: 'SHIP_BLOCKED',
       remark: '未收齐禁止出库关单：行 MUSETESTSKU01 已收 1/2 箱',
-      createdBy: 'wms-operator',
+      createdBy: 'wms-admin',
     })
     expect(transshipmentAllReceived(record)).toBe(false)
     expect(transshipmentBoxProgress(record)).toEqual({ received: 1, total: 2 })
@@ -269,7 +269,7 @@ describe('转运 mock 本地规则（与 TransshipmentService 同源）', () => 
       CREATE_CTX,
     ).order!
     const lineId = created.lines[0]!.id
-    const ctx = { operator: 'wms-operator', atIso: '2026-12-08T02:00:00Z' }
+    const ctx = { operator: 'wms-admin', atIso: '2026-12-08T02:00:00Z' }
     expect(receiveTransshipmentBoxesLocal(created, lineId, 0, ctx).message).toBe(
       '收货箱数至少为 1，不可提交 0 箱收货',
     )
@@ -288,7 +288,7 @@ describe('转运 mock 本地规则（与 TransshipmentService 同源）', () => 
 
   it('★未收齐出库：原文拦截 + SHIP_BLOCKED 留痕落账且状态不变；补收后可出库', () => {
     const seed = MOCK_TRANSSHIPMENT_ORDERS[0]!
-    const ctx = { operator: 'wms-operator', atIso: '2026-12-08T03:00:00Z' }
+    const ctx = { operator: 'wms-admin', atIso: '2026-12-08T03:00:00Z' }
     const blocked = shipTransshipmentLineLocal(seed, 1001, 0, ctx)
     expect(blocked.ok).toBe(false)
     expect(blocked.message).toBe(
@@ -311,7 +311,7 @@ describe('转运 mock 本地规则（与 TransshipmentService 同源）', () => 
 
   it('部分转运：一行出库后 PARTIALLY_SHIPPED、已出库阶段不可再收货', () => {
     const seed = MOCK_TRANSSHIPMENT_ORDERS[1]!
-    const ctx = { operator: 'wms-operator', atIso: '2026-12-08T04:00:00Z' }
+    const ctx = { operator: 'wms-admin', atIso: '2026-12-08T04:00:00Z' }
     const partial = shipTransshipmentLineLocal(seed, 1002, 0, ctx)
     expect(partial.ok).toBe(true)
     expect(partial.order!.status).toBe('PARTIALLY_SHIPPED')

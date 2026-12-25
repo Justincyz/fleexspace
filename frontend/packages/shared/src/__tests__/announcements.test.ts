@@ -94,7 +94,7 @@ const ANNOUNCEMENT_DTO: AnnouncementDto = {
   ],
   status: 'PUBLISHED',
   publishedAt: '2026-12-09T02:00:00Z',
-  createdBy: 'omp-operator',
+  createdBy: 'omp-admin',
   createdAt: '2026-12-08T02:00:00Z',
   updatedAt: '2026-12-09T02:00:00Z',
 }
@@ -337,7 +337,7 @@ describe('公告本地规则 · 保存校验', () => {
     const noTitle = createAnnouncementLocal(rows, baseInput({ title: ' ' }), {
       nextId: 9,
       nowIso: NOW,
-      operator: 'omp-operator',
+      operator: 'omp-admin',
     })
     expect(noTitle).toMatchObject({
       ok: false,
@@ -347,7 +347,7 @@ describe('公告本地规则 · 保存校验', () => {
     const noBody = createAnnouncementLocal(rows, baseInput({ contentHtml: '' }), {
       nextId: 9,
       nowIso: NOW,
-      operator: 'omp-operator',
+      operator: 'omp-admin',
     })
     expect(noBody.message).toBe('公告正文不能为空')
   })
@@ -357,13 +357,13 @@ describe('公告本地规则 · 保存校验', () => {
     const empty = createAnnouncementLocal(rows, baseInput({ audience: 'SPECIFIC' }), {
       nextId: 9,
       nowIso: NOW,
-      operator: 'omp-operator',
+      operator: 'omp-admin',
     })
     expect(empty).toMatchObject({ ok: false, message: '指定客户时目标客户集不能为空' })
     const all = createAnnouncementLocal(rows, baseInput({ targetCustomerIds: [1, 2] }), {
       nextId: 9,
       nowIso: NOW,
-      operator: 'omp-operator',
+      operator: 'omp-admin',
     })
     expect(all.ok).toBe(true)
     expect(all.value?.saved.targetCustomerIds).toEqual([])
@@ -376,7 +376,7 @@ describe('公告本地规则 · 保存校验', () => {
     const created = createAnnouncementLocal(rows, baseInput(), {
       nextId: 9,
       nowIso: NOW,
-      operator: 'omp-operator',
+      operator: 'omp-admin',
     })
     expect(created.value?.saved.attachments).toEqual([])
     const edited = updateAnnouncementLocal(rows, 4, baseInput({ title: '改标题' }), {

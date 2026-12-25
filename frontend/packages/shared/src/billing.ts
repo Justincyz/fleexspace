@@ -5,6 +5,7 @@ import { addMoney, moneyToMicro, sumMoney } from './money'
 import { statusLabel } from './status'
 import type { GenericFeeRecord } from './generic-fee'
 import {
+  ATTACHMENT_CAPACITY_DEFAULT_LIMIT_BYTES,
   validateAnnouncementAttachmentFile,
   type AnnouncementAttachmentDownload,
   type AnnouncementAttachmentUploadFile,
@@ -294,6 +295,17 @@ export function createLocalRechargeVoucherStore(
   return { byRecharge, bodies, nextId }
 }
 
+/** mock 凭证已用字节（READY+QUARANTINED，backend §148 与公告附件共池计量） */
+export function rechargeVoucherBytesLocal(store: LocalRechargeVoucherStore): number {
+  let used = 0
+  for (const list of store.byRecharge.values()) {
+    for (const att of list) {
+      if (att.status === 'READY' || att.status === 'QUARANTINED') used += att.sizeBytes
+    }
+  }
+  return used
+}
+
 export function listRechargeVouchersLocal(
   store: LocalRechargeVoucherStore,
   rechargeId: number,
@@ -307,6 +319,7 @@ export async function uploadRechargeVoucherLocal(
   recharge: RechargeRecord,
   file: AnnouncementAttachmentUploadFile,
   onProgress?: (progress: AnnouncementAttachmentUploadProgress) => void,
+  options: { capacityLimitBytes?: number; announcementBytes?: number } = {},
 ): Promise<RechargeVoucherAttachment> {
   if (recharge.status !== 'PENDING') {
     throw new Error(`只有待审充值单可上传凭证，当前: ${recharge.status}`)
@@ -323,6 +336,16 @@ export async function uploadRechargeVoucherLocal(
       .replace('附件文件为空', '凭证附件文件为空')
       .replace('附件大小超过上限', '凭证附件大小超过上限')
     throw new Error(message)
+  }
+  // 容量共池守卫（backend §148）：公告+凭证合并计量，超限拒收同后端原文。
+  // mock 跨页仓库不共享，announcementBytes 由调用方按已知口径传入（缺省 0）。
+  const capacityLimit = options.capacityLimitBytes ?? ATTACHMENT_CAPACITY_DEFAULT_LIMIT_BYTES
+  const capacityUsed =
+    Math.max(0, options.announcementBytes ?? 0) + rechargeVoucherBytesLocal(store)
+  if (capacityUsed + validated.value.sizeBytes > capacityLimit) {
+    throw new Error(
+      `附件卷租户容量已达上限，拒绝新上传: usedBytes=${capacityUsed}, incomingBytes=${validated.value.sizeBytes}, limitBytes=${capacityLimit}`,
+    )
   }
   const attachment: RechargeVoucherAttachment = {
     id: store.nextId,

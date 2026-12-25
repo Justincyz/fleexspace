@@ -59,8 +59,11 @@ import {
   type StocktakeDetailRecord,
   type StocktakeSummaryRecord,
   type StockTransactionRecord,
+  createDirtyTracker,
   pageErrorText,
 } from '@fleex/shared'
+import { useDirtyLeaveGuard } from '@fleex/ui-shell'
+import { confirmBox } from '../confirm'
 import { session, sessionContext } from '../session'
 
 /**
@@ -158,6 +161,16 @@ const stockQuery = reactive({
   productId: undefined as number | undefined,
 })
 const stockError = ref('')
+/** 深挖二十二轮：辅助目录（客户/产品/库位/调整行）失败独立收集落页级错误区，
+ * 不吞成空目录；刷新失败保留旧目录，主查询清错不带走目录错误 */
+const directoryErrors = ref<Record<string, string>>({})
+const directoryError = computed(() => Object.values(directoryErrors.value).join('；'))
+function setDirectoryError(key: string, message: string | null) {
+  const next = { ...directoryErrors.value }
+  if (message) next[key] = message
+  else delete next[key]
+  directoryErrors.value = next
+}
 
 /** real 模式产品 / 库位目录（各 tab 产品选择、SKU / 库位代码回填共用） */
 const productEntries = ref<ProductDirectoryEntryDto[]>([])
@@ -173,15 +186,15 @@ async function loadCustomers() {
   try {
     const customers = await listWmsCustomers(getApiClient())
     customerOptions.value = customers.map((c) => ({ id: c.id, code: c.code, name: c.name }))
+    setDirectoryError('customers', null)
     if (stockQuery.customerId === undefined) {
       stockQuery.customerId = customerOptions.value[0]?.id
     }
     if (boxQuery.customerId === undefined) {
       boxQuery.customerId = customerOptions.value[0]?.id
     }
-  } catch {
-    // 客户目录失败不阻塞页面：查询时以空目录如实报错（见 queryStock）
-    customerOptions.value = []
+  } catch (error) {
+    setDirectoryError('customers', `客户目录加载失败：${errorText(error)}`)
   }
 }
 
@@ -190,11 +203,23 @@ async function loadDirectories() {
   if (warehouseId === undefined) return
   const client = getApiClient()
   const [products, locations] = await Promise.all([
-    listWmsProducts(client, warehouseId).catch(() => []),
-    listWmsLocations(client, warehouseId).catch(() => []),
+    listWmsProducts(client, warehouseId).catch((error: unknown) => {
+      setDirectoryError('products', `产品目录加载失败：${errorText(error)}`)
+      return null
+    }),
+    listWmsLocations(client, warehouseId).catch((error: unknown) => {
+      setDirectoryError('locations', `库位目录加载失败：${errorText(error)}`)
+      return null
+    }),
   ])
-  productEntries.value = products
-  locationEntries.value = locations
+  if (products) {
+    productEntries.value = products
+    setDirectoryError('products', null)
+  }
+  if (locations) {
+    locationEntries.value = locations
+    setDirectoryError('locations', null)
+  }
 }
 
 async function queryStock() {
@@ -296,12 +321,24 @@ async function queryBoxes() {
   const query = { customerId: boxQuery.customerId, warehouseId, productId: boxQuery.productId }
   const client = getApiClient()
   try {
-    const [dtos, frame, customers] = await Promise.all([
-      listWmsBoxInventory(client, query),
-      getWmsBoxFrame(client, query),
-      listWmsCustomers(client).catch(() => []),
+    let mainError: unknown = null
+    const [main, customers] = await Promise.all([
+      Promise.all([listWmsBoxInventory(client, query), getWmsBoxFrame(client, query)]).catch(
+        (error: unknown) => {
+          mainError = error
+          return null
+        },
+      ),
+      listWmsCustomers(client).catch((error: unknown) => {
+        setDirectoryError('customers', `客户目录加载失败：${errorText(error)}`)
+        return null
+      }),
     ])
-    const directory = customerCodeDirectory(customers)
+    if (customers) setDirectoryError('customers', null)
+    // 客户目录失败时沿用已保留的旧目录回填标签，不退化为空
+    const directory = customers ? customerCodeDirectory(customers) : customerDirectory.value
+    if (!main) throw mainError
+    const [dtos, frame] = main
     realBoxRows.value = dtos.map((dto) =>
       boxInventoryFromDto(dto, {
         warehouseCode: session.currentWarehouseCode,
@@ -520,9 +557,9 @@ async function loadAdjustableRows() {
         }),
       ),
     )
-  } catch {
-    // 行加载失败不阻塞页面：提交时以空行清单如实提示（见 submitAdjustment）
-    realAdjustRows.value = []
+    setDirectoryError('adjustableRows', null)
+  } catch (error) {
+    setDirectoryError('adjustableRows', `可调整库存行加载失败：${errorText(error)}`)
   }
 }
 
@@ -644,6 +681,34 @@ const stocktakeActionResult = ref('')
 /** 进行中盘点单的实盘录入（inventoryId → 实盘数；详情切换时按行重灌） */
 const countedInputs = reactive<Record<number, number | undefined>>({})
 
+// 深挖二十四轮：实盘录入脏 tracker——详情非进行中快照为 null（终态不拦）；
+// 只收非 null/undefined 行（清空归一，改回空恢复干净）
+const countedDirtyTracker = createDirtyTracker<unknown>(null)
+function countedSnapshot() {
+  const detail = stocktakeDetail.value
+  if (!detail || detail.status !== 'IN_PROGRESS') return null
+  const counted: Record<number, number> = {}
+  for (const [inventoryId, value] of Object.entries(countedInputs)) {
+    if (value !== null && value !== undefined) counted[Number(inventoryId)] = value
+  }
+  return { stocktakeId: detail.id, counted }
+}
+const isCountedDirty = () => countedDirtyTracker.isDirty(countedSnapshot())
+
+/** 页内切换（查询/列表查看/发起）前实盘脏确认：仅实盘脏弹，取消保留录入 */
+async function confirmCountedDiscard(): Promise<boolean> {
+  if (!isCountedDirty()) return true
+  try {
+    await confirmBox('切换/重新查询/发起盘点将丢弃未提交的实盘录入，继续？', '未保存修改', {
+      type: 'warning',
+      testId: 'wms-stocktake-switch-dirty-dialog',
+    })
+    return true
+  } catch {
+    return false
+  }
+}
+
 watch(stocktakeDetail, (detail) => {
   for (const key of Object.keys(countedInputs)) delete countedInputs[Number(key)]
   if (detail) {
@@ -651,17 +716,27 @@ watch(stocktakeDetail, (detail) => {
       countedInputs[line.inventoryId] = line.countedQty ?? undefined
     }
   }
+  // 灌入末尾重设基线：一处覆盖查询/发起/提交/取消后的详情切换
+  countedDirtyTracker.markClean(countedSnapshot())
 })
 
-async function queryStocktake() {
-  stocktakeError.value = ''
-  stocktakeActionResult.value = ''
-  stocktakeDetail.value = null
+// 查询序号：慢响应过期不覆盖后发查询的详情/错误区
+let stocktakeQuerySeq = 0
+/**
+ * 查询盘点单（深挖二十四轮）：ID 校验先行、实盘脏先确认（内部回读传
+ * skipDirtyConfirm 绕过）；新详情加载成功才替换旧详情，失败保留旧详情
+ * 与实盘录入只报错。
+ */
+async function queryStocktake(skipDirtyConfirm = false) {
   if (stocktakeIdInput.value === undefined || stocktakeIdInput.value === null) {
     stocktakeError.value = '请输入盘点单 ID 后查询'
     return
   }
+  if (!skipDirtyConfirm && !(await confirmCountedDiscard())) return
+  const seq = ++stocktakeQuerySeq
   const id = stocktakeIdInput.value
+  stocktakeError.value = ''
+  stocktakeActionResult.value = ''
   if (!realMode) {
     const found = stocktakeDetailLocal(mockStocktakes.value, id)
     if (!found) {
@@ -673,6 +748,7 @@ async function queryStocktake() {
   }
   try {
     const dto = await getWmsStocktakeDetail(getApiClient(), id)
+    if (seq !== stocktakeQuerySeq) return
     stocktakeDetail.value = stocktakeDetailFromDto(dto, {
       customerCodeById: customerDirectory.value,
       warehouseCode: session.currentWarehouseCode,
@@ -680,6 +756,7 @@ async function queryStocktake() {
       locationCodeById: locationDirectory.value,
     })
   } catch (error) {
+    if (seq !== stocktakeQuerySeq) return
     stocktakeError.value = `盘点单详情查询失败：${errorText(error)}`
   }
 }
@@ -706,6 +783,22 @@ const startForm = reactive({
 })
 const startError = ref('')
 const startResult = ref('')
+
+// 深挖二十四轮：发起表单脏 tracker——setup 建基线；非当前范围的
+// productId/locationId 归一为 null（切范围残留值不假脏）；发起成功
+// markClean（不重置表单），失败不 markClean。与实盘 tracker 双路
+// 合一离开守卫，不门控 activeTab、不纳库存调整 tab
+function startSnapshot() {
+  return {
+    customerId: startForm.customerId ?? null,
+    scopeType: startForm.scopeType,
+    productId: startForm.scopeType === 'PRODUCT' ? (startForm.productId ?? null) : null,
+    locationId: startForm.scopeType === 'LOCATION' ? (startForm.locationId ?? null) : null,
+  }
+}
+const startDirtyTracker = createDirtyTracker(startSnapshot())
+const isStartDirty = () => startDirtyTracker.isDirty(startSnapshot())
+useDirtyLeaveGuard(() => isStartDirty() || isCountedDirty(), 'wms-stocktake-dirty-leave-dialog')
 
 /** 发起表单选项：real 经客户 / 产品 / 库位目录，mock 由本地行集派生（双模式同形） */
 const startCustomerOptions = computed<CustomerOption[]>(() => {
@@ -753,6 +846,8 @@ async function submitStartStocktake() {
     startError.value = '[VALIDATION_FAILED] 按库位盘点必须给 locationId'
     return
   }
+  // 实盘脏先确认丢弃，取消不发起
+  if (!(await confirmCountedDiscard())) return
   if (!realMode) {
     const warehouseId = mockStocktakeRows.value[0]?.warehouseId ?? 0
     const res = startStocktakeLocal(
@@ -779,13 +874,17 @@ async function submitStartStocktake() {
       },
     )
     if (!res.ok || !res.order) {
-      startError.value = pageErrorText({ code: res.code ?? 'VALIDATION_FAILED', message: res.message })
+      startError.value = pageErrorText({
+        code: res.code ?? 'VALIDATION_FAILED',
+        message: res.message,
+      })
       return
     }
     mockStocktakes.value = [...mockStocktakes.value, res.order]
     mockNextStocktakeId.value += 1
     mockNextStocktakeLineId.value += res.order.lines.length
     startResult.value = `盘点单 #${res.order.id} 已发起（进行中），范围内 ${res.order.lines.length} 行已冻结、账面数已快照`
+    startDirtyTracker.markClean(startSnapshot())
     stocktakeIdInput.value = res.order.id
     stocktakeDetail.value = res.order
     stocktakeListPage.value = 1
@@ -803,8 +902,9 @@ async function submitStartStocktake() {
       locationId: startForm.scopeType === 'LOCATION' ? startForm.locationId : null,
     })
     startResult.value = `盘点单 #${dto.id} 已发起（进行中），范围内库存行已冻结、账面数已快照`
+    startDirtyTracker.markClean(startSnapshot())
     stocktakeIdInput.value = dto.id
-    await queryStocktake()
+    await queryStocktake(true)
     stocktakeListPage.value = 1
     await loadStocktakeList()
   } catch (error) {
@@ -830,7 +930,10 @@ async function submitStocktakeAction() {
   if (!realMode) {
     const res = submitStocktakeLocal(mockStocktakeRows.value, detail, countedMap)
     if (!res.ok || !res.order) {
-      stocktakeError.value = pageErrorText({ code: res.code ?? 'VALIDATION_FAILED', message: res.message })
+      stocktakeError.value = pageErrorText({
+        code: res.code ?? 'VALIDATION_FAILED',
+        message: res.message,
+      })
       return
     }
     if (res.rows) mockStocktakeRows.value = res.rows
@@ -844,7 +947,7 @@ async function submitStocktakeAction() {
   }
   try {
     await submitWmsStocktake(getApiClient(), detail.id, countedMap)
-    await queryStocktake()
+    await queryStocktake(true)
     stocktakeActionResult.value = `盘点单 #${detail.id} 已提交，差异即时落账（流水单据号 ST-${detail.id}）`
     await loadStocktakeList()
   } catch (error) {
@@ -855,12 +958,26 @@ async function submitStocktakeAction() {
 async function cancelStocktakeAction() {
   const detail = stocktakeDetail.value
   if (!detail || detail.status !== 'IN_PROGRESS') return
+  // 实盘脏时取消盘点先确认丢弃录入；干净维持无确认
+  if (isCountedDirty()) {
+    try {
+      await confirmBox('取消盘点将丢弃未提交的实盘录入，继续？', '未保存修改', {
+        type: 'warning',
+        testId: 'wms-stocktake-cancel-dirty-dialog',
+      })
+    } catch {
+      return
+    }
+  }
   stocktakeError.value = ''
   stocktakeActionResult.value = ''
   if (!realMode) {
     const res = cancelStocktakeLocal(detail)
     if (!res.ok || !res.order) {
-      stocktakeError.value = pageErrorText({ code: res.code ?? 'ILLEGAL_STATE_TRANSITION', message: res.message })
+      stocktakeError.value = pageErrorText({
+        code: res.code ?? 'ILLEGAL_STATE_TRANSITION',
+        message: res.message,
+      })
       return
     }
     mockStocktakes.value = mockStocktakes.value.map((s) =>
@@ -873,7 +990,7 @@ async function cancelStocktakeAction() {
   }
   try {
     await cancelWmsStocktake(getApiClient(), detail.id)
-    await queryStocktake()
+    await queryStocktake(true)
     stocktakeActionResult.value = `盘点单 #${detail.id} 已取消，范围内库存行已解冻、不落账`
     await loadStocktakeList()
   } catch (error) {
@@ -971,8 +1088,10 @@ function onStocktakeListSizeChange() {
 
 /** 列表行「查看」：以行 ID 走既有详情面（与 ID 直查同路径） */
 async function openStocktakeFromList(row: StocktakeSummaryRecord) {
+  // 实盘脏先确认（取消连 ID 输入一并保留），确认后内部查询绕过二次确认
+  if (!(await confirmCountedDiscard())) return
   stocktakeIdInput.value = row.id
-  await queryStocktake()
+  await queryStocktake(true)
 }
 
 /** 调整行清单懒加载：首次切到库存调整 tab 时才拉（不污染其他 tab 的端点调用序） */
@@ -1012,6 +1131,14 @@ onMounted(() => {
 <template>
   <div>
     <h2 class="page-title">库存查询（{{ session.currentWarehouseCode }}）</h2>
+    <el-alert
+      v-if="directoryError"
+      type="error"
+      :closable="false"
+      :title="directoryError"
+      data-testid="wms-stock-directory-error"
+      class="load-error"
+    />
     <el-tabs v-model="activeTab" data-testid="wms-stock-tabs">
       <el-tab-pane label="产品库存" name="products" data-testid="wms-stock-tab-products">
         <el-form v-if="realMode" inline class="filter-form">
@@ -1761,7 +1888,10 @@ onMounted(() => {
             />
           </el-form-item>
           <el-form-item>
-            <el-button type="primary" data-testid="wms-stocktake-query" @click="queryStocktake"
+            <el-button
+              type="primary"
+              data-testid="wms-stocktake-query"
+              @click="() => queryStocktake()"
               >查询盘点单</el-button
             >
           </el-form-item>

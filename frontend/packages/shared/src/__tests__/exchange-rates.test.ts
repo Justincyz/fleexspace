@@ -89,7 +89,7 @@ describe('OMP 汇率管理 · real 端点（契约 v1.0.20）', () => {
     const client = createApiClient({ baseUrl: 'http://api.test', fetchFn })
     const result = await listOmpExchangeRateOperationLogs(client, {
       action: 'EXCHANGE_RATE_UPDATED',
-      actorAccount: 'omp-operator',
+      actorAccount: 'omp-admin',
       page: 0,
       size: 50,
     })
@@ -97,7 +97,7 @@ describe('OMP 汇率管理 · real 端点（契约 v1.0.20）', () => {
     const url = fetchFn.mock.calls[0]![0]
     expect(url).toBe(
       'http://api.test/api/omp/exchange-rates/operation-logs?action=EXCHANGE_RATE_UPDATED' +
-        '&actorAccount=omp-operator&page=0&size=50',
+        '&actorAccount=omp-admin&page=0&size=50',
     )
     expect(url).not.toContain('targetType')
   })
@@ -135,7 +135,7 @@ describe('OMP 汇率管理 · mock 本地规则（与 SystemSettingService 同�
     expect(outcome.log).toEqual({
       id: 205,
       actorType: 'EMPLOYEE',
-      actorAccount: 'omp-operator',
+      actorAccount: 'omp-admin',
       category: 'CONFIGURATION',
       action: 'EXCHANGE_RATE_UPDATED',
       targetType: 'ExchangeRate',

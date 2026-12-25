@@ -5,6 +5,7 @@ import { loadSeedEnv } from '../../../lib/seed-env';
 import { employeeToken } from '../../../lib/auth';
 import type { FleexWorld } from '../support/world';
 import { mustOk } from './wp07.steps';
+import { runSql } from '../../../lib/db';
 
 /**
  * 第 64 轮 · 平台层骨架 step 定义（D0017 B2）。
@@ -243,6 +244,7 @@ async function sendWebhook(
 
 Then(
   '平台 webhook 验签进池幂等与解绑事件正确',
+  { timeout: 120000 },
   async function (this: FleexWorld) {
     const shop = shopCode();
     const conn = await createConn(this, shop);
@@ -266,6 +268,13 @@ Then(
     assert.equal(bad.status, 401, `坏签名 HTTP ${bad.status} ${JSON.stringify(bad.body)}`);
     assert.equal(bad.body.code, 'AUTH_FAILED');
     assert.ok(String(bad.body.message).includes('签名'), JSON.stringify(bad.body));
+
+    // §144 webhook 连接状态门：非 AUTHORIZED 订单 webhook 明示忽略，
+    // 进池造景按第 71/76/82 轮先例 DbTool 夹具置 AUTHORIZED（授权
+    // 状态黑盒不可达、无真实店铺 token），断言强度不变。
+    await runSql(
+      `UPDATE int_platform_connection SET status='AUTHORIZED' WHERE id=${id} RETURNING id`,
+    );
 
     // 好签名 → 进池 ACCEPTED / PENDING_RELEASE，池单来源 CHANNEL_STORE、
     // 业务身份键 = 平台:店铺:平台单号。

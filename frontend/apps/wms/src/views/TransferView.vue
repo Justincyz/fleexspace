@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus'
 import {
   MOCK_ADJUSTABLE_ROWS,
   adjustableRowFromLocationStock,
+  cancelWmsTransfer,
   completeWmsTransfer,
   createWmsTransfer,
   customerCodeDirectory,
@@ -28,6 +29,7 @@ import {
   pageErrorText,
 } from '@fleex/shared'
 import { session, sessionContext } from '../session'
+import { confirmBox } from '../confirm'
 
 /**
  * WMS 移库（菜单 wms.internal.transfer /internal/transfer；D-49-01 修复
@@ -37,7 +39,11 @@ import { session, sessionContext } from '../session'
  * 页面同次操作串联创建 + 完成两段 REST；完成段失败保留移库单 id 与
  * 「重试完成」入口。backend §142（WMS v1.0.29）起台账改走按仓列表
  * GET /inventory/transfers（status 筛选走服务端），在途单可经台账
- * 找回完成，在途量不悬空无落点。目标库位选择器只列启用库位且
+ * 找回完成，在途量不悬空无落点。backend §143（WMS v1.0.30）起在途行
+ * 可取消（POST /{id}/cancel 在途量全量退回源行、终态 CANCELLED，
+ * 确认框二次确认；盘点冻结拒绝落错误区原文），台账状态筛选扩已取消、
+ * 滞留筛选 olderThanHours 走服务端（mock 本地同语义按创建时间过滤）。
+ * 目标库位选择器只列启用库位且
  * 排除系统虚拟位（Virtual_Location）。仓库上下文随壳选择器（§49 口径：
  * 装配仓 ID 为真源、切仓重载）。mock 本地规则与后端守卫同序同文案。
  */
@@ -87,6 +93,16 @@ const form = reactive({
   docNo: '',
 })
 const pageError = ref('')
+/** 深挖二十二轮：客户/产品目录失败独立收集落既有错误区，刷新失败保留旧目录 */
+const directoryErrors = ref<Record<string, string>>({})
+const directoryError = computed(() => Object.values(directoryErrors.value).join('；'))
+function setDirectoryError(key: string, message: string | null) {
+  const next = { ...directoryErrors.value }
+  if (message) next[key] = message
+  else delete next[key]
+  directoryErrors.value = next
+}
+
 const resultText = ref('')
 const submitting = ref(false)
 /** 创建成功但完成段失败的在途移库单（重试完成落点） */
@@ -94,12 +110,25 @@ const pendingOrder = ref<TransferOrderRecord | null>(null)
 /** 移库单台账（real 走按仓列表面；mock 本地同语义） */
 const realOrders = ref<TransferOrderRecord[]>([])
 const mockOrders = ref<TransferOrderRecord[]>([])
-const statusFilter = ref<'' | 'IN_TRANSIT' | 'COMPLETED'>('')
+const statusFilter = ref<'' | 'IN_TRANSIT' | 'COMPLETED' | 'CANCELLED'>('')
+/** 在途滞留筛选（小时；空 = 不筛，real 走 olderThanHours 服务端查询） */
+const staleHours = ref<number | undefined>(undefined)
 const orders = computed(() => {
   const all = realMode ? realOrders.value : mockOrders.value
-  return statusFilter.value ? all.filter((o) => o.status === statusFilter.value) : all
+  let list = statusFilter.value ? all.filter((o) => o.status === statusFilter.value) : all
+  if (!realMode && staleHours.value !== undefined) {
+    const cutoff = Date.now() - staleHours.value * 3600_000
+    list = list.filter(
+      (o) => o.status === 'IN_TRANSIT' && o.createdAt && Date.parse(o.createdAt) <= cutoff,
+    )
+  }
+  return list
 })
-const TRANSFER_STATUS_LABELS: Record<string, string> = { IN_TRANSIT: '在途', COMPLETED: '已完成' }
+const TRANSFER_STATUS_LABELS: Record<string, string> = {
+  IN_TRANSIT: '在途',
+  COMPLETED: '已完成',
+  CANCELLED: '已取消',
+}
 let mockOrderSeq = 0
 
 function errorText(error: unknown): string {
@@ -119,15 +148,35 @@ async function loadReal() {
   }
   const client = getApiClient()
   try {
-    const [customers, products, locations, page, transfers] = await Promise.all([
-      listWmsCustomers(client).catch(() => []),
-      listWmsProducts(client, warehouseId).catch(() => []),
-      listWmsLocations(client, warehouseId),
-      listWmsLocationStock(client, { warehouseId, page: 0, size: 200 }),
-      listWmsTransfers(client, warehouseId, statusFilter.value || undefined),
+    let mainError: unknown = null
+    const [customers, products, main] = await Promise.all([
+      listWmsCustomers(client).catch((error: unknown) => {
+        setDirectoryError('customers', `客户目录加载失败：${errorText(error)}`)
+        return null
+      }),
+      listWmsProducts(client, warehouseId).catch((error: unknown) => {
+        setDirectoryError('products', `产品目录加载失败：${errorText(error)}`)
+        return null
+      }),
+      Promise.all([
+        listWmsLocations(client, warehouseId),
+        listWmsLocationStock(client, { warehouseId, page: 0, size: 200 }),
+        listWmsTransfers(client, warehouseId, statusFilter.value || undefined, staleHours.value),
+      ]).catch((error: unknown) => {
+        mainError = error
+        return null
+      }),
     ])
-    customerDirectory.value = customerCodeDirectory(customers)
-    skuDirectory.value = productSkuDirectory(products)
+    if (customers) {
+      customerDirectory.value = customerCodeDirectory(customers)
+      setDirectoryError('customers', null)
+    }
+    if (products) {
+      skuDirectory.value = productSkuDirectory(products)
+      setDirectoryError('products', null)
+    }
+    if (!main) throw mainError
+    const [locations, page, transfers] = main
     locationEntries.value = locations
     const locationById = new Map(locations.map((l) => [l.id, l]))
     realRows.value = page.items.map((dto) =>
@@ -182,6 +231,49 @@ function showResult(order: TransferOrderRecord) {
 async function completeOrder(order: TransferOrderRecord) {
   pendingOrder.value = order
   await completePending()
+}
+
+async function cancelOrder(order: TransferOrderRecord) {
+  if (submitting.value) return
+  try {
+    await confirmBox(
+      `确认取消移库单 ${order.docNo ?? `#${order.id}`}？在途量 ${order.qty} 将全量退回源库存行。`,
+      '取消移库确认',
+      {
+        testId: 'wms-transfer-cancel-dialog',
+        confirmButtonText: '确定取消',
+        cancelButtonText: '返回',
+      },
+    )
+  } catch {
+    return
+  }
+  submitting.value = true
+  try {
+    const dto = await cancelWmsTransfer(getApiClient(), order.id)
+    const cancelled = transferOrderFromDto(dto, {
+      customerCodeById: customerDirectory.value,
+      skuByProductId: skuDirectory.value,
+      locationCodeById: locationCodeDirectory(locationEntries.value),
+    })
+    if (pendingOrder.value?.id === order.id) pendingOrder.value = null
+    pageError.value = ''
+    resultText.value = `移库单 ${cancelled.docNo ?? `#${cancelled.id}`} 已取消，在途量已退回源库存行`
+    ElMessage.success(resultText.value)
+    await loadReal()
+  } catch (error) {
+    pageError.value = `移库取消失败（移库单 #${order.id} 仍在途）：${errorText(error)}`
+  } finally {
+    submitting.value = false
+  }
+}
+
+function queryStale() {
+  if (staleHours.value !== undefined && staleHours.value < 0) {
+    pageError.value = '滞留小时数不能为负'
+    return
+  }
+  if (realMode) void loadReal()
 }
 
 async function completePending() {
@@ -276,8 +368,8 @@ async function submitTransfer() {
   <div>
     <h2>移库</h2>
     <el-alert
-      v-if="pageError"
-      :title="pageError"
+      v-if="pageError || directoryError"
+      :title="[pageError, directoryError].filter(Boolean).join('；')"
       type="error"
       show-icon
       style="margin-bottom: 12px"
@@ -358,16 +450,29 @@ async function submitTransfer() {
 
     <el-card shadow="never" style="margin-bottom: 16px">
       <template #header>移库单台账（在途单可找回完成）</template>
-      <el-select
-        v-model="statusFilter"
-        placeholder="全部状态"
-        clearable
-        style="width: 180px; margin-bottom: 12px"
-        data-testid="wms-transfer-status-filter"
+      <div
+        style="display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-bottom: 12px"
       >
-        <el-option label="在途" value="IN_TRANSIT" />
-        <el-option label="已完成" value="COMPLETED" />
-      </el-select>
+        <el-select
+          v-model="statusFilter"
+          placeholder="全部状态"
+          clearable
+          style="width: 180px"
+          data-testid="wms-transfer-status-filter"
+        >
+          <el-option label="在途" value="IN_TRANSIT" />
+          <el-option label="已完成" value="COMPLETED" />
+          <el-option label="已取消" value="CANCELLED" />
+        </el-select>
+        <el-input-number
+          v-model="staleHours"
+          :min="0"
+          placeholder="滞留超过（小时）"
+          style="width: 200px"
+          data-testid="wms-transfer-stale-hours-input"
+        />
+        <el-button data-testid="wms-transfer-stale-query" @click="queryStale">滞留筛选</el-button>
+      </div>
       <el-table :data="orders" border data-testid="wms-transfer-orders-table">
         <el-table-column prop="docNo" label="移库单号" width="150" />
         <el-table-column prop="sku" label="SKU" min-width="150" />
@@ -385,17 +490,28 @@ async function submitTransfer() {
             TRANSFER_STATUS_LABELS[row.status] ?? row.status
           }}</template>
         </el-table-column>
-        <el-table-column label="处置" width="130">
+        <el-table-column label="处置" width="220">
           <template #default="{ row }">
-            <el-button
-              v-if="row.status === 'IN_TRANSIT'"
-              size="small"
-              type="warning"
-              :loading="submitting"
-              :data-testid="`wms-transfer-row-complete-${row.id}`"
-              @click="completeOrder(row)"
-              >完成移库</el-button
-            >
+            <template v-if="row.status === 'IN_TRANSIT'">
+              <el-button
+                size="small"
+                type="warning"
+                :loading="submitting"
+                :data-testid="`wms-transfer-row-complete-${row.id}`"
+                @click="completeOrder(row)"
+                >完成移库</el-button
+              >
+              <el-button
+                v-if="realMode"
+                size="small"
+                type="danger"
+                plain
+                :loading="submitting"
+                :data-testid="`wms-transfer-row-cancel-${row.id}`"
+                @click="cancelOrder(row)"
+                >取消移库</el-button
+              >
+            </template>
             <span v-else>-</span>
           </template>
         </el-table-column>

@@ -84,6 +84,16 @@ const mockOrders = ref<TransshipmentOrderRecord[]>(
 const realOrders = ref<TransshipmentOrderRecord[]>([])
 const statusFilter = ref('')
 const pageError = ref('')
+/** 深挖二十二轮：客户目录失败独立收集落既有错误区，刷新失败保留旧目录 */
+const directoryErrors = ref<Record<string, string>>({})
+const directoryError = computed(() => Object.values(directoryErrors.value).join('；'))
+function setDirectoryError(key: string, message: string | null) {
+  const next = { ...directoryErrors.value }
+  if (message) next[key] = message
+  else delete next[key]
+  directoryErrors.value = next
+}
+const customerDirectory = ref<Map<number, string>>(new Map())
 
 const orders = computed(() =>
   realMode
@@ -117,11 +127,25 @@ async function loadOrders() {
   if (warehouseId === null) return
   const client = getApiClient()
   try {
+    let mainError: unknown = null
     const [dtos, customers] = await Promise.all([
-      listWmsTransshipmentOrders(client, warehouseId, statusFilter.value || undefined),
-      listWmsCustomers(client).catch(() => []),
+      listWmsTransshipmentOrders(client, warehouseId, statusFilter.value || undefined).catch(
+        (error: unknown) => {
+          mainError = error
+          return null
+        },
+      ),
+      listWmsCustomers(client).catch((error: unknown) => {
+        setDirectoryError('customers', `客户目录加载失败：${pageErrorText(error)}`)
+        return null
+      }),
     ])
-    const directory = customerCodeDirectory(customers)
+    if (customers) {
+      customerDirectory.value = customerCodeDirectory(customers)
+      setDirectoryError('customers', null)
+    }
+    const directory = customerDirectory.value
+    if (!dtos) throw mainError
     realOrders.value = dtos.map((dto) =>
       transshipmentOrderFromDto(dto, {
         warehouseCode: session.currentWarehouseCode,
@@ -306,10 +330,10 @@ async function doShip(lineId: number) {
       </el-form-item>
     </el-form>
     <el-alert
-      v-if="pageError"
+      v-if="pageError || directoryError"
       type="error"
       :closable="false"
-      :title="pageError"
+      :title="[pageError, directoryError].filter(Boolean).join('；')"
       data-testid="wms-transshipment-error"
       class="load-error"
     />

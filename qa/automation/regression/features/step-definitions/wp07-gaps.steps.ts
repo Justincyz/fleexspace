@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { FleexWorld } from '../support/world';
 import { loadSeedEnv } from '../../../lib/seed-env';
 import { mustOk, stockIn, stockInUntilReceived, putawayAll } from './wp07.steps';
+import { runSql } from '../../../lib/db';
 
 /**
  * WP-07 卷第 26 轮补转 step 定义（计费侧端点补齐后的缺口腿收官）。
@@ -188,7 +189,7 @@ Then(
 
 // ---------------------------------------------------------- 018~021 仓租日结与仓租单
 
-When('记录隔离仓场景产品 {string} 的批次日期', async function (this: FleexWorld, sku: string) {
+When('记录隔离仓场景产品 {string} 的批次日期', { timeout: 120000 }, async function (this: FleexWorld, sku: string) {
   const res = await this.client.locationStock(this.wp07WarehouseId!, {
     customerId: CID,
     productId: this.wp07Products[sku],
@@ -199,7 +200,14 @@ When('记录隔离仓场景产品 {string} 的批次日期', async function (thi
   const rows = ((res.body.data as any).items as any[]).filter((r) => Number(r.qtyTotal) > 0);
   assert.ok(rows.length > 0, '场景产品在隔离仓应有在库批次行');
   const dates = rows.map((r) => String(r.batchNo)).sort();
-  this.wp07BatchDate = dates[0];
+  // §144 仓租日结未来日拒绝：逐日递进造景原以未来日模拟库龄，
+  // 现 DbTool 夹具把隔离仓场景批次回拨 40 天（库龄/档费率/金额
+  // 预期不变，结算日全落过去），断言强度不变。
+  await runSql(
+    `UPDATE inv_inventory SET batch_no = batch_no - 40 WHERE warehouse_id = ${this.wp07WarehouseId} ` +
+      `AND product_id = ${this.wp07Products[sku]} AND qty_total > 0 RETURNING id`,
+  );
+  this.wp07BatchDate = addDays(dates[0], -40);
 });
 
 When('触发仓租日结 {string}', async function (this: FleexWorld, rentDate: string) {

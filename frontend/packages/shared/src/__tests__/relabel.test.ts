@@ -63,8 +63,8 @@ const RECORD_DTO: RelabelWorkRecordDto = {
   plannedQty: 2,
   completedQty: 0,
   status: 'PROCESSING',
-  createdBy: 'wms-operator',
-  updatedBy: 'wms-operator',
+  createdBy: 'wms-admin',
+  updatedBy: 'wms-admin',
   createdAt: '2026-12-08T03:00:00Z',
   updatedAt: '2026-12-08T03:30:00Z',
 }

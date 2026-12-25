@@ -83,10 +83,13 @@ Then(
     const order = sub.body.data as any;
     mustOk(await this.client.approveRecharge(order.id), '审核 R96 充值单');
 
+    // §145 keyword 收窄（不搜 detail）：单号只在 detail，改 action+targetId 查询。
     const page = await queryAudit(this, {
       category: 'OPERATION',
       actorType: 'EMPLOYEE',
-      keyword: order.docNo,
+      action: 'RECHARGE_APPROVED',
+      targetType: 'RechargeOrder',
+      targetId: String(order.id),
     });
     const row = exactlyOne(page, 'RECHARGE_APPROVED', '充值审核审计');
     assert.equal(row.category, 'OPERATION');
@@ -128,7 +131,12 @@ Then(
     mustOk(discarded, '废弃 R96 方案');
     assert.equal((discarded.body.data as any).status, 'DISCARDED', '方案应为已废弃终态');
 
-    const page = await queryAudit(this, { actorType: 'EMPLOYEE', keyword: code });
+    // §145 keyword 收窄：方案编码只在 detail，改 targetType+targetId 查询。
+    const page = await queryAudit(this, {
+      actorType: 'EMPLOYEE',
+      targetType: 'PricingPlan',
+      targetId: String(plan.id),
+    });
     const createdRow = exactlyOne(page, 'PRICING_PLAN_CREATED', '方案创建审计');
     assert.equal(createdRow.targetType, 'PricingPlan');
     assert.equal(String(createdRow.targetId), String(plan.id));
@@ -170,10 +178,13 @@ Then(
     const rule = created.body.data as any;
 
     try {
+      // §145 keyword 收窄：规则名只在 detail，改 action+targetId 查询。
       const page = await queryAudit(this, {
         category: 'CONFIGURATION',
         actorType: 'EMPLOYEE',
-        keyword: name,
+        action: 'WARNING_RULE_CREATED',
+        targetType: 'WarningRule',
+        targetId: String(rule.id),
       });
       const row = exactlyOne(page, 'WARNING_RULE_CREATED', '预警规则创建审计');
       assert.equal(row.category, 'CONFIGURATION');
@@ -202,7 +213,9 @@ Then(
     const after = await queryAudit(this, {
       category: 'CONFIGURATION',
       actorType: 'EMPLOYEE',
-      keyword: name,
+      action: 'WARNING_RULE_DELETED',
+      targetType: 'WarningRule',
+      targetId: String(rule.id),
     });
     const deletedRow = exactlyOne(after, 'WARNING_RULE_DELETED', '预警规则删除审计');
     assert.equal(deletedRow.category, 'CONFIGURATION');
