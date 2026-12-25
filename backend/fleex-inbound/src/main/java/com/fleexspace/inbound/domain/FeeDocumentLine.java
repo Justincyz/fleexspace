@@ -51,9 +51,16 @@ public class FeeDocumentLine extends BaseEntity {
     public Long getFeeItemId() { return feeItemId; }
     public void setFeeItemId(Long v) { this.feeItemId = v; }
     public String getCalcTrace() { return calcTrace; }
-    public void setCalcTrace(String v) { this.calcTrace = v; }
+    public void setCalcTrace(String v) {
+        // 深挖二十七轮：calc_trace 列长 2048，多包裹逐包裹 trace 累加超长此前
+        // INSERT 报错整单回滚（出库完成卡死）；落行统一截断留标记，仿仓租口径。
+        this.calcTrace = v != null && v.length() > 2048 ? v.substring(0, 2030) + "…（trace 截断）" : v;
+    }
     public String getFeeItemName() { return feeItemName; }
-    public void setFeeItemName(String v) { this.feeItemName = v; }
+    public void setFeeItemName(String v) {
+        // 深挖二十七轮：fee_item_name 列长 64，主数据名称列长 128，65-128 字符名此前整单回滚。
+        this.feeItemName = v != null && v.length() > 64 ? v.substring(0, 64) : v;
+    }
     public int getQty() { return qty; }
     public void setQty(int v) { this.qty = v; }
     public BigDecimal getUnitPrice() { return unitPrice; }

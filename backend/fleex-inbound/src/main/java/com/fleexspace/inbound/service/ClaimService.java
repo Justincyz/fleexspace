@@ -11,6 +11,8 @@ import com.fleexspace.masterdata.domain.Warehouse;
 import com.fleexspace.masterdata.repo.LocationRepository;
 import com.fleexspace.masterdata.repo.WarehouseRepository;
 import com.fleexspace.masterdata.repo.ZoneRepository;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -46,6 +48,9 @@ public class ClaimService {
     private final LocationRepository locationRepository;
     private final InboundDocNoGenerator docNoGenerator;
 
+    @PersistenceContext
+    private EntityManager entityManager;
+
     public ClaimService(ClaimOrderRepository claimRepository, ReturnService returnService,
                         InboundService inboundService, WarehouseRepository warehouseRepository,
                         ZoneRepository zoneRepository, LocationRepository locationRepository,
@@ -79,6 +84,12 @@ public class ClaimService {
         if (trackingNo == null || trackingNo.isBlank()) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "认领单跟踪号不能为空");
         }
+        // 深挖二十七轮：同跟踪号防重此前先查后插无锁，并发可建双活跃单双转单；
+        // 租户+仓+规范化跟踪号 advisory 事务锁串行化复查（同容量服务手法）。
+        entityManager.createNativeQuery("select pg_advisory_xact_lock(hashtextextended(:k, 0))")
+                .setParameter("k", "claim:" + tenantId + ":" + cmd.warehouseId() + ":"
+                        + trackingNo.toLowerCase(java.util.Locale.ROOT))
+                .getSingleResult();
         // 同一物理包裹同仓只许一张活跃认领单（待认领/已认领），防双客户分别认领
         // 转单双生库存费用；终态（已到期/已转单）后同号再建放行（承运商复用号）。
         List<ClaimOrder> active = claimRepository.findActiveByWarehouseAndTrackingNo(tenantId,

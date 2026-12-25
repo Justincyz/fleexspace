@@ -10,9 +10,15 @@ import com.fleexspace.platform.repo.AnnouncementRepository;
 import com.fleexspace.platform.service.attachment.AnnouncementAttachmentStorage;
 import com.fleexspace.platform.service.attachment.AttachmentContentValidator;
 import com.fleexspace.platform.service.attachment.AttachmentVirusScanner;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -43,6 +49,17 @@ import java.util.stream.Collectors;
  * 未配置扫描服务时状态如实落 NOT_SCANNED，
  * {@code require-scan=true} 时 fail-closed（未扫描不可发布）；扫描命中
  * 恒隔离（QUARANTINED，不可发布/下载）。
+ *
+ * <p>深挖二十三轮两段式定版（§146 登记「公告附件两段式同法」，照凭证
+ * §146 版）：此前上传无事务无行锁，计数/草稿校验在落盘+扫描（秒级窗口）
+ * 之前——存量 9 件双并发可落 11 件、扫描中途发布后仍可追加未经发布复检
+ * 的附件（发布前复检只是发布瞬间快照，拦不住发布后落行）、落行与审计
+ * 不同事务、RuntimeException 不清文件留孤儿。现第一段无锁落盘/校验/
+ * 扫描，第二段短事务锁公告行（与 publish/discard/update 同锁）复核
+ * 草稿/计数/容量后落行+审计同事务；容量复核另取租户 advisory 锁串行化
+ * 跨公告并发（锁序公告行→advisory）；定版段任何异常删文件再抛。移除
+ * 同取公告行锁（与发布串行化），删文件移到事务提交后（回滚不丢文件体）。
+ * 残余：进程落盘后定版前崩溃仍留孤儿文件，由孤儿对账清理（本轮同包）。
  */
 @Service
 public class AnnouncementAttachmentService {
@@ -54,7 +71,11 @@ public class AnnouncementAttachmentService {
     private final OmsAccountService omsAccountService;
     private final AuditService auditService;
     private final AttachmentCapacityService capacityService;
+    private final TransactionTemplate tx;
     private final boolean requireScan;
+
+    @PersistenceContext
+    private EntityManager entityManager;
 
     public AnnouncementAttachmentService(AnnouncementRepository announcementRepository,
                                          AnnouncementAttachmentRepository attachmentRepository,
@@ -63,6 +84,7 @@ public class AnnouncementAttachmentService {
                                          OmsAccountService omsAccountService,
                                          AuditService auditService,
                                          AttachmentCapacityService capacityService,
+                                         PlatformTransactionManager transactionManager,
                                          @Value("${fleex.announcement.attachment.require-scan:false}")
                                          boolean requireScan,
                                          @Value("${fleex.announcement.attachment.scan.provider:noop}")
@@ -74,6 +96,7 @@ public class AnnouncementAttachmentService {
         this.omsAccountService = omsAccountService;
         this.auditService = auditService;
         this.capacityService = capacityService;
+        this.tx = new TransactionTemplate(transactionManager);
         // provider=clamav 时 require-scan 强制生效（D0017 B4）：已装配真实
         // 扫描的环境不允许未扫描附件发布，不依赖运维另记开关
         this.requireScan = requireScan || "clamav".equalsIgnoreCase(scanProvider);
@@ -181,7 +204,6 @@ public class AnnouncementAttachmentService {
             AnnouncementAttachment att = new AnnouncementAttachment();
             att.setTenantId(tenantId);
             att.setAnnouncementId(announcementId);
-            att.setSortOrder((int) existing);
             att.setFileName(name.fileName());
             att.setExtension(name.extension());
             att.setContentType(AttachmentContentValidator.contentTypeOf(name.extension()));
@@ -196,20 +218,44 @@ public class AnnouncementAttachmentService {
                     : AnnouncementAttachment.Status.READY);
             att.setUploadedBy(operator);
             att.setCreatedBy(operator);
-            AnnouncementAttachment saved = attachmentRepository.save(att);
-            auditService.record(tenantId, "EMPLOYEE", operator, "ANNOUNCEMENT_ATTACHMENT_UPLOADED",
-                    "AnnouncementAttachment", String.valueOf(saved.getId()),
-                    "announcementId=" + announcementId + ", fileName=" + saved.getFileName()
-                            + ", sizeBytes=" + saved.getSizeBytes()
-                            + ", scanStatus=" + saved.getScanStatus()
-                            + ", status=" + saved.getStatus());
-            return saved;
+            // 第二段定版（深挖二十三轮）：短事务锁公告行复核后落行+审计同事务
+            return tx.execute(status -> {
+                Announcement locked = announcementRepository
+                        .findByTenantIdAndIdLocked(tenantId, announcementId)
+                        .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                                "公告不存在: " + announcementId));
+                requireDraft(locked, "上传附件");
+                long current = attachmentRepository.countByTenantIdAndAnnouncementIdAndStatusNot(
+                        tenantId, announcementId, AnnouncementAttachment.Status.REMOVED);
+                if (current >= AnnouncementService.ATTACHMENT_MAX_COUNT) {
+                    throw new BizException(ErrorCode.VALIDATION_FAILED,
+                            "附件最多 " + AnnouncementService.ATTACHMENT_MAX_COUNT + " 个");
+                }
+                // 容量串行化：租户 advisory 事务锁（锁序公告行→advisory；
+                // 深挖二十五轮抽至容量服务，凭证定版同锁同序）
+                capacityService.lockTenantCapacity(entityManager, tenantId);
+                capacityService.assertWithinCapacity(tenantId, stored.sizeBytes());
+                att.setSortOrder((int) current);
+                AnnouncementAttachment saved = attachmentRepository.save(att);
+                auditService.record(tenantId, "EMPLOYEE", operator,
+                        "ANNOUNCEMENT_ATTACHMENT_UPLOADED",
+                        "AnnouncementAttachment", String.valueOf(saved.getId()),
+                        "announcementId=" + announcementId + ", fileName=" + saved.getFileName()
+                                + ", sizeBytes=" + saved.getSizeBytes()
+                                + ", scanStatus=" + saved.getScanStatus()
+                                + ", status=" + saved.getStatus());
+                return saved;
+            });
         } catch (BizException e) {
             deleteQuietly(stored.storageKey());
             throw e;
         } catch (IOException e) {
             deleteQuietly(stored.storageKey());
             throw new UncheckedIOException("附件校验失败", e);
+        } catch (RuntimeException e) {
+            // 定版段落行/审计等非 Biz 异常同样清文件，不留孤儿文件
+            deleteQuietly(stored.storageKey());
+            throw e;
         }
     }
 
@@ -217,7 +263,11 @@ public class AnnouncementAttachmentService {
     @Transactional
     public AnnouncementAttachment remove(Long tenantId, Long announcementId, Long attachmentId,
                                          String operator) {
-        Announcement announcement = getAnnouncement(tenantId, announcementId);
+        // 深挖二十三轮：取公告行锁与发布串行化（此前无锁，发布后并发移除可
+        // 删掉已发布附件文件体）；删文件移到提交后，事务回滚不丢文件体。
+        Announcement announcement = announcementRepository
+                .findByTenantIdAndIdLocked(tenantId, announcementId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "公告不存在: " + announcementId));
         requireDraft(announcement, "移除附件");
         AnnouncementAttachment att = attachmentRepository
                 .findByTenantIdAndAnnouncementIdAndId(tenantId, announcementId, attachmentId)
@@ -228,7 +278,13 @@ public class AnnouncementAttachmentService {
         att.setRemovedBy(operator);
         att.setUpdatedBy(operator);
         AnnouncementAttachment saved = attachmentRepository.save(att);
-        deleteQuietly(saved.getStorageKey());
+        String storageKey = saved.getStorageKey();
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                deleteQuietly(storageKey);
+            }
+        });
         auditService.record(tenantId, "EMPLOYEE", operator, "ANNOUNCEMENT_ATTACHMENT_REMOVED",
                 "AnnouncementAttachment", String.valueOf(saved.getId()),
                 "announcementId=" + announcementId + ", fileName=" + saved.getFileName());

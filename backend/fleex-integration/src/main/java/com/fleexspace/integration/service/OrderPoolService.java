@@ -259,6 +259,10 @@ public class OrderPoolService {
             var existing = poolRepository.findByTenantIdAndConnectionIdAndExternalOrderNo(
                     tenantId, conn.getId(), externalOrderNo);
             if (existing.isPresent()) {
+                if (errors.isEmpty() && isIngestRejected(existing.get())) {
+                    return reevaluate(conn, cmd, rawBody, fingerprint, inbox,
+                            existing.get(), operator);
+                }
                 return duplicateReceipt(conn, existing.get(), fingerprint, operator,
                         "同连接重复推单，返回原单");
             }
@@ -268,6 +272,11 @@ public class OrderPoolService {
             var existing = poolRepository.findByTenantIdAndCustomerIdAndBusinessIdentityKey(
                     tenantId, conn.getCustomerId(), cmd.businessIdentityKey().trim());
             if (existing.isPresent()) {
+                if (errors.isEmpty() && isIngestRejected(existing.get())
+                        && existing.get().getConnectionId().equals(conn.getId())) {
+                    return reevaluate(conn, cmd, rawBody, fingerprint, inbox,
+                            existing.get(), operator);
+                }
                 return duplicateReceipt(conn, existing.get(), fingerprint, operator,
                         "业务身份键已存在（双通道同单去重），返回原单");
             }
@@ -287,25 +296,12 @@ public class OrderPoolService {
                     OrderPoolEntry.Status.REJECTED.name(), false, errors, null);
         }
 
-        // 仓库解析：配对优先，其次我方仓码直达；须在连接仓库范围内
-        Warehouse warehouse = resolveWarehouse(conn, cmd.externalWarehouseCode());
-        List<String> rejectReasons = new ArrayList<>();
-        if (warehouse == null) {
-            rejectReasons.add("仓库配对缺失或仓库不存在: " + cmd.externalWarehouseCode());
-        } else if (!connectionService.warehouseInScope(tenantId, conn.getId(), warehouse.getId())) {
-            rejectReasons.add("仓库不在连接范围内: " + warehouse.getCode());
-        }
-        String channelCode = resolveChannel(conn, cmd.externalChannelCode());
-        if (channelCode == null || channelCode.isBlank()) {
-            rejectReasons.add("渠道编码不能为空（配对或直达）");
-        }
-
         OrderPoolEntry pool = new OrderPoolEntry();
         pool.setTenantId(tenantId);
         pool.setDocNo(docNoGenerator.docNo(tenantId, "ORDER_POOL", "POOL"));
         pool.setConnectionId(conn.getId());
         pool.setCustomerId(conn.getCustomerId());
-        pool.setWarehouseId(warehouse == null ? null : warehouse.getId());
+        pool.setWarehouseId(null);
         pool.setExternalOrderNo(externalOrderNo);
         pool.setBusinessIdentityKey(cmd.businessIdentityKey().trim());
         pool.setPlatformOrderNo(blankToNull(cmd.platformOrderNo()));
@@ -318,7 +314,7 @@ public class OrderPoolService {
                 : IntegrationCanonical.SourceType.ERP_CONNECTION);
         pool.setExternalWarehouseCode(cmd.externalWarehouseCode());
         pool.setExternalChannelCode(cmd.externalChannelCode());
-        pool.setChannelCode(channelCode);
+        pool.setChannelCode(null);
         pool.setRecipientName(cmd.recipientName());
         pool.setRecipientCountry(cmd.recipientCountry());
         pool.setRecipientState(cmd.recipientState());
@@ -332,6 +328,89 @@ public class OrderPoolService {
         pool.setPayloadFingerprint(fingerprint);
         pool.setPayloadJson(truncate(rawBody));
         pool.setCreatedBy(operator);
+        pool.setUpdatedBy(operator);
+        pool = poolRepository.save(pool);
+
+        return evaluate(conn, cmd, pool, inbox, operator, externalOrderNo, false);
+    }
+
+    /**
+     * 深挖二十一轮 REJECTED 原地重评：落池型摄入拒绝（仓库配对缺失/不在
+     * 范围/渠道空/规则仓不在范围）此前重拉被判重吞掉永久丢失、无出清路径。
+     * 配对修复后重推同单：行锁后原地重评（保留 docNo 与双键，更新仓/渠道/
+     * 行/状态/指纹），成功出清名下 OPEN 异常，仍拒绝更新原因。运营拒绝
+     * （holdReason 前缀「运营拒绝:」）与 CANCELLED 为终态维持 duplicate；
+     * 区分靠既有前缀约定，reject_origin 列登记后续迁移。
+     */
+    private static boolean isIngestRejected(OrderPoolEntry pool) {
+        return pool.getStatus() == OrderPoolEntry.Status.REJECTED
+                && (pool.getHoldReason() == null
+                        || !pool.getHoldReason().startsWith("运营拒绝:"));
+    }
+
+    private PushReceipt reevaluate(IntegrationConnection conn, PushOrderCommand cmd,
+                                   String rawBody, String fingerprint,
+                                   IntegrationMessage inbox, OrderPoolEntry existing,
+                                   String operator) {
+        Long tenantId = conn.getTenantId();
+        OrderPoolEntry pool = poolRepository.findByTenantIdAndIdLocked(tenantId, existing.getId())
+                .orElseThrow();
+        if (!isIngestRejected(pool)) {
+            return duplicateReceipt(conn, pool, fingerprint, operator,
+                    "同连接重复推单，返回原单");
+        }
+        for (OrderPoolLine old : lineRepository
+                .findByTenantIdAndPoolEntryIdOrderByIdAsc(tenantId, pool.getId())) {
+            lineRepository.delete(old);
+        }
+        lineRepository.flush();
+        pool.setExternalWarehouseCode(cmd.externalWarehouseCode());
+        pool.setExternalChannelCode(cmd.externalChannelCode());
+        pool.setRecipientName(cmd.recipientName());
+        pool.setRecipientCountry(cmd.recipientCountry());
+        pool.setRecipientState(cmd.recipientState());
+        pool.setRecipientCity(cmd.recipientCity());
+        pool.setRecipientAddress(cmd.recipientAddress());
+        pool.setRecipientZip(cmd.recipientZip());
+        pool.setDeclaredAmount(cmd.declaredAmount());
+        pool.setDeclaredCurrency(cmd.declaredCurrency());
+        pool.setSettlementAmount(cmd.declaredAmount());
+        pool.setSettlementCurrency(cmd.declaredCurrency());
+        pool.setPayloadFingerprint(fingerprint);
+        pool.setPayloadJson(truncate(rawBody));
+        pool.setMatchedRuleId(null);
+        pool.setRuleDueAt(null);
+        pool.setRuleAppliedAt(null);
+        pool.setHoldReason(null);
+        pool.setUpdatedBy(operator);
+        pool = poolRepository.save(pool);
+        auditService.record(tenantId, "INTEGRATION", operator,
+                "INTEGRATION_ORDER_REEVALUATED", "OrderPoolEntry",
+                String.valueOf(pool.getId()),
+                "poolDocNo=" + pool.getDocNo() + " external=" + pool.getExternalOrderNo());
+        return evaluate(conn, cmd, pool, inbox, operator,
+                pool.getExternalOrderNo(), true);
+    }
+
+    private PushReceipt evaluate(IntegrationConnection conn, PushOrderCommand cmd,
+                                 OrderPoolEntry pool, IntegrationMessage inbox,
+                                 String operator, String externalOrderNo,
+                                 boolean reevaluated) {
+        Long tenantId = conn.getTenantId();
+        // 仓库解析：配对优先，其次我方仓码直达；须在连接仓库范围内
+        Warehouse warehouse = resolveWarehouse(conn, cmd.externalWarehouseCode());
+        List<String> rejectReasons = new ArrayList<>();
+        if (warehouse == null) {
+            rejectReasons.add("仓库配对缺失或仓库不存在: " + cmd.externalWarehouseCode());
+        } else if (!connectionService.warehouseInScope(tenantId, conn.getId(), warehouse.getId())) {
+            rejectReasons.add("仓库不在连接范围内: " + warehouse.getCode());
+        }
+        String channelCode = resolveChannel(conn, cmd.externalChannelCode());
+        if (channelCode == null || channelCode.isBlank()) {
+            rejectReasons.add("渠道编码不能为空（配对或直达）");
+        }
+        pool.setWarehouseId(warehouse == null ? null : warehouse.getId());
+        pool.setChannelCode(channelCode);
         pool.setUpdatedBy(operator);
         pool = poolRepository.save(pool);
 
@@ -401,6 +480,10 @@ public class OrderPoolService {
                     "未知/待审 SKU 挂起（" + externalOrderNo + "）: " + pool.getHoldReason()
                             + "；出清：产品审核通过后放行",
                     ownerOf(conn, operator));
+            if (reevaluated) {
+                supportService.resolveOpenForPoolEntry(tenantId, pool.getId(),
+                        "摄入拒绝重评后转挂起出清", operator);
+            }
             finishInbox(inbox, pool, "HELD_SKU_REVIEW", operator);
             enqueuePoolEvent(conn, pool, IntegrationCanonical.IntegrationEventType.ORDER_HELD,
                     operator);
@@ -411,6 +494,10 @@ public class OrderPoolService {
         pool.setStatus(OrderPoolEntry.Status.PENDING_RELEASE);
         pool.setUpdatedBy(operator);
         pool = poolRepository.save(pool);
+        if (reevaluated) {
+            supportService.resolveOpenForPoolEntry(tenantId, pool.getId(),
+                    "摄入拒绝重评后进池出清", operator);
+        }
         finishInbox(inbox, pool, "ACCEPTED_TO_POOL", operator);
         enqueuePoolEvent(conn, pool,
                 IntegrationCanonical.IntegrationEventType.ORDER_ACCEPTED_TO_POOL, operator);
@@ -802,6 +889,12 @@ public class OrderPoolService {
             if (pool.getStatus() == OrderPoolEntry.Status.CANCELLED) {
                 return receiptOf(pool, "CANCELLED", true, List.of("已取消，重复取消返回原状态"));
             }
+            // 深挖二十七轮：运营拒绝为终态不可逆，此前 cancel 可把 REJECTED 变
+            // CANCELLED 并发 ORDER_CANCELLED，与 reject 口径矛盾（预报池已正确）。
+            if (pool.getStatus() == OrderPoolEntry.Status.REJECTED) {
+                return receiptOf(pool, "CANCEL_REJECTED", false,
+                        List.of("订单已被运营拒绝（终态），不可取消"));
+            }
             if (pool.getStatus() == OrderPoolEntry.Status.SHIPPED
                     || pool.getStatus() == OrderPoolEntry.Status.RELEASED) {
                 return receiptOf(pool, "CANCEL_REJECTED", false,
@@ -822,6 +915,9 @@ public class OrderPoolService {
             pool.setStatus(OrderPoolEntry.Status.CANCELLED);
             pool.setUpdatedBy(operator);
             poolRepository.save(pool);
+            // 深挖二十七轮：取消出清名下 OPEN 异常（此前孤儿异常永挂）
+            supportService.resolveOpenForPoolEntry(tenantId, pool.getId(),
+                    "订单池取消出清", operator);
             enqueuePoolEvent(conn, pool,
                     IntegrationCanonical.IntegrationEventType.ORDER_CANCELLED, operator);
             return receiptOf(pool, "CANCELLED", false, List.of());

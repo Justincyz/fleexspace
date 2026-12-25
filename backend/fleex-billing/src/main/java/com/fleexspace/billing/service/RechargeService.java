@@ -70,6 +70,10 @@ public class RechargeService {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "Idempotency-Key 长度不得超过 128");
         }
         BigDecimal scaledAmount = amount.setScale(4, RoundingMode.HALF_UP);
+        if (scaledAmount.signum() == 0) {
+            // 深挖十八轮：微额舍入归零此前落 0 元待审核单，审核通过无流水无入账
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "充值金额舍入后为零（行级 4 位）");
+        }
         if (key != null) {
             // 客户行锁串行化同客户并发提交：后到事务等前一事务提交后回查命中原单
             customerRepository.findByTenantIdAndIdForUpdate(tenantId, customerId)
@@ -102,7 +106,13 @@ public class RechargeService {
         order.setStatus(RechargeOrder.Status.PENDING);
         order.setCreatedBy(operator);
         order.setUpdatedBy(operator);
-        return rechargeRepository.save(order);
+        order = rechargeRepository.save(order);
+        // 深挖十八轮审计完整性：提交侧此前无审计（审核侧有）；detail 不落银行流水号
+        auditService.record(tenantId, "CUSTOMER", operator, "RECHARGE_SUBMITTED",
+                "RechargeOrder", String.valueOf(order.getId()),
+                "docNo=" + order.getDocNo() + " amount=" + order.getAmount()
+                        + " currency=" + order.getCurrency() + " customerId=" + customerId);
+        return order;
     }
 
     /** 审核前修正（OCR 误读改单口径）：仅待审核可改；amount/serialNo 传 null 表示不改该项。 */
@@ -118,7 +128,11 @@ public class RechargeService {
             if (amount.signum() <= 0) {
                 throw new BizException(ErrorCode.VALIDATION_FAILED, "充值金额必须为正");
             }
-            order.setAmount(amount.setScale(4, RoundingMode.HALF_UP));
+            BigDecimal scaled = amount.setScale(4, RoundingMode.HALF_UP);
+            if (scaled.signum() == 0) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED, "充值金额舍入后为零（行级 4 位）");
+            }
+            order.setAmount(scaled);
         }
         if (serialNo != null) {
             order.setSerialNo(serialNo);

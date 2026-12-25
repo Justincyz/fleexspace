@@ -212,7 +212,7 @@ public class ShopifyPlatformAdapter implements PlatformCanonical.PlatformAdapter
             return null;
         }
         try {
-            return parseRestOrder(mapper.readTree(rawBody));
+            return parseRestOrder(topic, mapper.readTree(rawBody));
         } catch (Exception e) {
             throw new ShopifyTransport.ShopifyApiException("Shopify webhook 订单解析失败: "
                     + e.getMessage());
@@ -227,20 +227,28 @@ public class ShopifyPlatformAdapter implements PlatformCanonical.PlatformAdapter
                 + "query:\"updated_at:>=" + (sinceWatermark == null ? "1970-01-01T00:00:00Z"
                         : sinceWatermark.toString()) + "\") {"
                 + " pageInfo { hasNextPage endCursor }"
-                + " nodes { id name createdAt updatedAt displayFinancialStatus"
+                + " nodes { id name createdAt updatedAt cancelledAt displayFinancialStatus"
                 + " displayFulfillmentStatus currencyCode"
                 + " totalPriceSet { shopMoney { amount currencyCode } }"
                 + " shippingAddress { name countryCode provinceCode city address1 zip }"
-                + " lineItems(first:100) { nodes { id sku quantity name"
+                + " lineItems(first:100) { pageInfo { hasNextPage } nodes { id sku quantity name"
                 + " variant { id inventoryItem { id } }"
                 + " originalUnitPriceSet { shopMoney { amount } } } }"
-                + " fulfillmentOrders(first:10) { nodes { id status"
+                + " fulfillmentOrders(first:10) { pageInfo { hasNextPage } nodes { id status"
                 + " assignedLocation { location { id } } supportedActions { action } } }"
                 + " } } }";
         Map<String, Object> variables = new LinkedHashMap<>();
         variables.put("cursor", cursor);
         JsonNode data = graphql(shop, accessToken, query, variables);
+        // 深挖二十一轮信封 fail-closed：容器缺失不得空页假成功/截断推进水位
         JsonNode orders = data.path("orders");
+        if (!orders.isObject() || !orders.path("nodes").isArray()
+                || !orders.path("pageInfo").isObject()
+                || !orders.path("pageInfo").path("hasNextPage").isBoolean()) {
+            throw new ShopifyTransport.ShopifyApiException(
+                    "Shopify 拉单响应缺 orders/nodes/pageInfo 容器，拒绝假成功空页: "
+                            + truncate(data.toString()));
+        }
         List<PlatformCanonical.PlatformOrderRecord> records = new ArrayList<>();
         Instant watermark = sinceWatermark;
         for (JsonNode node : orders.path("nodes")) {
@@ -254,6 +262,11 @@ public class ShopifyPlatformAdapter implements PlatformCanonical.PlatformAdapter
         JsonNode pageInfo = orders.path("pageInfo");
         String next = pageInfo.path("hasNextPage").asBoolean(false)
                 ? text(pageInfo, "endCursor") : null;
+        if (pageInfo.path("hasNextPage").asBoolean(false)
+                && (next == null || next.isBlank())) {
+            throw new ShopifyTransport.ShopifyApiException(
+                    "Shopify 拉单 hasNextPage=true 但缺 endCursor，拒绝截断推进水位");
+        }
         return new PlatformCanonical.OrderPullPage(records, next, watermark);
     }
 
@@ -309,6 +322,19 @@ public class ShopifyPlatformAdapter implements PlatformCanonical.PlatformAdapter
     // ------------------------------------------------------------ 解析
 
     private PlatformCanonical.PlatformOrderRecord parseGraphqlOrder(JsonNode node) {
+        // 深挖二十三轮：嵌套连接截断 fail-closed。此前 lineItems first:100 /
+        // fulfillmentOrders first:10 无 pageInfo，>100 行单静默少行进池且水位
+        // 推进；前 10 个履约单无 OPEN、第 11 个 OPEN 时误判硬排除。真嵌套
+        // 分页续拉须真实店铺联通核实（登记），现先整页抛错、水位不推进、
+        // 异常落点可见（毒单阻塞该店拉单是 fail-closed 取舍，逐单隔离待
+        // SPI 裁定）。pageInfo 缺失（旧模拟报文）不误伤，仅明确 true 抛错。
+        if (node.path("lineItems").path("pageInfo").path("hasNextPage").asBoolean(false)
+                || node.path("fulfillmentOrders").path("pageInfo").path("hasNextPage")
+                        .asBoolean(false)) {
+            throw new ShopifyTransport.ShopifyApiException(
+                    "Shopify 订单嵌套连接未走完（lineItems/fulfillmentOrders hasNextPage=true，"
+                            + "订单 " + text(node, "id") + "），拒绝截断进池/误判硬排除");
+        }
         String locationId = null;
         String fulfillmentRef = null;
         boolean fulfillable = false;
@@ -322,8 +348,14 @@ public class ShopifyPlatformAdapter implements PlatformCanonical.PlatformAdapter
                 break;
             }
         }
-        if (!fulfillable) {
-            excludeReason = "无 OPEN 履约单（已履约/取消/分配他人位置），硬排除不进池";
+        // 深挖二十一轮：cancelledAt 置位取消语义（传播存量池单），
+        // 区别于已履约/分配他人位置的一般硬排除
+        boolean cancelled = node.hasNonNull("cancelledAt");
+        if (cancelled) {
+            fulfillable = false;
+            excludeReason = "订单已取消，硬排除不进池";
+        } else if (!fulfillable) {
+            excludeReason = "无 OPEN 履约单（已履约/分配他人位置），硬排除不进池";
         }
         List<PlatformCanonical.PlatformOrderLine> lines = new ArrayList<>();
         for (JsonNode li : node.path("lineItems").path("nodes")) {
@@ -334,9 +366,9 @@ public class ShopifyPlatformAdapter implements PlatformCanonical.PlatformAdapter
         JsonNode addr = node.path("shippingAddress");
         JsonNode money = node.path("totalPriceSet").path("shopMoney");
         return new PlatformCanonical.PlatformOrderRecord(
-                text(node, "id"), text(node, "name"),
+                normalizeOrderId(text(node, "id")), text(node, "name"),
                 text(node, "displayFulfillmentStatus") + "/" + text(node, "displayFinancialStatus"),
-                fulfillable, excludeReason, locationId, fulfillmentRef,
+                fulfillable, cancelled, excludeReason, locationId, fulfillmentRef,
                 text(addr, "name"), text(addr, "countryCode"), text(addr, "provinceCode"),
                 text(addr, "city"), text(addr, "address1"), text(addr, "zip"),
                 decimal(money, "amount"), text(money, "currencyCode"),
@@ -344,9 +376,14 @@ public class ShopifyPlatformAdapter implements PlatformCanonical.PlatformAdapter
                 lines, Map.of());
     }
 
-    private PlatformCanonical.PlatformOrderRecord parseRestOrder(JsonNode node) {
+    private PlatformCanonical.PlatformOrderRecord parseRestOrder(String topic, JsonNode node) {
         String fulfillmentStatus = text(node, "fulfillment_status");
-        boolean fulfillable = fulfillmentStatus == null || "partial".equals(fulfillmentStatus);
+        // 深挖二十一轮：此前不看 cancelled_at/topic，已取消未履约单
+        // fulfillment_status=null 被判可履约进池
+        boolean cancelled = node.hasNonNull("cancelled_at")
+                || "orders/cancelled".equals(topic);
+        boolean fulfillable = !cancelled
+                && (fulfillmentStatus == null || "partial".equals(fulfillmentStatus));
         List<PlatformCanonical.PlatformOrderLine> lines = new ArrayList<>();
         for (JsonNode li : node.path("line_items")) {
             lines.add(new PlatformCanonical.PlatformOrderLine(
@@ -357,7 +394,9 @@ public class ShopifyPlatformAdapter implements PlatformCanonical.PlatformAdapter
         return new PlatformCanonical.PlatformOrderRecord(
                 node.path("id").asText(null), text(node, "name"),
                 fulfillmentStatus + "/" + text(node, "financial_status"),
-                fulfillable, fulfillable ? null : "订单已履约/取消，硬排除不进池",
+                fulfillable, cancelled,
+                fulfillable ? null : cancelled ? "订单已取消，硬排除不进池"
+                        : "订单已履约，硬排除不进池",
                 text(node, "location_id"), null,
                 text(addr, "name"), text(addr, "country_code"), text(addr, "province_code"),
                 text(addr, "city"), text(addr, "address1"), text(addr, "zip"),
@@ -382,9 +421,15 @@ public class ShopifyPlatformAdapter implements PlatformCanonical.PlatformAdapter
                 Map.of("X-Shopify-Access-Token", accessToken), json);
         try {
             JsonNode root = mapper.readTree(response);
-            if (root.has("errors")) {
+            if (root.path("errors").isArray() && !root.path("errors").isEmpty()) {
                 throw new ShopifyTransport.ShopifyApiException("Shopify GraphQL 错误: "
                         + truncate(root.path("errors").toString()));
+            }
+            // 深挖二十一轮信封 fail-closed：缺 data 不得回空节点假成功
+            if (!root.path("data").isObject()) {
+                throw new ShopifyTransport.ShopifyApiException(
+                        "Shopify GraphQL 响应缺 data 容器，拒绝假成功: "
+                                + truncate(response));
             }
             return root.path("data");
         } catch (ShopifyTransport.ShopifyApiException e) {
@@ -396,7 +441,12 @@ public class ShopifyPlatformAdapter implements PlatformCanonical.PlatformAdapter
     }
 
     private void assertNoUserErrors(JsonNode userErrors, String action) {
-        if (userErrors.isArray() && !userErrors.isEmpty()) {
+        // 查询已显式请求 userErrors：缺失/非数组即信封异常，不得假报成功
+        if (!userErrors.isArray()) {
+            throw new ShopifyTransport.ShopifyApiException(
+                    "Shopify " + action + " 响应缺 userErrors 容器，拒绝假报成功");
+        }
+        if (!userErrors.isEmpty()) {
             throw new ShopifyTransport.ShopifyApiException(
                     "Shopify " + action + " userErrors: " + truncate(userErrors.toString()));
         }
@@ -409,6 +459,12 @@ public class ShopifyPlatformAdapter implements PlatformCanonical.PlatformAdapter
                     "Shopify 应用凭证未配置（FLEEX_SHOPIFY_CLIENT_ID/SECRET/REDIRECT_URI），"
                             + "完成开发者申请后注入，骨架期不冒充已联通");
         }
+    }
+
+    /** 深挖二十一轮：拉单 gid 与 webhook 数字 id 归一同键（双通道判重/取消传播）。 */
+    private static String normalizeOrderId(String id) {
+        String prefix = "gid://shopify/Order/";
+        return id != null && id.startsWith(prefix) ? id.substring(prefix.length()) : id;
     }
 
     private static String enc(String v) {

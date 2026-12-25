@@ -17,8 +17,9 @@ import java.util.Set;
  * 先操作费（FeeCalculationService），再叠加物流费引擎产出（基础运费/附加费/燃油/税费，
  * feeItemId 为空、名称取物流费/附加费名，与费用单行同构）；
  * 无方案 / 已过期 → 空行 0 元单（时点与结构属 WP-05，不变）。
- * 物流费状态非 OK（未挂载/未分区/超段）时不落物流费行——提交校验已在前置环节拦截未分区与超段，
- * 完成时点出现非 OK 只余「方案未挂该渠道物流费」一种正常情形（不计物流费、操作费照计）。
+ * 物流费状态非 OK（未挂载/未分区/超段）时不落物流费行；深挖二十三轮起
+ * UNZONED/OVERWEIGHT 由 BillingFeeDocumentEnricher 生成侧门控兜底（费用单
+ * 保持未计费 + FREIGHT_UNPRICED 预警），NO_FREIGHT 为正常不计。
  */
 @Primary
 @Component

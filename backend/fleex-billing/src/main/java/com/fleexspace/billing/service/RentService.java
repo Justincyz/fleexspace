@@ -15,6 +15,12 @@ import com.fleexspace.inbound.domain.FeeDocument;
 import com.fleexspace.inbound.domain.FeeDocumentLine;
 import com.fleexspace.inbound.repo.BoxInventoryRepository;
 import com.fleexspace.inbound.repo.FeeDocumentRepository;
+import com.fleexspace.platform.service.AuditService;
+import com.fleexspace.platform.service.WarningEventService;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import com.fleexspace.inbound.service.InboundDocNoGenerator;
 import com.fleexspace.inventory.domain.Inventory;
 import com.fleexspace.inventory.repo.InventoryRepository;
@@ -56,6 +62,9 @@ public class RentService {
     private final FeeDocumentRepository feeDocumentRepository;
     private final InboundDocNoGenerator docNoGenerator;
     private final BalanceLedgerService ledgerService;
+    private final AuditService auditService;
+    private final WarningEventService warningEventService;
+    private final TransactionTemplate unitTx;
 
     public RentService(PlanRentTableRepository rentTableRepository,
                        PlanRentTierRepository rentTierRepository,
@@ -66,7 +75,10 @@ public class RentService {
                        ProductRepository productRepository,
                        FeeDocumentRepository feeDocumentRepository,
                        InboundDocNoGenerator docNoGenerator,
-                       BalanceLedgerService ledgerService) {
+                       BalanceLedgerService ledgerService,
+                       AuditService auditService,
+                       WarningEventService warningEventService,
+                       PlatformTransactionManager transactionManager) {
         this.rentTableRepository = rentTableRepository;
         this.rentTierRepository = rentTierRepository;
         this.rentTierRateRepository = rentTierRateRepository;
@@ -77,6 +89,11 @@ public class RentService {
         this.feeDocumentRepository = feeDocumentRepository;
         this.docNoGenerator = docNoGenerator;
         this.ledgerService = ledgerService;
+        this.auditService = auditService;
+        this.warningEventService = warningEventService;
+        // 深挖二十一轮：日结逐（方案×仓租表）独立事务（沿 PlatformAutoConfirmService 先例）
+        this.unitTx = new TransactionTemplate(transactionManager);
+        this.unitTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     /** 仓租表的一档定义（保存入参）：库龄区间 + 12 个月费率（month → rate/CBM/天，可缺月）。 */
@@ -225,37 +242,96 @@ public class RentService {
                 rentTierRateRepository.save(tierRate);
             }
         }
+        // 深挖十八轮审计完整性：仓租表定价全量替换此前零审计，改价无从追责
+        auditService.record(tenantId, "EMPLOYEE", operator, "RENT_TABLE_SAVED",
+                "PricingPlan", String.valueOf(planId),
+                "inventoryType=" + inventoryType + " tiers=" + tiers.size()
+                        + " minBillableVolumeCbm=" + minBillableVolumeCbm);
         return new RentTableSaveResult(table, warnings);
     }
 
     /**
      * 生成某仓租日的仓租费用单（T+1 定时任务入口）：遍历生效应收方案的仓租表，
      * 客户在该仓有在库批次才出单；同（客户， 仓， 日， 表）重复调用不重复出单。返回新生成的单据数。
+     *
+     * <p>深挖二十一轮分段事务：此前整租户单事务，任一户坏数据（客户不存在/
+     * 币种非法/明细超列长）整日全部回滚且次日不自动补结。现逐（方案×仓租表）
+     * 独立事务：单元内 sourceRef 复查→出单→过账原子完成；单元失败只回滚
+     * 本单元，失败落预警队列（RENT_DAILY_FAILED，未处理同键去重防重跑刷屏），
+     * 其余户照常出单——返回值变为部分成功计数，失败可见性靠预警队列，
+     * 人工重跑靠 sourceRef 幂等只补失败户。并发同源唯一索引冲突且对方已
+     * 落单时视为已结跳过，不报预警。
      */
-    @Transactional
     public int generateDailyRent(Long tenantId, LocalDate rentDate, String operator) {
+        // 深挖十八轮：未来日此前按当前库存立即出单过账并占 sourceRef，
+        // 到真那天日结跳过不再纠正——未来日明示拒绝（补结过去日维持原口径）
+        if (rentDate == null || rentDate.isAfter(LocalDate.now())) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "仓租日结日期不得为未来日: " + rentDate);
+        }
+        List<PricingPlan> plans = planRepository
+                .findByTenantIdAndStatus(tenantId, PricingPlan.Status.APPROVED).stream()
+                .filter(plan -> plan.getType() == PricingPlan.Type.RECEIVABLE && plan.covers(rentDate))
+                // 按客户排序：与手动触发并发时客户行锁取序一致，降低死锁概率
+                .sorted(java.util.Comparator.comparing(PricingPlan::getCustomerId)
+                        .thenComparing(PricingPlan::getId))
+                .toList();
         int created = 0;
-        for (PricingPlan plan : planRepository.findByTenantIdAndStatus(tenantId, PricingPlan.Status.APPROVED)) {
-            if (plan.getType() != PricingPlan.Type.RECEIVABLE || !plan.covers(rentDate)) {
-                continue;
-            }
+        for (PricingPlan plan : plans) {
             for (PlanRentTable table : rentTableRepository.findByTenantIdAndPlanId(tenantId, plan.getId())) {
                 String sourceRef = plan.getWarehouseId() + "@" + rentDate + "#" + table.getInventoryType();
-                if (feeDocumentRepository.findByTenantIdAndSourceTypeAndSourceIdAndSourceRef(
-                        tenantId, FeeDocument.SourceType.RENT, plan.getCustomerId(), sourceRef).isPresent()) {
-                    continue;
-                }
-                FeeDocument doc = buildRentDocument(tenantId, plan, table, rentDate, sourceRef, operator);
-                if (doc != null) {
-                    doc = feeDocumentRepository.save(doc);
-                    // WP-09：仓租单生成即已计费并过账余额（与其它费用单同一过账时点口径），
-                    // 后续进入账单汇集（findBillable 候选含 RENT，TC-WP09-014）。
-                    ledgerService.postFeeCharge(tenantId, doc, operator);
-                    created++;
+                try {
+                    Boolean made = unitTx.execute(status -> {
+                        if (feeDocumentRepository.findByTenantIdAndSourceTypeAndSourceIdAndSourceRef(
+                                tenantId, FeeDocument.SourceType.RENT, plan.getCustomerId(), sourceRef)
+                                .isPresent()) {
+                            return false;
+                        }
+                        FeeDocument doc = buildRentDocument(tenantId, plan, table, rentDate, sourceRef, operator);
+                        if (doc == null) {
+                            return false;
+                        }
+                        doc = feeDocumentRepository.saveAndFlush(doc);
+                        // WP-09：仓租单生成即已计费并过账余额（与其它费用单同一过账时点口径），
+                        // 后续进入账单汇集（findBillable 候选含 RENT，TC-WP09-014）。
+                        ledgerService.postFeeCharge(tenantId, doc, operator);
+                        return true;
+                    });
+                    if (Boolean.TRUE.equals(made)) {
+                        created++;
+                    }
+                } catch (RuntimeException e) {
+                    if (e instanceof DataIntegrityViolationException
+                            && feeDocumentRepository.findByTenantIdAndSourceTypeAndSourceIdAndSourceRef(
+                                    tenantId, FeeDocument.SourceType.RENT, plan.getCustomerId(), sourceRef)
+                                    .isPresent()) {
+                        continue; // 并发同源对方已落单：已结跳过
+                    }
+                    recordRentFailure(tenantId, plan, rentDate, sourceRef, e);
                 }
             }
         }
         return created;
+    }
+
+    /** 日结单元失败落点：预警队列（异常必有落点），未处理同（客户×sourceRef）去重。 */
+    private void recordRentFailure(Long tenantId, PricingPlan plan, LocalDate rentDate,
+                                   String sourceRef, RuntimeException cause) {
+        String key = "sourceRef=" + sourceRef;
+        boolean already = warningEventService.listByCustomer(tenantId, plan.getCustomerId()).stream()
+                .anyMatch(w -> "RENT_DAILY_FAILED".equals(w.getWarningType()) && !w.isHandled()
+                        && w.getMessage() != null && w.getMessage().contains(key));
+        if (already) {
+            return;
+        }
+        String reason = String.valueOf(cause.getMessage());
+        if (reason.length() > 300) {
+            reason = reason.substring(0, 300);
+        }
+        warningEventService.record(tenantId, "RENT_DAILY_FAILED", plan.getCustomerId(),
+                "仓租日结失败 rentDate=" + rentDate + " " + key + " planId=" + plan.getId()
+                        + " 原因: " + cause.getClass().getSimpleName() + ": " + reason
+                        + "（修复后重跑日结即可补结，sourceRef 幂等不重复扣款）");
     }
 
     /** 仓租计费批次（深挖十二轮三类库存统一形态）：产品/退货走库存台账行，箱走箱库存行。 */
@@ -398,7 +474,14 @@ public class RentService {
         line.setQty(1);
         line.setUnitPrice(doc.getTotalAmount());
         line.setAmount(doc.getTotalAmount());
-        line.setCalcTrace(String.join("；", traces));
+        // 深挖二十一轮：calc_trace 列长 2048，批次多时逐批 trace 必溢出成
+        // 确定性毒丸——封顶截断保留四要素头行并明示截断批次总数
+        String calcTrace = String.join("；", traces);
+        if (calcTrace.length() > 2048) {
+            String suffix = "；…（批次明细过长已截断，共 " + (traces.size() - 1) + " 条批次记录）";
+            calcTrace = calcTrace.substring(0, 2048 - suffix.length()) + suffix;
+        }
+        line.setCalcTrace(calcTrace);
         line.setCreatedBy(operator);
         line.setUpdatedBy(operator);
         doc.getLines().add(line);

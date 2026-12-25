@@ -51,6 +51,7 @@ public class PlatformSyncService {
     private final InventoryQueryService inventoryQueryService;
     private final WarehouseRepository warehouseRepository;
     private final AuditService auditService;
+    private final org.springframework.transaction.support.TransactionTemplate newTx;
 
     public PlatformSyncService(PlatformConnectionRepository connectionRepository,
                                PlatformSkuMappingRepository skuMappingRepository,
@@ -64,7 +65,11 @@ public class PlatformSyncService {
                                PlatformAdapterRegistry registry,
                                InventoryQueryService inventoryQueryService,
                                WarehouseRepository warehouseRepository,
-                               AuditService auditService) {
+                               AuditService auditService,
+                               org.springframework.transaction.PlatformTransactionManager txManager) {
+        this.newTx = new org.springframework.transaction.support.TransactionTemplate(txManager);
+        this.newTx.setPropagationBehavior(
+                org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.connectionRepository = connectionRepository;
         this.skuMappingRepository = skuMappingRepository;
         this.locationMappingRepository = locationMappingRepository;
@@ -99,7 +104,23 @@ public class PlatformSyncService {
                         conn.getOrderWatermark(), cursor);
                 for (PlatformCanonical.PlatformOrderRecord record : page.orders()) {
                     run.setFetched(run.getFetched() + 1);
-                    ingest(conn, record, null, run, operator);
+                    // 深挖二十一轮逐单隔离：此前任一单摄入抛错整轮 FAILED、
+                    // 其后订单永久饥饿。现单单失败计数+异常落点后继续，
+                    // 本轮 PARTIAL 水位不推进（下轮重拉幂等）；水位越过
+                    // 毒单+死信重放待总控裁定，不擅自推进丢单。
+                    try {
+                        ingest(conn, record, null, run, operator);
+                    } catch (RuntimeException e) {
+                        run.setRejected(run.getRejected() + 1);
+                        supportService.raiseIndependent(tenantId,
+                                conn.getIntegrationConnectionId(), null, null,
+                                IntegrationExceptionRecord.Type.VALIDATION_FAILED,
+                                "平台订单摄入失败（" + conn.getPlatformCode() + "/"
+                                        + conn.getShopCode() + " 单 "
+                                        + record.platformOrderId() + "）: "
+                                        + e.getMessage(),
+                                operator);
+                    }
                     if (record.platformUpdatedAt() != null
                             && (maxWatermark == null
                                     || record.platformUpdatedAt().isAfter(maxWatermark))) {
@@ -127,9 +148,10 @@ public class PlatformSyncService {
             }
             boolean partial = truncated || run.getRejected() > 0;
             if (!partial && maxWatermark != null) {
+                // 深挖二十三轮：水位单字段单调更新，不全实体 merge 覆盖期间
+                // 的令牌刷新/设置变更（lost update）
+                connectionRepository.advanceWatermark(conn.getId(), maxWatermark, operator);
                 conn.setOrderWatermark(maxWatermark);
-                conn.setUpdatedBy(operator);
-                connectionRepository.save(conn);
                 run.setWatermarkTo(maxWatermark);
             }
             return finishRun(run, partial ? PlatformSyncRun.Status.PARTIAL
@@ -176,6 +198,19 @@ public class PlatformSyncService {
                     "平台 webhook 验签失败（" + platformCode + "/" + topic + "），已拒绝摄入",
                     "platform-webhook");
             throw new BizException(ErrorCode.AUTH_FAILED, "webhook 签名校验失败");
+        }
+        // 深挖十八轮：webhook 此前不查连接状态——解绑/未授权/暂停连接的订单
+        // webhook 仍进池甚至自动放行。非 AUTHORIZED 只放行解绑主题，其余
+        // 明示忽略 + 异常队列落点（停新同步口径与拉单/ERP 入站一致）。
+        if (conn.getStatus() != PlatformConnection.Status.AUTHORIZED
+                && !adapter.isDeauthorizationEvent(topic)) {
+            supportService.raiseIndependent(conn.getTenantId(), conn.getIntegrationConnectionId(),
+                    null, null,
+                    IntegrationExceptionRecord.Type.VALIDATION_FAILED,
+                    "平台 webhook 连接非已授权状态（" + platformCode + "/" + conn.getShopCode()
+                            + " 状态=" + conn.getStatus() + " 主题=" + topic + "），已忽略摄入",
+                    "platform-webhook");
+            return new WebhookReceipt("IGNORED_UNAUTHORIZED", topic, null, null, false);
         }
         String dedupKey = "WH:" + conn.getId() + ":" + (eventId == null || eventId.isBlank()
                 ? CredentialCipher.fingerprint(body).substring(0, 32) : eventId.trim());
@@ -290,9 +325,9 @@ public class PlatformSyncService {
                     }
                 }
             }
-            conn.setLastInventorySyncAt(Instant.now());
-            conn.setUpdatedBy(operator);
-            connectionRepository.save(conn);
+            Instant syncAt = Instant.now();
+            connectionRepository.touchInventorySync(conn.getId(), syncAt, operator);
+            conn.setLastInventorySyncAt(syncAt);
             return finishRun(run, run.getRejected() > 0 ? PlatformSyncRun.Status.PARTIAL
                     : PlatformSyncRun.Status.SUCCEEDED,
                     run.getRejected() > 0
@@ -333,25 +368,40 @@ public class PlatformSyncService {
                                            PlatformCanonical.ShipmentConfirmation confirmation,
                                            String operator) {
         PlatformConnection conn = connectionService.get(tenantId, connectionId);
-        PlatformSyncRun run = startRun(conn, PlatformSyncRun.RunType.FULFILLMENT_CONFIRM, operator);
-        run.setFetched(1);
+        // 深挖二十五轮：sync run 起止与审计走独立短事务，适配器调用在事务外
+        // （afterCommit 同步尚绑定时 REQUIRED save/audit 会误 join 无事务同步
+        // 静默丢失；长事务包 HTTP 亦为 lease-CAS 整包 B 要消除的形态）
+        PlatformSyncRun run = newTx.execute(st -> {
+            PlatformSyncRun r = startRun(conn, PlatformSyncRun.RunType.FULFILLMENT_CONFIRM,
+                    operator);
+            r.setFetched(1);
+            return runRepository.save(r);
+        });
         try {
             String token = connectionService.accessToken(conn);
             registry.require(conn.getPlatformCode()).confirmShipment(
                     PlatformConnectionService.shopRef(conn), token, confirmation);
-            run.setAccepted(1);
-            auditService.record(tenantId, "EMPLOYEE", operator, "PLATFORM_SHIPMENT_CONFIRMED",
-                    "PlatformConnection", String.valueOf(conn.getId()),
-                    "platformOrder=" + confirmation.platformOrderId()
-                            + " tracking=" + confirmation.trackingNo());
-            return finishRun(run, PlatformSyncRun.Status.SUCCEEDED, null, operator);
+            return newTx.execute(st -> {
+                run.setAccepted(1);
+                auditService.record(tenantId, "EMPLOYEE", operator,
+                        "PLATFORM_SHIPMENT_CONFIRMED",
+                        "PlatformConnection", String.valueOf(conn.getId()),
+                        "platformOrder=" + confirmation.platformOrderId()
+                                + " tracking=" + confirmation.trackingNo());
+                return finishRun(run, PlatformSyncRun.Status.SUCCEEDED, null, operator);
+            });
         } catch (RuntimeException e) {
-            run.setRejected(1);
-            supportService.raise(tenantId, conn.getIntegrationConnectionId(), null, null,
+            // 深挖二十五轮：raiseIndependent 独立事务——自动确认改事务外
+            // 调用后 afterCommit 同步尚绑定，REQUIRED raise 会误 join 无
+            // 事务同步致落点丢失；独立登记亦防调用方回滚吞落点（D-64-01）
+            supportService.raiseIndependent(tenantId, conn.getIntegrationConnectionId(), null, null,
                     IntegrationExceptionRecord.Type.CALLBACK_FAILED,
                     "发货确认回传失败（" + confirmation.platformOrderId() + "）: " + e.getMessage(),
                     operator);
-            return finishRun(run, PlatformSyncRun.Status.FAILED, e.getMessage(), operator);
+            return newTx.execute(st -> {
+                run.setRejected(1);
+                return finishRun(run, PlatformSyncRun.Status.FAILED, e.getMessage(), operator);
+            });
         }
     }
 
@@ -391,6 +441,38 @@ public class PlatformSyncService {
                                                 PlatformCanonical.PlatformOrderRecord record,
                                                 String rawBody, PlatformSyncRun run,
                                                 String operator) {
+        if (record.cancelled()) {
+            // 深挖二十一轮取消传播：此前取消单被硬排除门挡在门外或判重
+            // 吞掉，存量池单永不更新。无存量只计数排除；有存量走既有
+            // 取消状态机（未放行取消/草稿连带）；已放行回 CANCEL_REJECTED
+            // 绑异常队列人工截单出清（自动截单口径待总控裁定）。
+            IntegrationConnection backing = backingService.get(conn.getTenantId(),
+                    conn.getIntegrationConnectionId());
+            OrderPoolService.PushReceipt receipt;
+            try {
+                receipt = poolService.cancel(backing, record.platformOrderId(), operator);
+            } catch (BizException e) {
+                if (e.errorCode() == ErrorCode.NOT_FOUND) {
+                    run.setExcluded(run.getExcluded() + 1);
+                    return null;
+                }
+                throw e;
+            }
+            if ("CANCEL_REJECTED".equals(receipt.outcome())) {
+                run.setRejected(run.getRejected() + 1);
+                supportService.raiseIndependent(conn.getTenantId(),
+                        conn.getIntegrationConnectionId(), null, null,
+                        IntegrationExceptionRecord.Type.RELEASE_BLOCKED,
+                        "平台已取消但订单已提交仓库（" + conn.getPlatformCode() + "/"
+                                + conn.getShopCode() + " 单 " + record.platformOrderId()
+                                + " 池单 " + receipt.poolDocNo()
+                                + "），须人工走截单出清",
+                        operator);
+            } else {
+                run.setAccepted(run.getAccepted() + 1);
+            }
+            return receipt;
+        }
         if (!record.fulfillable()) {
             // 平台仓单/他人位置硬排除（规格 §11.1.4.3）：计数留痕，不进池
             run.setExcluded(run.getExcluded() + 1);

@@ -279,6 +279,13 @@ public class WalmartPlatformAdapter implements PlatformCanonical.PlatformAdapter
         String response = transport.request("GET", url.toString(),
                 authHeaders(accessToken), null, "application/json");
         JsonNode list = parse(response, "订单拉取").path("list");
+        // 深挖二十一轮信封 fail-closed：list/elements/order 缺失不得空页假成功
+        if (!list.isObject() || !list.path("elements").isObject()
+                || !list.path("elements").path("order").isArray()) {
+            throw new WalmartTransport.WalmartApiException(
+                    "Walmart 拉单响应缺 list/elements/order 容器，拒绝假成功空页: "
+                            + truncate(response));
+        }
         List<PlatformCanonical.PlatformOrderRecord> records = new ArrayList<>();
         Instant watermark = sinceWatermark;
         for (JsonNode node : list.path("elements").path("order")) {
@@ -405,10 +412,14 @@ public class WalmartPlatformAdapter implements PlatformCanonical.PlatformAdapter
         }
         String shipNodeType = text(node.path("shipNode"), "type");
         boolean wfs = shipNodeType != null && shipNodeType.toUpperCase().contains("WFS");
-        boolean fulfillable = anyFulfillableLine && !wfs;
+        // 深挖二十一轮：全部行已取消才置位订单取消（部分行取消仍履约余行）
+        boolean cancelled = !lines.isEmpty() && !anyFulfillableLine
+                && rawStatus != null && rawStatus.toUpperCase().contains("CANCEL");
+        boolean fulfillable = anyFulfillableLine && !wfs && !cancelled;
         String excludeReason = fulfillable ? null
-                : wfs ? "WFS 平台仓单由 Walmart 履约，硬排除不进池"
-                        : "行状态 " + rawStatus + " 非待履约，硬排除不进池";
+                : cancelled ? "订单已取消，硬排除不进池"
+                        : wfs ? "WFS 平台仓单由 Walmart 履约，硬排除不进池"
+                                : "行状态 " + rawStatus + " 非待履约，硬排除不进池";
         JsonNode addr = node.path("shippingInfo").path("postalAddress");
         Map<String, String> extAttrs = new LinkedHashMap<>();
         if (text(node, "customerOrderId") != null) {
@@ -420,7 +431,7 @@ public class WalmartPlatformAdapter implements PlatformCanonical.PlatformAdapter
         Instant orderDate = epochMilli(node, "orderDate");
         return new PlatformCanonical.PlatformOrderRecord(
                 text(node, "purchaseOrderId"), text(node, "purchaseOrderId"),
-                rawStatus, fulfillable, excludeReason, shipNodeType, null,
+                rawStatus, fulfillable, cancelled, excludeReason, shipNodeType, null,
                 text(addr, "name"), text(addr, "country"),
                 text(addr, "state"), text(addr, "city"),
                 text(addr, "address1"), text(addr, "postalCode"),

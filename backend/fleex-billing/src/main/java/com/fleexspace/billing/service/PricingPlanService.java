@@ -70,8 +70,35 @@ public class PricingPlanService {
 
     // ---------------------------------------------------------------- 方案 CRUD 与生命周期
 
+    /**
+     * 深挖二十一轮：重叠校验共同锁——校验是无锁普通查询，创建/审核/改期
+     * 此前各锁各的行（创建无行可锁），并发双过可落出同客户×同仓×同类型
+     * 时段重叠方案（取价随行序漂移）。统一以客户行锁串行化同客户方案写
+     * （沿 RechargeService/BalanceLedgerService 同锁先例）；锁序恒为
+     * 方案行→客户行，与计费链 resolvePlan→postFeeCharge 同序不成环。
+     * 创建时客户不存在明示 404（此前幽灵客户可建方案，属坏数据入口一并收口）；
+     * 存量方案路径客户已不存在时不阻断审核/改期/废弃出清——创建侧已 404，
+     * 无并发写可与之竞态，锁缺席不破重叠口径。
+     */
+    private void lockCustomer(Long tenantId, Long customerId, boolean required) {
+        var locked = customerRepository.findByTenantIdAndIdForUpdate(tenantId, customerId);
+        if (required && locked.isEmpty()) {
+            throw new BizException(ErrorCode.NOT_FOUND, "客户不存在: " + customerId);
+        }
+    }
+
     @Transactional
     public PricingPlan createPlan(Long tenantId, PricingPlan plan, String operator) {
+        // 深挖二十三轮：方案级燃油比例负值落负燃油行，保存期拦截
+        if (plan.getFuelPct() != null && plan.getFuelPct().signum() < 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "方案燃油比例不得为负: " + plan.getFuelPct().toPlainString());
+        }
+        lockCustomer(tenantId, plan.getCustomerId(), true);
+        if (plan.getValidFrom() != null && plan.getValidTo() != null
+                && plan.getValidTo().isBefore(plan.getValidFrom())) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "有效期止日不得早于起日");
+        }
         // 方案编码租户内唯一（第十九支 DB 兜底 uq_bl_pricing_plan_code 的服务层前置查重）：
         // 撞码回 409 DUPLICATE_CODE，不许落库撞约束回 500。口径与 DB 唯一约束一致——
         // 不分状态（含已废弃）在内一律占用编码，编码不复用。
@@ -91,6 +118,7 @@ public class PricingPlanService {
     @Transactional
     public PricingPlan approvePlan(Long tenantId, Long planId, String operator) {
         PricingPlan plan = getPlanForUpdate(tenantId, planId);
+        lockCustomer(tenantId, plan.getCustomerId(), false);
         if (plan.getStatus() != PricingPlan.Status.DRAFT) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
                     "仅待审核（草稿）方案可审核，当前状态: " + plan.getStatus());
@@ -105,6 +133,7 @@ public class PricingPlanService {
     @Transactional
     public PricingPlan discardPlan(Long tenantId, Long planId, boolean confirmed, String operator) {
         PricingPlan plan = getPlanForUpdate(tenantId, planId);
+        lockCustomer(tenantId, plan.getCustomerId(), false);
         if (!confirmed) {
             throw new BizException(ErrorCode.CONFIRMATION_REQUIRED,
                     "废弃方案「" + plan.getName() + "」将影响其有效期内未计费业务的计费（" + IMPACT_WARNING + "），须确认后执行");
@@ -125,6 +154,8 @@ public class PricingPlanService {
     public PricingPlan updateValidity(Long tenantId, Long planId, LocalDate validFrom, LocalDate validTo,
                                       boolean confirmed, String operator) {
         PricingPlan plan = getPlanForUpdate(tenantId, planId);
+        // 共同锁须在改日期前取：锁查询触发自动 flush 时不得先写新区间
+        lockCustomer(tenantId, plan.getCustomerId(), false);
         if (validTo.isBefore(validFrom)) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "有效期止日不得早于起日");
         }
@@ -190,6 +221,7 @@ public class PricingPlanService {
                                      PlanFeeItem.AdjustmentType adjustmentType, BigDecimal adjustmentValue,
                                      PlanFeeItem.AdjustmentInput adjustmentInput, boolean confirmed,
                                      String operator) {
+        validateAdjustment(adjustmentType, adjustmentValue);
         PricingPlan plan = getPlanForUpdate(tenantId, planId);
         if (plan.getStatus() == PricingPlan.Status.DISCARDED) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "已废弃方案不可再挂载费用项");
@@ -230,6 +262,21 @@ public class PricingPlanService {
         return savedLink;
     }
 
+    /** 深挖二十三轮：调整 type≠NONE 时 value 必填非负——此前 null 静默等同无调整
+     * （MULTIPLY+PERCENT+null 确认路径 NPE）、负 ADD 减价/负 MULTIPLY 落负行。 */
+    private void validateAdjustment(PlanFeeItem.AdjustmentType type, BigDecimal value) {
+        if (type == null || type == PlanFeeItem.AdjustmentType.NONE) {
+            return;
+        }
+        if (value == null) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "方案费用项调整值不能为空");
+        }
+        if (value.signum() < 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "方案费用项调整值不得为负: " + value.toPlainString());
+        }
+    }
+
     /** 调整换算预览（配置期明示口径，TC-WP07-005）：给定费用项单价与示例件数，返回调整后单价与示例金额。 */
     public record AdjustmentPreview(BigDecimal effectiveMultiplier, BigDecimal adjustedUnitPrice,
                                     BigDecimal sampleAmount, String displayText) {
@@ -237,6 +284,7 @@ public class PricingPlanService {
 
     public AdjustmentPreview previewAdjustment(BigDecimal unitPrice, PlanFeeItem.AdjustmentType type,
                                                BigDecimal value, PlanFeeItem.AdjustmentInput input, int sampleQty) {
+        validateAdjustment(type, value);
         PlanFeeItem probe = new PlanFeeItem();
         probe.setAdjustmentType(type);
         probe.setAdjustmentValue(value);

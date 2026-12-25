@@ -252,6 +252,12 @@ public class EbayPlatformAdapter implements PlatformCanonical.PlatformAdapter {
         String response = transport.request("GET", url.toString(),
                 Map.of("Authorization", "Bearer " + accessToken), null, "application/json");
         JsonNode root = parse(response, "订单拉取");
+        // 深挖二十一轮信封 fail-closed：orders/total 缺失不得空页/截断收尾
+        if (!root.path("orders").isArray() || !root.path("total").isNumber()) {
+            throw new EbayTransport.EbayApiException(
+                    "eBay 拉单响应缺 orders/total 容器，拒绝假成功空页: "
+                            + truncate(response));
+        }
         List<PlatformCanonical.PlatformOrderRecord> records = new ArrayList<>();
         Instant watermark = sinceWatermark;
         for (JsonNode node : root.path("orders")) {
@@ -295,6 +301,11 @@ public class EbayPlatformAdapter implements PlatformCanonical.PlatformAdapter {
                 Map.of("Authorization", "Bearer " + accessToken),
                 writeJson(Map.of("requests", List.of(request))), "application/json");
         JsonNode root = parse(response, "库存回写");
+        if (!root.path("responses").isArray()) {
+            throw new EbayTransport.EbayApiException(
+                    "eBay 库存回写响应缺 responses 容器，拒绝假报成功: "
+                            + truncate(response));
+        }
         for (JsonNode r : root.path("responses")) {
             if (r.path("errors").isArray() && !r.path("errors").isEmpty()) {
                 throw new EbayTransport.EbayApiException(
@@ -339,8 +350,17 @@ public class EbayPlatformAdapter implements PlatformCanonical.PlatformAdapter {
         // 状态口径（转述，未核实）：NOT_STARTED/IN_PROGRESS 待发货可履约；
         // FULFILLED 已发货不进池。rawStatus 原样留痕。
         boolean fulfillable = "NOT_STARTED".equals(status) || "IN_PROGRESS".equals(status);
+        // 深挖二十一轮：取消状态置位（cancelStatus 形态转述未核实，
+        // 与状态串含 CANCEL 双路识别，rawStatus 留痕）
+        String cancelState = text(node.path("cancelStatus"), "cancelState");
+        boolean cancelled = (status != null && status.toUpperCase().contains("CANCEL"))
+                || (cancelState != null && cancelState.toUpperCase().contains("CANCEL"));
+        if (cancelled) {
+            fulfillable = false;
+        }
         String excludeReason = fulfillable ? null
-                : "状态 " + status + " 非待发货，硬排除不进池";
+                : cancelled ? "订单已取消，硬排除不进池"
+                        : "状态 " + status + " 非待发货，硬排除不进池";
         List<PlatformCanonical.PlatformOrderLine> lines = new ArrayList<>();
         for (JsonNode li : node.path("lineItems")) {
             lines.add(new PlatformCanonical.PlatformOrderLine(
@@ -354,7 +374,7 @@ public class EbayPlatformAdapter implements PlatformCanonical.PlatformAdapter {
         JsonNode total = node.path("pricingSummary").path("total");
         return new PlatformCanonical.PlatformOrderRecord(
                 text(node, "orderId"), text(node, "orderId"), status,
-                fulfillable, excludeReason, null, null,
+                fulfillable, cancelled, excludeReason, null, null,
                 text(shipTo, "fullName"), text(addr, "countryCode"),
                 text(addr, "stateOrProvince"), text(addr, "city"),
                 text(addr, "addressLine1"), text(addr, "postalCode"),

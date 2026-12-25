@@ -146,6 +146,10 @@ public class PdaDeviceService {
         if (existing.isPresent() && !existing.get().getWarehouseId().equals(token.getWarehouseId())) {
             throw new BizException(ErrorCode.DUPLICATE_CODE, "设备已注册到其他仓库");
         }
+        // 深挖二十轮：注册/凭证轮换此前零审计——同序列号重注册即轮换凭证并复活
+        // 已停用设备，无痕不可追责。先记既有状态，落审计时区分首注册与轮换。
+        boolean rotating = existing.isPresent();
+        boolean wasEnabled = existing.map(PdaDevice::isEnabled).orElse(false);
         String credential = randomToken();
         PdaDevice device = existing.orElseGet(PdaDevice::new);
         device.setTenantId(tenantId);
@@ -156,13 +160,21 @@ public class PdaDeviceService {
         device.setAppVersion(appVersion);
         device.setCredentialHash(sha256(credential));
         device.setEnabled(true);
-        device.setCreatedBy(operator);
+        if (!rotating) {
+            device.setCreatedBy(operator);
+        }
         device.setUpdatedBy(operator);
         device = deviceRepository.save(device);
         token.setConsumedAt(Instant.now());
         token.setConsumedDeviceId(device.getId());
         token.setUpdatedBy(operator);
         bindTokenRepository.save(token);
+        // 审计 detail 只记仓库/绑定令牌 id 与复活标记，永不记凭证/令牌原文或哈希
+        auditService.record(tenantId, "EMPLOYEE", operator,
+                rotating ? "PDA_CREDENTIAL_ROTATED" : "PDA_DEVICE_REGISTERED",
+                "PDA_DEVICE", String.valueOf(device.getId()),
+                "warehouseId=" + device.getWarehouseId() + " bindTokenId=" + token.getId()
+                        + (rotating ? " wasEnabled=" + wasEnabled : ""));
         return new RegisterResult(device.getId(), device.getWarehouseId(), credential);
     }
 

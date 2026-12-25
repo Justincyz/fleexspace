@@ -207,6 +207,12 @@ public class TikTokShopPlatformAdapter implements PlatformCanonical.PlatformAdap
         }
         JsonNode data = signedRequest("POST", "/order/202309/orders/search",
                 shop, accessToken, body);
+        // 深挖二十一轮信封 fail-closed：data/orders 缺失不得空页假成功
+        if (!data.isObject() || !data.path("orders").isArray()) {
+            throw new TikTokTransport.TikTokApiException(
+                    "TikTok Shop 拉单响应缺 data/orders 容器，拒绝假成功空页: "
+                            + truncate(data.toString()));
+        }
         List<PlatformCanonical.PlatformOrderRecord> records = new ArrayList<>();
         Instant watermark = sinceWatermark;
         for (JsonNode node : data.path("orders")) {
@@ -360,10 +366,15 @@ public class TikTokShopPlatformAdapter implements PlatformCanonical.PlatformAdap
         // 其余（已发货/取消/完成）不进池。rawStatus 原样留痕。
         boolean fulfillable = "AWAITING_SHIPMENT".equals(status)
                 || "PARTIALLY_SHIPPING".equals(status);
+        boolean cancelled = status != null && status.toUpperCase().contains("CANCEL");
+        if (cancelled) {
+            fulfillable = false;
+        }
         String excludeReason = fulfillable ? null
-                : "ON_HOLD".equals(status)
-                        ? "ON_HOLD 反悔期（地址不返回），硬排除不进池，解除后拉单补齐"
-                        : "状态 " + status + " 非待发货，硬排除不进池";
+                : cancelled ? "订单已取消，硬排除不进池"
+                        : "ON_HOLD".equals(status)
+                                ? "ON_HOLD 反悔期（地址不返回），硬排除不进池，解除后拉单补齐"
+                                : "状态 " + status + " 非待发货，硬排除不进池";
         // line_items 一件一行：同 seller_sku 聚合数量（单价取首行）
         Map<String, PlatformCanonical.PlatformOrderLine> bySku = new LinkedHashMap<>();
         for (JsonNode li : node.path("line_items")) {
@@ -377,7 +388,7 @@ public class TikTokShopPlatformAdapter implements PlatformCanonical.PlatformAdap
         JsonNode payment = node.path("payment");
         return new PlatformCanonical.PlatformOrderRecord(
                 text(node, "id"), text(node, "id"), status,
-                fulfillable, excludeReason,
+                fulfillable, cancelled, excludeReason,
                 text(node, "warehouse_id"), null,
                 text(addr, "name"), text(addr, "region_code"), text(addr, "state"),
                 text(addr, "city"), text(addr, "full_address"), text(addr, "postal_code"),

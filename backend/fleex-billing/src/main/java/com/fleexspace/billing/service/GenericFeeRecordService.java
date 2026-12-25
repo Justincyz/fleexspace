@@ -153,7 +153,10 @@ public class GenericFeeRecordService {
      */
     @Transactional
     public GenericFeeRecord voidRecord(Long tenantId, Long id, String reason, String operator) {
-        GenericFeeRecord record = load(tenantId, id);
+        // 深挖十八轮：作废此前普通加载无行锁，与账单汇集（锁单过账）并发可
+        // 「已扣款但已作废」。与汇集侧同锁串行化（§129 口径补齐作废侧）。
+        GenericFeeRecord record = repository.findByTenantIdAndIdForUpdate(tenantId, id)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "通用费用记录不存在: " + id));
         if (record.getStatus() == GenericFeeRecord.Status.BILLED) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
                     "通用费用记录 " + record.getDocNo() + " 已出账，不可直接作废，请先废弃所属账单回滚后再作废");

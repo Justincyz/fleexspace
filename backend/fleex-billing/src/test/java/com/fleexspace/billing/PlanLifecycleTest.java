@@ -225,11 +225,20 @@ class PlanLifecycleTest extends AbstractBillingTest {
         Customer other = newCustomer();
         draft(other, fx, "QS-IG-03", LocalDate.of(2026, 1, 1), LocalDate.of(2026, 12, 31));
 
+        // 深挖二十一轮造景适配：方案创建现要求客户在租户内存在（共同锁），
+        // 异租户须有自己的客户行；断言口径不变（编码查重按租户定界）。
+        Customer tenant2Customer = new Customer();
+        tenant2Customer.setTenantId(2L);
+        tenant2Customer.setCode("5PAE-IG-T2");
+        tenant2Customer.setName("异租户客户");
+        tenant2Customer.setAdminAccount("ig-t2");
+        tenant2Customer.setStatus(Customer.Status.ACTIVE);
+        tenant2Customer = customerRepository.save(tenant2Customer);
         PricingPlan crossTenant = new PricingPlan();
         crossTenant.setCode("QS-IG-02");
         crossTenant.setName("QS-IG-02方案");
         crossTenant.setType(PricingPlan.Type.RECEIVABLE);
-        crossTenant.setCustomerId(c.getId());
+        crossTenant.setCustomerId(tenant2Customer.getId());
         crossTenant.setWarehouseId(fx.warehouse().getId());
         crossTenant.setCurrency("USD");
         crossTenant.setValidFrom(LocalDate.of(2026, 1, 1));

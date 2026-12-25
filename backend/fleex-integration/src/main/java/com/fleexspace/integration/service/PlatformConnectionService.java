@@ -98,6 +98,12 @@ public class PlatformConnectionService {
                 tenantId, cmd.customerId(), platform, shop)) {
             throw new BizException(ErrorCode.DUPLICATE_CODE, "该客户在此平台下已有此店铺连接: " + shop);
         }
+        // 深挖二十七轮：webhook/OAuth 按（平台,店铺）全局路由，唯一约束却含客户维度，
+        // 两客户同店登记后订单进错客户池/定位多行崩溃；创建期全局查重明示拒绝。
+        if (connectionRepository.existsByTenantIdAndPlatformCodeAndShopCode(tenantId, platform, shop)) {
+            throw new BizException(ErrorCode.DUPLICATE_CODE,
+                    "该平台店铺已被其他客户登记，店铺全局唯一不可跨客户重复登记: " + shop);
+        }
         IntegrationConnection backing = backingService.createPlatformBacking(tenantId, cmd.customerId(),
                 platform, shop, cmd.warehouseIds(), cmd.directRelease(), operator);
         PlatformConnection conn = new PlatformConnection();
@@ -123,7 +129,7 @@ public class PlatformConnectionService {
     @Transactional
     public PlatformCanonical.AuthorizationStart beginAuthorization(Long tenantId, Long id,
                                                                    String operator) {
-        PlatformConnection conn = get(tenantId, id);
+        PlatformConnection conn = getForUpdate(tenantId, id);
         if (conn.getStatus() == PlatformConnection.Status.DISABLED) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "已解绑连接不可再授权，须重新登记");
         }
@@ -133,12 +139,20 @@ public class PlatformConnectionService {
                     "该连接已以 custom app token 接入并授权；换 token 直接重新录入，"
                             + "改走 OAuth 须先解绑重新登记");
         }
+        // 深挖二十轮：授权发起此前零审计——已授权连接重发起会打回 AUTHORIZING
+        // （期间令牌全拒），属可用性变更须留痕；detail 不记 state 原文
+        PlatformConnection.Status prevStatus = conn.getStatus();
         String state = CredentialCipher.newSecret();
         conn.setOauthStateHash(CredentialCipher.fingerprint(state));
         conn.setOauthStateExpiresAt(Instant.now().plus(STATE_TTL));
         conn.setStatus(PlatformConnection.Status.AUTHORIZING);
         conn.setUpdatedBy(operator);
         connectionRepository.save(conn);
+        auditService.record(tenantId, "EMPLOYEE", operator, "PLATFORM_AUTHORIZATION_STARTED",
+                "PlatformConnection", String.valueOf(conn.getId()),
+                "platform=" + conn.getPlatformCode() + " shop=" + conn.getShopCode()
+                        + " prevStatus=" + prevStatus
+                        + " stateExpiresAt=" + conn.getOauthStateExpiresAt());
         String url = registry.require(conn.getPlatformCode())
                 .buildAuthorizeUrl(shopRef(conn), state);
         return new PlatformCanonical.AuthorizationStart(url, state, conn.getOauthStateExpiresAt());
@@ -148,8 +162,9 @@ public class PlatformConnectionService {
     @Transactional
     public PlatformConnection completeAuthorization(String platformCode, String shopCode,
                                                     String code, String state) {
+        // 深挖二十三轮：行锁串行化回调，同 code/state 并发双放只成一（state 校验后即清）
         PlatformConnection conn = connectionRepository
-                .findByPlatformCodeAndShopCode(platformCode, shopCode.toLowerCase())
+                .findByPlatformCodeAndShopCodeLocked(platformCode, shopCode.toLowerCase())
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
                         "平台连接不存在: " + platformCode + "/" + shopCode));
         if (conn.getOauthStateHash() == null || state == null
@@ -196,7 +211,7 @@ public class PlatformConnectionService {
     @Transactional
     public PlatformConnection connectCustomToken(Long tenantId, Long id, String accessToken,
                                                  String webhookSecret, String operator) {
-        PlatformConnection conn = get(tenantId, id);
+        PlatformConnection conn = getForUpdate(tenantId, id);
         if (conn.getStatus() == PlatformConnection.Status.DISABLED) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "已解绑连接不可录入 token，须重新登记");
         }
@@ -268,9 +283,17 @@ public class PlatformConnectionService {
      */
     // noRollbackFor（D-68-01）：未授权/刷新失败抛 BizException 时不得毒化调用方
     // 事务（rollbackOnly 会连调用方已写的重试消息/异常落点一并回滚成孤儿）；
-    // AUTH_EXPIRED 标记本身也须随抛错持久化。
-    @Transactional(noRollbackFor = BizException.class)
+    // AUTH_EXPIRED 标记本身也须随抛错持久化。深挖二十五轮 REQUIRES_NEW：
+    // 自动确认改事务外调用后，afterCommit 同步尚绑定时 REQUIRED 会误 join
+    // 无事务同步致锁查询失败；独立事务亦使连接行锁只持有取令牌/刷新段，
+    // 不再跨平台调用持有（令牌轮换独立提交本就是正确语义）。
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW,
+            noRollbackFor = BizException.class)
     public String accessToken(PlatformConnection conn) {
+        // 深挖二十三轮：锁行重读状态——并发刷新赢家已换令牌时输家直接用新令牌，
+        // 不再拿旧 refresh token 二次刷新（轮换型平台作废旧令牌后输家会把
+        // 赢家新令牌状态覆盖成 AUTH_EXPIRED）；解绑后并发取令牌亦在此拦截。
+        conn = getForUpdate(conn.getTenantId(), conn.getId());
         if (conn.getStatus() != PlatformConnection.Status.AUTHORIZED) {
             throw new BizException(ErrorCode.FORBIDDEN,
                     "平台连接未授权或已暂停，当前状态: " + conn.getStatus());
@@ -286,8 +309,22 @@ public class PlatformConnectionService {
 
     @Transactional(noRollbackFor = BizException.class)
     public PlatformCanonical.OAuthTokens refresh(PlatformConnection conn, String operator) {
+        String snapshotRefreshCipher = conn.getRefreshTokenCipher();
+        conn = getForUpdate(conn.getTenantId(), conn.getId());
+        if (conn.getStatus() != PlatformConnection.Status.AUTHORIZED) {
+            throw new BizException(ErrorCode.FORBIDDEN,
+                    "平台连接未授权或已暂停，当前状态: " + conn.getStatus());
+        }
+        if (snapshotRefreshCipher != null
+                && !snapshotRefreshCipher.equals(conn.getRefreshTokenCipher())
+                && conn.getTokenExpiresAt() != null
+                && !conn.getTokenExpiresAt().isBefore(Instant.now().plus(REFRESH_AHEAD))) {
+            // 并发刷新赢家已轮换：回现行令牌，不二次刷新
+            return new PlatformCanonical.OAuthTokens(cipher.decrypt(conn.getAccessTokenCipher()),
+                    null, conn.getTokenExpiresAt(), conn.getRefreshExpiresAt(), conn.getScopes());
+        }
         if (conn.getRefreshTokenCipher() == null) {
-            markAuthExpired(conn, "无 refresh token，须重新授权", operator);
+            markAuthExpired(conn, "NO_REFRESH_TOKEN", "无 refresh token，须重新授权", operator);
             throw new BizException(ErrorCode.AUTH_FAILED, "平台令牌已过期且无 refresh token，请重新授权");
         }
         PlatformCanonical.OAuthTokens tokens;
@@ -295,20 +332,25 @@ public class PlatformConnectionService {
             tokens = registry.require(conn.getPlatformCode())
                     .refreshTokens(shopRef(conn), cipher.decrypt(conn.getRefreshTokenCipher()));
         } catch (RuntimeException e) {
-            markAuthExpired(conn, "令牌刷新失败: " + e.getMessage(), operator);
+            markAuthExpired(conn, "REFRESH_FAILED", "令牌刷新失败: " + e.getMessage(), operator);
             throw new BizException(ErrorCode.AUTH_FAILED, "平台令牌刷新失败，已置授权异常: " + e.getMessage());
         }
         applyTokens(conn, tokens);
         conn.setStatus(PlatformConnection.Status.AUTHORIZED);
         conn.setUpdatedBy(operator);
         connectionRepository.save(conn);
+        // 深挖二十轮：令牌刷新轮换此前零审计；detail 只记到期时刻，不记任何令牌
+        auditService.record(conn.getTenantId(), "INTEGRATION", operator,
+                "PLATFORM_TOKEN_REFRESHED", "PlatformConnection", String.valueOf(conn.getId()),
+                "platform=" + conn.getPlatformCode() + " shop=" + conn.getShopCode()
+                        + " tokenExpiresAt=" + conn.getTokenExpiresAt());
         return tokens;
     }
 
     /** 解绑/卸载：清令牌、backing 停用；存量池单/出库单不受影响。 */
     @Transactional
     public PlatformConnection disconnect(Long tenantId, Long id, String operator, String reason) {
-        PlatformConnection conn = get(tenantId, id);
+        PlatformConnection conn = getForUpdate(tenantId, id);
         conn.setAccessTokenCipher(null);
         conn.setRefreshTokenCipher(null);
         conn.setWebhookSecretCipher(null);
@@ -322,8 +364,11 @@ public class PlatformConnectionService {
         backingService.setPlatformBackingStatus(tenantId, conn.getIntegrationConnectionId(),
                 IntegrationConnection.Status.DISABLED, operator);
         syncStoreAuth(conn, Store.AuthStatus.UNAUTHORIZED);
+        // 深挖二十轮：解绑 reason 此前原文落审计（自由文本可能含 PII）——只记是否填写
         auditService.record(tenantId, "EMPLOYEE", operator, "PLATFORM_DISCONNECTED",
-                "PlatformConnection", String.valueOf(conn.getId()), reason == null ? "" : reason);
+                "PlatformConnection", String.valueOf(conn.getId()),
+                "platform=" + conn.getPlatformCode() + " shop=" + conn.getShopCode()
+                        + " reasonConfigured=" + (reason != null && !reason.isBlank()));
         return conn;
     }
 
@@ -334,7 +379,7 @@ public class PlatformConnectionService {
                                                  Integer thresholdQty,
                                                  PlatformConnection.ThresholdAction thresholdAction,
                                                  String defaultChannelCode, String operator) {
-        PlatformConnection conn = get(tenantId, id);
+        PlatformConnection conn = getForUpdate(tenantId, id);
         if (inventorySyncEnabled != null) conn.setInventorySyncEnabled(inventorySyncEnabled);
         if (mode != null) conn.setInventoryMode(mode);
         if (ratioPercent != null) {
@@ -466,6 +511,12 @@ public class PlatformConnectionService {
         return locationMappingRepository.findByTenantIdAndPlatformConnectionId(tenantId, connectionId);
     }
 
+    /** 深挖二十三轮：变更面统一行锁入口（Locked 命名纳入行锁刷新切面）。 */
+    private PlatformConnection getForUpdate(Long tenantId, Long id) {
+        return connectionRepository.findByTenantIdAndIdLocked(tenantId, id)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "平台连接不存在: " + id));
+    }
+
     public static PlatformCanonical.ShopRef shopRef(PlatformConnection conn) {
         return new PlatformCanonical.ShopRef(conn.getPlatformCode(), conn.getShopCode(),
                 conn.getShopName());
@@ -473,19 +524,29 @@ public class PlatformConnectionService {
 
     private void applyTokens(PlatformConnection conn, PlatformCanonical.OAuthTokens tokens) {
         conn.setAccessTokenCipher(cipher.encrypt(tokens.accessToken()));
-        conn.setRefreshTokenCipher(tokens.refreshToken() == null ? null
-                : cipher.encrypt(tokens.refreshToken()));
+        // 深挖二十轮：刷新响应无新 refresh_token 时保留存量（Amazon/Shopify 路径），
+        // 此前清 null 使下次到期必 AUTH_EXPIRED；首次授权无存量时仍为 null
+        if (tokens.refreshToken() != null) {
+            conn.setRefreshTokenCipher(cipher.encrypt(tokens.refreshToken()));
+            conn.setRefreshExpiresAt(tokens.refreshExpiresAt());
+        }
         conn.setTokenExpiresAt(tokens.accessExpiresAt());
-        conn.setRefreshExpiresAt(tokens.refreshExpiresAt());
         if (tokens.scopes() != null) {
             conn.setScopes(tokens.scopes());
         }
     }
 
-    private void markAuthExpired(PlatformConnection conn, String reason, String operator) {
+    private void markAuthExpired(PlatformConnection conn, String reasonCode, String reason,
+                                 String operator) {
         conn.setStatus(PlatformConnection.Status.AUTH_EXPIRED);
         conn.setUpdatedBy(operator);
         connectionRepository.save(conn);
+        // 深挖二十轮：授权过期此前只有异常队列落点、无审计行；detail 只记固定
+        // 原因码，不拼异常原文（可能含 URL/令牌，脱敏正则兜不住自由文本）
+        auditService.record(conn.getTenantId(), "INTEGRATION", operator,
+                "PLATFORM_AUTH_EXPIRED", "PlatformConnection", String.valueOf(conn.getId()),
+                "platform=" + conn.getPlatformCode() + " shop=" + conn.getShopCode()
+                        + " reason=" + reasonCode);
         supportService.raise(conn.getTenantId(), conn.getIntegrationConnectionId(), null, null,
                 IntegrationExceptionRecord.Type.CALLBACK_FAILED,
                 "平台授权异常（" + conn.getPlatformCode() + "/" + conn.getShopCode() + "）: " + reason

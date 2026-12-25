@@ -66,7 +66,9 @@ class PlatformSimulationTest {
 
         var target = all.stream().filter(PlatformCanonical.PlatformOrderRecord::fulfillable)
                 .findFirst().orElseThrow();
-        var hook = sim.webhook(sim.order(target.platformOrderId()));
+        // 深挖二十一轮：拉单 id 归一为数字 id（与 webhook 同键），
+        // 模拟器内部仍以 gid 存单，查单补回前缀；断言口径不变。
+        var hook = sim.webhook(sim.order("gid://shopify/Order/" + target.platformOrderId()));
         assertTrue(adapter.verifyWebhook(shop.shopCode(), hook.topic(),
                 hook.signature(), hook.rawBody()));
         assertFalse(adapter.verifyWebhook(shop.shopCode(), hook.topic(),

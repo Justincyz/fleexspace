@@ -325,6 +325,12 @@ public class ShoplinePlatformAdapter implements PlatformCanonical.PlatformAdapte
                 Map.of("Authorization", "Bearer " + accessToken), null);
         try {
             JsonNode orders = mapper.readTree(response).path("orders");
+            // 深挖二十一轮信封 fail-closed：orders 缺失不得空页假成功
+            if (!orders.isArray()) {
+                throw new ShoplineTransport.ShoplineApiException(
+                        "Shopline 拉单响应缺 orders 容器，拒绝假成功空页: "
+                                + truncate(response));
+            }
             List<PlatformCanonical.PlatformOrderRecord> records = new ArrayList<>();
             Instant watermark = sinceWatermark;
             for (JsonNode node : orders) {
@@ -417,7 +423,7 @@ public class ShoplinePlatformAdapter implements PlatformCanonical.PlatformAdapte
         return new PlatformCanonical.PlatformOrderRecord(
                 node.path("id").asText(null), text(node, "name"),
                 fulfillmentStatus + "/" + text(node, "financial_status"),
-                fulfillable, excludeReason,
+                fulfillable, cancelled, excludeReason,
                 text(node, "location_id"), text(node, "location_id"),
                 text(addr, "name"), text(addr, "country_code"),
                 text(addr, "province_code"), text(addr, "city"),

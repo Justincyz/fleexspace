@@ -74,20 +74,32 @@ public class WarehouseService {
         if (currency != null && !CurrencyCodes.normalize(currency).equals(w.getCurrency())) {
             throw new BizException(ErrorCode.IMMUTABLE_FIELD, "仓库结算币种创建后不可改: " + w.getCurrency());
         }
+        // 深挖二十轮：仓库更新（含启停）此前零审计，与创建/库区库位删除不对称
+        java.util.List<String> changed = new java.util.ArrayList<>();
+        boolean prevEnabled = w.isEnabled();
         if (name != null) {
             w.setName(name);
+            changed.add("name");
         }
         if (timezone != null) {
             w.setTimezone(timezone);
+            changed.add("timezone");
         }
         if (address != null) {
             w.setAddress(address);
+            changed.add("address");
         }
         if (enabled != null) {
             w.setEnabled(enabled);
+            changed.add("enabled");
         }
         w.setUpdatedBy(operator);
-        return warehouseRepository.save(w);
+        Warehouse saved = warehouseRepository.save(w);
+        auditService.record(tenantId, "EMPLOYEE", operator, "WAREHOUSE_UPDATED",
+                "Warehouse", String.valueOf(warehouseId),
+                "code=" + w.getCode() + " fields=" + String.join(",", changed)
+                        + (enabled != null ? " enabled=" + prevEnabled + "->" + enabled : ""));
+        return saved;
     }
 
     @Transactional(readOnly = true)
@@ -131,7 +143,12 @@ public class WarehouseService {
         zone.setType(type);
         zone.setSystemVirtual(systemVirtual);
         zone.setCreatedBy(operator);
-        return zoneRepository.save(zone);
+        Zone saved = zoneRepository.save(zone);
+        // 深挖二十轮：库区创建此前零审计（删除有审计，不对称）
+        auditService.record(tenantId, "EMPLOYEE", operator, "ZONE_CREATED",
+                "Zone", String.valueOf(saved.getId()),
+                "warehouseId=" + warehouseId + " code=" + code + " type=" + type);
+        return saved;
     }
 
     /**
@@ -248,7 +265,12 @@ public class WarehouseService {
         loc.setCode(code);
         loc.setSystemVirtual(systemVirtual);
         loc.setCreatedBy(operator);
-        return locationRepository.save(loc);
+        Location saved = locationRepository.save(loc);
+        // 深挖二十轮：库位创建此前零审计（删除有审计，不对称）
+        auditService.record(tenantId, "EMPLOYEE", operator, "LOCATION_CREATED",
+                "Location", String.valueOf(saved.getId()),
+                "zoneId=" + zone.getId() + " code=" + code);
+        return saved;
     }
 
     @Transactional(readOnly = true)

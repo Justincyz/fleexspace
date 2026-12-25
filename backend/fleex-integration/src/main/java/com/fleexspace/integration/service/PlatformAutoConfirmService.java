@@ -120,9 +120,10 @@ public class PlatformAutoConfirmService {
 
     private void runAutoConfirm(OutboundCompletedEvent event) {
         try {
-            // afterCommit 时旧事务资源尚绑定，须新事务执行落库才提交
-            newTx.executeWithoutResult(s -> autoConfirm(event.tenantId(),
-                    event.outboundOrderId(), event.operator()));
+            // 深挖二十五轮：入队在 autoConfirm 内独立短事务提交，平台调用在
+            // 事务外（此前整段 REQUIRES_NEW 长事务包住全部包裹的平台 HTTP，
+            // 连接行锁跨调用持有、平台成功而提交失败则确认丢失无落点）
+            autoConfirm(event.tenantId(), event.outboundOrderId(), event.operator());
         } catch (RuntimeException e) {
             // 落点兜底（D-68-01）：连入队都失败时登记异常（独立事务），绑池单
             // connectionId/poolEntryId/warehouseId（int_exception.connection_id
@@ -186,7 +187,17 @@ public class PlatformAutoConfirmService {
                 .map(l -> new PlatformCanonical.PlatformOrderLine(null, l.getExternalSku(),
                         l.getQty(), null, null))
                 .toList();
+        if (parcels.isEmpty()) {
+            // 深挖十八轮：无已出库包裹此前静默返回 0，永不回传且无落点
+            supportService.raiseIndependent(tenantId, pool.getConnectionId(), pool.getId(),
+                    pool.getWarehouseId(), IntegrationExceptionRecord.Type.CALLBACK_FAILED,
+                    "平台单出库完成但无已出库包裹，无法回传发货确认（池单 " + pool.getDocNo()
+                            + "）；出清：核查包裹状态后手动触发确认",
+                    operator);
+            return 0;
+        }
         int enqueued = 0;
+        java.util.List<Long> toAttempt = new java.util.ArrayList<>();
         for (OutboundParcel parcel : parcels) {
             if (parcel.getTrackingNo() == null || parcel.getTrackingNo().isBlank()) {
                 supportService.raiseIndependent(tenantId, pool.getConnectionId(), pool.getId(),
@@ -197,29 +208,81 @@ public class PlatformAutoConfirmService {
                         operator);
                 continue;
             }
-            IntegrationMessage msg = enqueue(tenantId, pool, conn, order, parcel, lines, operator);
-            if (msg != null) {
-                enqueued++;
-                attempt(tenantId, msg.getId(), operator);
+            // 深挖二十五轮：逐包裹独立短事务入队并提交，提交后才认领尝试；
+            // dedup 唯一约束冲突（并发同单触发）平滑认领已有行，不连坐同批
+            Long[] enqueuedId = new Long[1];
+            boolean[] isNew = new boolean[1];
+            try {
+                newTx.executeWithoutResult(st -> {
+                    IntegrationMessage msg = enqueue(tenantId, pool, conn, order, parcel,
+                            lines, operator);
+                    if (msg != null) {
+                        enqueuedId[0] = msg.getId();
+                        isNew[0] = true;
+                    }
+                });
+            } catch (org.springframework.dao.DataIntegrityViolationException dup) {
+                String dedupKey = dedupKey(pool, conn, order, parcel, lines);
+                messageRepository.findByTenantIdAndDedupKey(tenantId, dedupKey)
+                        .filter(m -> m.getStatus() == IntegrationMessage.Status.PENDING
+                                && (m.getNextRetryAt() == null
+                                        || !m.getNextRetryAt().isAfter(Instant.now())))
+                        .ifPresent(m -> enqueuedId[0] = m.getId());
             }
+            if (enqueuedId[0] != null) {
+                if (isNew[0]) {
+                    enqueued++;
+                }
+                toAttempt.add(enqueuedId[0]);
+            }
+        }
+        for (Long messageId : toAttempt) {
+            attempt(tenantId, messageId, operator);
         }
         return enqueued;
     }
 
     /** 重试队列冲刷（调度 integration-dispatch 同轮）：到期 PLATFORM_SHIPMENT_CONFIRM 逐条尝试。 */
     public int dispatchDueConfirmations(Long tenantId, String operator) {
+        // 深挖二十五轮：按类型过滤 + 每轮上限 200 + 逐条隔离（单条失败不陪跑）
         List<IntegrationMessage> due = messageRepository
-                .findByTenantIdAndDirectionAndStatusAndNextRetryAtLessThanEqualOrderByIdAsc(
+                .findByTenantIdAndDirectionAndStatusAndMessageTypeAndNextRetryAtLessThanEqualOrderByIdAsc(
                         tenantId, IntegrationMessage.Direction.OUTBOUND,
-                        IntegrationMessage.Status.PENDING, Instant.now())
-                .stream().filter(m -> MESSAGE_TYPE.equals(m.getMessageType())).toList();
+                        IntegrationMessage.Status.PENDING, MESSAGE_TYPE, Instant.now(),
+                        org.springframework.data.domain.PageRequest.of(0, 200));
         int sent = 0;
         for (IntegrationMessage msg : due) {
-            if ("SENT".equals(attempt(tenantId, msg.getId(), operator))) {
-                sent++;
+            try {
+                if ("SENT".equals(attempt(tenantId, msg.getId(), operator))) {
+                    sent++;
+                }
+            } catch (RuntimeException e) {
+                log.error("到期发货确认冲刷单条失败 tenantId={} messageId={} error={}",
+                        tenantId, msg.getId(), describe(e));
             }
         }
         return sent;
+    }
+
+    /** 与 enqueue 同构的 dedup 键（冲突后重读已有行定位用）。 */
+    private String dedupKey(OrderPoolEntry pool, PlatformConnection conn, OutboundOrder order,
+                            OutboundParcel parcel,
+                            List<PlatformCanonical.PlatformOrderLine> lines) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("platformConnectionId", conn.getId());
+        payload.put("platformOrderId", pool.getExternalOrderNo());
+        payload.put("platformFulfillmentRef", pool.getPlatformFulfillmentRef());
+        payload.put("carrierName", order.getChannelCode());
+        payload.put("trackingNo", parcel.getTrackingNo().trim());
+        payload.put("lines", lines.stream()
+                .map(l -> Map.of("externalSku", l.externalSku(), "qty", l.qty())).toList());
+        try {
+            return pool.getDocNo() + ":" + MESSAGE_TYPE + ":"
+                    + CredentialCipher.fingerprint(MAPPER.writeValueAsString(payload))
+                            .substring(0, 16);
+        } catch (Exception e) {
+            throw new IllegalStateException("发货确认载荷序列化失败", e);
+        }
     }
 
     private IntegrationMessage enqueue(Long tenantId, OrderPoolEntry pool,
@@ -243,6 +306,7 @@ public class PlatformAutoConfirmService {
         }
         String dedupKey = pool.getDocNo() + ":" + MESSAGE_TYPE + ":"
                 + CredentialCipher.fingerprint(payloadJson).substring(0, 16);
+        // 深挖二十五轮注记：dedupKey() 与此处同构，冲突重读靠同键定位
         if (messageRepository.findByTenantIdAndDedupKey(tenantId, dedupKey).isPresent()) {
             return null;
         }
@@ -264,15 +328,31 @@ public class PlatformAutoConfirmService {
         return messageRepository.save(msg);
     }
 
-    /** 单条尝试：成功 SENT；失败退避重试，达上限死信 + 异常落点。 */
+    /** 租约时长：适配器单次 HTTP 超时 30s、令牌刷新再加 30s，5 分钟充足且与调度周期对齐。 */
+    static final long LEASE_SECONDS = 300;
+
+    /**
+     * 单条尝试（深挖二十五轮 lease-CAS 整包 B）：先原子认领（next_retry_at
+     * 前推为租约）再事务外调平台，最后带围栏短事务回写。保证至多一个并发
+     * 尝试 + at-least-once 投递（平台无幂等键，exactly-once 不成立，登记）。
+     * 成功 SENT；失败退避重试，达上限死信 + 异常落点。
+     */
     String attempt(Long tenantId, Long messageId, String operator) {
-        IntegrationMessage msg = messageRepository.findByTenantIdAndId(tenantId, messageId)
-                .orElse(null);
-        if (msg == null || msg.getStatus() == IntegrationMessage.Status.SENT
-                || msg.getStatus() == IntegrationMessage.Status.DEAD_LETTER
-                || msg.getStatus() == IntegrationMessage.Status.ABANDONED) {
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        Instant leaseUntil = now.plusSeconds(LEASE_SECONDS);
+        int claimed = messageRepository.claimLease(messageId, tenantId,
+                IntegrationMessage.Direction.OUTBOUND, MESSAGE_TYPE,
+                IntegrationMessage.Status.PENDING, now, leaseUntil, operator);
+        if (claimed == 0) {
             return "SKIP";
         }
+        IntegrationMessage msg = messageRepository.findByTenantIdAndId(tenantId, messageId)
+                .orElse(null);
+        if (msg == null) {
+            return "SKIP";
+        }
+        int snapshotAttempts = msg.getAttempts();
+        String failure;
         try {
             JsonNode p = MAPPER.readTree(msg.getPayloadJson());
             List<PlatformCanonical.PlatformOrderLine> lines = new java.util.ArrayList<>();
@@ -289,33 +369,35 @@ public class PlatformAutoConfirmService {
                             p.path("trackingNo").asText(), true, lines),
                     operator);
             if (run.getStatus() == PlatformSyncRun.Status.SUCCEEDED) {
-                msg.setStatus(IntegrationMessage.Status.SENT);
-                msg.setSentAt(Instant.now());
-                msg.setAttempts(msg.getAttempts() + 1);
-                msg.setLastError(null);
-                msg.setOutcome("PLATFORM_CONFIRMED");
-                msg.setUpdatedBy(operator);
-                messageRepository.save(msg);
+                int updated = messageRepository.completeSentFenced(messageId, tenantId,
+                        IntegrationMessage.Status.PENDING, IntegrationMessage.Status.SENT,
+                        snapshotAttempts, leaseUntil, Instant.now(), operator);
+                if (updated == 0) {
+                    log.warn("发货确认成功但围栏回写落空（租约被接管/状态被改）"
+                            + " tenantId={} messageId={}", tenantId, messageId);
+                    return "LEASE_LOST";
+                }
                 return "SENT";
             }
-            return retryOrDead(tenantId, msg,
-                    run.getErrorMessage() == null ? "平台发货确认失败" : run.getErrorMessage(),
-                    operator);
+            failure = run.getErrorMessage() == null ? "平台发货确认失败" : run.getErrorMessage();
         } catch (Exception e) {
-            return retryOrDead(tenantId, msg, "平台发货确认异常: " + describe(e), operator);
+            failure = "平台发货确认异常: " + describe(e);
         }
+        return retryOrDead(tenantId, msg, snapshotAttempts, leaseUntil, failure, operator);
     }
 
-    private String retryOrDead(Long tenantId, IntegrationMessage msg, String error,
-                               String operator) {
-        int attempts = msg.getAttempts() + 1;
-        msg.setAttempts(attempts);
-        msg.setLastError(error == null ? null
-                : error.length() > 1024 ? error.substring(0, 1024) : error);
+    private String retryOrDead(Long tenantId, IntegrationMessage msg, int snapshotAttempts,
+                               Instant leaseUntil, String error, String operator) {
+        int attempts = snapshotAttempts + 1;
+        String lastError = error == null ? null
+                : error.length() > 1024 ? error.substring(0, 1024) : error;
         if (attempts >= MAX_ATTEMPTS) {
-            msg.setStatus(IntegrationMessage.Status.DEAD_LETTER);
-            msg.setUpdatedBy(operator);
-            messageRepository.save(msg);
+            int updated = messageRepository.markDeadFenced(msg.getId(), tenantId,
+                    IntegrationMessage.Status.PENDING, IntegrationMessage.Status.DEAD_LETTER,
+                    snapshotAttempts, leaseUntil, lastError, Instant.now(), operator);
+            if (updated == 0) {
+                return "LEASE_LOST";
+            }
             supportService.raiseIndependent(tenantId, msg.getConnectionId(),
                     msg.getPoolEntryId(), null,
                     IntegrationExceptionRecord.Type.DEAD_LETTER,
@@ -325,10 +407,9 @@ public class PlatformAutoConfirmService {
             return "DEAD";
         }
         long backoffSeconds = Math.min(30L << Math.min(attempts, 6), 3600L);
-        msg.setStatus(IntegrationMessage.Status.PENDING);
-        msg.setNextRetryAt(Instant.now().plusSeconds(backoffSeconds));
-        msg.setUpdatedBy(operator);
-        messageRepository.save(msg);
-        return "RETRY";
+        int updated = messageRepository.rescheduleRetryFenced(msg.getId(), tenantId,
+                IntegrationMessage.Status.PENDING, snapshotAttempts, leaseUntil,
+                Instant.now().plusSeconds(backoffSeconds), lastError, Instant.now(), operator);
+        return updated == 0 ? "LEASE_LOST" : "RETRY";
     }
 }

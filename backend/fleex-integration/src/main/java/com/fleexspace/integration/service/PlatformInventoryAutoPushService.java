@@ -151,8 +151,13 @@ public class PlatformInventoryAutoPushService {
                     .findFirst();
             if (pending.isPresent()) {
                 IntegrationMessage msg = pending.get();
-                if (msg.getNextRetryAt() == null || msg.getNextRetryAt().isBefore(due)) {
-                    msg.setNextRetryAt(due);
+                // 深挖十八轮：防抖顺延加最大等待上限（入队起 10 个防抖窗口）——
+                // 持续变动此前可无限顺延，平台库存长期陈旧且无异常行
+                Instant cap = msg.getCreatedAt() == null ? due
+                        : msg.getCreatedAt().plusSeconds(Math.max(debounceSeconds * 10, debounceSeconds));
+                Instant cappedDue = due.isAfter(cap) ? cap : due;
+                if (msg.getNextRetryAt() == null || msg.getNextRetryAt().isBefore(cappedDue)) {
+                    msg.setNextRetryAt(cappedDue);
                     msg.setUpdatedBy(event.operator());
                     messageRepository.save(msg);
                 }

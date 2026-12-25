@@ -62,10 +62,12 @@ public final class PlatformCanonical {
      * 标准平台订单：平台单号 + 原始状态留痕 + 「该发货」布尔 + 分配位置。
      * fulfillable=false 表示平台仓单/分配给他人位置（规格 §11.1.4.3 硬排除，
      * 不进订单池、不进拣货队列）；rawStatus 原样留痕，映射不到不丢单。
+     * cancelled（深挖二十一轮整包 A）区别于一般 !fulfillable：平台已取消
+     * 须传播到存量池单（未放行取消、已放行绑异常队列），新单不进池。
      */
     public record PlatformOrderRecord(
             String platformOrderId, String platformOrderNo, String rawStatus,
-            boolean fulfillable, String excludeReason,
+            boolean fulfillable, boolean cancelled, String excludeReason,
             String platformLocationId, String platformFulfillmentRef,
             String recipientName, String recipientCountry, String recipientState,
             String recipientCity, String recipientAddress, String recipientZip,

@@ -120,6 +120,8 @@ public class ProductService {
     public Product updateProduct(Long tenantId, Long productId, CreateProductCommand cmd, String operator) {
         Product p = getProduct(tenantId, productId);
         assertDimensionsPresent(cmd);
+        // 深挖二十轮：产品更新（SKU/条码/尺寸重量/申报价，直接影响计费）此前零审计
+        String prevSku = p.getSku();
         if (!p.getSku().equals(cmd.sku())
                 && productRepository.existsByTenantIdAndCustomerIdAndSku(tenantId, p.getCustomerId(), cmd.sku())) {
             throw new BizException(ErrorCode.DUPLICATE_CODE,
@@ -136,7 +138,11 @@ public class ProductService {
         p.setOrigin(cmd.origin());
         p.setType(cmd.type());
         p.setUpdatedBy(operator);
-        return productRepository.save(p);
+        Product saved = productRepository.save(p);
+        auditService.record(tenantId, "OMS_ACCOUNT", operator, "PRODUCT_UPDATED",
+                "Product", String.valueOf(productId),
+                "customerId=" + p.getCustomerId() + " sku=" + prevSku + "->" + cmd.sku());
+        return saved;
     }
 
     @Transactional

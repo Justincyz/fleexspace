@@ -59,6 +59,7 @@ public class InterceptionService {
     private final InventoryService inventoryService;
     private final WaveService waveService;
     private final OutboundDocNoGenerator docNoGenerator;
+    private final OmsOutboundAccessGuard accessGuard;
 
     public InterceptionService(InterceptionRequestRepository requestRepository,
                                OutboundExceptionRepository exceptionRepository,
@@ -71,7 +72,8 @@ public class InterceptionService {
                                InventoryRepository inventoryRepository,
                                InventoryService inventoryService,
                                WaveService waveService,
-                               OutboundDocNoGenerator docNoGenerator) {
+                               OutboundDocNoGenerator docNoGenerator,
+                               OmsOutboundAccessGuard accessGuard) {
         this.requestRepository = requestRepository;
         this.exceptionRepository = exceptionRepository;
         this.returnOrderRepository = returnOrderRepository;
@@ -84,6 +86,7 @@ public class InterceptionService {
         this.inventoryService = inventoryService;
         this.waveService = waveService;
         this.docNoGenerator = docNoGenerator;
+        this.accessGuard = accessGuard;
     }
 
     // ---------------------------------------------------------------- 发起（OMS）
@@ -142,6 +145,23 @@ public class InterceptionService {
         order.setUpdatedBy(operator);
         orderRepository.save(order);
         return request;
+    }
+
+    /**
+     * OMS 发起截单（深挖二十轮，契约 OMS v1.0.39，承接 frontend §114 登记：
+     * 此前仅 WMS 面有发起端点，OMS real 截单按钮禁用）：account 归属客户定界，
+     * 他客户单据按不存在处理（404，不泄露存在性，§122 同口径）；
+     * 截单语义沿 {@link #requestInterception}，操作人记 OMS 账号。
+     */
+    @Transactional
+    public InterceptionRequest requestInterceptionForCustomer(Long tenantId, String account,
+                                                               Long orderId, String reason) {
+        var acc = accessGuard.resolveAccount(tenantId, account);
+        OutboundOrder order = getOrder(tenantId, orderId);
+        if (!acc.getCustomerId().equals(order.getCustomerId())) {
+            throw new BizException(ErrorCode.NOT_FOUND, "出库单不存在: " + orderId);
+        }
+        return requestInterception(tenantId, orderId, reason, account);
     }
 
     // ---------------------------------------------------------------- 确认（WMS）

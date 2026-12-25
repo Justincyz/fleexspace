@@ -159,7 +159,8 @@ public class AuthTokenService {
                 }
                 Customer customer = customerRepository.findByTenantIdAndId(tenantId, acc.getCustomerId())
                         .orElseThrow(() -> new BizException(ErrorCode.SESSION_INVALID));
-                if (customer.getStatus() == Customer.Status.DISABLED) {
+                // 深挖二十七轮：软删客户旧令牌一并失效（同停用口径）
+                if (customer.isDeleted() || customer.getStatus() == Customer.Status.DISABLED) {
                     deactivate(session.getId());
                     throw new BizException(ErrorCode.ACCOUNT_DISABLED,
                             "账号已经被停用，请联系WMS管理员");

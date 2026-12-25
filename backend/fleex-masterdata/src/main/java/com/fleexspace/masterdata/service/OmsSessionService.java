@@ -137,6 +137,10 @@ public class OmsSessionService {
     }
 
     private void assertCustomerLoginable(Customer customer) {
+        // 深挖二十七轮：软删客户此前只查 status，ACTIVE 被软删仍可登录
+        if (customer.isDeleted()) {
+            throw new BizException(ErrorCode.ACCOUNT_DISABLED, "账号已经被停用，请联系WMS管理员");
+        }
         switch (customer.getStatus()) {
             case DISABLED -> throw new BizException(ErrorCode.ACCOUNT_DISABLED,
                     "账号已经被停用，请联系WMS管理员");
@@ -148,6 +152,10 @@ public class OmsSessionService {
     }
 
     private LoginOutcome proceedAfterPassword(Long tenantId, OmsAccount acc, String deviceId) {
+        // 深挖二十七轮：空白 deviceId 此前可登记为受信任设备免二次验证
+        if (deviceId != null && deviceId.isBlank()) {
+            deviceId = null;
+        }
         if (deviceId != null && trustedDeviceRepository
                 .existsByTenantIdAndAccountIdAndDeviceId(tenantId, acc.getId(), deviceId)) {
             OmsSession session = issueSession(tenantId, acc, OmsSession.LoginType.PASSWORD, null, deviceId);

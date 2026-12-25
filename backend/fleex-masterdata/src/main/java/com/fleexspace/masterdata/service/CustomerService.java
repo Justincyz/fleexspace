@@ -6,6 +6,7 @@ import com.fleexspace.masterdata.domain.Customer;
 import com.fleexspace.masterdata.domain.CustomerApiKey;
 import com.fleexspace.masterdata.repo.CustomerApiKeyRepository;
 import com.fleexspace.masterdata.repo.CustomerRepository;
+import com.fleexspace.masterdata.repo.WarehouseRepository;
 import com.fleexspace.platform.service.AuditService;
 import com.fleexspace.platform.service.OmsAccountService;
 import org.springframework.data.domain.Page;
@@ -31,17 +32,20 @@ import java.util.UUID;
 public class CustomerService {
 
     private final CustomerRepository customerRepository;
+    private final WarehouseRepository warehouseRepository;
     private final CustomerApiKeyRepository apiKeyRepository;
     private final CodeGenerator codeGenerator;
     private final OmsAccountService omsAccountService;
     private final AuditService auditService;
 
     public CustomerService(CustomerRepository customerRepository,
+                           WarehouseRepository warehouseRepository,
                            CustomerApiKeyRepository apiKeyRepository,
                            CodeGenerator codeGenerator,
                            OmsAccountService omsAccountService,
                            AuditService auditService) {
         this.customerRepository = customerRepository;
+        this.warehouseRepository = warehouseRepository;
         this.apiKeyRepository = apiKeyRepository;
         this.codeGenerator = codeGenerator;
         this.omsAccountService = omsAccountService;
@@ -128,6 +132,96 @@ public class CustomerService {
         return customerRepository.existsByTenantIdAndCode(tenantId, code);
     }
 
+    /**
+     * 客户资料更新入参（深挖二十轮，契约 OMP v1.0.56，承接 frontend §114 登记）：
+     * null 维不改；可空维（company/country/contactEmail/contactPhone）空串清除；
+     * name 非 null 时空白拒绝。code/adminAccount 不可改、status 走状态端点、
+     * 余额/预警/授信/限制下单各有专用维护面，均不在本命令内。
+     */
+    public record UpdateCustomerCommand(String name, String company, String country,
+                                        Boolean productReviewExempt,
+                                        Set<Long> usableWarehouseIds,
+                                        String contactEmail, String contactPhone) {
+    }
+
+    /**
+     * 客户资料更新：行锁串行化（与状态流转/软删并发不互相覆盖）；软删客户拒绝编辑
+     * （业务列表已消失，改资料无落点）；可用仓库逐个校验本租户真实存在，不落悬空引用；
+     * 审计 CUSTOMER_UPDATED detail 只记变更字段名，不落联系方式等原文。
+     */
+    @Transactional
+    public Customer updateCustomer(Long tenantId, Long customerId, UpdateCustomerCommand cmd,
+                                   String operator) {
+        Customer customer = customerRepository.findByTenantIdAndIdForUpdate(tenantId, customerId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "客户不存在: " + customerId));
+        if (customer.isDeleted()) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "客户已删除，不可编辑资料: " + customer.getCode());
+        }
+        java.util.List<String> changed = new java.util.ArrayList<>();
+        if (cmd.name() != null) {
+            String name = cmd.name().trim();
+            if (name.isEmpty()) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED, "客户名称不能为空");
+            }
+            if (name.length() > 128) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED, "客户名称不能超过 128 个字符");
+            }
+            customer.setName(name);
+            changed.add("name");
+        }
+        if (cmd.company() != null) {
+            customer.setCompany(blankToNull(cmd.company(), 256, "公司"));
+            changed.add("company");
+        }
+        if (cmd.country() != null) {
+            customer.setCountry(blankToNull(cmd.country(), 8, "国家"));
+            changed.add("country");
+        }
+        if (cmd.productReviewExempt() != null) {
+            customer.setProductReviewExempt(cmd.productReviewExempt());
+            changed.add("productReviewExempt");
+        }
+        if (cmd.usableWarehouseIds() != null) {
+            for (Long warehouseId : cmd.usableWarehouseIds()) {
+                if (warehouseId == null
+                        || warehouseRepository.findByTenantIdAndId(tenantId, warehouseId).isEmpty()) {
+                    throw new BizException(ErrorCode.VALIDATION_FAILED,
+                            "可用仓库不存在: " + warehouseId);
+                }
+            }
+            customer.setUsableWarehouseIds(new java.util.HashSet<>(cmd.usableWarehouseIds()));
+            changed.add("usableWarehouseIds");
+        }
+        if (cmd.contactEmail() != null) {
+            customer.setContactEmail(blankToNull(cmd.contactEmail(), 128, "联系邮箱"));
+            changed.add("contactEmail");
+        }
+        if (cmd.contactPhone() != null) {
+            customer.setContactPhone(blankToNull(cmd.contactPhone(), 32, "联系电话"));
+            changed.add("contactPhone");
+        }
+        customer.setUpdatedBy(operator);
+        Customer saved = customerRepository.save(customer);
+        auditService.record(tenantId, "EMPLOYEE", operator, "CUSTOMER_UPDATED",
+                "Customer", String.valueOf(customerId),
+                "code=" + customer.getCode() + " fields=" + String.join(",", changed));
+        return saved;
+    }
+
+    /** 可空资料维归一：空串清除为 null；超列长明示拒绝，不让 DB 报错冒充 500。 */
+    private static String blankToNull(String value, int maxLength, String label) {
+        String trimmed = value.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        if (trimmed.length() > maxLength) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    label + "不能超过 " + maxLength + " 个字符");
+        }
+        return trimmed;
+    }
+
     /** 客户级联系方式维护（资料层）：只动客户资料，不影响任何子账号个人中心回显（F5）。 */
     @Transactional
     public void updateContact(Long tenantId, Long customerId, String contactEmail,
@@ -137,6 +231,10 @@ public class CustomerService {
         customer.setContactPhone(contactPhone);
         customer.setUpdatedBy(operator);
         customerRepository.save(customer);
+        // 深挖二十轮：联系方式维护此前零审计；detail 只记字段名，不落邮箱/电话原文
+        auditService.record(tenantId, "EMPLOYEE", operator, "CUSTOMER_CONTACT_UPDATED",
+                "Customer", String.valueOf(customerId),
+                "code=" + customer.getCode() + " fields=contactEmail,contactPhone");
     }
 
     /** 多币种余额（字段层）：任意币种并存，互不覆盖（TC-WP01-013）。 */

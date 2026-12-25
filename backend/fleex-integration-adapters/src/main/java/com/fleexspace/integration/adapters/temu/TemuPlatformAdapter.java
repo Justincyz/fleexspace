@@ -264,6 +264,12 @@ public class TemuPlatformAdapter implements PlatformCanonical.PlatformAdapter {
         if (!items.isArray()) {
             items = result.path("list");
         }
+        // 深挖二十一轮信封 fail-closed：订单容器缺失不得空页假成功
+        if (!items.isArray()) {
+            throw new TemuTransport.TemuApiException(
+                    "Temu 拉单响应缺 pageItems/list 容器，拒绝假成功空页: "
+                            + truncate(result.toString()));
+        }
         List<PlatformCanonical.PlatformOrderRecord> records = new ArrayList<>();
         Instant watermark = sinceWatermark;
         for (JsonNode node : items) {
@@ -386,6 +392,14 @@ public class TemuPlatformAdapter implements PlatformCanonical.PlatformAdapter {
     private JsonNode resultNode(String response, String type) {
         try {
             JsonNode root = mapper.readTree(response);
+            // 深挖二十一轮信封 fail-closed：success/errorCode 缺省此前
+            // 按成功处理（{} 即成功空页），现缺失即信封异常明示抛错
+            if (!root.path("success").isBoolean()
+                    || !root.path("errorCode").isNumber()) {
+                throw new TemuTransport.TemuApiException("Temu " + type
+                        + " 响应信封缺 success/errorCode，拒绝假成功: "
+                        + truncate(response));
+            }
             long errorCode = root.path("errorCode").asLong(0);
             boolean success = root.path("success").asBoolean(true);
             if (!success || (errorCode != 0 && errorCode != 1000000)) {
@@ -395,7 +409,12 @@ public class TemuPlatformAdapter implements PlatformCanonical.PlatformAdapter {
                         + "，响应: " + truncate(response));
             }
             JsonNode result = root.path("result");
-            return result.isMissingNode() || result.isNull() ? root : result;
+            if (!result.isObject()) {
+                throw new TemuTransport.TemuApiException("Temu " + type
+                        + " 响应信封缺 result 容器，拒绝假成功: "
+                        + truncate(response));
+            }
+            return result;
         } catch (TemuTransport.TemuApiException e) {
             throw e;
         } catch (Exception e) {
@@ -416,9 +435,14 @@ public class TemuPlatformAdapter implements PlatformCanonical.PlatformAdapter {
         // rawStatus 原样留痕，状态码形态待登录态复核。
         boolean fulfillable = !fullManaged
                 && ("PENDING_SHIPMENT".equals(status) || "UNSHIPPED".equals(status));
+        boolean cancelled = status != null && status.toUpperCase().contains("CANCEL");
+        if (cancelled) {
+            fulfillable = false;
+        }
         String excludeReason = fulfillable ? null
-                : fullManaged ? "全托管平台仓单由 Temu 履约，硬排除不进池"
-                        : "状态 " + status + " 非待发货，硬排除不进池";
+                : cancelled ? "订单已取消，硬排除不进池"
+                        : fullManaged ? "全托管平台仓单由 Temu 履约，硬排除不进池"
+                                : "状态 " + status + " 非待发货，硬排除不进池";
         List<PlatformCanonical.PlatformOrderLine> lines = new ArrayList<>();
         BigDecimal declared = null;
         String currency = null;
@@ -450,7 +474,7 @@ public class TemuPlatformAdapter implements PlatformCanonical.PlatformAdapter {
         String parentSn = firstText(node, "parentOrderSn", "parent_order_sn");
         return new PlatformCanonical.PlatformOrderRecord(
                 parentSn, parentSn, status,
-                fulfillable, excludeReason, null, null,
+                fulfillable, cancelled, excludeReason, null, null,
                 null, null, null, null, null, null,
                 declared, currency,
                 epochFlexible(node, "createTime", "createdAt"),

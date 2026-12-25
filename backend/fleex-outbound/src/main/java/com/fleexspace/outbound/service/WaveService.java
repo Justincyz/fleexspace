@@ -149,6 +149,12 @@ public class WaveService {
             throw new BizException(ErrorCode.VALIDATION_FAILED,
                     "当前无待处理出库单可成波（仓库 " + rule.getWarehouseId() + "）");
         }
+        // 深挖二十七轮：复检剔除后不足量同样受规则约束（此前并发下生成违规小波次）
+        if (picked.size() < rule.getMaxOrdersPerWave() && !rule.isAllowPartialWave()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "复检后可成波单量 " + picked.size() + " 小于每波上限 " + rule.getMaxOrdersPerWave()
+                            + "，且规则「" + rule.getName() + "」未勾选不足量单独成波，本次不生成波次");
+        }
         return buildWave(tenantId, rule.getWarehouseId(), WaveOrder.Type.RULE, rule.getName(), picked, operator);
     }
 

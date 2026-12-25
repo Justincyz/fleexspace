@@ -9,6 +9,7 @@ import com.fleexspace.common.error.ErrorCode;
 import com.fleexspace.platform.domain.AnnouncementAttachment;
 import com.fleexspace.platform.domain.OmsAccount;
 import com.fleexspace.platform.service.AnnouncementService;
+import com.fleexspace.platform.service.AttachmentCapacityService;
 import com.fleexspace.platform.service.AuditService;
 import com.fleexspace.platform.service.OmsAccountService;
 import com.fleexspace.platform.service.attachment.AnnouncementAttachmentStorage;
@@ -16,7 +17,9 @@ import com.fleexspace.platform.service.attachment.AttachmentContentValidator;
 import com.fleexspace.platform.service.attachment.AttachmentVirusScanner;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -33,8 +36,16 @@ import java.util.List;
  * <p>定界：OMS 上传/清单/下载均账号定归属客户，他客户充值单统一 404
  * 不泄露存在性（§122 口径）；上传仅待审单（审核后凭证定版）；单单最多
  * {@value #MAX_COUNT} 份。OMP 审核面清单/下载（隔离件呈现状态不可下载）。
- * 上传/下载全写审计（不记录存储键与文件内容）。租户容量水位现只计公告
- * 附件（§114），凭证量并入登记待 Infra 口径，不冒充已计。
+ * 上传/下载全写审计（不记录存储键与文件内容）。深挖二十五轮：凭证与
+ * 公告附件同卷，体积并入租户容量水位（贡献者 SPI），上传镜像公告
+ * 三道闸（存前预检/存后复检/定版 advisory 锁内复检），超限拒收删对象。
+ *
+ * <p>深挖二十一轮两段式定版：此前计数/PENDING 校验在落盘+扫描（秒级窗口）
+ * 之前、落行无事务无行锁——并发上传可超上限、审核定版后仍可追加凭证、
+ * 落行后审计失败留孤儿行。现第一段无锁落盘/校验/扫描，第二段短事务
+ * 锁充值单行（与 approve/reject/correct 同锁）复核归属/PENDING/计数后
+ * 落行+审计同事务；定版段任何异常删文件再抛。残余：进程在落盘后定版前
+ * 崩溃仍留孤儿文件，存储键对账清理登记后续。
  */
 @Service
 public class RechargeVoucherService {
@@ -47,6 +58,11 @@ public class RechargeVoucherService {
     private final AttachmentVirusScanner virusScanner;
     private final OmsAccountService omsAccountService;
     private final AuditService auditService;
+    private final AttachmentCapacityService capacityService;
+
+    @jakarta.persistence.PersistenceContext
+    private jakarta.persistence.EntityManager entityManager;
+    private final TransactionTemplate tx;
     private final boolean requireScan;
 
     public RechargeVoucherService(RechargeOrderRepository rechargeRepository,
@@ -55,6 +71,8 @@ public class RechargeVoucherService {
                                   AttachmentVirusScanner virusScanner,
                                   OmsAccountService omsAccountService,
                                   AuditService auditService,
+                                  AttachmentCapacityService capacityService,
+                                  PlatformTransactionManager transactionManager,
                                   @Value("${fleex.announcement.attachment.require-scan:false}")
                                   boolean requireScan,
                                   @Value("${fleex.announcement.attachment.scan.provider:noop}")
@@ -65,6 +83,8 @@ public class RechargeVoucherService {
         this.virusScanner = virusScanner;
         this.omsAccountService = omsAccountService;
         this.auditService = auditService;
+        this.capacityService = capacityService;
+        this.tx = new TransactionTemplate(transactionManager);
         this.requireScan = requireScan || "clamav".equalsIgnoreCase(scanProvider);
     }
 
@@ -87,6 +107,7 @@ public class RechargeVoucherService {
             throw new BizException(ErrorCode.VALIDATION_FAILED,
                     "凭证附件最多 " + MAX_COUNT + " 个");
         }
+        capacityService.assertUploadAllowed(tenantId);
         AnnouncementAttachmentStorage.StoredObject stored;
         try {
             stored = storage.store(body, AnnouncementService.ATTACHMENT_MAX_BYTES);
@@ -97,6 +118,7 @@ public class RechargeVoucherService {
             throw new UncheckedIOException("凭证附件存储失败", e);
         }
         try {
+            capacityService.assertWithinCapacity(tenantId, stored.sizeBytes());
             try (InputStream in = storage.open(stored.storageKey())) {
                 AttachmentContentValidator.checkContent(name.extension(), stored.sizeBytes(), in);
             }
@@ -129,20 +151,47 @@ public class RechargeVoucherService {
                     : RechargeVoucherAttachment.Status.READY);
             att.setUploadedBy(account);
             att.setCreatedBy(account);
-            RechargeVoucherAttachment saved = voucherRepository.save(att);
-            auditService.record(tenantId, "OMS_ACCOUNT", account, "RECHARGE_VOUCHER_UPLOADED",
-                    "RechargeVoucherAttachment", String.valueOf(saved.getId()),
-                    "rechargeOrderId=" + rechargeId + ", fileName=" + saved.getFileName()
-                            + ", sizeBytes=" + saved.getSizeBytes()
-                            + ", scanStatus=" + saved.getScanStatus()
-                            + ", status=" + saved.getStatus());
-            return saved;
+            // 第二段定版（深挖二十一轮）：短事务锁充值单行复核后落行+审计同事务
+            return tx.execute(status -> {
+                RechargeOrder locked = rechargeRepository
+                        .findByTenantIdAndIdForUpdate(tenantId, rechargeId)
+                        .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                                "充值单不存在: " + rechargeId));
+                if (!locked.getCustomerId().equals(order.getCustomerId())) {
+                    throw new BizException(ErrorCode.NOT_FOUND, "充值单不存在: " + rechargeId);
+                }
+                if (locked.getStatus() != RechargeOrder.Status.PENDING) {
+                    throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                            "只有待审充值单可上传凭证，当前: " + locked.getStatus());
+                }
+                if (voucherRepository.countByTenantIdAndRechargeOrderId(tenantId, rechargeId)
+                        >= MAX_COUNT) {
+                    throw new BizException(ErrorCode.VALIDATION_FAILED,
+                            "凭证附件最多 " + MAX_COUNT + " 个");
+                }
+                // 容量串行化（深挖二十五轮）：同公告侧 advisory 锁，锁序
+                // 充值单行→advisory，锁内按合并水位复检再落行
+                capacityService.lockTenantCapacity(entityManager, tenantId);
+                capacityService.assertWithinCapacity(tenantId, stored.sizeBytes());
+                RechargeVoucherAttachment saved = voucherRepository.save(att);
+                auditService.record(tenantId, "OMS_ACCOUNT", account, "RECHARGE_VOUCHER_UPLOADED",
+                        "RechargeVoucherAttachment", String.valueOf(saved.getId()),
+                        "rechargeOrderId=" + rechargeId + ", fileName=" + saved.getFileName()
+                                + ", sizeBytes=" + saved.getSizeBytes()
+                                + ", scanStatus=" + saved.getScanStatus()
+                                + ", status=" + saved.getStatus());
+                return saved;
+            });
         } catch (BizException e) {
             deleteQuietly(stored.storageKey());
             throw e;
         } catch (IOException e) {
             deleteQuietly(stored.storageKey());
             throw new UncheckedIOException("凭证附件校验失败", e);
+        } catch (RuntimeException e) {
+            // 定版段落行/审计等非 Biz 异常同样清文件，不留孤儿文件
+            deleteQuietly(stored.storageKey());
+            throw e;
         }
     }
 

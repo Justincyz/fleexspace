@@ -104,7 +104,7 @@ public class IntegrationOutboxService {
                                              IntegrationCanonical.IntegrationEventType eventType,
                                              String payloadJson, String operator) {
         String dedupKey = pool.getDocNo() + ":" + eventType.name() + ":"
-                + CredentialCipher.fingerprint(payloadJson).substring(0, 16);
+                + CredentialCipher.fingerprint(stablePayload(payloadJson)).substring(0, 16);
         var existing = messageRepository.findByTenantIdAndDedupKey(tenantId, dedupKey);
         if (existing.isPresent()) {
             return new EnqueueResult(existing.get(), false);
@@ -120,7 +120,7 @@ public class IntegrationOutboxService {
         msg.setPoolEntryId(pool.getId());
         msg.setExternalRef(pool.getExternalOrderNo());
         msg.setPayloadJson(payloadJson);
-        msg.setPayloadFingerprint(CredentialCipher.fingerprint(payloadJson));
+        msg.setPayloadFingerprint(CredentialCipher.fingerprint(stablePayload(payloadJson)));
         msg.setStatus(conn == null || conn.getCallbackUrl() == null
                 ? IntegrationMessage.Status.WAITING_ENDPOINT
                 : IntegrationMessage.Status.PENDING);
@@ -147,7 +147,7 @@ public class IntegrationOutboxService {
                                                  IntegrationCanonical.IntegrationEventType eventType,
                                                  String payloadJson, String operator) {
         String dedupKey = pool.getDocNo() + ":" + eventType.name() + ":"
-                + CredentialCipher.fingerprint(payloadJson).substring(0, 16);
+                + CredentialCipher.fingerprint(stablePayload(payloadJson)).substring(0, 16);
         var existing = messageRepository.findByTenantIdAndDedupKey(tenantId, dedupKey);
         if (existing.isPresent()) {
             return new EnqueueResult(existing.get(), false);
@@ -163,7 +163,7 @@ public class IntegrationOutboxService {
         msg.setForecastPoolEntryId(pool.getId());
         msg.setExternalRef(pool.getExternalForecastNo());
         msg.setPayloadJson(payloadJson);
-        msg.setPayloadFingerprint(CredentialCipher.fingerprint(payloadJson));
+        msg.setPayloadFingerprint(CredentialCipher.fingerprint(stablePayload(payloadJson)));
         msg.setStatus(conn == null || conn.getCallbackUrl() == null
                 ? IntegrationMessage.Status.WAITING_ENDPOINT
                 : IntegrationMessage.Status.PENDING);
@@ -323,5 +323,17 @@ public class IntegrationOutboxService {
     @Transactional(readOnly = true)
     public List<IntegrationMessage> list(Long tenantId) {
         return messageRepository.findByTenantIdOrderByIdDesc(tenantId);
+    }
+
+    /**
+     * 深挖二十七轮：池事件载荷含 occurredAt=now，指纹每次不同使 dedup 恒失效
+     * （REJECTED 每轮重评新入队刷屏/WAITING 无界累积）。指纹计算剔除
+     * occurredAt，载荷原文不变。
+     */
+    static String stablePayload(String payloadJson) {
+        if (payloadJson == null) {
+            return null;
+        }
+        return payloadJson.replaceAll(",?\\s*\"occurredAt\"\\s*:\\s*\"[^\"]*\"", "");
     }
 }

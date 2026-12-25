@@ -136,7 +136,7 @@ class DeepSweep12PlatformSyncTest {
                 saveOnlyRepo(PlatformConnectionRepository.class), null, null,
                 saveOnlyRepo(PlatformSyncRunRepository.class), null,
                 new FakeConnectionService(conn), null, support, null,
-                new PlatformAdapterRegistry(List.of(adapter)), null, null, null);
+                new PlatformAdapterRegistry(List.of(adapter)), null, null, null, null);
     }
 
     @Test

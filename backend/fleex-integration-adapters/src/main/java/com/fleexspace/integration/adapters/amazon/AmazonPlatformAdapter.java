@@ -294,6 +294,12 @@ public class AmazonPlatformAdapter implements PlatformCanonical.PlatformAdapter 
         String response = transport.request("GET", url.toString(),
                 Map.of("x-amz-access-token", token), null, "application/json");
         JsonNode payload = parse(response, "订单拉取").path("payload");
+        // 深挖二十一轮信封 fail-closed：payload/Orders 缺失不得空页假成功
+        if (!payload.isObject() || !payload.path("Orders").isArray()) {
+            throw new AmazonTransport.AmazonApiException(
+                    "Amazon 拉单响应缺 payload/Orders 容器，拒绝假成功空页: "
+                            + truncate(response));
+        }
         List<PlatformCanonical.PlatformOrderRecord> records = new ArrayList<>();
         Instant watermark = sinceWatermark;
         for (JsonNode node : payload.path("Orders")) {
@@ -317,9 +323,14 @@ public class AmazonPlatformAdapter implements PlatformCanonical.PlatformAdapter 
         String response = transport.request("GET",
                 apiHost + "/orders/v0/orders/" + enc(orderId) + "/orderItems",
                 Map.of("x-amz-access-token", token), null, "application/json");
+        JsonNode itemsPayload = parse(response, "订单明细").path("payload");
+        if (!itemsPayload.isObject() || !itemsPayload.path("OrderItems").isArray()) {
+            throw new AmazonTransport.AmazonApiException(
+                    "Amazon 订单明细响应缺 payload/OrderItems 容器，拒绝空行进池: "
+                            + truncate(response));
+        }
         List<PlatformCanonical.PlatformOrderLine> lines = new ArrayList<>();
-        for (JsonNode item : parse(response, "订单明细").path("payload")
-                .path("OrderItems")) {
+        for (JsonNode item : itemsPayload.path("OrderItems")) {
             JsonNode price = item.path("ItemPrice");
             int qty = item.path("QuantityOrdered").asInt(0);
             BigDecimal amount = decimal(price, "Amount");
@@ -448,10 +459,15 @@ public class AmazonPlatformAdapter implements PlatformCanonical.PlatformAdapter 
         // 硬排除；其余状态非待发货硬排除。rawStatus 原样留痕。
         boolean fulfillable = "MFN".equals(channel)
                 && ("Unshipped".equals(status) || "PartiallyShipped".equals(status));
+        boolean cancelled = "Canceled".equals(status) || "Cancelled".equals(status);
+        if (cancelled) {
+            fulfillable = false;
+        }
         String excludeReason = fulfillable ? null
-                : "AFN".equals(channel)
-                        ? "FBA 单（AFN）由 Amazon 履约，硬排除不进池"
-                        : "状态 " + status + " 非待发货，硬排除不进池";
+                : cancelled ? "订单已取消，硬排除不进池"
+                        : "AFN".equals(channel)
+                                ? "FBA 单（AFN）由 Amazon 履约，硬排除不进池"
+                                : "状态 " + status + " 非待发货，硬排除不进池";
         JsonNode addr = node.path("ShippingAddress");
         JsonNode total = node.path("OrderTotal");
         Map<String, String> extAttrs = new LinkedHashMap<>();
@@ -464,7 +480,7 @@ public class AmazonPlatformAdapter implements PlatformCanonical.PlatformAdapter 
         }
         return new PlatformCanonical.PlatformOrderRecord(
                 text(node, "AmazonOrderId"), text(node, "AmazonOrderId"), status,
-                fulfillable, excludeReason, text(node, "MarketplaceId"), null,
+                fulfillable, cancelled, excludeReason, text(node, "MarketplaceId"), null,
                 text(addr, "Name"), text(addr, "CountryCode"),
                 text(addr, "StateOrRegion"), text(addr, "City"),
                 text(addr, "AddressLine1"), text(addr, "PostalCode"),
@@ -478,7 +494,7 @@ public class AmazonPlatformAdapter implements PlatformCanonical.PlatformAdapter 
             List<PlatformCanonical.PlatformOrderLine> lines) {
         return new PlatformCanonical.PlatformOrderRecord(
                 r.platformOrderId(), r.platformOrderNo(), r.rawStatus(),
-                r.fulfillable(), r.excludeReason(), r.platformLocationId(),
+                r.fulfillable(), r.cancelled(), r.excludeReason(), r.platformLocationId(),
                 r.platformFulfillmentRef(), r.recipientName(), r.recipientCountry(),
                 r.recipientState(), r.recipientCity(), r.recipientAddress(),
                 r.recipientZip(), r.declaredAmount(), r.declaredCurrency(),
@@ -497,7 +513,15 @@ public class AmazonPlatformAdapter implements PlatformCanonical.PlatformAdapter 
 
     private JsonNode parse(String response, String action) {
         try {
-            return mapper.readTree(response);
+            JsonNode root = mapper.readTree(response);
+            // 深挖二十一轮：200 体内 errors 数组此前不查，假成功
+            if (root.path("errors").isArray() && !root.path("errors").isEmpty()) {
+                throw new AmazonTransport.AmazonApiException("Amazon " + action
+                        + " 业务错误: " + truncate(root.path("errors").toString()));
+            }
+            return root;
+        } catch (AmazonTransport.AmazonApiException e) {
+            throw e;
         } catch (Exception e) {
             throw new AmazonTransport.AmazonApiException(
                     "Amazon " + action + " 响应解析失败: " + e.getMessage());
