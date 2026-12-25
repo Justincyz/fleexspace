@@ -22,7 +22,7 @@ import {
   pageErrorText,
   createDirtyTracker,
 } from '@fleex/shared'
-import { useDirtyLeaveGuard } from '@fleex/ui-shell'
+import { useDirtyDialogClose, useDirtyLeaveGuard } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 
 /**
@@ -81,10 +81,14 @@ const createForm = reactive({
 
 // 深挖九轮：店铺新建/编辑弹窗脏守卫
 const createFormDirtyTracker = createDirtyTracker(createForm)
+const isStoreCreateDirty = () => createFormDirtyTracker.isDirty(createForm)
 useDirtyLeaveGuard(
-  () => createDialog.value && createFormDirtyTracker.isDirty(createForm),
+  () => createDialog.value && isStoreCreateDirty(),
   'oms-stores-create-dirty-leave-dialog',
 )
+// 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
+const { beforeClose: storeCreateBeforeClose, requestClose: requestCloseStoreCreate } =
+  useDirtyDialogClose(isStoreCreateDirty, 'oms-stores-create-dirty-close-dialog')
 function openCreate() {
   Object.assign(createForm, {
     sourceCode: '',
@@ -162,10 +166,14 @@ const editForm = reactive({
 })
 
 const editDirtyTracker = createDirtyTracker(editForm)
+const isStoreEditDirty = () => editDirtyTracker.isDirty(editForm)
 useDirtyLeaveGuard(
-  () => editDialog.value && editDirtyTracker.isDirty(editForm),
+  () => editDialog.value && isStoreEditDirty(),
   'oms-stores-edit-dirty-leave-dialog',
 )
+// 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
+const { beforeClose: storeEditBeforeClose, requestClose: requestCloseStoreEdit } =
+  useDirtyDialogClose(isStoreEditDirty, 'oms-stores-edit-dirty-close-dialog')
 
 function openEdit(row: StoreRecord) {
   editingId.value = row.id
@@ -296,6 +304,7 @@ async function saveEdit() {
       title="新建店铺"
       width="540px"
       data-testid="oms-stores-create-dialog"
+      :before-close="storeCreateBeforeClose"
     >
       <el-form label-width="100px">
         <el-form-item label="来源代码">
@@ -355,7 +364,9 @@ async function saveEdit() {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button data-testid="oms-stores-create-dialog-cancel" @click="createDialog = false"
+        <el-button
+          data-testid="oms-stores-create-dialog-cancel"
+          @click="requestCloseStoreCreate(() => (createDialog = false))"
           >取消</el-button
         >
         <el-button type="primary" data-testid="oms-stores-create-dialog-confirm" @click="saveCreate"
@@ -369,6 +380,7 @@ async function saveEdit() {
       title="编辑店铺"
       width="540px"
       data-testid="oms-stores-edit-dialog"
+      :before-close="storeEditBeforeClose"
     >
       <el-form label-width="100px">
         <el-form-item label="店铺代码">
@@ -411,7 +423,9 @@ async function saveEdit() {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button data-testid="oms-stores-edit-dialog-cancel" @click="editDialog = false"
+        <el-button
+          data-testid="oms-stores-edit-dialog-cancel"
+          @click="requestCloseStoreEdit(() => (editDialog = false))"
           >取消</el-button
         >
         <el-button type="primary" data-testid="oms-stores-edit-dialog-confirm" @click="saveEdit"

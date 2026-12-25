@@ -89,9 +89,55 @@ public class LocalFileAnnouncementAttachmentStorage implements AnnouncementAttac
 
     @Override
     public void delete(String storageKey) throws IOException {
-        if (storageKey != null) {
-            Files.deleteIfExists(resolve(storageKey));
+        if (storageKey == null) {
+            return;
         }
+        // 深挖二十三轮：临时文件以 ".tmp/<文件名>" 为删除键（孤儿对账清理
+        // 落盘中断残留）；文件名守卫防穿越，只删 .tmp 直下文件。
+        if (storageKey.startsWith(".tmp/")) {
+            String name = storageKey.substring(".tmp/".length());
+            if (name.isBlank() || name.contains("/") || name.contains("\\")
+                    || name.contains("..")) {
+                throw new IllegalArgumentException("非法存储键");
+            }
+            Path path = root.resolve(".tmp").resolve(name).normalize();
+            if (!path.startsWith(root.resolve(".tmp"))) {
+                throw new IllegalArgumentException("非法存储键");
+            }
+            Files.deleteIfExists(path);
+            return;
+        }
+        Files.deleteIfExists(resolve(storageKey));
+    }
+
+    /** 深挖二十三轮：枚举卷上对象——分片目录正式对象、.tmp 临时、其余未知。 */
+    @Override
+    public java.util.List<StoredObjectInfo> listObjects() throws IOException {
+        java.util.List<StoredObjectInfo> out = new java.util.ArrayList<>();
+        if (!Files.isDirectory(root)) {
+            return out;
+        }
+        try (var stream = Files.walk(root, 2)) {
+            for (Path path : stream.filter(Files::isRegularFile).toList()) {
+                Path rel = root.relativize(path);
+                String name = path.getFileName().toString();
+                long size = Files.size(path);
+                java.time.Instant modified = Files.getLastModifiedTime(path).toInstant();
+                if (rel.getNameCount() == 2 && ".tmp".equals(rel.getName(0).toString())) {
+                    out.add(new StoredObjectInfo(name, ".tmp/" + name,
+                            ObjectKind.TEMPORARY, size, modified));
+                } else if (rel.getNameCount() == 2
+                        && name.matches("[0-9a-f]{32}")
+                        && rel.getName(0).toString().equals(name.substring(0, 2))) {
+                    out.add(new StoredObjectInfo(name, name,
+                            ObjectKind.OBJECT, size, modified));
+                } else {
+                    out.add(new StoredObjectInfo(rel.toString(), null,
+                            ObjectKind.UNKNOWN, size, modified));
+                }
+            }
+        }
+        return out;
     }
 
     /** 存储键 → 分片路径；键形态与穿越守卫（键只应由本适配器生成，防御纵深）。 */

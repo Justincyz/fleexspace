@@ -19,8 +19,11 @@ import {
   type OmsBusinessWarehouseDto,
   type SelectableProductDto,
   type TransshipmentOrderRecord,
+  createDirtyTracker,
   pageErrorText,
 } from '@fleex/shared'
+import { useDirtyDialogClose, useDirtyLeaveGuard } from '@fleex/ui-shell'
+import { confirmBox } from '../confirm'
 import { session, sessionContext } from '../session'
 import { useMenuGate } from '../menu-gate'
 
@@ -192,6 +195,34 @@ const createDialog = reactive({
   lines: [] as CreateLineForm[],
   error: '',
 })
+// 深挖二十四轮：建单弹窗脏守卫——快照排除 visible/error/选项源并归一
+// （destinationType 空串、attachmentCount 缺省 0、productId 缺省 null、
+// weightsText 原文），tracker 初值 null、openCreate 重置后 markClean
+const createDialogDirtyTracker = createDirtyTracker<unknown>(null)
+function createSnapshot() {
+  return {
+    warehouseCode: createDialog.warehouseCode,
+    destinationType: createDialog.destinationType || '',
+    attachmentCount: createDialog.attachmentCount ?? 0,
+    lines: createDialog.lines.map((line) => ({
+      productId: line.productId ?? null,
+      weightsText: line.weightsText,
+    })),
+  }
+}
+const isCreateDirty = () => createDialogDirtyTracker.isDirty(createSnapshot())
+useDirtyLeaveGuard(
+  () => createDialog.visible && isCreateDirty(),
+  'oms-transshipment-create-dirty-leave-dialog',
+)
+// 关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定；保存成功程序化关窗不走此路
+const { beforeClose: createBeforeClose, requestClose: requestCloseCreate } = useDirtyDialogClose(
+  isCreateDirty,
+  'oms-transshipment-create-dirty-close-dialog',
+)
+// 切仓确认取消时 model-value 未变、el-select 标签已被点选清掉：bump key 强制回滚呈现
+const warehouseSelectKey = ref(0)
+
 const realProducts = ref<SelectableProductDto[]>([])
 const mockProductOptions = computed(() =>
   MOCK_PRODUCTS.filter((p) => p.customerCode === customerCode.value && p.status === '已审核').map(
@@ -222,7 +253,11 @@ function selectedWarehouseId(): number | undefined {
   return businessWarehouses.value.find((w) => w.code === createDialog.warehouseCode)?.id
 }
 
+// 产品加载序号：切仓连点/慢响应时过期响应不覆盖当前仓选项与错误区
+let productLoadSeq = 0
 async function loadRealProductsForSelectedWarehouse() {
+  const seq = ++productLoadSeq
+  const warehouseCode = createDialog.warehouseCode
   const { customerId } = apiContext.value
   const warehouseId = selectedWarehouseId()
   if (customerId === undefined || warehouseId === undefined) {
@@ -230,14 +265,36 @@ async function loadRealProductsForSelectedWarehouse() {
     return
   }
   try {
-    realProducts.value = await listSelectableProducts(getApiClient(), customerId, warehouseId)
+    const products = await listSelectableProducts(getApiClient(), customerId, warehouseId)
+    if (seq !== productLoadSeq || createDialog.warehouseCode !== warehouseCode) return
+    realProducts.value = products
   } catch (error) {
+    if (seq !== productLoadSeq || createDialog.warehouseCode !== warehouseCode) return
     const text = pageErrorText(error)
     createDialog.error = `可选产品加载失败：${text}`
   }
 }
 
-async function onCreateWarehouseChange() {
+/**
+ * 切仓（深挖二十四轮）：仓选择手工赋值——已有行选了产品时先确认，
+ * 取消不赋值即回滚旧仓且不重载；确认清各行 productId（逐箱重量保留）
+ * 后切仓重载产品。无已选产品直接切。
+ */
+async function onCreateWarehouseChange(nextCode: string) {
+  if (nextCode === createDialog.warehouseCode) return
+  if (createDialog.lines.some((line) => line.productId !== undefined && line.productId !== null)) {
+    try {
+      await confirmBox('切换仓库将清空已选产品（逐箱重量保留），继续？', '未保存修改', {
+        type: 'warning',
+        testId: 'oms-transshipment-create-warehouse-switch-dialog',
+      })
+    } catch {
+      warehouseSelectKey.value += 1
+      return
+    }
+    for (const line of createDialog.lines) line.productId = undefined
+  }
+  createDialog.warehouseCode = nextCode
   if (realMode) await loadRealProductsForSelectedWarehouse()
 }
 
@@ -248,6 +305,7 @@ async function openCreate() {
   createDialog.lines = [{ productId: undefined, weightsText: '' }]
   createDialog.error = ''
   createDialog.visible = true
+  createDialogDirtyTracker.markClean(createSnapshot())
   if (realMode) {
     try {
       businessWarehouses.value = await listOmsBusinessWarehouses(getApiClient())
@@ -257,7 +315,11 @@ async function openCreate() {
       return
     }
     if (!businessWarehouses.value.some((w) => w.code === createDialog.warehouseCode)) {
-      createDialog.warehouseCode = businessWarehouses.value[0]?.code ?? ''
+      // 异步回落改仓：用户已编辑不覆盖其输入；未编辑才改写并重设基线
+      if (!isCreateDirty()) {
+        createDialog.warehouseCode = businessWarehouses.value[0]?.code ?? ''
+        createDialogDirtyTracker.markClean(createSnapshot())
+      }
     }
     await loadRealProductsForSelectedWarehouse()
   }
@@ -311,6 +373,7 @@ async function submitCreate() {
         attachmentCount: createDialog.attachmentCount,
         lines: lines.map((l) => ({ productId: l.productId, boxWeightsKg: l.boxWeightsKg })),
       })
+      createDialogDirtyTracker.markClean(createSnapshot())
       createDialog.visible = false
       ElMessage.success(`转运单已创建：${created.docNo}（转运全程不生成费用单）`)
       await loadOrders()
@@ -344,6 +407,7 @@ async function submitCreate() {
     return
   }
   mockOrders.value.unshift(res.order)
+  createDialogDirtyTracker.markClean(createSnapshot())
   createDialog.visible = false
   ElMessage.success(`转运单已创建：${res.order.code}（转运全程不生成费用单）`)
 }
@@ -535,6 +599,7 @@ type="warning" show-icon :closable="false" data-testid="oms-transshipment-forbid
       title="新建转运单"
       width="640px"
       data-testid="oms-transshipment-create-dialog"
+      :before-close="createBeforeClose"
     >
       <el-alert
         v-if="createDialog.error"
@@ -547,10 +612,11 @@ type="warning" show-icon :closable="false" data-testid="oms-transshipment-forbid
       <el-form label-width="90px">
         <el-form-item label="仓库">
           <el-select
-            v-model="createDialog.warehouseCode"
+            :key="warehouseSelectKey"
+            :model-value="createDialog.warehouseCode"
             data-testid="oms-transshipment-create-warehouse-select"
             style="width: 240px"
-            @change="onCreateWarehouseChange"
+            @update:model-value="(code: string) => void onCreateWarehouseChange(code)"
           >
             <el-option
               v-for="w in warehouseOptions"
@@ -625,7 +691,7 @@ type="warning" show-icon :closable="false" data-testid="oms-transshipment-forbid
       <template #footer>
         <el-button
           data-testid="oms-transshipment-create-cancel"
-          @click="createDialog.visible = false"
+          @click="requestCloseCreate(() => (createDialog.visible = false))"
           >取消</el-button
         >
         <el-button

@@ -51,6 +51,15 @@ public class EmployeeService {
     @Transactional
     public PlatformRole createRole(Long tenantId, String name,
                                    Set<String> ompPermissions, Set<String> wmsPermissions) {
+        return createRole(tenantId, name, ompPermissions, wmsPermissions, "omp-admin");
+    }
+
+    /** 深挖二十三轮：建角色补审计（此前零审计，对比 updateRole/OMS 建角色均有；
+     * detail 只记权限计数不落权限集原文）。 */
+    @Transactional
+    public PlatformRole createRole(Long tenantId, String name,
+                                   Set<String> ompPermissions, Set<String> wmsPermissions,
+                                   String operator) {
         if (roleRepository.existsByTenantIdAndName(tenantId, name)) {
             throw new BizException(ErrorCode.DUPLICATE_CODE, "角色名已存在: " + name);
         }
@@ -63,7 +72,12 @@ public class EmployeeService {
         if (wmsPermissions != null) {
             role.setWmsPermissions(permissionCatalog.expandSelection(wmsPermissions));
         }
-        return roleRepository.save(role);
+        PlatformRole saved = roleRepository.save(role);
+        auditService.record(tenantId, "EMPLOYEE", operator, "PLATFORM_ROLE_CREATED",
+                "PlatformRole", String.valueOf(saved.getId()),
+                "ompPermissionCount=" + saved.getOmpPermissions().size()
+                        + ",wmsPermissionCount=" + saved.getWmsPermissions().size());
+        return saved;
     }
 
     /** 平台角色列表（盘点 A20：real 新建员工当场选角色的候选源，id 升序、租户隔离）。 */
@@ -153,6 +167,16 @@ public class EmployeeService {
     @Transactional
     public Employee createEmployee(Long tenantId, String account, String name,
                                    String rawPassword, Long roleId, Long superiorEmployeeId) {
+        return createEmployee(tenantId, account, name, rawPassword, roleId,
+                superiorEmployeeId, "omp-admin");
+    }
+
+    /** 深挖二十三轮：EMPLOYEE_CREATED actor 此前写新员工自己账号，谁建的查不到；
+     * 现记创建者，detail 补 account/roleId（非秘密）。 */
+    @Transactional
+    public Employee createEmployee(Long tenantId, String account, String name,
+                                   String rawPassword, Long roleId, Long superiorEmployeeId,
+                                   String operator) {
         if (employeeRepository.existsByTenantIdAndAccount(tenantId, account)) {
             throw new BizException(ErrorCode.DUPLICATE_CODE, "员工账号已存在: " + account);
         }
@@ -173,9 +197,11 @@ public class EmployeeService {
         employee.setRoleId(roleId);
         employee.setSuperiorEmployeeId(superiorEmployeeId);
         Employee saved = employeeRepository.save(employee);
-        auditService.record(tenantId, "EMPLOYEE", account, "EMPLOYEE_CREATED",
+        auditService.record(tenantId, "EMPLOYEE", operator, "EMPLOYEE_CREATED",
                 "Employee", String.valueOf(saved.getId()),
-                superiorEmployeeId == null ? null : "superiorEmployeeId=" + superiorEmployeeId);
+                "account=" + account + ",roleId=" + roleId
+                        + (superiorEmployeeId == null ? ""
+                        : ",superiorEmployeeId=" + superiorEmployeeId));
         return saved;
     }
 

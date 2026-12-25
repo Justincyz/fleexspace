@@ -23,6 +23,7 @@ import {
   type ExchangeRateRecord,
   pageErrorText,
 } from '@fleex/shared'
+import { useDirtyFormDialog } from '@fleex/ui-shell'
 import { session } from '../session'
 
 /**
@@ -108,6 +109,20 @@ const form = reactive<{ fromCurrency: string; toCurrency: string; rate: number |
   toCurrency: '',
   rate: null,
 })
+// 深挖二十六轮：维护汇率弹窗脏守卫（tracker+离开+关闭路；saving 时不关）
+const {
+  markClean: markRateClean,
+  onClosed: onRateClosed,
+  beforeClose: rateBeforeClose,
+  requestClose: requestCloseRate,
+} = useDirtyFormDialog(
+  () => (dialogVisible.value ? { ...form } : null),
+  {
+    leave: 'omp-exchange-rates-dirty-leave-dialog',
+    close: 'omp-exchange-rates-dirty-close-dialog',
+  },
+  { busy: () => saving.value },
+)
 
 function openCreate() {
   editingRow.value = null
@@ -116,6 +131,7 @@ function openCreate() {
   form.rate = null
   dialogError.value = ''
   dialogVisible.value = true
+  markRateClean()
 }
 
 function openEdit(row: ExchangeRateRecord) {
@@ -125,6 +141,7 @@ function openEdit(row: ExchangeRateRecord) {
   form.rate = row.rate
   dialogError.value = ''
   dialogVisible.value = true
+  markRateClean()
 }
 
 // mock 本地自增 id / 日志 id（种子最大值之后续编）
@@ -134,7 +151,10 @@ const mockLogs = ref<AuditLogRecord[]>(
   realMode ? [] : MOCK_EXCHANGE_RATE_LOGS.map((l) => ({ ...l })),
 )
 
+const saving = ref(false)
 async function saveRate() {
+  if (saving.value) return
+  saving.value = true
   dialogError.value = ''
   // 币种代码规范化（去空白 + 大写）后提交：与后端币对等值口径对齐
   const input = {
@@ -156,6 +176,7 @@ async function saveRate() {
         nextId: mockNextId,
         nextLogId: mockNextLogId,
         nowIso: new Date().toISOString(),
+        actor: session.result?.profile.account ?? 'omp-admin',
       })
       if (!result.ok || !result.value) {
         dialogError.value = `${pageErrorText(result)}`
@@ -169,9 +190,12 @@ async function saveRate() {
         result.value.outcome.created ? '汇率已新建' : '汇率已更新（同币对原地更新）',
       )
     }
+    markRateClean()
     dialogVisible.value = false
   } catch (error) {
     dialogError.value = errorText(error)
+  } finally {
+    saving.value = false
   }
 }
 
@@ -199,6 +223,7 @@ async function removeRate(row: ExchangeRateRecord) {
       const result = deleteExchangeRateLocal(mockRows.value, row.id, {
         nextLogId: mockNextLogId,
         nowIso: new Date().toISOString(),
+        actor: session.result?.profile.account ?? 'omp-admin',
       })
       if (!result.ok || !result.value) {
         pageError.value = `${pageErrorText(result)}`
@@ -389,6 +414,8 @@ function resetLogFilters() {
       "
       width="520px"
       data-testid="omp-exchange-rates-dialog"
+      :before-close="rateBeforeClose"
+      @closed="onRateClosed"
     >
       <el-alert
         v-if="dialogError"
@@ -428,10 +455,19 @@ function resetLogFilters() {
         维护动作记入操作日志。
       </p>
       <template #footer>
-        <el-button data-testid="omp-exchange-rates-dialog-cancel" @click="dialogVisible = false">
+        <el-button
+          data-testid="omp-exchange-rates-dialog-cancel"
+          @click="requestCloseRate(() => (dialogVisible = false))"
+        >
           取消
         </el-button>
-        <el-button type="primary" data-testid="omp-exchange-rates-dialog-confirm" @click="saveRate">
+        <el-button
+          type="primary"
+          :loading="saving"
+          :disabled="saving"
+          data-testid="omp-exchange-rates-dialog-confirm"
+          @click="saveRate"
+        >
           保存
         </el-button>
       </template>

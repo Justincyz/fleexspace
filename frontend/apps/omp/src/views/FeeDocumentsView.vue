@@ -42,6 +42,7 @@ import {
   type ResponsibilityActor,
   pageErrorText,
 } from '@fleex/shared'
+import { useDirtyFormDialog } from '@fleex/ui-shell'
 import { session } from '../session'
 
 /** #34 业务费用列表 + 费用单详情（费用详情/成本详情双页签、手动调整入口、重新计费） */
@@ -74,6 +75,16 @@ const costLines = computed(() => detail.value?.lines.filter((l) => l.side === 'C
 // ---- 手动调整（增值服务勾选 + 人工增减行；调整后不可重新计费须明示并二次确认） ----
 const adjustVisible = ref(false)
 const adjustForm = reactive({ feeItemId: '', qty: 1, name: '', amount: '' })
+// 深挖二十六轮：手动调整弹窗脏守卫（tracker+离开+关闭路）
+const {
+  markClean: markAdjustClean,
+  onClosed: onAdjustClosed,
+  beforeClose: adjustBeforeClose,
+  requestClose: requestCloseAdjust,
+} = useDirtyFormDialog(() => (adjustVisible.value ? { ...adjustForm } : null), {
+  leave: 'omp-fee-documents-adjust-dirty-leave-dialog',
+  close: 'omp-fee-documents-adjust-dirty-close-dialog',
+})
 const valueAddedItems = MOCK_FEE_ITEMS.filter((f) => f.category === '增值服务' && f.enabled)
 
 function openAdjust(doc: FeeDocumentRecord) {
@@ -84,6 +95,7 @@ function openAdjust(doc: FeeDocumentRecord) {
   adjustForm.name = ''
   adjustForm.amount = ''
   adjustVisible.value = true
+  markAdjustClean()
 }
 
 async function submitAdjust() {
@@ -106,6 +118,7 @@ async function submitAdjust() {
     })
     docs.value = docs.value.map((d) => (d.docNo === next.docNo ? next : d))
     detail.value = next
+    markAdjustClean()
     adjustVisible.value = false
     ElMessage.success(`已调整：${ADJUSTMENT_WARNING}`)
   } catch (e) {
@@ -123,7 +136,7 @@ const realMode = isRealApiMode()
 const actor = computed<ResponsibilityActor>(() => {
   const permissions = session.result?.permissions ?? []
   return {
-    account: session.result?.profile.account ?? 'admin',
+    account: session.result?.profile.account ?? 'omp-admin',
     employeeId: null,
     permissions: !realMode && permissions.length === 0 ? ['OMP-10'] : permissions,
   }
@@ -222,6 +235,16 @@ const gfCreateForm = reactive({
   relatedDocNo: '',
   businessDate: todayString(),
 })
+// 深挖二十六轮：创建补入费用弹窗脏守卫（tracker+离开+关闭路）
+const {
+  markClean: markGfCreateClean,
+  onClosed: onGfCreateClosed,
+  beforeClose: gfCreateBeforeClose,
+  requestClose: requestCloseGfCreate,
+} = useDirtyFormDialog(() => (gfCreateVisible.value ? { ...gfCreateForm } : null), {
+  leave: 'omp-generic-fee-create-dirty-leave-dialog',
+  close: 'omp-generic-fee-create-dirty-close-dialog',
+})
 
 function openGenericFeeCreate() {
   gfCreateForm.customerKey = gfCustomerKey.value
@@ -232,6 +255,7 @@ function openGenericFeeCreate() {
   gfCreateForm.relatedDocNo = ''
   gfCreateForm.businessDate = todayString()
   gfCreateVisible.value = true
+  markGfCreateClean()
 }
 
 async function submitGenericFeeCreate() {
@@ -262,6 +286,7 @@ async function submitGenericFeeCreate() {
         relatedDocNo: gfCreateForm.relatedDocNo.trim() || null,
         businessDate: gfCreateForm.businessDate || null,
       })
+      markGfCreateClean()
       gfCreateVisible.value = false
       ElMessage.success(`通用费用记录 ${dto.docNo} 已记账（只记账不扣款，随账单汇集出账）`)
       gfCustomerKey.value = customerId
@@ -287,6 +312,7 @@ async function submitGenericFeeCreate() {
       },
       actor.value,
     )
+    markGfCreateClean()
     gfCreateVisible.value = false
     ElMessage.success(`通用费用记录 ${record.docNo} 已记账（只记账不扣款，随账单汇集出账）`)
     gfCustomerKey.value = record.customerCode
@@ -306,11 +332,22 @@ function openGenericFeeDetail(record: GenericFeeRecord) {
 
 const gfVoidVisible = ref(false)
 const gfVoidReason = ref('')
+// 深挖二十六轮：作废通用费用弹窗脏守卫（只看作废原因）
+const {
+  markClean: markGfVoidClean,
+  onClosed: onGfVoidClosed,
+  beforeClose: gfVoidBeforeClose,
+  requestClose: requestCloseGfVoid,
+} = useDirtyFormDialog(() => (gfVoidVisible.value ? { reason: gfVoidReason.value } : null), {
+  leave: 'omp-generic-fee-void-dirty-leave-dialog',
+  close: 'omp-generic-fee-void-dirty-close-dialog',
+})
 const gfVoidTarget = ref<GenericFeeRecord | null>(null)
 function openGenericFeeVoid(record: GenericFeeRecord) {
   gfVoidTarget.value = record
   gfVoidReason.value = ''
   gfVoidVisible.value = true
+  markGfVoidClean()
 }
 
 async function submitGenericFeeVoid() {
@@ -320,6 +357,7 @@ async function submitGenericFeeVoid() {
   if (realMode) {
     try {
       await voidOmpGenericFeeRecord(getApiClient(), target.id, gfVoidReason.value.trim() || null)
+      markGfVoidClean()
       gfVoidVisible.value = false
       ElMessage.success(`通用费用记录 ${target.docNo} 已作废（终态不可恢复）`)
       await loadGenericFees()
@@ -336,6 +374,7 @@ async function submitGenericFeeVoid() {
       actor.value,
       new Date().toISOString(),
     )
+    markGfVoidClean()
     gfVoidVisible.value = false
     ElMessage.success(`通用费用记录 ${target.docNo} 已作废（终态不可恢复）`)
     await loadGenericFees()
@@ -581,6 +620,8 @@ function runRecalculate(doc: FeeDocumentRecord) {
       title="创建补入费用"
       width="520px"
       data-testid="omp-generic-fee-create-dialog"
+      :before-close="gfCreateBeforeClose"
+      @closed="onGfCreateClosed"
     >
       <el-alert
         type="info"
@@ -664,7 +705,7 @@ function runRecalculate(doc: FeeDocumentRecord) {
       <template #footer>
         <el-button
           data-testid="omp-generic-fee-create-dialog-cancel"
-          @click="gfCreateVisible = false"
+          @click="requestCloseGfCreate(() => (gfCreateVisible = false))"
           >取消</el-button
         >
         <el-button
@@ -712,6 +753,8 @@ function runRecalculate(doc: FeeDocumentRecord) {
       title="作废通用费用记录"
       width="460px"
       data-testid="omp-generic-fee-void-dialog"
+      :before-close="gfVoidBeforeClose"
+      @closed="onGfVoidClosed"
     >
       <el-alert
         type="warning"
@@ -729,7 +772,9 @@ function runRecalculate(doc: FeeDocumentRecord) {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button data-testid="omp-generic-fee-void-dialog-cancel" @click="gfVoidVisible = false"
+        <el-button
+          data-testid="omp-generic-fee-void-dialog-cancel"
+          @click="requestCloseGfVoid(() => (gfVoidVisible = false))"
           >取消</el-button
         >
         <el-button
@@ -814,6 +859,8 @@ function runRecalculate(doc: FeeDocumentRecord) {
       title="手动调整"
       width="520px"
       data-testid="omp-fee-documents-adjust-dialog"
+      :before-close="adjustBeforeClose"
+      @closed="onAdjustClosed"
     >
       <el-alert
         type="warning"
@@ -857,7 +904,7 @@ function runRecalculate(doc: FeeDocumentRecord) {
       <template #footer>
         <el-button
           data-testid="omp-fee-documents-adjust-dialog-cancel"
-          @click="adjustVisible = false"
+          @click="requestCloseAdjust(() => (adjustVisible = false))"
           >取消</el-button
         >
         <el-button

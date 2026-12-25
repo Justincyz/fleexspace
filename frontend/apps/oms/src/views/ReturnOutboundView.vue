@@ -87,6 +87,16 @@ const STATUS_OPTIONS = ['FORECAST', 'RECEIVED', 'COUNTING', 'COUNTED', 'PROCESSE
 // 处置状态名称解析集（RETURN_LINE 面；real 回读、mock 本地集，§37 同路）
 // ---------------------------------------------------------------------------
 
+/** 深挖二十二轮：处置状态集/业务仓库/产品目录失败独立收集并入 list-error，
+ * 刷新失败保留旧目录，不吞成空集退化标签 */
+const directoryErrors = ref<Record<string, string>>({})
+const directoryError = computed(() => Object.values(directoryErrors.value).join('；'))
+function setDirectoryError(key: string, message: string | null) {
+  const next = { ...directoryErrors.value }
+  if (message) next[key] = message
+  else delete next[key]
+  directoryErrors.value = next
+}
 const dispositionStates = ref<OmsDispositionStateDto[]>(
   realMode ? [] : [...MOCK_OMS_RETURN_DISPOSITION_STATES],
 )
@@ -94,8 +104,9 @@ const dispositionStates = ref<OmsDispositionStateDto[]>(
 async function loadDispositionStates() {
   try {
     dispositionStates.value = await listOmsDispositionStates(getApiClient(), 'RETURN_LINE')
-  } catch {
-    dispositionStates.value = []
+    setDirectoryError('dispositionStates', null)
+  } catch (error) {
+    setDirectoryError('dispositionStates', `处置状态集目录加载失败：${errText(error)}`)
   }
 }
 
@@ -129,8 +140,9 @@ const mockWarehouses = computed(() => session.result?.warehouses ?? [])
 async function loadBusinessWarehouses() {
   try {
     businessWarehouses.value = await listOmsBusinessWarehouses(getApiClient())
-  } catch {
-    businessWarehouses.value = []
+    setDirectoryError('businessWarehouses', null)
+  } catch (error) {
+    setDirectoryError('businessWarehouses', `业务仓库目录加载失败：${errText(error)}`)
   }
 }
 
@@ -139,14 +151,16 @@ const skuByProductId = ref(new Map<number, string>())
 let productDirectoryLoaded = false
 async function ensureProductDirectory() {
   if (productDirectoryLoaded) return
-  productDirectoryLoaded = true
   const { customerId } = apiContext.value
   if (customerId === undefined) return
   try {
     const products = await listOmsProducts(getApiClient(), customerId)
     skuByProductId.value = new Map(products.map((p) => [p.id, p.sku]))
-  } catch {
-    skuByProductId.value = new Map()
+    // 深挖十九轮：成功后才置已加载（此前失败永久缓存空目录、SKU 恒 #id）
+    productDirectoryLoaded = true
+    setDirectoryError('products', null)
+  } catch (error) {
+    setDirectoryError('products', `产品目录加载失败：${errText(error)}`)
   }
 }
 
@@ -425,10 +439,10 @@ onMounted(async () => {
     </div>
 
     <el-alert
-      v-if="listError"
+      v-if="listError || directoryError"
       type="error"
       :closable="false"
-      :title="listError"
+      :title="[listError, directoryError].filter(Boolean).join('；')"
       data-testid="oms-return-outbound-list-error"
       class="list-error"
     />

@@ -27,7 +27,7 @@ import {
   createDirtyTracker,
   pageErrorText,
 } from '@fleex/shared'
-import { useDirtyLeaveGuard } from '@fleex/ui-shell'
+import { useDirtyDialogClose, useDirtyFormDialog, useDirtyLeaveGuard } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 
 /**
@@ -105,9 +105,15 @@ const form = reactive({
 })
 
 const dirtyTracker = createDirtyTracker(form)
+const isProductDialogDirty = () => dirtyTracker.isDirty(form)
 useDirtyLeaveGuard(
-  () => dialogVisible.value && dirtyTracker.isDirty(form),
+  () => dialogVisible.value && isProductDialogDirty(),
   'oms-products-dirty-leave-dialog',
+)
+// 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
+const { beforeClose: productBeforeClose, requestClose: requestCloseProduct } = useDirtyDialogClose(
+  isProductDialogDirty,
+  'oms-products-dirty-close-dialog',
 )
 
 function openCreate() {
@@ -298,11 +304,33 @@ const comboForm = reactive({
 /** mock 模式组合子件本地记录（real 模式展开走服务端 /expand 面） */
 const mockComboComponents = ref<Record<string, { productId: string; qtyPerCombo: number }[]>>({})
 
+// 深挖二十六轮：新建组合产品弹窗脏守卫（snapshot 排除 visible/选项源 products）
+const {
+  markClean: markComboClean,
+  onClosed: onComboClosed,
+  beforeClose: comboBeforeClose,
+  requestClose: requestCloseCombo,
+} = useDirtyFormDialog(
+  () =>
+    comboDialog.value
+      ? {
+          sku: comboForm.sku,
+          name: comboForm.name,
+          components: comboForm.components.map((c) => ({ ...c })),
+        }
+      : null,
+  {
+    leave: 'oms-products-combo-dirty-leave-dialog',
+    close: 'oms-products-combo-dirty-close-dialog',
+  },
+)
+
 function openComboCreate() {
   comboForm.sku = ''
   comboForm.name = ''
   comboForm.components = [{ productId: '', qtyPerCombo: 1 }]
   comboDialog.value = true
+  markComboClean()
 }
 
 async function saveCombo() {
@@ -335,6 +363,7 @@ async function saveCombo() {
       )
       products.value.unshift(omsProductFromDto(dto, { customerCode: customerCode.value }))
       ElMessage.success('组合产品已创建')
+      markComboClean()
       comboDialog.value = false
     } catch (error) {
       ElMessage.error(errorText(error))
@@ -365,6 +394,7 @@ async function saveCombo() {
   })
   mockComboComponents.value[id] = components.map((c) => ({ ...c }))
   ElMessage.success('组合产品已创建')
+  markComboClean()
   comboDialog.value = false
 }
 
@@ -552,6 +582,7 @@ function statusTagType(status: ProductStatus): 'success' | 'warning' | 'danger' 
       :title="editingId === null ? '新建产品' : '编辑产品'"
       width="560px"
       data-testid="oms-products-dialog"
+      :before-close="productBeforeClose"
     >
       <el-form :model="form" label-width="90px">
         <el-form-item label="SKU">
@@ -610,7 +641,9 @@ function statusTagType(status: ProductStatus): 'success' | 'warning' | 'danger' 
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button data-testid="oms-products-dialog-cancel" @click="dialogVisible = false"
+        <el-button
+          data-testid="oms-products-dialog-cancel"
+          @click="requestCloseProduct(() => (dialogVisible = false))"
           >取消</el-button
         >
         <el-button type="primary" data-testid="oms-products-dialog-confirm" @click="saveProduct"
@@ -624,6 +657,8 @@ function statusTagType(status: ProductStatus): 'success' | 'warning' | 'danger' 
       title="新建组合产品"
       width="560px"
       data-testid="oms-products-combo-dialog"
+      :before-close="comboBeforeClose"
+      @closed="onComboClosed"
     >
       <el-form label-width="90px">
         <el-form-item label="SKU">
@@ -673,7 +708,9 @@ function statusTagType(status: ProductStatus): 'success' | 'warning' | 'danger' 
         子件须为同客户普通产品、用量为正；组合本体不产生独立库存行（TC-WP02-005）。
       </p>
       <template #footer>
-        <el-button data-testid="oms-products-combo-dialog-cancel" @click="comboDialog = false"
+        <el-button
+          data-testid="oms-products-combo-dialog-cancel"
+          @click="requestCloseCombo(() => (comboDialog = false))"
           >取消</el-button
         >
         <el-button type="primary" data-testid="oms-products-combo-dialog-confirm" @click="saveCombo"

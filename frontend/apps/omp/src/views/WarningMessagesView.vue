@@ -28,6 +28,16 @@ const realMode = isRealApiMode()
 const warnings = ref<WarningMessageRecord[]>(realMode ? [] : structuredClone(MOCK_WARNING_MESSAGES))
 const unhandled = computed(() => unhandledWarningCount(warnings.value))
 const loadError = ref('')
+/** 深挖二十二轮：客户目录失败独立收集落既有错误区，刷新失败保留旧目录 */
+const directoryErrors = ref<Record<string, string>>({})
+const directoryError = computed(() => Object.values(directoryErrors.value).join('；'))
+function setDirectoryError(key: string, message: string | null) {
+  const next = { ...directoryErrors.value }
+  if (message) next[key] = message
+  else delete next[key]
+  directoryErrors.value = next
+}
+
 const customerDirectory = ref<Map<number, string>>(new Map())
 
 const filters = reactive<{ customer: string; warningType: string; handled: '' | 'true' | 'false' }>(
@@ -63,15 +73,26 @@ async function load() {
   loadError.value = ''
   const client = getApiClient()
   try {
+    let mainError: unknown = null
     const [dtos, customers] = await Promise.all([
       listWarnings(client, {
         customerId: resolveCustomerId(),
         warningType: filters.warningType || undefined,
         handled: filters.handled === '' ? undefined : filters.handled === 'true',
+      }).catch((error: unknown) => {
+        mainError = error
+        return null
       }),
-      listOmpCustomers(client).catch(() => []),
+      listOmpCustomers(client).catch((error: unknown) => {
+        setDirectoryError('customers', `客户目录加载失败：${pageErrorText(error)}`)
+        return null
+      }),
     ])
-    customerDirectory.value = customerCodeDirectory(customers)
+    if (customers) {
+      customerDirectory.value = customerCodeDirectory(customers)
+      setDirectoryError('customers', null)
+    }
+    if (!dtos) throw mainError
     warnings.value = dtos.map((dto) => warningEventToRecord(dto, customerDirectory.value))
   } catch (error) {
     loadError.value = pageErrorText(error)
@@ -138,8 +159,8 @@ onMounted(() => {
       >
     </div>
     <el-alert
-      v-if="loadError"
-      :title="loadError"
+      v-if="loadError || directoryError"
+      :title="[loadError, directoryError].filter(Boolean).join('；')"
       type="error"
       :closable="false"
       class="load-error"

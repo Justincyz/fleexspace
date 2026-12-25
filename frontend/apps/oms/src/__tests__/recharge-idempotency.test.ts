@@ -126,7 +126,9 @@ describe('OMS 充值 real 模式幂等键（契约 v1.0.36）', () => {
     await settle()
     byTestId('oms-recharge-submit').click()
     await settle()
-    // 成功后同载荷再充一笔：换新键
+    // 成功后表单已清（深挖十九轮防双击落第二单）：同载荷再充一笔须重填，换新键
+    setInput('oms-recharge-amount-input', '100.5')
+    setInput('oms-recharge-serial-input', 'BANK-1')
     byTestId('oms-recharge-submit').click()
     await settle()
 

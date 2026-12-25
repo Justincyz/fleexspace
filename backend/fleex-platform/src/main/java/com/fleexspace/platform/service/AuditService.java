@@ -33,10 +33,11 @@ public class AuditService {
     public static final String CATEGORY_OPERATION = "OPERATION";
     private static final Set<String> CATEGORIES = Set.of(CATEGORY_BATCH,
             CATEGORY_CONFIGURATION, CATEGORY_CONNECTION, CATEGORY_OPERATION);
+    // 深挖十八轮：驼峰复合键（authToken/bindToken/newPassword/secretKey/serialNo）
+    // 此前全漏——敏感词根前允许任意字母前缀，词根后允许复合后缀
     private static final String SENSITIVE_KEY =
-            "(?:password|passwd|pwd|secret|token|access[_-]?token|refresh[_-]?token|"
-                    + "api[_-]?key|app[_-]?secret|webhook[_-]?secret|callback[_-]?secret|"
-                    + "client[_-]?secret|private[_-]?key|credential|authorization)";
+            "[A-Za-z0-9_-]*?(?:password|passwd|pwd|secret|token|api[_-]?key|private[_-]?key"
+                    + "|credential|authorization|serial[_-]?no)[A-Za-z0-9_-]*";
     private static final Pattern JSON_SENSITIVE = Pattern.compile(
             "(?i)(\"" + SENSITIVE_KEY + "\"\\s*:\\s*\")[^\"]*(\")");
     private static final Pattern KV_SENSITIVE = Pattern.compile(
@@ -80,7 +81,9 @@ public class AuditService {
     /**
      * 审计日志只读查询：按租户隔离，category / actorType / keyword 与既有
      * targetType / targetId / action / actorAccount / 时间窗均为可选筛选；
-     * keyword 对动作、对象、操作者与脱敏后 detail 做不分大小写包含匹配。
+     * keyword 对动作、对象、操作者做不分大小写包含匹配（深挖二十轮：不再搜
+     * detail 列——存量行 detail 未脱敏改写，按原文子串搜等于敏感值存在性预言机；
+     * 回读脱敏兜不住搜索命中与否的泄露）。
      * page 0 起、size 1~200，参数非法直接拒绝不静默钳制。
      */
     @Transactional(readOnly = true)
@@ -138,8 +141,7 @@ public class AuditService {
                         cb.like(cb.lower(root.get("action")), pattern, '\\'),
                         cb.like(cb.lower(cb.coalesce(root.get("targetType"), "")), pattern, '\\'),
                         cb.like(cb.lower(cb.coalesce(root.get("targetId"), "")), pattern, '\\'),
-                        cb.like(cb.lower(cb.coalesce(root.get("actorAccount"), "")), pattern, '\\'),
-                        cb.like(cb.lower(cb.coalesce(root.get("detail"), "")), pattern, '\\')));
+                        cb.like(cb.lower(cb.coalesce(root.get("actorAccount"), "")), pattern, '\\')));
             }
             return cb.and(predicates.toArray(new Predicate[0]));
         };
@@ -154,16 +156,17 @@ public class AuditService {
                            String action, String targetType, String targetId, String detail) {
         AuditLog log = new AuditLog();
         log.setTenantId(tenantId);
-        log.setActorType(actorType);
-        log.setActorAccount(actorAccount);
-        log.setAction(action);
+        // 深挖十八轮：actor/target 此前不截断，超列长使审计插入失败整单回滚
+        log.setActorType(truncate(actorType, 16));
+        log.setActorAccount(truncate(actorAccount, 64));
+        log.setAction(truncate(action, 64));
         log.setCategory(classify(action, targetType));
-        log.setTargetType(targetType);
-        log.setTargetId(targetId);
+        log.setTargetType(truncate(targetType, 64));
+        log.setTargetId(truncate(targetId, 64));
         String sanitized = sanitize(detail);
         log.setDetail(sanitized == null || sanitized.length() <= 1024
                 ? sanitized : sanitized.substring(0, 1024));
-        log.setCreatedBy(actorAccount);
+        log.setCreatedBy(truncate(actorAccount, 64));
         return repository.save(log);
     }
 
@@ -174,8 +177,8 @@ public class AuditService {
         if (a.startsWith("BATCH_") || a.contains("_BATCH_") || t.contains("BATCH")) {
             return CATEGORY_BATCH;
         }
-        if (a.contains("ROLE")) {
-            // 角色权限变更属配置变更；须先于 PLATFORM_ 连接判定（PLATFORM_ROLE_* 非平台连接）
+        if (a.contains("ROLE") || a.contains("ORDER_RULE")) {
+            // 角色权限/平台订单规则属配置变更；须先于 PLATFORM_ 连接判定
             return CATEGORY_CONFIGURATION;
         }
         if (a.contains("CONNECTION") || a.startsWith("PLATFORM_")
@@ -183,10 +186,13 @@ public class AuditService {
             return CATEGORY_CONNECTION;
         }
         if (a.contains("CONFIG") || a.contains("SETTING") || a.contains("ROUTING")
-                || a.contains("ZONE") || a.contains("EXCHANGE_RATE") || a.contains("BRAND")
-                || a.contains("DASHBOARD") || a.contains("WARNING_RULE")
-                || a.contains("SYNC_SETTINGS") || t.contains("CONFIG")
-                || t.contains("SETTING") || t.contains("ROUTING")) {
+                || a.contains("ZONE") || a.contains("LOCATION") || a.contains("EXCHANGE_RATE")
+                || a.contains("BRAND") || a.contains("DASHBOARD") || a.contains("WARNING_RULE")
+                || a.contains("SYNC_SETTINGS") || a.contains("FEE_ITEM")
+                || a.contains("PRICING_PLAN") || a.contains("DISPOSITION_STATE")
+                || a.contains("DATA_SCOPE") || a.contains("WAREHOUSE_SCOPE")
+                || a.contains("RENT_TABLE") || a.contains("FREIGHT")
+                || t.contains("CONFIG") || t.contains("SETTING") || t.contains("ROUTING")) {
             return CATEGORY_CONFIGURATION;
         }
         return CATEGORY_OPERATION;
@@ -200,6 +206,10 @@ public class AuditService {
         String out = JSON_SENSITIVE.matcher(detail).replaceAll("$1[REDACTED]$2");
         out = KV_SENSITIVE.matcher(out).replaceAll("$1[REDACTED]");
         return BEARER.matcher(out).replaceAll("$1 [REDACTED]");
+    }
+
+    private static String truncate(String value, int max) {
+        return value == null || value.length() <= max ? value : value.substring(0, max);
     }
 
     private static String blankToNull(String value) {

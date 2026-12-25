@@ -124,6 +124,9 @@ describe('WMS 入库单列表联调 real 模式', { timeout: 30000 }, () => {
   it('列表拉取：请求路径/参数与契约 v1.0.2 对齐，目录回填客户代码、状态标签映射', async () => {
     const fetchMock = vi.fn(async (input: string, _init?: RequestInit) => {
       void _init
+      if (input.includes('/api/wms/inbound-settings')) {
+        return jsonResponse(ok({ warehouseId: 21, allowOverReceipt: false }))
+      }
       if (input.includes('/api/wms/inbound-orders')) {
         return jsonResponse(
           ok([
@@ -166,6 +169,9 @@ describe('WMS 入库单列表联调 real 模式', { timeout: 30000 }, () => {
 
   it('状态筛选：前端状态码映射为后端枚举名作为 status 参数重新拉取并重渲染', async () => {
     const fetchMock = vi.fn(async (input: string) => {
+      if (input.includes('/api/wms/inbound-settings')) {
+        return jsonResponse(ok({ warehouseId: 21, allowOverReceipt: false }))
+      }
       if (input.includes('status=RECEIVING')) {
         return jsonResponse(
           ok([
@@ -215,6 +221,9 @@ describe('WMS 入库单列表联调 real 模式', { timeout: 30000 }, () => {
 
   it('行级详情：选中单据拉详情端点，明细行三量回填列表行与录入区，差异行同源呈现', async () => {
     const fetchMock = vi.fn(async (input: string) => {
+      if (input.includes('/api/wms/inbound-settings')) {
+        return jsonResponse(ok({ warehouseId: 21, allowOverReceipt: false }))
+      }
       if (input.includes('/api/wms/inbound-orders/41')) {
         return jsonResponse(
           ok({
@@ -294,7 +303,11 @@ describe('WMS 入库单列表联调 real 模式', { timeout: 30000 }, () => {
             400,
           )
         }
+        if (input.includes('/api/wms/inbound-settings')) {
+          return jsonResponse(ok({ warehouseId: 21, allowOverReceipt: false }))
+        }
         if (input.includes('/api/wms/customers')) return jsonResponse(ok([]))
+        if (input.includes('/api/wms/products')) return jsonResponse(ok([]))
         throw new Error(`未预期的请求: ${input}`)
       }),
     )

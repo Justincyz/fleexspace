@@ -18,6 +18,7 @@ import {
   type BoxTypeRecord,
   pageErrorText,
 } from '@fleex/shared'
+import { useDirtyFormDialog } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 
 /**
@@ -73,10 +74,22 @@ const form = reactive<BoxTypeInput>({
   weightKg: 0,
 })
 
+// 深挖二十六轮：新建/编辑箱型弹窗脏守卫（snapshot 排除 visible/editingId）
+const {
+  markClean: markBoxTypeClean,
+  onClosed: onBoxTypeClosed,
+  beforeClose: boxTypeBeforeClose,
+  requestClose: requestCloseBoxType,
+} = useDirtyFormDialog(() => (dialogVisible.value ? { ...form } : null), {
+  leave: 'oms-box-types-dirty-leave-dialog',
+  close: 'oms-box-types-dirty-close-dialog',
+})
+
 function openCreate() {
   editingId.value = null
   Object.assign(form, { barcode: '', name: '', lengthCm: 0, widthCm: 0, heightCm: 0, weightKg: 0 })
   dialogVisible.value = true
+  markBoxTypeClean()
 }
 
 function openEdit(row: BoxTypeRecord) {
@@ -90,6 +103,7 @@ function openEdit(row: BoxTypeRecord) {
     weightKg: row.weightKg,
   })
   dialogVisible.value = true
+  markBoxTypeClean()
 }
 
 async function saveBoxType() {
@@ -123,6 +137,7 @@ async function saveBoxType() {
           boxTypes.value[idx] = boxTypeFromDto(dto, { customerCode: customerCode.value })
         ElMessage.success('箱型已保存')
       }
+      markBoxTypeClean()
       dialogVisible.value = false
     } catch (error) {
       ElMessage.error(errorText(error))
@@ -146,6 +161,7 @@ async function saveBoxType() {
     if (idx >= 0) boxTypes.value[idx] = result.value
     ElMessage.success('箱型已保存')
   }
+  markBoxTypeClean()
   dialogVisible.value = false
 }
 
@@ -245,6 +261,8 @@ async function removeBoxType(row: BoxTypeRecord) {
       :title="editingId === null ? '新建箱型' : '编辑箱型'"
       width="520px"
       data-testid="oms-box-types-dialog"
+      :before-close="boxTypeBeforeClose"
+      @closed="onBoxTypeClosed"
     >
       <el-form :model="form" label-width="90px">
         <el-form-item label="箱条码">
@@ -287,7 +305,9 @@ async function removeBoxType(row: BoxTypeRecord) {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button data-testid="oms-box-types-dialog-cancel" @click="dialogVisible = false"
+        <el-button
+          data-testid="oms-box-types-dialog-cancel"
+          @click="requestCloseBoxType(() => (dialogVisible = false))"
           >取消</el-button
         >
         <el-button type="primary" data-testid="oms-box-types-dialog-confirm" @click="saveBoxType"

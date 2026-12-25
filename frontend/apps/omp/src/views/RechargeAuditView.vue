@@ -28,6 +28,8 @@ import {
   type RechargeVoucherAttachment,
   pageErrorText,
 } from '@fleex/shared'
+import { useDirtyFormDialog } from '@fleex/ui-shell'
+import { session } from '../session'
 
 /**
  * 充值审核：待审更正（OCR 误读）→ 通过入账 / 驳回不入账（终态、无流水、
@@ -62,12 +64,23 @@ function replace(next: RechargeRecord) {
 
 const correctVisible = ref(false)
 const correctForm = reactive({ amount: '', serialNo: '' })
+// 深挖二十六轮：审核前更正弹窗脏守卫（tracker+离开+关闭路）
+const {
+  markClean: markCorrectClean,
+  onClosed: onCorrectClosed,
+  beforeClose: correctBeforeClose,
+  requestClose: requestCloseCorrect,
+} = useDirtyFormDialog(() => (correctVisible.value ? { ...correctForm } : null), {
+  leave: 'omp-recharge-audit-correct-dirty-leave-dialog',
+  close: 'omp-recharge-audit-correct-dirty-close-dialog',
+})
 const active = ref<RechargeRecord | null>(null)
 function openCorrect(r: RechargeRecord) {
   active.value = r
   correctForm.amount = r.amount
   correctForm.serialNo = r.serialNo ?? ''
   correctVisible.value = true
+  markCorrectClean()
 }
 async function runCorrect() {
   if (!active.value) return
@@ -78,6 +91,7 @@ async function runCorrect() {
         ? await correctOmpRecharge(getApiClient(), active.value.id, patch)
         : correctRecharge(active.value, patch),
     )
+    markCorrectClean()
     correctVisible.value = false
     ElMessage.success('已更正（审核前可改金额/流水号）')
   } catch (e) {
@@ -96,7 +110,11 @@ async function runApprove(r: RechargeRecord) {
       MOCK_CUSTOMER_BALANCES.find(
         (b) => b.customerCode === r.customerCode && b.currency === r.currency,
       )?.balance ?? '0.000000'
-    const { recharge, flow } = approveRecharge(r, tail, 'omp.admin')
+    const { recharge, flow } = approveRecharge(
+      r,
+      tail,
+      session.result?.profile.account ?? 'omp-admin',
+    )
     replace(recharge)
     ElMessage.success(`已入账：流水 ${flow.refDocNo}，入账后余额 ${formatMoney(flow.balanceAfter)}`)
   } catch (e) {
@@ -106,10 +124,21 @@ async function runApprove(r: RechargeRecord) {
 
 const rejectVisible = ref(false)
 const rejectNote = ref('')
+// 深挖二十六轮：驳回充值弹窗脏守卫（只看驳回原因；voucher 清单不接）
+const {
+  markClean: markRejectClean,
+  onClosed: onRejectClosed,
+  beforeClose: rejectBeforeClose,
+  requestClose: requestCloseReject,
+} = useDirtyFormDialog(() => (rejectVisible.value ? { note: rejectNote.value } : null), {
+  leave: 'omp-recharge-audit-reject-dirty-leave-dialog',
+  close: 'omp-recharge-audit-reject-dirty-close-dialog',
+})
 function openReject(r: RechargeRecord) {
   active.value = r
   rejectNote.value = ''
   rejectVisible.value = true
+  markRejectClean()
 }
 async function runReject() {
   if (!active.value) return
@@ -119,6 +148,7 @@ async function runReject() {
         ? await rejectOmpRecharge(getApiClient(), active.value.id, rejectNote.value)
         : rejectRecharge(active.value, rejectNote.value),
     )
+    markRejectClean()
     rejectVisible.value = false
     ElMessage.success('已驳回：不入账、无流水')
   } catch (e) {
@@ -253,6 +283,8 @@ async function runVoucherDownload(att: RechargeVoucherAttachment) {
       title="审核前更正"
       width="460px"
       data-testid="omp-recharge-audit-correct-dialog"
+      :before-close="correctBeforeClose"
+      @closed="onCorrectClosed"
     >
       <el-form label-width="80px">
         <el-form-item label="金额">
@@ -265,7 +297,7 @@ async function runVoucherDownload(att: RechargeVoucherAttachment) {
       <template #footer>
         <el-button
           data-testid="omp-recharge-audit-correct-dialog-cancel"
-          @click="correctVisible = false"
+          @click="requestCloseCorrect(() => (correctVisible = false))"
           >取消</el-button
         >
         <el-button
@@ -282,6 +314,8 @@ async function runVoucherDownload(att: RechargeVoucherAttachment) {
       title="驳回充值"
       width="420px"
       data-testid="omp-recharge-audit-reject-dialog"
+      :before-close="rejectBeforeClose"
+      @closed="onRejectClosed"
     >
       <el-input
         v-model="rejectNote"
@@ -291,7 +325,7 @@ async function runVoucherDownload(att: RechargeVoucherAttachment) {
       <template #footer>
         <el-button
           data-testid="omp-recharge-audit-reject-dialog-cancel"
-          @click="rejectVisible = false"
+          @click="requestCloseReject(() => (rejectVisible = false))"
           >取消</el-button
         >
         <el-button

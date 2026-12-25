@@ -29,7 +29,7 @@ import {
   type WarehouseRecord,
   type ZoneRecord,
 } from '@fleex/shared'
-import { useDirtyLeaveGuard } from '@fleex/ui-shell'
+import { useDirtyDialogClose, useDirtyFormDialog, useDirtyLeaveGuard } from '@fleex/ui-shell'
 import { confirmBox } from '../confirm'
 
 /**
@@ -82,10 +82,14 @@ const form = reactive<WarehouseRecord>({
 
 // 深挖九轮：仓库编辑弹窗脏守卫
 const warehouseDirtyTracker = createDirtyTracker(form)
+const isWarehouseDirty = () => warehouseDirtyTracker.isDirty(form)
 useDirtyLeaveGuard(
-  () => dialogVisible.value && warehouseDirtyTracker.isDirty(form),
+  () => dialogVisible.value && isWarehouseDirty(),
   'omp-warehouse-dirty-leave-dialog',
 )
+// 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
+const { beforeClose: warehouseBeforeClose, requestClose: requestCloseWarehouse } =
+  useDirtyDialogClose(isWarehouseDirty, 'omp-warehouse-dirty-close-dialog')
 
 function openCreate() {
   editingCode.value = null
@@ -124,6 +128,8 @@ async function saveWarehouse() {
         })
         warehouses.value.push(warehouseRecordFromDto(dto))
         ElMessage.success('仓库已创建')
+        // 深挖二十四轮：保存成功关窗前 markClean，防再开/点 X 误报
+        warehouseDirtyTracker.markClean(form)
         dialogVisible.value = false
       } catch (error) {
         ElMessage.error(pageErrorText(error))
@@ -151,6 +157,8 @@ async function saveWarehouse() {
         })
         Object.assign(original, warehouseRecordFromDto(dto))
         ElMessage.success('仓库已保存')
+        // 深挖二十四轮：保存成功关窗前 markClean，防再开/点 X 误报
+        warehouseDirtyTracker.markClean(form)
         dialogVisible.value = false
       } catch (error) {
         ElMessage.error(pageErrorText(error))
@@ -160,6 +168,8 @@ async function saveWarehouse() {
     Object.assign(original, { ...form })
     ElMessage.success('仓库已保存')
   }
+  // 深挖二十四轮：保存成功关窗前 markClean，防再开/点 X 误报
+  warehouseDirtyTracker.markClean(form)
   dialogVisible.value = false
 }
 
@@ -246,10 +256,32 @@ const zoneDialogVisible = ref(false)
 const zoneForm = reactive({ code: '', type: '正品区' as ZoneRecord['type'] })
 const locationDialogVisible = ref(false)
 const locationForm = reactive({ zoneCode: '', code: '' })
+// 深挖二十六轮：新建库区/库位弹窗脏守卫（主 dialog 已接勿动）
+// 库区弹窗守卫
+const {
+  markClean: markZoneClean,
+  onClosed: onZoneClosed,
+  beforeClose: zoneBeforeClose,
+  requestClose: requestCloseZone,
+} = useDirtyFormDialog(() => (zoneDialogVisible.value ? { ...zoneForm } : null), {
+  leave: 'omp-warehouse-zone-dirty-leave-dialog',
+  close: 'omp-warehouse-zone-dirty-close-dialog',
+})
+// 库位弹窗守卫
+const {
+  markClean: markLocationClean,
+  onClosed: onLocationClosed,
+  beforeClose: locationBeforeClose,
+  requestClose: requestCloseLocation,
+} = useDirtyFormDialog(() => (locationDialogVisible.value ? { ...locationForm } : null), {
+  leave: 'omp-warehouse-location-dirty-leave-dialog',
+  close: 'omp-warehouse-location-dirty-close-dialog',
+})
 
 function openCreateZone() {
   Object.assign(zoneForm, { code: '', type: '正品区' })
   zoneDialogVisible.value = true
+  markZoneClean()
 }
 
 async function saveZone() {
@@ -263,6 +295,7 @@ async function saveZone() {
         type: zoneForm.type === '次品区' ? 'DEFECTIVE' : 'POSITIVE',
       })
       ElMessage.success('库区已创建')
+      markZoneClean()
       zoneDialogVisible.value = false
       await loadRealZonesLocations()
     } catch (error) {
@@ -279,12 +312,14 @@ async function saveZone() {
   if (!result.ok) return ElMessage.error(pageErrorText(result))
   mockZones.value = [...mockZones.value]
   ElMessage.success('库区已创建')
+  markZoneClean()
   zoneDialogVisible.value = false
 }
 
 function openCreateLocation() {
   Object.assign(locationForm, { zoneCode: zones.value[0]?.code ?? '', code: '' })
   locationDialogVisible.value = true
+  markLocationClean()
 }
 
 async function saveLocation() {
@@ -299,6 +334,7 @@ async function saveLocation() {
         systemVirtual: false,
       })
       ElMessage.success('库位已创建')
+      markLocationClean()
       locationDialogVisible.value = false
       await loadRealZonesLocations()
     } catch (error) {
@@ -315,6 +351,7 @@ async function saveLocation() {
   if (!result.ok) return ElMessage.error(pageErrorText(result))
   mockLocations.value = [...mockLocations.value]
   ElMessage.success('库位已创建')
+  markLocationClean()
   locationDialogVisible.value = false
 }
 
@@ -514,6 +551,7 @@ async function deleteLocation(row: LocationRecord) {
       data-testid="omp-warehouse-dialog"
       :title="editingCode === null ? '新建仓库' : '编辑仓库'"
       width="520px"
+      :before-close="warehouseBeforeClose"
     >
       <el-form :model="form" label-width="90px">
         <el-form-item label="仓库编码">
@@ -559,7 +597,9 @@ async function deleteLocation(row: LocationRecord) {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button data-testid="omp-warehouse-dialog-cancel" @click="dialogVisible = false"
+        <el-button
+          data-testid="omp-warehouse-dialog-cancel"
+          @click="requestCloseWarehouse(() => (dialogVisible = false))"
           >取消</el-button
         >
         <el-button type="primary" data-testid="omp-warehouse-dialog-confirm" @click="saveWarehouse"
@@ -573,6 +613,8 @@ async function deleteLocation(row: LocationRecord) {
       data-testid="omp-warehouse-zone-dialog"
       title="新建库区"
       width="460px"
+      :before-close="zoneBeforeClose"
+      @closed="onZoneClosed"
     >
       <el-form :model="zoneForm" label-width="90px">
         <el-form-item label="库区编码">
@@ -586,7 +628,9 @@ async function deleteLocation(row: LocationRecord) {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button data-testid="omp-warehouse-zone-dialog-cancel" @click="zoneDialogVisible = false"
+        <el-button
+          data-testid="omp-warehouse-zone-dialog-cancel"
+          @click="requestCloseZone(() => (zoneDialogVisible = false))"
           >取消</el-button
         >
         <el-button type="primary" data-testid="omp-warehouse-zone-dialog-confirm" @click="saveZone"
@@ -600,6 +644,8 @@ async function deleteLocation(row: LocationRecord) {
       data-testid="omp-warehouse-location-dialog"
       title="新建库位"
       width="460px"
+      :before-close="locationBeforeClose"
+      @closed="onLocationClosed"
     >
       <el-form :model="locationForm" label-width="90px">
         <el-form-item label="所属库区">
@@ -618,7 +664,7 @@ async function deleteLocation(row: LocationRecord) {
       <template #footer>
         <el-button
           data-testid="omp-warehouse-location-dialog-cancel"
-          @click="locationDialogVisible = false"
+          @click="requestCloseLocation(() => (locationDialogVisible = false))"
           >取消</el-button
         >
         <el-button

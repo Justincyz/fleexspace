@@ -1,9 +1,26 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMP 管理后台 API
-  version: 1.0.55
+  version: 1.0.57
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.57（2026-12-25，深挖二十五轮容量含凭证体积，
+    backend/README §148）无操作增减（240 不变）：附件卷容量水位
+    usedBytes 口径合并充值凭证 READY+QUARANTINED 体积（同卷计量，
+    此前只计公告附件）；巡检审计 detail 补 announcementBytes/
+    voucherBytes 分项。需知会 Frontend（水位呈现口径）与 QA
+    （容量合并/双向互阻腿）。
+    变更记录：1.0.56（2026-12-24，深挖二十轮契约缺口，backend/README
+    §145，承接 frontend/README §114 登记）新增 1 个操作（239 → 240）：
+    POST /api/omp/customers/{id} 客户资料更新（name/company/country/
+    productReviewExempt/usableWarehouseIds/contactEmail/contactPhone；
+    null 维不改、空串清除可空维、名称空白 400、可用仓库须为本租户
+    真实仓库否则 400、软删客户 409、他租户 404；code/adminAccount/
+    status/余额/财务字段不在本面；审计 CUSTOMER_UPDATED 只落字段名）。
+    同批无操作增减：审计日志 keyword 不再搜 detail 原文列（存量未脱敏
+    行子串命中即敏感值存在性预言机），只搜动作/对象/操作者，回读仍
+    脱敏。需知会 Frontend（客户编辑 real 接线、审计关键词语义收窄）
+    与 QA（客户编辑腿、审计关键词腿）。
     变更记录：1.0.55（2026-12-22，WMS 契约缺口补面同批，
     backend/README §139）无操作增减（239 不变）：GET /api/omp/products
     产品目录行新增 lengthCm/widthCm/heightCm/weightKg（与 WMS 目录
@@ -886,6 +903,28 @@ paths:
       parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
       responses:
         '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+    post:
+      tags: [masterdata]
+      summary: 客户资料更新（深挖二十轮 v1.0.56 新增：null 维不改、空串清除可空维、名称空白 400、可用仓库须本租户真实仓库、软删 409；code/adminAccount/status/财务字段不在本面）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string, nullable: true, description: '客户名称（null 不改；空白回 400）'}
+                company: {type: string, nullable: true, description: '公司（null 不改；空串清除）'}
+                country: {type: string, nullable: true, description: '国家（null 不改；空串清除）'}
+                productReviewExempt: {type: boolean, nullable: true, description: '产品审核豁免（null 不改）'}
+                usableWarehouseIds: {type: array, items: {type: integer, format: int64}, nullable: true, description: '可用仓库 id 集（null 不改；非 null 全量替换，含非本租户仓库回 400）'}
+                contactEmail: {type: string, nullable: true, description: '客户联系邮箱（null 不改；空串清除）'}
+                contactPhone: {type: string, nullable: true, description: '客户联系电话（null 不改；空串清除）'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
   /api/omp/customers/{id}/status:
     post:
@@ -2770,7 +2809,7 @@ paths:
   /api/omp/announcements/attachment-capacity:
     get:
       tags: [platform]
-      summary: 附件卷租户容量水位（已用 READY+QUARANTINED 合计/阈值默认 2GiB/80% 告警水位/等级 NORMAL|WARN|EXCEEDED；权限公告详情 OMP-7.2.1；v1.0.47 新增）
+      summary: 附件卷租户容量水位（已用=公告附件+充值凭证 READY+QUARANTINED 合计/阈值默认 2GiB/80% 告警水位/等级 NORMAL|WARN|EXCEEDED；权限公告详情 OMP-7.2.1；v1.0.47 新增，v1.0.57 合并凭证体积）
       parameters: [$ref: '#/components/parameters/TenantId']
       responses:
         '200': {$ref: '#/components/responses/Ok'}

@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { confirmBox } from '../confirm'
 import {
+  cancelOmsOutboundOrder,
   cancelOutboundOrder,
   channelName,
   confirmOutboundTruncation,
@@ -25,6 +26,7 @@ import {
   outboundOrderFromDto,
   outboundSelectableProducts,
   requestInterception,
+  requestOmsInterception,
   statusLabel,
   submitOutbound,
   submitOutboundOrder,
@@ -36,7 +38,9 @@ import {
   type OutboundOrderRecord,
   type SelectableProductDto,
   pageErrorText,
+  createDirtyTracker,
 } from '@fleex/shared'
+import { useDirtyDialogClose, useDirtyLeaveGuard } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 import { useMenuGate } from '../menu-gate'
 
@@ -143,14 +147,17 @@ async function loadRealOrders() {
   }
 }
 
-/** 计数全量刷新（建单/提交改变状态分布后调用；失败不阻断列表呈现，计数保持上次值） */
+/** 页签计数加载失败明示区（深挖十九轮：此前静默，徽标 0/旧值冒充真实分布） */
+const countsError = ref('')
+/** 计数全量刷新（建单/提交改变状态分布后调用；失败明示，计数保持上次值） */
 async function loadRealCounts() {
   if (!account.value) return
   try {
     const dtos = await listOmsOutboundOrders(getApiClient(), account.value)
     countOrders.value = dtos.map(mapListDto)
-  } catch {
-    // 计数源拉取失败静默：展示列表与错误区不受影响
+    countsError.value = ''
+  } catch (error) {
+    countsError.value = `页签计数加载失败（计数可能不准）：${pageErrorText(error)}`
   }
 }
 
@@ -313,14 +320,40 @@ async function doSubmit(order: OutboundOrderRecord, confirmTruncation = false) {
   ElMessage.success(res.message)
 }
 
-function doCancel(order: OutboundOrderRecord) {
+async function doCancel(order: OutboundOrderRecord) {
+  // 深挖十九轮：real 取消接契约端点（此前纯本地假成功，刷新即回滚）
+  if (realMode) {
+    try {
+      await cancelOmsOutboundOrder(getApiClient(), account.value, order.id)
+      ElMessage.success(`出库单 ${order.code} 已取消`)
+      await loadRealOrders()
+      await loadRealCounts()
+    } catch (error) {
+      submitError.value = `取消失败：${pageErrorText(error)}`
+      ElMessage.error(submitError.value)
+    }
+    return
+  }
   const res = cancelOutboundOrder(order)
   if (!res.ok) return ElMessage.error(res.message)
   replaceOrder(res.order)
   ElMessage.success(res.message)
 }
 
-function doRequestInterception(order: OutboundOrderRecord) {
+async function doRequestInterception(order: OutboundOrderRecord) {
+  // backend §145：OMS 发起截单端点已落，real 走服务端落 WMS 截单队列
+  if (realMode) {
+    try {
+      await requestOmsInterception(getApiClient(), account.value, order.id)
+      ElMessage.success(`出库单 ${order.code} 已发起截单，等待仓库处置`)
+      await loadRealOrders()
+      await loadRealCounts()
+    } catch (error) {
+      submitError.value = `发起截单失败：${pageErrorText(error)}`
+      ElMessage.error(submitError.value)
+    }
+    return
+  }
   const res = requestInterception(order, `INT-${Date.now().toString().slice(-6)}`)
   if (!res.ok) return ElMessage.error(res.message)
   replaceOrder(res.order)
@@ -343,6 +376,20 @@ const form = reactive({
 })
 /** 建单明细行（多行编辑）：每行一个产品 + 数量，同 SKU 不可重复（与服务端同口径） */
 const formLines = reactive<{ sku: string; qty: number }[]>([{ sku: '', qty: 1 }])
+// 深挖二十二轮：新建出库脏守卫——快照 {form, lines}（行序即录入序，
+// 数组顺序敏感）；逐行校验错误 lineErrors 与派生试算 draftTrial 不入快照
+const outboundCreateDirtyTracker = createDirtyTracker<unknown>(null)
+function createSnapshot() {
+  return { form, lines: formLines }
+}
+const isOutboundCreateDirty = () => outboundCreateDirtyTracker.isDirty(createSnapshot())
+useDirtyLeaveGuard(
+  () => dialogVisible.value && isOutboundCreateDirty(),
+  'oms-outbound-create-dirty-leave-dialog',
+)
+// 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
+const { beforeClose: outboundCreateBeforeClose, requestClose: requestCloseOutboundCreate } =
+  useDirtyDialogClose(isOutboundCreateDirty, 'oms-outbound-create-dirty-close-dialog')
 /** 逐行校验错误（下标与 formLines 对齐，空串 = 该行无误）；提交时定位到行呈现 */
 const lineErrors = ref<string[]>([])
 const selectable = computed(() =>
@@ -435,6 +482,7 @@ function openCreate() {
   formLines.splice(0, formLines.length, { sku: '', qty: 1 })
   lineErrors.value = []
   dialogVisible.value = true
+  outboundCreateDirtyTracker.markClean(createSnapshot())
 }
 
 /** real 模式建单：POST /api/oms/outbound-orders（数值 ID 上下文 + account 归属校验在服务端） */
@@ -575,6 +623,15 @@ function submitCreate() {
         class="submit-error"
         data-testid="oms-outbound-list-error"
         @close="listError = ''"
+      />
+      <el-alert
+        v-if="countsError"
+        :title="countsError"
+        type="warning"
+        show-icon
+        class="submit-error"
+        data-testid="oms-outbound-counts-error"
+        @close="countsError = ''"
       />
       <el-alert
         v-if="detailError"
@@ -764,6 +821,7 @@ function submitCreate() {
         title="新建出库单"
         width="640px"
         data-testid="oms-outbound-dialog"
+        :before-close="outboundCreateBeforeClose"
       >
         <el-form :model="form" label-width="110px">
           <el-form-item label="物流渠道">
@@ -898,7 +956,9 @@ function submitCreate() {
           </el-form-item>
         </el-form>
         <template #footer>
-          <el-button data-testid="oms-outbound-dialog-cancel" @click="dialogVisible = false"
+          <el-button
+            data-testid="oms-outbound-dialog-cancel"
+            @click="requestCloseOutboundCreate(() => (dialogVisible = false))"
             >取消</el-button
           >
           <el-button type="primary" data-testid="oms-outbound-dialog-confirm" @click="submitCreate"

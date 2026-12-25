@@ -1,9 +1,20 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMS 客户端 API
-  version: 1.0.38
+  version: 1.0.40
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.40（2026-12-25，深挖二十五轮容量含凭证体积，
+    backend/README §148）无操作增减（107 不变）：充值凭证上传新增
+    附件卷容量拒收失败模式（公告+凭证合并水位超限回 400 明示，
+    与公告附件上传同闸）。需知会 Frontend（凭证上传错误呈现）与
+    QA（凭证容量互阻腿）。
+    变更记录：1.0.39（2026-12-24，深挖二十轮契约缺口，backend/README
+    §145，承接 frontend/README §114 登记）新增 1 个操作（106 → 107）：
+    POST /api/oms/outbound-orders/{id}/request-interception OMS 发起
+    截单（account 归属定界、他客户 id 404；reason 可选；仅仓库处理中
+    订单可截，落 WMS 截单队列 REQUESTED，重复发起/已出库/异常中明示
+    拒绝）。需知会 Frontend（OMS 截单按钮 real 接线）与 QA（截单腿）。
     变更记录：1.0.38（2026-12-22，契约缺口三面，backend/README §135，
     承接 frontend/README §103 登记）新增 1 个操作（105 → 106）：GET
     /api/oms/report/stock/products 逐产品全量库存行（仓 × 产品粒度：
@@ -1197,6 +1208,19 @@ paths:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
+  /api/oms/outbound-orders/{id}/request-interception:
+    post:
+      tags: [outbound]
+      summary: OMS 发起截单（深挖二十轮 v1.0.39 新增：本客户仓库处理中订单落 WMS 截单队列；他客户 id 回 404；重复发起明示拒绝）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Account'
+        - {name: reason, in: query, required: false, schema: {type: string}, description: '截单原因（可选）'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/oms/outbound-orders/{id}/change-zip:
     post:
       tags: [outbound]
@@ -1440,7 +1464,7 @@ paths:
   /api/oms/billing/recharges/{id}/voucher:
     post:
       tags: [billing]
-      summary: 上传充值凭证文件体（本客户待审单，≤10MB，文件头校验+扫描 fail-closed，他客户 404）
+      summary: 上传充值凭证文件体（本客户待审单，≤10MB，文件头校验+扫描 fail-closed，他客户 404；附件卷合并容量超限 400，v1.0.40）
       parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Account', $ref: '#/components/parameters/Id']
       requestBody:
         required: true

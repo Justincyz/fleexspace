@@ -21,6 +21,7 @@ import {
   type OutboundExceptionRecord,
   type OutboundOrderRecord,
 } from '@fleex/shared'
+import { useDirtyFormDialog } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 import { useMenuGate } from '../menu-gate'
 
@@ -98,10 +99,21 @@ function replaceOrder(next: OutboundOrderRecord) {
 }
 
 const zipDialog = reactive({ visible: false, exceptionId: '', newZip: '' })
+// 深挖二十六轮：改址重提弹窗脏守卫（snapshot 排除 visible/exceptionId）
+const {
+  markClean: markZipClean,
+  onClosed: onZipClosed,
+  beforeClose: zipBeforeClose,
+  requestClose: requestCloseZip,
+} = useDirtyFormDialog(() => (zipDialog.visible ? { newZip: zipDialog.newZip } : null), {
+  leave: 'oms-outbound-exceptions-zip-dirty-leave-dialog',
+  close: 'oms-outbound-exceptions-zip-dirty-close-dialog',
+})
 function openZip(row: OutboundExceptionRecord) {
   zipDialog.exceptionId = row.id
   zipDialog.newZip = ''
   zipDialog.visible = true
+  markZipClean()
 }
 async function submitZip() {
   if (realMode) {
@@ -114,6 +126,7 @@ async function submitZip() {
         orderId,
         zipDialog.newZip.trim(),
       )
+      markZipClean()
       zipDialog.visible = false
       ElMessage.success('已改址重提校验，异常队列已刷新')
       await loadRealExceptions()
@@ -128,6 +141,7 @@ async function submitZip() {
   const res = changeExceptionZip(order, ex, zipDialog.newZip.trim())
   replaceException(res.exception)
   replaceOrder(res.order)
+  markZipClean()
   zipDialog.visible = false
   ElMessage.success('已改址，异常出清，订单回待提交（重提时再走提交校验）')
 }
@@ -139,12 +153,33 @@ const channelDialog = reactive({
   channelType: 'WAREHOUSE_LABEL' as ChannelTypeCode,
   labelFileRef: '',
 })
+// 深挖二十六轮：改渠道重提弹窗脏守卫（snapshot 排除 visible/exceptionId/选项源）
+const {
+  markClean: markChannelClean,
+  onClosed: onChannelClosed,
+  beforeClose: channelBeforeClose,
+  requestClose: requestCloseChannel,
+} = useDirtyFormDialog(
+  () =>
+    channelDialog.visible
+      ? {
+          channelCode: channelDialog.channelCode,
+          channelType: channelDialog.channelType,
+          labelFileRef: channelDialog.labelFileRef,
+        }
+      : null,
+  {
+    leave: 'oms-outbound-exceptions-channel-dirty-leave-dialog',
+    close: 'oms-outbound-exceptions-channel-dirty-close-dialog',
+  },
+)
 function openChannel(row: OutboundExceptionRecord) {
   channelDialog.exceptionId = row.id
   channelDialog.channelCode = 'ch-chenshi-usps'
   channelDialog.channelType = 'WAREHOUSE_LABEL'
   channelDialog.labelFileRef = ''
   channelDialog.visible = true
+  markChannelClean()
 }
 async function submitChannel() {
   if (realMode) {
@@ -156,6 +191,7 @@ async function submitChannel() {
         channelType: channelDialog.channelType,
         labelFileRef: channelDialog.labelFileRef.trim() || undefined,
       })
+      markChannelClean()
       channelDialog.visible = false
       ElMessage.success('已改渠道重提校验，异常队列已刷新')
       await loadRealExceptions()
@@ -174,6 +210,7 @@ async function submitChannel() {
   })
   replaceException(res.exception)
   replaceOrder(res.order)
+  markChannelClean()
   channelDialog.visible = false
   if (res.ok) ElMessage.success(res.message)
   else ElMessage.error(res.message)
@@ -265,6 +302,8 @@ type="warning" show-icon :closable="false" data-testid="oms-outbound-exceptions-
       title="改址重提"
       width="420px"
       data-testid="oms-outbound-exceptions-zip-dialog"
+      :before-close="zipBeforeClose"
+      @closed="onZipClosed"
     >
       <el-form label-width="90px">
         <el-form-item label="新邮编">
@@ -278,7 +317,7 @@ type="warning" show-icon :closable="false" data-testid="oms-outbound-exceptions-
       <template #footer>
         <el-button
           data-testid="oms-outbound-exceptions-zip-dialog-cancel"
-          @click="zipDialog.visible = false"
+          @click="requestCloseZip(() => (zipDialog.visible = false))"
           >取消</el-button
         >
         <el-button
@@ -295,6 +334,8 @@ type="warning" show-icon :closable="false" data-testid="oms-outbound-exceptions-
       title="改渠道重提"
       width="460px"
       data-testid="oms-outbound-exceptions-channel-dialog"
+      :before-close="channelBeforeClose"
+      @closed="onChannelClosed"
     >
       <el-form label-width="90px">
         <el-form-item label="物流渠道">
@@ -331,7 +372,7 @@ type="warning" show-icon :closable="false" data-testid="oms-outbound-exceptions-
       <template #footer>
         <el-button
           data-testid="oms-outbound-exceptions-channel-dialog-cancel"
-          @click="channelDialog.visible = false"
+          @click="requestCloseChannel(() => (channelDialog.visible = false))"
           >取消</el-button
         >
         <el-button

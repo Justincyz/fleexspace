@@ -52,13 +52,22 @@ const stockQuery = reactive({
   productId: undefined as number | undefined,
 })
 const stockError = ref('')
+/** 深挖二十二轮：客户/产品目录失败独立收集落既有错误区，刷新失败保留旧目录 */
+const directoryErrors = ref<Record<string, string>>({})
+const directoryError = computed(() => Object.values(directoryErrors.value).join('；'))
+function setDirectoryError(key: string, message: string | null) {
+  const next = { ...directoryErrors.value }
+  if (message) next[key] = message
+  else delete next[key]
+  directoryErrors.value = next
+}
 
 async function loadProducts() {
   try {
     productOptions.value = await listOmpProducts(getApiClient(), stockQuery.customerId)
-  } catch {
-    // 产品目录失败不阻塞页面：查询时以空目录如实报错（见 queryStock）
-    productOptions.value = []
+    setDirectoryError('products', null)
+  } catch (error) {
+    setDirectoryError('products', `产品目录加载失败：${pageErrorText(error)}`)
   }
 }
 
@@ -68,8 +77,9 @@ async function loadCustomers() {
     customerOptions.value = customers.map((c) => ({ id: c.id, code: c.code, name: c.name }))
     const current = customerOptions.value.find((c) => c.code === session.currentCustomerCode)
     stockQuery.customerId = (current ?? customerOptions.value[0])?.id
-  } catch {
-    customerOptions.value = []
+    setDirectoryError('customers', null)
+  } catch (error) {
+    setDirectoryError('customers', `客户目录加载失败：${pageErrorText(error)}`)
   }
   await loadProducts()
 }
@@ -163,10 +173,10 @@ onMounted(() => {
       <span class="note">产品经产品目录（GET /api/omp/products）选择，结果以 SKU 呈现。</span>
     </el-form>
     <el-alert
-      v-if="realMode && stockError"
+      v-if="realMode && (stockError || directoryError)"
       type="error"
       :closable="false"
-      :title="stockError"
+      :title="[stockError, directoryError].filter(Boolean).join('；')"
       data-testid="omp-inventory-error"
       class="load-error"
     />

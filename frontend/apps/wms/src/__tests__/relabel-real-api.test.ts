@@ -52,8 +52,8 @@ function record(id: number, warehouseId: number, status: string, docNo: string) 
     plannedQty: 2,
     completedQty: status === 'COMPLETED' ? 2 : 0,
     status,
-    createdBy: 'wms-operator',
-    updatedBy: 'wms-operator',
+    createdBy: 'wms-admin',
+    updatedBy: 'wms-admin',
     createdAt: '2026-12-10T01:00:00Z',
     updatedAt: '2026-12-10T01:00:00Z',
   }

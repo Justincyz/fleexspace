@@ -37,6 +37,7 @@ import {
   type SelectableProductDto,
   pageErrorText,
 } from '@fleex/shared'
+import { useDirtyFormDialog } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 import { useMenuGate } from '../menu-gate'
 
@@ -117,6 +118,17 @@ let productDirectoryLoaded = false
  * 预计到达已是服务端字段，OMS v1.0.32 落库三端同源，不再会话保留） */
 const sessionMarks = ref(new Map<string, { boxMark: string }>())
 const listError = ref('')
+/** 深挖二十二轮：业务仓库/产品目录失败独立收集落列表错误区，刷新失败保留旧目录；
+ * 选中仓代码无法解析为 ID 时拦截查询，不下发无仓库筛选请求 */
+const directoryErrors = ref<Record<string, string>>({})
+const directoryError = computed(() => Object.values(directoryErrors.value).join('；'))
+function setDirectoryError(key: string, message: string | null) {
+  const next = { ...directoryErrors.value }
+  if (message) next[key] = message
+  else delete next[key]
+  directoryErrors.value = next
+}
+
 const detailError = ref('')
 
 /** 业务仓库目录（数值 ID ↔ 代码，OMS 仓库业务下拉面）：列表行仓库代码回填与
@@ -129,8 +141,9 @@ const warehouseCodeById = computed(
 async function loadBusinessWarehouses() {
   try {
     businessWarehouses.value = await listOmsBusinessWarehouses(getApiClient())
-  } catch {
-    businessWarehouses.value = []
+    setDirectoryError('businessWarehouses', null)
+  } catch (error) {
+    setDirectoryError('businessWarehouses', `业务仓库目录加载失败：${errText(error)}`)
   }
 }
 
@@ -190,6 +203,15 @@ function applyRealListItem(dto: InboundOrderDto) {
  * 失败保留既有列表、原文落列表错误区，不以空列表冒充回读成功。
  */
 async function loadRealList() {
+  if (filterWarehouse.value && filterWarehouseId.value === undefined) {
+    listError.value =
+      `所选仓库「${filterWarehouse.value}」无法解析为仓库 ID` +
+      (directoryErrors.value.businessWarehouses
+        ? `：${directoryErrors.value.businessWarehouses}`
+        : '：业务仓库目录未包含该仓库') +
+      '；已拦截查询，未下发无仓库筛选请求'
+    return
+  }
   const range = filterCreatedRange.value
   try {
     const pageDto = await listOmsInboundOrders(getApiClient(), account.value, {
@@ -215,14 +237,16 @@ async function loadRealList() {
 /** 产品目录懒加载（详情 SKU 回填用）：失败不阻塞详情，SKU 回落数值 ID 呈现 */
 async function ensureProductDirectory() {
   if (productDirectoryLoaded) return
-  productDirectoryLoaded = true
   const { customerId } = apiContext.value
   if (customerId === undefined) return
   try {
     const products = await listOmsProducts(getApiClient(), customerId)
     skuByProductId.value = new Map(products.map((p) => [p.id, p.sku]))
-  } catch {
-    skuByProductId.value = new Map()
+    // 深挖十九轮：成功后才置已加载（此前失败永久缓存空目录、SKU 恒 #id）
+    productDirectoryLoaded = true
+    setDirectoryError('products', null)
+  } catch (error) {
+    setDirectoryError('products', `产品目录加载失败：${errText(error)}`)
   }
 }
 
@@ -498,6 +522,17 @@ const form = reactive({
   productId: null as number | null,
 })
 
+// 深挖二十六轮：新建入库预报弹窗脏守卫（snapshot 排除 visible/error/选项源 realProducts）
+const {
+  markClean: markInboundCreateClean,
+  onClosed: onInboundCreateClosed,
+  beforeClose: inboundCreateBeforeClose,
+  requestClose: requestCloseInboundCreate,
+} = useDirtyFormDialog(() => (dialogVisible.value ? { ...form } : null), {
+  leave: 'oms-inbound-create-dirty-leave-dialog',
+  close: 'oms-inbound-create-dirty-close-dialog',
+})
+
 async function openCreate() {
   Object.assign(form, {
     trackingNo: '',
@@ -510,6 +545,7 @@ async function openCreate() {
   })
   createError.value = ''
   dialogVisible.value = true
+  markInboundCreateClean()
   if (realMode) {
     const { customerId, warehouseId } = apiContext.value
     if (customerId === undefined || warehouseId === undefined) {
@@ -556,6 +592,7 @@ async function submitCreate() {
       applyRealDto(dto, [
         { sku: product?.sku ?? '', forecastQty: form.qty, receivedQty: 0, putawayQty: 0 },
       ])
+      markInboundCreateClean()
       dialogVisible.value = false
       ElMessage.success('入库预报已建（草稿），请在详情中提交预报')
       // 回第 1 页以服务端分页真源刷新列表（新单 id 降序居首；筛选命中与否以服务端为准）
@@ -580,6 +617,7 @@ async function submitCreate() {
     preCharge: false,
     loadingType: form.loadingType === '' ? null : form.loadingType,
   })
+  markInboundCreateClean()
   dialogVisible.value = false
   ElMessage.success('入库预报已提交，等待仓库收货')
 }
@@ -612,11 +650,11 @@ async function submitCreate() {
         >异常件（只读）</el-button
       >
       <el-alert
-        v-if="listError"
+        v-if="listError || directoryError"
         class="scope-note"
         type="error"
         :closable="false"
-        :title="listError"
+        :title="[listError, directoryError].filter(Boolean).join('；')"
         data-testid="oms-inbound-list-error"
       />
       <div class="filters">
@@ -865,6 +903,8 @@ async function submitCreate() {
         title="新建入库预报（常规入库）"
         width="520px"
         data-testid="oms-inbound-dialog"
+        :before-close="inboundCreateBeforeClose"
+        @closed="onInboundCreateClosed"
       >
         <el-form :model="form" label-width="100px">
           <el-form-item label="跟踪号"
@@ -940,7 +980,9 @@ async function submitCreate() {
           @close="createError = ''"
         />
         <template #footer>
-          <el-button data-testid="oms-inbound-dialog-cancel" @click="dialogVisible = false"
+          <el-button
+            data-testid="oms-inbound-dialog-cancel"
+            @click="requestCloseInboundCreate(() => (dialogVisible = false))"
             >取消</el-button
           >
           <el-button type="primary" data-testid="oms-inbound-dialog-confirm" @click="submitCreate"

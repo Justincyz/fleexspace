@@ -84,6 +84,15 @@ const mockWarehouseId = computed(
 
 const productOptions = ref<{ id: number; label: string }[]>([])
 const productSkuById = ref(new Map<number, string>())
+/** 深挖二十二轮：业务仓库/产品目录失败独立收集落既有错误区，刷新失败保留旧目录 */
+const directoryErrors = ref<Record<string, string>>({})
+const directoryError = computed(() => Object.values(directoryErrors.value).join('；'))
+function setDirectoryError(key: string, message: string | null) {
+  const next = { ...directoryErrors.value }
+  if (message) next[key] = message
+  else delete next[key]
+  directoryErrors.value = next
+}
 
 async function loadDirectories() {
   if (!realMode) {
@@ -95,8 +104,9 @@ async function loadDirectories() {
   }
   try {
     businessWarehouses.value = await listOmsBusinessWarehouses(getApiClient())
-  } catch {
-    businessWarehouses.value = []
+    setDirectoryError('businessWarehouses', null)
+  } catch (error) {
+    setDirectoryError('businessWarehouses', `业务仓库目录加载失败：${errorText(error)}`)
   }
   const { customerId } = apiContext.value
   if (customerId === undefined) return
@@ -104,8 +114,9 @@ async function loadDirectories() {
     const products = await listOmsProducts(getApiClient(), customerId)
     productOptions.value = products.map((p) => ({ id: p.id, label: p.sku }))
     productSkuById.value = new Map(products.map((p) => [p.id, p.sku]))
-  } catch {
-    productOptions.value = []
+    setDirectoryError('products', null)
+  } catch (error) {
+    setDirectoryError('products', `产品目录加载失败：${errorText(error)}`)
   }
 }
 
@@ -280,8 +291,8 @@ function warehouseText(row: PeriodRowDto): string {
     </div>
 
     <el-alert
-      v-if="pageError"
-      :title="pageError"
+      v-if="pageError || directoryError"
+      :title="[pageError, directoryError].filter(Boolean).join('；')"
       type="error"
       show-icon
       :closable="false"

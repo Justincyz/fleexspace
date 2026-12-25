@@ -441,7 +441,11 @@ describe(
       expect(rows[0]).toContain('EX2612100032')
       expect(rows[0]).toContain('EXC_RETURNED')
       expect(rows[0]).not.toContain('退回（EXC_RETURNED）')
-      expect(maybeTestId('oms-exception-parcels-list-error')).toBeNull()
+      // 深挖二十二轮：配置面回读失败不再吞错，原文并入 list-error 明示
+      expect(byTestId('oms-exception-parcels-list-error').textContent).toContain(
+        '处置状态集目录加载失败',
+      )
+      expect(byTestId('oms-exception-parcels-list-error').textContent).toContain('服务异常')
     })
 
     it('代码不在配置集内：回落代码原文呈现', async () => {

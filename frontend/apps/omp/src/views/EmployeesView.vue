@@ -50,7 +50,8 @@ import {
   pageErrorText,
   createDirtyTracker,
 } from '@fleex/shared'
-import { useDirtyLeaveGuard } from '@fleex/ui-shell'
+import { useDirtyDialogClose, useDirtyFormDialog, useDirtyLeaveGuard } from '@fleex/ui-shell'
+import { confirmBox } from '../confirm'
 import { session } from '../session'
 
 /**
@@ -106,6 +107,11 @@ const canDisable = computed(() => canDisableEmployeeActor(actor.value))
 const fallback = ref<ResponsibilityFallbackDto>({ employeeId: null, account: null, name: null })
 const fallbackSelectId = ref<number | ''>('')
 const fallbackError = ref('')
+/**
+ * 深挖二十二轮：员工候选名单加载失败独立明示（兜底栏下方），不再吞成空名单；
+ * 刷新失败保留旧名单，依赖候选集的保存入口在失败态拦截报根因、不发请求。
+ */
+const candidatesError = ref('')
 
 const todos = ref<ResponsibilityVacuumTodoDto[]>([])
 const todoStatusFilter = ref('PENDING')
@@ -134,6 +140,10 @@ async function loadFallback() {
 }
 
 async function saveFallback() {
+  if (candidatesError.value) {
+    fallbackError.value = `${candidatesError.value}；无法确认兜底候选，请重试`
+    return
+  }
   if (fallbackSelectId.value === '') {
     fallbackError.value = '请选择兜底责任管理员（须启用员工）'
     return
@@ -224,6 +234,27 @@ const emergencyReason = ref('')
 const emergencyFallbackId = ref<number | ''>('')
 const emergencySecondConfirm = ref(false)
 const emergencyError = ref('')
+// 深挖二十六轮：紧急停用弹窗脏守卫（原因/兜底/二次确认，排除 visible/error；
+// previewVisible 预览弹窗只读展示不接）
+const {
+  markClean: markEmergencyClean,
+  onClosed: onEmergencyClosed,
+  beforeClose: emergencyBeforeClose,
+  requestClose: requestCloseEmergency,
+} = useDirtyFormDialog(
+  () =>
+    emergencyVisible.value
+      ? {
+          reason: emergencyReason.value,
+          fallbackId: emergencyFallbackId.value,
+          secondConfirm: emergencySecondConfirm.value,
+        }
+      : null,
+  {
+    leave: 'omp-employees-emergency-dirty-leave-dialog',
+    close: 'omp-employees-emergency-dirty-close-dialog',
+  },
+)
 
 /** 全部员工候选集（real 候选端点全量；mock 状态全量） */
 const allRealEmployees = ref<EmployeeDto[]>([])
@@ -337,7 +368,8 @@ async function confirmDisable() {
       void loadRealList()
       void loadAllRealEmployees()
       void loadFallback()
-      if (realDetail.value?.id === employee.id) void selectRealEmployee(employee.id)
+      if (realDetail.value?.id === employee.id)
+        void selectRealEmployee(employee.id, { force: true })
     } else {
       const result = disableEmployeeLocal(mockState, employee.id, actor.value, payload)
       if (!result.ok || !result.value) throw new Error(`${pageErrorText(result)}`)
@@ -354,16 +386,27 @@ async function confirmDisable() {
 }
 
 /** 去扩数据范围：跳接替人（转交目标优先）的数据范围维护面 */
-function goExpandScope() {
+async function goExpandScope() {
   const successorId =
     preview.value?.transferTarget?.employeeId ??
     enabledCandidates.value.find((e) => e.id !== previewEmployee.value?.id)?.id
-  previewVisible.value = false
-  if (successorId === undefined) return
+  if (successorId === undefined) {
+    ElMessage.error(
+      candidatesError.value
+        ? `${candidatesError.value}；无可用接替人，无法定位数据范围维护面`
+        : '无可用接替人，无法定位数据范围维护面',
+    )
+    return
+  }
   if (realMode) {
-    void selectRealEmployee(successorId)
+    // 深挖二十四轮：先经切换确认（脏时弹 switch 确认），确认且加载成功后
+    // 才关预览弹窗；取消/加载失败预览保持开、详情与编辑态原样保留
+    const switched = await selectRealEmployee(successorId)
+    if (!switched) return
+    previewVisible.value = false
     ElMessage.info('已定位接替人详情，请在下方数据范围区扩范围后重新停用预览')
   } else {
+    previewVisible.value = false
     const row = mockRows.value.find((r) => r.id === successorId)
     if (row) openEdit(row)
     ElMessage.info('已打开接替人编辑，请扩数据范围后重新停用预览')
@@ -377,6 +420,7 @@ function openEmergency(employee: EmployeeRef) {
   emergencySecondConfirm.value = false
   emergencyError.value = ''
   emergencyVisible.value = true
+  markEmergencyClean()
 }
 
 async function confirmEmergency() {
@@ -391,6 +435,10 @@ async function confirmEmergency() {
     emergencyError.value = '请勾选二次确认'
     return
   }
+  if (emergencyFallbackId.value === '' && candidatesError.value) {
+    emergencyError.value = `${candidatesError.value}；未选兜底管理员且候选名单不可用，已拦截紧急停用，请重试`
+    return
+  }
   const payload = {
     reason: emergencyReason.value.trim(),
     fallbackAdministratorId: emergencyFallbackId.value === '' ? null : emergencyFallbackId.value,
@@ -401,7 +449,8 @@ async function confirmEmergency() {
       void loadRealList()
       void loadAllRealEmployees()
       void loadFallback()
-      if (realDetail.value?.id === employee.id) void selectRealEmployee(employee.id)
+      if (realDetail.value?.id === employee.id)
+        void selectRealEmployee(employee.id, { force: true })
     } else {
       const result = emergencyDisableLocal(mockState, employee.id, payload.reason, actor.value, {
         fallbackAdministratorId: payload.fallbackAdministratorId,
@@ -411,6 +460,7 @@ async function confirmEmergency() {
       mockVersion.value += 1
       void loadFallback()
     }
+    markEmergencyClean()
     emergencyVisible.value = false
     previewEmployee.value = employee
     preview.value = null
@@ -573,12 +623,22 @@ const realCreateForm = reactive({
 })
 const employeeDirtyTracker = createDirtyTracker(form)
 const realCreateDirtyTracker = createDirtyTracker(realCreateForm)
+const isEmployeeFormDirty = () => employeeDirtyTracker.isDirty(form)
+const isRealCreateDirty = () => realCreateDirtyTracker.isDirty(realCreateForm)
+// 深挖二十四轮：real 详情面板（数据范围+上级）脏态 OR 进同一离开守卫，
+// 不新增第二个守卫；isDetailDirty 定义在详情面（函数声明提升，回调时求值）
 useDirtyLeaveGuard(
   () =>
-    (dialogVisible.value && employeeDirtyTracker.isDirty(form)) ||
-    (realCreateVisible.value && realCreateDirtyTracker.isDirty(realCreateForm)),
+    (dialogVisible.value && isEmployeeFormDirty()) ||
+    (realCreateVisible.value && isRealCreateDirty()) ||
+    isDetailDirty(),
   'omp-employees-dirty-leave-dialog',
 )
+// 深挖二十四轮：两弹窗关闭路（X/ESC/遮罩/取消）与离开守卫共用各自裸判定
+const { beforeClose: employeeBeforeClose, requestClose: requestCloseEmployee } =
+  useDirtyDialogClose(isEmployeeFormDirty, 'omp-employees-dirty-close-dialog')
+const { beforeClose: realCreateBeforeClose, requestClose: requestCloseRealCreate } =
+  useDirtyDialogClose(isRealCreateDirty, 'omp-employees-real-create-dirty-close-dialog')
 
 function openCreate() {
   editingId.value = null
@@ -756,12 +816,14 @@ async function loadRealList() {
   }
 }
 
-/** 候选集（上级/兜底/转交目标选择器）：候选端点全量下发不截断，失败不阻断主列表 */
+/** 候选集（上级/兜底/转交目标选择器）：候选端点全量下发不截断，失败不阻断主列表
+ * 但必须明示（candidatesError）且保留旧名单，不吞成空集 */
 async function loadAllRealEmployees() {
   try {
     allRealEmployees.value = (await listOmpEmployeeCandidates(getApiClient())) ?? []
-  } catch {
-    allRealEmployees.value = []
+    candidatesError.value = ''
+  } catch (error) {
+    candidatesError.value = `员工候选名单加载失败：${errorText(error)}`
   }
 }
 
@@ -785,34 +847,84 @@ function onRealSizeChange() {
   void loadRealList()
 }
 
-function applyDetail(dto: EmployeeDto) {
-  realDetail.value = dto
-  scopeForm.wmsVisibleWarehouseIds = [...dto.wmsVisibleWarehouseIds]
-  scopeForm.ompVisibleWarehouseIds = [...dto.ompVisibleWarehouseIds]
-  scopeForm.visibleCustomerIds = [...dto.visibleCustomerIds]
-  scopeSnapshot.value = {
-    wmsVisibleWarehouseIds: [...dto.wmsVisibleWarehouseIds],
-    ompVisibleWarehouseIds: [...dto.ompVisibleWarehouseIds],
-    visibleCustomerIds: [...dto.visibleCustomerIds],
-  }
-  realSuperiorSelectId.value = dto.superiorEmployeeId ?? ''
-  realSuperiorError.value = ''
-}
-
-async function selectRealEmployee(id: number) {
-  realError.value = ''
-  try {
-    applyDetail(await getOmpEmployee(getApiClient(), id))
-  } catch (error) {
-    realDetail.value = null
-    realFail(error)
-  }
-}
-
 function sameIdSet(a: number[], b: number[]): boolean {
   return (
     JSON.stringify([...a].sort((x, y) => x - y)) === JSON.stringify([...b].sort((x, y) => x - y))
   )
+}
+
+/**
+ * 深挖二十四轮：详情面板脏判定——数据范围三维与快照同集比较（顺序不敏感，
+ * 复用既有 sameIdSet 不新建 tracker）；上级选择与详情回读值比较。
+ */
+function isScopeDirty(): boolean {
+  const snapshot = scopeSnapshot.value
+  if (!realDetail.value || !snapshot) return false
+  return (
+    !sameIdSet(scopeForm.wmsVisibleWarehouseIds, snapshot.wmsVisibleWarehouseIds) ||
+    !sameIdSet(scopeForm.ompVisibleWarehouseIds, snapshot.ompVisibleWarehouseIds) ||
+    !sameIdSet(scopeForm.visibleCustomerIds, snapshot.visibleCustomerIds)
+  )
+}
+function isSuperiorDirty(): boolean {
+  return (
+    !!realDetail.value && realSuperiorSelectId.value !== (realDetail.value.superiorEmployeeId ?? '')
+  )
+}
+function isDetailDirty(): boolean {
+  return isScopeDirty() || isSuperiorDirty()
+}
+
+/**
+ * 详情回填（深挖二十四轮交叉保存保留）：preserveScope 保留 scopeForm
+ * 编辑态且 scopeSnapshot 不动（保存上级/启用后范围修改不丢、仍脏）；
+ * preserveSuperior 保留上级选择（保存范围后上级修改不丢）。
+ */
+function applyDetail(
+  dto: EmployeeDto,
+  opts: { preserveScope?: boolean; preserveSuperior?: boolean } = {},
+) {
+  realDetail.value = dto
+  if (!opts.preserveScope) {
+    scopeForm.wmsVisibleWarehouseIds = [...dto.wmsVisibleWarehouseIds]
+    scopeForm.ompVisibleWarehouseIds = [...dto.ompVisibleWarehouseIds]
+    scopeForm.visibleCustomerIds = [...dto.visibleCustomerIds]
+    scopeSnapshot.value = {
+      wmsVisibleWarehouseIds: [...dto.wmsVisibleWarehouseIds],
+      ompVisibleWarehouseIds: [...dto.ompVisibleWarehouseIds],
+      visibleCustomerIds: [...dto.visibleCustomerIds],
+    }
+  }
+  if (!opts.preserveSuperior) {
+    realSuperiorSelectId.value = dto.superiorEmployeeId ?? ''
+  }
+  realSuperiorError.value = ''
+}
+
+/**
+ * 切换详情员工（深挖二十四轮）：非 force 且详情脏时先确认丢弃，取消不拉取；
+ * 加载失败保留旧 realDetail/scopeForm 只报错。返回是否切换成功
+ * （goExpandScope 据此决定是否关预览弹窗）。停用/紧急停用后刷新走 force。
+ */
+async function selectRealEmployee(id: number, opts: { force?: boolean } = {}): Promise<boolean> {
+  if (!opts.force && isDetailDirty()) {
+    try {
+      await confirmBox('当前员工数据范围/上级有未保存修改，切换员工将丢弃，继续？', '未保存修改', {
+        type: 'warning',
+        testId: 'omp-employees-scope-switch-dirty-dialog',
+      })
+    } catch {
+      return false
+    }
+  }
+  realError.value = ''
+  try {
+    applyDetail(await getOmpEmployee(getApiClient(), id))
+    return true
+  } catch (error) {
+    realFail(error)
+    return false
+  }
 }
 
 async function saveRealScope() {
@@ -838,7 +950,7 @@ async function saveRealScope() {
         ? null
         : [...scopeForm.visibleCustomerIds],
     })
-    applyDetail(dto)
+    applyDetail(dto, { preserveSuperior: true })
     ElMessage.success(`员工 ${dto.account} 数据范围已保存`)
     void loadRealList()
     void loadAllRealEmployees()
@@ -850,6 +962,10 @@ async function saveRealScope() {
 async function saveRealSuperior() {
   const detail = realDetail.value
   if (!detail) return
+  if (candidatesError.value) {
+    realSuperiorError.value = `${candidatesError.value}；无法确认上级候选，请重试`
+    return
+  }
   realSuperiorError.value = ''
   try {
     const dto = await setOmpEmployeeSuperior(
@@ -857,7 +973,7 @@ async function saveRealSuperior() {
       detail.id,
       realSuperiorSelectId.value === '' ? null : realSuperiorSelectId.value,
     )
-    applyDetail(dto)
+    applyDetail(dto, { preserveScope: true })
     ElMessage.success(
       dto.superiorAccount
         ? `员工 ${dto.account} 上级已设为 ${dto.superiorAccount}`
@@ -875,7 +991,8 @@ async function enableRealEmployee(employee: EmployeeRef) {
   realError.value = ''
   try {
     const dto = await setOmpEmployeeStatus(getApiClient(), employee.id, 'ENABLED')
-    if (realDetail.value?.id === employee.id) applyDetail(dto)
+    if (realDetail.value?.id === employee.id)
+      applyDetail(dto, { preserveScope: true, preserveSuperior: true })
     ElMessage.success(`员工 ${dto.account} 已启用（已转交客户不拉回）`)
     void loadRealList()
     void loadAllRealEmployees()
@@ -901,6 +1018,10 @@ async function submitRealCreate() {
   realCreateError.value = ''
   if (!realCreateForm.account.trim() || !realCreateForm.name.trim() || !realCreateForm.password) {
     realCreateError.value = '账号、姓名、初始密码不能为空'
+    return
+  }
+  if (realCreateForm.superiorId === '' && candidatesError.value) {
+    realCreateError.value = `${candidatesError.value}；未选直属上级且候选名单不可用，已拦截创建，请重试`
     return
   }
   try {
@@ -978,6 +1099,14 @@ onMounted(async () => {
       >
       <span v-if="!isEmployeeAdmin" class="hint">仅员工管理员可指定</span>
     </div>
+    <el-alert
+      v-if="candidatesError"
+      :title="candidatesError"
+      type="error"
+      show-icon
+      class="load-error"
+      data-testid="omp-employees-candidates-error"
+    />
     <el-alert
       v-if="fallbackError"
       :title="fallbackError"
@@ -1281,6 +1410,7 @@ onMounted(async () => {
 
       <el-dialog
         v-model="realCreateVisible"
+        :before-close="realCreateBeforeClose"
         title="新建员工"
         width="520px"
         data-testid="omp-employees-real-create-dialog"
@@ -1347,7 +1477,7 @@ onMounted(async () => {
         <template #footer>
           <el-button
             data-testid="omp-employees-real-create-dialog-cancel"
-            @click="realCreateVisible = false"
+            @click="requestCloseRealCreate(() => (realCreateVisible = false))"
             >取消</el-button
           >
           <el-button
@@ -1495,6 +1625,7 @@ onMounted(async () => {
 
       <el-dialog
         v-model="dialogVisible"
+        :before-close="employeeBeforeClose"
         data-testid="omp-employees-dialog"
         :title="editingId === null ? '新建员工' : '编辑员工'"
         width="620px"
@@ -1598,7 +1729,9 @@ onMounted(async () => {
           </el-form-item>
         </el-form>
         <template #footer>
-          <el-button data-testid="omp-employees-dialog-cancel" @click="dialogVisible = false"
+          <el-button
+            data-testid="omp-employees-dialog-cancel"
+            @click="requestCloseEmployee(() => (dialogVisible = false))"
             >取消</el-button
           >
           <el-button type="primary" data-testid="omp-employees-dialog-confirm" @click="saveEmployee"
@@ -1843,6 +1976,8 @@ onMounted(async () => {
       :title="`紧急停用 · ${emergencyEmployee?.name ?? ''}（${emergencyEmployee?.account ?? ''}）`"
       width="560px"
       data-testid="omp-employees-emergency-dialog"
+      :before-close="emergencyBeforeClose"
+      @closed="onEmergencyClosed"
     >
       <el-alert
         v-if="emergencyError"
@@ -1892,7 +2027,9 @@ onMounted(async () => {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button data-testid="omp-employees-emergency-cancel" @click="emergencyVisible = false"
+        <el-button
+          data-testid="omp-employees-emergency-cancel"
+          @click="requestCloseEmergency(() => (emergencyVisible = false))"
           >取消</el-button
         >
         <el-button

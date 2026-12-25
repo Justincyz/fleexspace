@@ -67,6 +67,16 @@ const productOptions = ref<{ id: number; label: string }[]>([])
 const customerCodeById = ref(new Map<number, string>())
 const warehouseCodeById = ref(new Map<number, string>())
 const productSkuById = ref(new Map<number, string>())
+/** 深挖二十二轮：客户/仓库/产品目录失败独立收集落既有错误区（主报表清错不带走），
+ * 成对加载拆独立 catch 一处失败不丢另一份，刷新失败保留旧目录 */
+const directoryErrors = ref<Record<string, string>>({})
+const directoryError = computed(() => Object.values(directoryErrors.value).join('；'))
+function setDirectoryError(key: string, message: string | null) {
+  const next = { ...directoryErrors.value }
+  if (message) next[key] = message
+  else delete next[key]
+  directoryErrors.value = next
+}
 
 function refreshMockProductOptions() {
   productOptions.value = MOCK_REPORT_PRODUCTS.filter(
@@ -82,18 +92,25 @@ async function loadDirectories() {
     refreshMockProductOptions()
     return
   }
-  try {
-    const [customers, warehouses] = await Promise.all([
-      listOmpCustomers(getApiClient()),
-      listOmpWarehouses(getApiClient()),
-    ])
+  const [customers, warehouses] = await Promise.all([
+    listOmpCustomers(getApiClient()).catch((error: unknown) => {
+      setDirectoryError('customers', `客户目录加载失败：${errorText(error)}`)
+      return null
+    }),
+    listOmpWarehouses(getApiClient()).catch((error: unknown) => {
+      setDirectoryError('warehouses', `仓库目录加载失败：${errorText(error)}`)
+      return null
+    }),
+  ])
+  if (customers) {
     customerOptions.value = customers.map((c) => ({ id: c.id, label: c.code }))
-    warehouseOptions.value = warehouses.map((w) => ({ id: w.id, label: w.code }))
     customerCodeById.value = customerCodeDirectory(customers)
+    setDirectoryError('customers', null)
+  }
+  if (warehouses) {
+    warehouseOptions.value = warehouses.map((w) => ({ id: w.id, label: w.code }))
     warehouseCodeById.value = warehouseCodeDirectory(warehouses)
-  } catch {
-    customerOptions.value = []
-    warehouseOptions.value = []
+    setDirectoryError('warehouses', null)
   }
   await loadProducts()
 }
@@ -107,8 +124,9 @@ async function loadProducts() {
     const entries = await listOmpProducts(getApiClient(), filterCustomerId.value)
     productOptions.value = entries.map((e) => ({ id: e.id, label: e.sku }))
     productSkuById.value = productSkuDirectory(entries)
-  } catch {
-    productOptions.value = []
+    setDirectoryError('products', null)
+  } catch (error) {
+    setDirectoryError('products', `产品目录加载失败：${errorText(error)}`)
   }
 }
 
@@ -269,8 +287,8 @@ function fmtNumber(value: number): string {
     </div>
 
     <el-alert
-      v-if="pageError"
-      :title="pageError"
+      v-if="pageError || directoryError"
+      :title="[pageError, directoryError].filter(Boolean).join('；')"
       type="error"
       show-icon
       :closable="false"

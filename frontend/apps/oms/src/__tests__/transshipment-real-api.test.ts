@@ -113,7 +113,7 @@ function detailView(order: Record<string, unknown>, lineOverrides: Record<string
         fromStatus: 'PARTIALLY_RECEIVED',
         toStatus: 'PARTIALLY_RECEIVED',
         remark: '未收齐禁止出库关单：行 MUSETESTSKU01 已收 1/2 箱',
-        createdBy: 'wms-operator',
+        createdBy: 'wms-admin',
         createdAt: '2026-12-07T03:30:00Z',
       },
     ],

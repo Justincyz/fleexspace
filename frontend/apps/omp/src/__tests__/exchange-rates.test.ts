@@ -174,7 +174,7 @@ describe('OMP 汇率管理页 · mock 模式', () => {
     await settle()
     const drawer = byTestId('omp-exchange-rates-logs-drawer')
     expect(drawer.textContent).toContain('USD->CNY=7.123456')
-    expect(drawer.textContent).toContain('omp-operator')
+    expect(drawer.textContent).toContain('omp-admin')
     await setInputValue('omp-exchange-rates-logs-action-input', 'EXCHANGE_RATE_DELETED')
     byTestId('omp-exchange-rates-logs-query').click()
     await settle()

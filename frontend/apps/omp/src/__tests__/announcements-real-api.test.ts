@@ -111,7 +111,7 @@ const DRAFT = {
   ],
   status: 'DRAFT',
   publishedAt: null,
-  createdBy: 'omp-operator',
+  createdBy: 'omp-admin',
   createdAt: '2026-12-10T01:00:00Z',
   updatedAt: '2026-12-10T01:00:00Z',
 }

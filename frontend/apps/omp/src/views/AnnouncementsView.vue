@@ -11,7 +11,10 @@ import {
   ATTACHMENT_CAPACITY_LEVEL_LABELS,
   ATTACHMENT_CAPACITY_LEVEL_TAG_TYPES,
   announcementAttachmentFromDto,
+  attachmentCapacityErrorHint,
   attachmentCapacityLocal,
+  createLocalRechargeVoucherStore,
+  rechargeVoucherBytesLocal,
   announcementFromDto,
   announcementSavePayload,
   cloneAnnouncementRecord,
@@ -57,6 +60,7 @@ import {
   sanitizeAnnouncementHtml,
   pageErrorText,
 } from '@fleex/shared'
+import { useDirtyDialogClose } from '@fleex/ui-shell'
 import { session } from '../session'
 import { useMenuGate } from '../menu-gate'
 
@@ -196,13 +200,15 @@ function resetFilters() {
 }
 
 // ---------------------------------------------------------------------------
-// 附件容量水位（backend §114，契约 OMP v1.0.47）：已用 READY+QUARANTINED
-// 合计 / 阈值默认 2GiB / 80% 告警水位；超限阻新上传明示；手动巡检达
-// 水位落审计告警 24h 去重。mock 本地同语义（巡检去重以本地时刻留痕）。
+// 附件卷容量水位（backend §114/§148，契约 OMP v1.0.47）：公告附件与
+// 充值凭证共池，已用 = 两类 READY+QUARANTINED 合计 / 阈值默认 2GiB /
+// 80% 告警水位；超限两类新上传均拒收；手动巡检达水位落审计告警 24h
+// 去重。mock 以凭证种子体积计入分项（跨页 mock 仓库不共享，登记 §118）。
 // ---------------------------------------------------------------------------
 
+const mockVoucherBytes = rechargeVoucherBytesLocal(createLocalRechargeVoucherStore())
 const capacity = ref<AttachmentCapacityStatus | null>(
-  realMode ? null : attachmentCapacityLocal(mockRows.value),
+  realMode ? null : attachmentCapacityLocal(mockRows.value, { voucherBytes: mockVoucherBytes }),
 )
 const capacityPatrolResult = ref('')
 const capacityPatrolling = ref(false)
@@ -210,7 +216,7 @@ let mockCapacityLastAlertAtIso: string | null = null
 
 async function loadCapacity() {
   if (!realMode) {
-    capacity.value = attachmentCapacityLocal(mockRows.value)
+    capacity.value = attachmentCapacityLocal(mockRows.value, { voucherBytes: mockVoucherBytes })
     return
   }
   try {
@@ -236,6 +242,7 @@ async function patrolCapacity() {
       const result = patrolAttachmentCapacityLocal(mockRows.value, {
         now,
         lastAlertAtIso: mockCapacityLastAlertAtIso,
+        voucherBytes: mockVoucherBytes,
       })
       if (result.alertRaised) mockCapacityLastAlertAtIso = now.toISOString()
       capacityPatrolResult.value =
@@ -243,7 +250,7 @@ async function patrolCapacity() {
         `已用 ${formatCapacitySize(result.usedBytes)} / ${formatCapacitySize(result.limitBytes)}` +
         `（${(result.usageRatio * 100).toFixed(1)}%），` +
         (result.alertRaised ? '已落容量告警' : '未落新告警（未达水位或 24h 内已告警）')
-      capacity.value = attachmentCapacityLocal(mockRows.value)
+      capacity.value = attachmentCapacityLocal(mockRows.value, { voucherBytes: mockVoucherBytes })
     }
   } catch (error) {
     pageError.value = errorText(error)
@@ -315,9 +322,14 @@ const canManageEditorAttachments = computed(() => editingRow.value?.status === '
 
 /** 脏表单离开提示（深挖四轮）：编辑弹窗打开且表单偏离打开时基线，离开页面先确认 */
 const dirtyTracker = createDirtyTracker({ ...form, targetCustomerIds: [...form.targetCustomerIds] })
-const isEditorDirty = () =>
-  dialogVisible.value &&
+const isEditorFormDirty = () =>
   dirtyTracker.isDirty({ ...form, targetCustomerIds: [...form.targetCustomerIds] })
+const isEditorDirty = () => dialogVisible.value && isEditorFormDirty()
+// 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
+const { beforeClose: editorBeforeClose, requestClose: requestCloseEditor } = useDirtyDialogClose(
+  isEditorFormDirty,
+  'omp-announcements-dirty-close-dialog',
+)
 let disposeUnloadGuard: (() => void) | undefined
 onMounted(() => {
   disposeUnloadGuard = guardBeforeUnload(isEditorDirty)
@@ -367,7 +379,12 @@ function openEdit(row: AnnouncementRecord) {
   dialogVisible.value = true
 }
 
+const attachmentUploading = computed(() =>
+  pendingUploads.value.some((item) => item.status === 'uploading'),
+)
 function chooseAttachmentFiles() {
+  // 深挖十九轮：上传中禁用再选（重选同文件会重复上传已落定附件）
+  if (attachmentUploading.value) return
   attachmentFileInput.value?.click()
 }
 
@@ -435,7 +452,8 @@ async function uploadPendingAttachment(pending: PendingAttachmentUpload) {
     pendingUploads.value = pendingUploads.value.filter((item) => item.key !== pending.key)
     ElMessage.success(`附件已上传：${attachment.fileName}`)
   } catch (error) {
-    const message = errorText(error)
+    const hint = attachmentCapacityErrorHint(error)
+    const message = hint ? `${errorText(error)}；${hint}` : errorText(error)
     patchPendingUpload(pending.key, { status: 'failed', error: message })
     dialogError.value = message
   }
@@ -553,7 +571,7 @@ async function saveAnnouncement() {
         : createAnnouncementLocal(mockRows.value, input, {
             nextId: mockNextId,
             nowIso,
-            operator: 'omp-operator',
+            operator: session.result?.profile.account ?? 'omp-admin',
           })
       if (!result.ok || !result.value) {
         dialogError.value = `${pageErrorText(result)}`
@@ -668,7 +686,7 @@ function statusTagType(status: AnnouncementStatusCode): 'info' | 'success' | 'wa
     </header>
 
     <div v-if="capacity" class="capacity-panel" data-testid="omp-announcements-capacity">
-      <span class="capacity-title">附件容量</span>
+      <span class="capacity-title">附件卷容量（公告附件 + 充值凭证共池）</span>
       <el-tag
         :type="ATTACHMENT_CAPACITY_LEVEL_TAG_TYPES[capacity.level]"
         data-testid="omp-announcements-capacity-level"
@@ -697,8 +715,15 @@ function statusTagType(status: AnnouncementStatusCode): 'info' | 'success' | 'wa
         "
         data-testid="omp-announcements-capacity-progress"
       />
+      <span
+        v-if="capacity.announcementBytes != null && capacity.voucherBytes != null"
+        data-testid="omp-announcements-capacity-breakdown"
+      >
+        其中公告附件 {{ formatCapacitySize(capacity.announcementBytes) }}、充值凭证
+        {{ formatCapacitySize(capacity.voucherBytes) }}
+      </span>
       <span v-if="capacity.uploadBlocked" data-testid="omp-announcements-capacity-blocked">
-        已达容量上限，新附件上传将被拒收；请扩容调阈值或处置存量附件
+        已达容量上限，新公告附件与充值凭证上传均将被拒收；请扩容调阈值或处置存量附件/凭证
       </span>
       <el-button
         :loading="capacityPatrolling"
@@ -879,7 +904,10 @@ function statusTagType(status: AnnouncementStatusCode): 'info' | 'success' | 'wa
         <h4 class="detail-subhead">正文</h4>
         <!-- 公告正文为运营录入的富文本 HTML，按原文呈现（与 OMS 展示面同形） -->
         <!-- eslint-disable-next-line vue/no-v-html -- D0019 B13：正文经白名单消毒后渲染 -->
-        <div class="announcement-content" v-html="sanitizeAnnouncementHtml(detailRow.contentHtml)" />
+        <div
+          class="announcement-content"
+          v-html="sanitizeAnnouncementHtml(detailRow.contentHtml)"
+        />
         <h4 class="detail-subhead">附件</h4>
         <div data-testid="omp-announcements-detail-attachments">
           <p v-if="!detailRow.attachments.length" class="note">无附件。</p>
@@ -929,6 +957,7 @@ function statusTagType(status: AnnouncementStatusCode): 'info' | 'success' | 'wa
       :title="editingRow ? `编辑公告（草稿）：${editingRow.title}` : '新建公告'"
       width="680px"
       data-testid="omp-announcements-dialog"
+      :before-close="editorBeforeClose"
     >
       <el-alert
         v-if="dialogError"
@@ -1054,14 +1083,22 @@ function statusTagType(status: AnnouncementStatusCode): 'info' | 'success' | 'wa
                   <span class="attachment-main">
                     {{ pending.file.name }}（{{ formatAttachmentSize(pending.file.size) }}）
                   </span>
-                  <span class="attachment-status" :data-testid="`omp-announcements-attachment-status-${pending.key}`">{{ pending.status === 'failed' ? '上传失败' : '上传中' }}</span>
+                  <span
+                    class="attachment-status"
+                    :data-testid="`omp-announcements-attachment-status-${pending.key}`"
+                    >{{ pending.status === 'failed' ? '上传失败' : '上传中' }}</span
+                  >
                   <el-progress
                     class="attachment-progress"
                     :percentage="pending.percent"
                     :status="pending.status === 'failed' ? 'exception' : undefined"
                     :data-testid="`omp-announcements-attachment-progress-${pending.key}`"
                   />
-                  <span v-if="pending.status === 'failed'" class="attachment-error" :data-testid="`omp-announcements-attachment-error-${pending.key}`">
+                  <span
+                    v-if="pending.status === 'failed'"
+                    class="attachment-error"
+                    :data-testid="`omp-announcements-attachment-error-${pending.key}`"
+                  >
                     {{ pending.error }}
                   </span>
                   <el-button
@@ -1097,7 +1134,8 @@ function statusTagType(status: AnnouncementStatusCode): 'info' | 'success' | 'wa
             />
             <el-button
               size="small"
-              :disabled="!canManageEditorAttachments"
+              :disabled="!canManageEditorAttachments || attachmentUploading"
+              :loading="attachmentUploading"
               data-testid="omp-announcements-attachment-upload"
               @click="chooseAttachmentFiles"
             >
@@ -1107,7 +1145,10 @@ function statusTagType(status: AnnouncementStatusCode): 'info' | 'success' | 'wa
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button data-testid="omp-announcements-dialog-cancel" @click="dialogVisible = false">
+        <el-button
+          data-testid="omp-announcements-dialog-cancel"
+          @click="requestCloseEditor(() => (dialogVisible = false))"
+        >
           取消
         </el-button>
         <el-button

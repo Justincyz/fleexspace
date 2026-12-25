@@ -60,7 +60,7 @@ import {
   pageErrorText,
   createDirtyTracker,
 } from '@fleex/shared'
-import { useDirtyLeaveGuard } from '@fleex/ui-shell'
+import { useDirtyDialogClose, useDirtyFormDialog, useDirtyLeaveGuard } from '@fleex/ui-shell'
 import BillingWeightPipelineForm from '../components/BillingWeightPipelineForm.vue'
 
 const props = defineProps<{ tab?: 'freight' | 'fees' | 'plans' | 'rent' | 'settings' }>()
@@ -86,6 +86,31 @@ function syncFreight(row: (typeof freights.value)[number]) {
 const freightDialog = ref(false)
 const freightTarget = ref<Freight | null>(null)
 const freightPipelineForm = reactive<BillingWeightParams>({})
+// 深挖二十六轮：物流费管线弹窗脏守卫（fee/plan 已接勿动）。快照只在弹窗
+// 打开时取六参数，关闭回 null，不与页内其他表单共用对象互相污染。
+// （守卫定义见上注）
+const {
+  markClean: markFreightClean,
+  onClosed: onFreightClosed,
+  beforeClose: freightBeforeClose,
+  requestClose: requestCloseFreight,
+} = useDirtyFormDialog(
+  () =>
+    freightDialog.value
+      ? {
+          volumetricTriggerMode: freightPipelineForm.volumetricTriggerMode ?? null,
+          volumetricVolumeThreshold: freightPipelineForm.volumetricVolumeThreshold ?? null,
+          volumetricMultipleThreshold: freightPipelineForm.volumetricMultipleThreshold ?? null,
+          volumetricActualThreshold: freightPipelineForm.volumetricActualThreshold ?? null,
+          carryStep: freightPipelineForm.carryStep ?? null,
+          minBillingWeight: freightPipelineForm.minBillingWeight ?? null,
+        }
+      : null,
+  {
+    leave: 'omp-pricing-freight-dirty-leave-dialog',
+    close: 'omp-pricing-freight-dirty-close-dialog',
+  },
+)
 
 function openFreightEdit(row: Freight) {
   freightTarget.value = row
@@ -98,11 +123,13 @@ function openFreightEdit(row: Freight) {
     minBillingWeight: row.minBillingWeight ?? null,
   })
   freightDialog.value = true
+  markFreightClean()
 }
 
 function saveFreightPipeline() {
   if (!freightTarget.value) return
   Object.assign(freightTarget.value, { ...freightPipelineForm })
+  markFreightClean()
   freightDialog.value = false
   ElMessage.success(`「${freightTarget.value.name}」计费重管线参数已保存`)
 }
@@ -181,6 +208,26 @@ const feeForm = reactive<FeeItem>(feeFormDefaults())
 const feeAllChannels = ref(true)
 const feeChannelList = ref<string[]>([])
 
+// 深挖二十二轮：费用项编辑脏守卫——快照含渠道两 ref（勾选集排序防换序
+// 假脏），派生 tiers 置 undefined 由 stableStringify 过滤排除（tiers ≡
+// rules[0] 分档链，规则变更已由 rules 本身致脏，不重复计）
+const feeDirtyTracker = createDirtyTracker<unknown>(null)
+function feeSnapshot() {
+  return {
+    ...feeForm,
+    tiers: undefined,
+    allChannels: feeAllChannels.value,
+    channelList: [...feeChannelList.value].sort(),
+  }
+}
+const isFeeDirty = () => feeDirtyTracker.isDirty(feeSnapshot())
+useDirtyLeaveGuard(() => feeDialog.value && isFeeDirty(), 'omp-pricing-fee-dirty-leave-dialog')
+// 深挖二十四轮：费用项弹窗关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
+const { beforeClose: feeBeforeClose, requestClose: requestCloseFee } = useDirtyDialogClose(
+  isFeeDirty,
+  'omp-pricing-fee-dirty-close-dialog',
+)
+
 function openFeeCreate() {
   editingFeeId.value = null
   Object.assign(feeForm, feeFormDefaults())
@@ -188,6 +235,7 @@ function openFeeCreate() {
   feeChannelList.value = []
   feeWarnings.value = []
   feeDialog.value = true
+  feeDirtyTracker.markClean(feeSnapshot())
 }
 
 function openFeeEdit(row: FeeItem) {
@@ -204,6 +252,7 @@ function openFeeEdit(row: FeeItem) {
   feeChannelList.value = Array.isArray(row.applicableChannels) ? [...row.applicableChannels] : []
   feeWarnings.value = validateFeeItem(row).warnings
   feeDialog.value = true
+  feeDirtyTracker.markClean(feeSnapshot())
 }
 
 function refreshFeeWarnings() {
@@ -295,6 +344,7 @@ async function saveFeeItem() {
         Object.assign(original, { ...snapshot, id: String(dto.id) })
         ElMessage.success('费用项已保存（规则已按表单整体替换）')
       }
+      feeDirtyTracker.markClean(feeSnapshot())
       feeDialog.value = false
     } catch (error) {
       const text = pageErrorText(error)
@@ -311,6 +361,7 @@ async function saveFeeItem() {
     Object.assign(original, snapshot)
     ElMessage.success('费用项已保存')
   }
+  feeDirtyTracker.markClean(feeSnapshot())
   feeDialog.value = false
 }
 
@@ -389,9 +440,12 @@ const eligibleCustomers = computed(() =>
 )
 
 const planDirtyTracker = createDirtyTracker(planForm)
-useDirtyLeaveGuard(
-  () => planDialog.value && planDirtyTracker.isDirty(planForm),
-  'omp-pricing-plan-dirty-leave-dialog',
+const isPlanDirty = () => planDirtyTracker.isDirty(planForm)
+useDirtyLeaveGuard(() => planDialog.value && isPlanDirty(), 'omp-pricing-plan-dirty-leave-dialog')
+// 深挖二十四轮：计价方案弹窗关闭路与离开守卫共用裸判定
+const { beforeClose: planBeforeClose, requestClose: requestClosePlan } = useDirtyDialogClose(
+  isPlanDirty,
+  'omp-pricing-plan-dirty-close-dialog',
 )
 
 function openPlanCreate() {
@@ -424,6 +478,9 @@ function openPlanEdit(row: PricingPlan) {
     freightIds: [...row.freightIds],
     adjustments: row.adjustments.map((a) => ({ ...a })),
   })
+  // 深挖十九轮：渲染期 adjustmentFor 会给已勾费用项补默认调整行，
+  // 须在 markClean 前预填，否则打开即假脏（离开误拦）
+  for (const fid of planForm.feeItemIds) adjustmentFor(fid)
   planDialog.value = true
   planDirtyTracker.markClean(planForm)
 }
@@ -544,6 +601,53 @@ const rentError = ref('')
 const rentWarnings = ref<string[]>([])
 const rentMinVolume = ref('')
 const rentTiers = ref<RentTierRecord[]>([blankRentTier()])
+const rentBusy = ref(false)
+/**
+ * 深挖二十四轮：仓租内联编辑器归属——编辑内容来自哪张表（方案+库存类型）。
+ * 初始 null（尚未查询回填）允许直接建表保存；回填/未配表重置时设定，
+ * 保存时与当前选择不一致硬拦截，防旧表内容整表误写到新方案/类型。
+ */
+const rentEditorOwner = ref<{ planKey: string; inventoryType: RentInventoryType } | null>(null)
+
+/** 十进制字符串归一（防浮点）：'1.500000'≡'1.5'、'0.800000'≡'0.8'；非法原样（trim 后）保留致脏 */
+function normalizeDecimal(raw: string): string {
+  const text = raw.trim()
+  if (!/^[+-]?(\d+(\.\d*)?|\.\d+)$/.test(text)) return text
+  const sign = text.startsWith('-') ? '-' : ''
+  const [intRaw, fracRaw = ''] = text.replace(/^[+-]/, '').split('.')
+  const intPart = intRaw.replace(/^0+(?=\d)/, '') || '0'
+  const fracPart = fracRaw.replace(/0+$/, '')
+  const isZero = intPart === '0' && fracPart === ''
+  return `${isZero ? '' : sign}${intPart}${fracPart ? `.${fracPart}` : ''}`
+}
+
+/**
+ * 仓租编辑快照归一：最小体积 trim 空→null、十进制归一；档位有序，
+ * from/to 缺省→null，月费率空串（trim 后）≡缺月过滤、费率十进制归一。
+ * 方案键不入快照（改选择本身不致脏，归属由 rentEditorOwner 单独把关）；
+ * rentLoaded/错误区不入快照。
+ */
+function rentSnapshot() {
+  return {
+    minBillableVolumeCbm:
+      rentMinVolume.value.trim() === '' ? null : normalizeDecimal(rentMinVolume.value),
+    tiers: rentTiers.value.map((tier) => ({
+      fromAgeDays: tier.fromAgeDays ?? null,
+      toAgeDays: tier.toAgeDays ?? null,
+      monthlyRates: Object.fromEntries(
+        Object.entries(tier.monthlyRates)
+          .filter(([, rate]) => String(rate).trim() !== '')
+          .map(([month, rate]) => [month, normalizeDecimal(String(rate))]),
+      ),
+    })),
+  }
+}
+// 基线 = 空白编辑器快照：onMounted 异步回填方案键不假脏
+const rentDirtyTracker = createDirtyTracker(rentSnapshot())
+useDirtyLeaveGuard(
+  () => rentDirtyTracker.isDirty(rentSnapshot()),
+  'omp-pricing-rent-dirty-leave-dialog',
+)
 
 const rentPlanOptions = computed(() =>
   realMode
@@ -555,9 +659,49 @@ function fillRentEditor(table: RentTableRecord) {
   rentLoaded.value = cloneRentTable(table)
   rentMinVolume.value = table.minBillableVolumeCbm ?? ''
   rentTiers.value = table.tiers.map((t) => ({ ...t, monthlyRates: { ...t.monthlyRates } }))
+  rentEditorOwner.value = { planKey: table.planKey, inventoryType: table.inventoryType }
+  rentDirtyTracker.markClean(rentSnapshot())
 }
 
+/** 未配表重置为空白编辑器：归属记为当前选择（可直接建表保存），基线随之干净 */
+function resetRentEditor(owner: { planKey: string; inventoryType: RentInventoryType }) {
+  rentLoaded.value = null
+  rentMinVolume.value = ''
+  rentTiers.value = [blankRentTier()]
+  rentEditorOwner.value = owner
+  rentDirtyTracker.markClean(rentSnapshot())
+}
+
+/**
+ * 用户触发查询入口（深挖二十四轮）：脏时先确认丢弃，取消中止且编辑原样保留；
+ * rentBusy 在途禁用查询/保存按钮，防双击与查询在途被保存竞态。
+ * 保存内部回查走 doQueryRentTable 绕过确认。
+ */
 async function queryRentTable() {
+  if (rentBusy.value) return
+  if (!rentPlanKey.value) {
+    rentError.value = '请先选择方案'
+    return
+  }
+  rentBusy.value = true
+  try {
+    if (rentDirtyTracker.isDirty(rentSnapshot())) {
+      try {
+        await confirmBox('仓租表有未保存修改，查询将丢弃，继续？', '未保存修改', {
+          type: 'warning',
+          testId: 'omp-pricing-rent-switch-dirty-dialog',
+        })
+      } catch {
+        return // 取消：保留未保存编辑，不查询
+      }
+    }
+    await doQueryRentTable()
+  } finally {
+    rentBusy.value = false
+  }
+}
+
+async function doQueryRentTable() {
   rentError.value = ''
   rentWarnings.value = []
   rentNotConfigured.value = ''
@@ -566,6 +710,10 @@ async function queryRentTable() {
     rentError.value = '请先选择方案'
     return
   }
+  // 查询在途编辑被覆盖防护：响应到达时编辑快照已变则丢弃回填、保留编辑
+  const startTracker = createDirtyTracker(rentSnapshot())
+  const editedDuringQuery = () => startTracker.isDirty(rentSnapshot())
+  const owner = { planKey: rentPlanKey.value, inventoryType: rentType.value }
   if (realMode) {
     try {
       const view = await getOmpPlanRentTable(
@@ -573,14 +721,18 @@ async function queryRentTable() {
         Number(rentPlanKey.value),
         rentType.value,
       )
+      if (editedDuringQuery()) {
+        rentError.value = '查询期间编辑内容已变更，已保留当前编辑，未回填查询结果，请重新查询'
+        return
+      }
       fillRentEditor(rentTableFromView(view))
     } catch (error) {
       if (error instanceof ApiError && error.code === 'NOT_FOUND') {
         // 未配表 404 明示（不返回空壳）：呈现后端原文，不作失败处理
         rentNotConfigured.value = `${pageErrorText(error)}`
-        rentMinVolume.value = ''
-        rentTiers.value = [blankRentTier()]
+        if (!editedDuringQuery()) resetRentEditor(owner)
       } else {
+        // 非 404 查询失败不 markClean、不动编辑器与归属，脏态保留
         const text = pageErrorText(error)
         rentError.value = `仓租表查询失败：${text}`
       }
@@ -590,18 +742,37 @@ async function queryRentTable() {
   const found = findRentTableLocal(rentStore.value, rentPlanKey.value, rentType.value)
   if (!found) {
     rentNotConfigured.value = `[NOT_FOUND] 方案仓租表未配置: planId=${rentPlanKey.value}, inventoryType=${rentType.value}`
-    rentMinVolume.value = ''
-    rentTiers.value = [blankRentTier()]
+    resetRentEditor(owner)
     return
   }
   fillRentEditor(found)
 }
 
 async function saveRentTable() {
+  if (rentBusy.value) return
+  rentBusy.value = true
+  try {
+    await doSaveRentTable()
+  } finally {
+    rentBusy.value = false
+  }
+}
+
+async function doSaveRentTable() {
   rentError.value = ''
   rentWarnings.value = []
   if (!rentPlanKey.value) {
     rentError.value = '请先选择方案'
+    return
+  }
+  // 归属硬拦截（深挖二十四轮）：编辑内容来自其他方案/类型时整表保存即误写，
+  // 明示归属并中止，不走确认放行；owner 为 null（未查询直接建表）放行
+  const owner = rentEditorOwner.value
+  if (owner && (owner.planKey !== rentPlanKey.value || owner.inventoryType !== rentType.value)) {
+    rentError.value =
+      `仓租表编辑内容属于方案 ${owner.planKey}（${RENT_INVENTORY_TYPE_LABELS[owner.inventoryType]}），` +
+      `与当前选择方案 ${rentPlanKey.value}（${RENT_INVENTORY_TYPE_LABELS[rentType.value]}）不一致，` +
+      '已拦截保存（防整表误写），请切回原选择或先查询当前选择'
     return
   }
   if (rentTiers.value.length === 0) {
@@ -611,14 +782,24 @@ async function saveRentTable() {
   const minVolume = rentMinVolume.value.trim() === '' ? null : rentMinVolume.value.trim()
   try {
     if (realMode) {
+      // 基线以 POST 发出时快照为准：POST 在途的新编辑未落库，不得被 markClean/回查冲掉
+      const savedSnapshot = rentSnapshot()
       const result = await saveOmpPlanRentTable(getApiClient(), Number(rentPlanKey.value), {
         inventoryType: rentType.value,
         minBillableVolumeCbm: minVolume === null ? null : Number(minVolume),
         tiers: rentTiers.value.map(rentTierToPayload),
       })
       const warnings = result.missingMonthWarnings
-      await queryRentTable()
-      rentWarnings.value = warnings
+      // POST 已成功：回查前先记归属并 markClean，回查失败也不假脏
+      rentEditorOwner.value = { planKey: rentPlanKey.value, inventoryType: rentType.value }
+      rentDirtyTracker.markClean(savedSnapshot)
+      if (rentDirtyTracker.isDirty(rentSnapshot())) {
+        rentWarnings.value = warnings
+        rentError.value = '保存期间编辑内容已变更，已保留当前编辑，未回填保存结果'
+      } else {
+        await doQueryRentTable()
+        rentWarnings.value = warnings
+      }
     } else {
       const { store, result } = saveRentTableLocal(rentStore.value, {
         planKey: rentPlanKey.value,
@@ -629,9 +810,12 @@ async function saveRentTable() {
       rentStore.value = store
       rentWarnings.value = result.missingMonthWarnings
       rentLoaded.value = cloneRentTable(result.table)
+      rentEditorOwner.value = { planKey: rentPlanKey.value, inventoryType: rentType.value }
+      rentDirtyTracker.markClean(rentSnapshot())
     }
     ElMessage.success('仓租表已保存（整表替换）')
   } catch (error) {
+    // 保存失败不 markClean，脏态保留待重试
     const text = pageErrorText(error)
     rentError.value = `仓租表保存失败：${text}`
   }
@@ -670,9 +854,11 @@ async function loadBillingSettings() {
     return
   }
   try {
+    // 深挖十九轮：客户目录失败不再吞成空表——否则保存时名单代码全
+    // 映射不到 id 被静默清空并报成功（数据销毁）；失败落设置错误区
     const [dto, customers] = await Promise.all([
       getOmpBillingSettings(getApiClient()),
-      listOmpCustomers(getApiClient()).catch(() => []),
+      listOmpCustomers(getApiClient()),
     ])
     realCustomerIdByCode.value = new Map(customers.map((c) => [c.code, c.id]))
     Object.assign(settingsForm, billingSettingsFromDto(dto, customerCodeDirectory(customers)))
@@ -686,6 +872,13 @@ async function saveBillingSettings() {
   settingsError.value = ''
   try {
     if (realMode) {
+      const unmapped = settingsForm.preChargeCustomerCodes.filter(
+        (code) => !realCustomerIdByCode.value.has(code),
+      )
+      if (unmapped.length) {
+        settingsError.value = `前置计费名单含目录外客户 ${unmapped.join('、')}，已拦截保存（防静默清空名单）`
+        return
+      }
       const ids = settingsForm.preChargeCustomerCodes
         .map((code) => realCustomerIdByCode.value.get(code))
         .filter((id): id is number => id !== undefined)
@@ -925,8 +1118,17 @@ onMounted(() => {
               :value="type"
             />
           </el-select>
-          <el-button data-testid="omp-pricing-rent-query" @click="queryRentTable">查询</el-button>
-          <el-button type="primary" data-testid="omp-pricing-rent-save" @click="saveRentTable"
+          <el-button
+            data-testid="omp-pricing-rent-query"
+            :disabled="rentBusy"
+            @click="queryRentTable"
+            >查询</el-button
+          >
+          <el-button
+            type="primary"
+            data-testid="omp-pricing-rent-save"
+            :disabled="rentBusy"
+            @click="saveRentTable"
             >保存仓租表（整表替换）</el-button
           >
         </div>
@@ -1100,6 +1302,8 @@ onMounted(() => {
       title="物流费配置 · 计费重管线"
       width="620px"
       data-testid="omp-pricing-freight-dialog"
+      :before-close="freightBeforeClose"
+      @closed="onFreightClosed"
     >
       <el-form label-width="100px">
         <el-form-item label="物流费">
@@ -1116,7 +1320,9 @@ onMounted(() => {
         />
       </el-form>
       <template #footer>
-        <el-button data-testid="omp-pricing-freight-dialog-cancel" @click="freightDialog = false"
+        <el-button
+          data-testid="omp-pricing-freight-dialog-cancel"
+          @click="requestCloseFreight(() => (freightDialog = false))"
           >取消</el-button
         >
         <el-button
@@ -1131,6 +1337,7 @@ onMounted(() => {
     <!-- 费用项编辑 -->
     <el-dialog
       v-model="feeDialog"
+      :before-close="feeBeforeClose"
       data-testid="omp-pricing-fee-dialog"
       :title="editingFeeId === null ? '新建费用项' : '编辑费用项'"
       width="640px"
@@ -1386,7 +1593,9 @@ onMounted(() => {
         class="warn"
       />
       <template #footer>
-        <el-button data-testid="omp-pricing-fee-dialog-cancel" @click="feeDialog = false"
+        <el-button
+          data-testid="omp-pricing-fee-dialog-cancel"
+          @click="requestCloseFee(() => (feeDialog = false))"
           >取消</el-button
         >
         <el-button type="primary" data-testid="omp-pricing-fee-dialog-confirm" @click="saveFeeItem"
@@ -1398,6 +1607,7 @@ onMounted(() => {
     <!-- 方案编辑 -->
     <el-dialog
       v-model="planDialog"
+      :before-close="planBeforeClose"
       data-testid="omp-pricing-plan-dialog"
       :title="editingPlanId === null ? '新建报价方案' : '编辑报价方案'"
       width="680px"
@@ -1513,7 +1723,9 @@ onMounted(() => {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button data-testid="omp-pricing-plan-dialog-cancel" @click="planDialog = false"
+        <el-button
+          data-testid="omp-pricing-plan-dialog-cancel"
+          @click="requestClosePlan(() => (planDialog = false))"
           >取消</el-button
         >
         <el-button type="primary" data-testid="omp-pricing-plan-dialog-confirm" @click="savePlan"

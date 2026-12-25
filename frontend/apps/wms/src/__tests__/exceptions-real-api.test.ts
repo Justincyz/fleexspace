@@ -300,7 +300,7 @@ function makeFetch(moveError = false, dispositionGuardError = false) {
               toStatus: 'PENDING',
               detail: '落点 MUSEKW01，件数 2',
               remark: null,
-              createdBy: 'wms-operator',
+              createdBy: 'wms-admin',
               createdAt: '2026-12-07T03:20:00Z',
             },
           ],
@@ -697,6 +697,6 @@ describe('WMS 异常件处理联调 real 模式', { timeout: 30000 }, () => {
     const actionsTable = byTestId('wms-exceptions-detail-actions-table')
     expect(actionsTable.textContent).toContain('登记')
     expect(actionsTable.textContent).toContain('落点 MUSEKW01，件数 2')
-    expect(actionsTable.textContent).toContain('wms-operator')
+    expect(actionsTable.textContent).toContain('wms-admin')
   })
 })

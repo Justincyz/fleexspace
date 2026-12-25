@@ -146,6 +146,12 @@ public final class AttachmentContentValidator {
                     "附件压缩容器损坏或不可读: " + extension);
         }
         int entries = u16(all, eocd + 10);
+        // 深挖二十七轮：此前只扫前 1024 条目，加密条目藏 1025 条后绕过扫描
+        if (entries > MAX_ZIP_ENTRIES_SCANNED) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "附件压缩包条目数 " + entries + " 超过可完整扫描上限 "
+                            + MAX_ZIP_ENTRIES_SCANNED + "，无法完整扫描不支持: " + extension);
+        }
         long cdOffset = u32(all, eocd + 16);
         boolean hasContentTypes = false;
         boolean hasOfficeDir = false;

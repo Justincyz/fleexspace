@@ -19,6 +19,7 @@ import {
   type ProductRecord,
   pageErrorText,
 } from '@fleex/shared'
+import { useDirtyFormDialog } from '@fleex/ui-shell'
 
 /**
  * 产品审核（主数据簇接线包 2026-12-09，契约 OMP v1.0.13，TC-WP02-004）：
@@ -110,6 +111,16 @@ const rows = computed<ReviewRow[]>(() =>
 )
 
 const rejectDialog = reactive({ visible: false, reason: '', target: null as ReviewRow | null })
+// 深挖二十六轮：驳回产品弹窗脏守卫（只看驳回原因，排除 visible/target）
+const {
+  markClean: markRejectClean,
+  onClosed: onRejectClosed,
+  beforeClose: rejectBeforeClose,
+  requestClose: requestCloseReject,
+} = useDirtyFormDialog(() => (rejectDialog.visible ? { reason: rejectDialog.reason } : null), {
+  leave: 'omp-product-review-reject-dirty-leave-dialog',
+  close: 'omp-product-review-reject-dirty-close-dialog',
+})
 
 function errorText(error: unknown): string {
   return pageErrorText(error)
@@ -138,6 +149,7 @@ function openReject(row: ReviewRow) {
   rejectDialog.target = row
   rejectDialog.reason = ''
   rejectDialog.visible = true
+  markRejectClean()
 }
 
 /** 驳回必填原因且 OMS 可见（TC-WP02-004）；驳回产品不得被入库单引用 */
@@ -152,6 +164,7 @@ async function confirmReject() {
       reviewed.value.unshift(omsProductFromDto(dto, { customerCode: target.customerCode }))
       realRows.value = realRows.value.filter((r) => r.id !== target.id)
       ElMessage.success('已驳回，原因将同步 OMS 可见')
+      markRejectClean()
       rejectDialog.visible = false
     } catch (error) {
       ElMessage.error(errorText(error))
@@ -164,6 +177,7 @@ async function confirmReject() {
   const idx = products.value.findIndex((p) => p.id === target.id)
   if (idx >= 0) products.value.splice(idx, 1)
   ElMessage.success('已驳回，原因将同步 OMS 可见')
+  markRejectClean()
   rejectDialog.visible = false
 }
 
@@ -265,6 +279,8 @@ async function confirmApprove(row: ReviewRow) {
       title="驳回产品"
       width="480px"
       data-testid="omp-product-review-dialog"
+      :before-close="rejectBeforeClose"
+      @closed="onRejectClosed"
     >
       <el-form label-width="80px">
         <el-form-item label="驳回原因">
@@ -280,7 +296,7 @@ async function confirmApprove(row: ReviewRow) {
       <template #footer>
         <el-button
           data-testid="omp-product-review-dialog-cancel"
-          @click="rejectDialog.visible = false"
+          @click="requestCloseReject(() => (rejectDialog.visible = false))"
           >取消</el-button
         >
         <el-button

@@ -29,7 +29,20 @@ public interface AnnouncementAttachmentStorage {
     /** 删除文件体（草稿移除/校验失败清理）；不存在视为已删除。 */
     void delete(String storageKey) throws IOException;
 
+    /**
+     * 枚举卷上全部对象（深挖二十三轮孤儿对账）：正式对象（key 形态合法）、
+     * 临时文件（落盘中断残留）、未知文件（形态不合规，只报不删）。
+     * {@code deleteKey} 为可传回 {@link #delete} 的键，未知文件为 null。
+     */
+    java.util.List<StoredObjectInfo> listObjects() throws IOException;
+
     record StoredObject(String storageKey, long sizeBytes, String sha256) {
+    }
+
+    enum ObjectKind { OBJECT, TEMPORARY, UNKNOWN }
+
+    record StoredObjectInfo(String key, String deleteKey, ObjectKind kind,
+                            long sizeBytes, java.time.Instant lastModified) {
     }
 
     /** 流式接收超限（实际字节数口径，不采信客户端声明大小）。 */

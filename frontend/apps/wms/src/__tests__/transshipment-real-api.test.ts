@@ -108,7 +108,7 @@ function viewOf(order: FakeOrder) {
       fromStatus: null,
       toStatus: null,
       remark: t.remark,
-      createdBy: 'wms-operator',
+      createdBy: 'wms-admin',
       createdAt: '2026-12-07T03:00:00Z',
     })),
   }

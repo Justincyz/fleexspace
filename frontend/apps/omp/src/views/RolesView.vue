@@ -2,8 +2,11 @@
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { ElTree } from 'element-plus'
+import { confirmBox } from '../confirm'
+import { useDirtyLeaveGuard } from '@fleex/ui-shell'
 import {
   collectMenuCodes,
+  createDirtyTracker,
   createOmpRole,
   getApiClient,
   getOmpRole,
@@ -94,10 +97,34 @@ async function syncChecked() {
   await nextTick()
   ompTreeRef.value?.setCheckedKeys(ompChecked.value)
   wmsTreeRef.value?.setCheckedKeys(wmsChecked.value)
+  rolesDirtyTracker.markClean(rolesSnapshot())
 }
 void syncChecked()
 
-function selectRole(id: string) {
+// 深挖十九轮：权限勾选脏守卫——路由离开确认 + 切换角色确认
+// （此前切换直接覆盖未保存勾选）；快照排序防勾选顺序假脏，含新建名
+const rolesDirtyTracker = createDirtyTracker<unknown>(null)
+function rolesSnapshot() {
+  return {
+    id: selectedId.value,
+    omp: [...ompChecked.value].sort(),
+    wms: [...wmsChecked.value].sort(),
+    newRoleName: newRoleName.value,
+  }
+}
+useDirtyLeaveGuard(() => rolesDirtyTracker.isDirty(rolesSnapshot()), 'omp-roles-dirty-leave-dialog')
+async function selectRole(id: string) {
+  if (id === selectedId.value) return
+  if (rolesDirtyTracker.isDirty(rolesSnapshot())) {
+    try {
+      await confirmBox('当前角色权限勾选未保存，切换角色将丢弃，继续？', '未保存修改', {
+        testId: 'omp-roles-switch-dirty-dialog',
+        type: 'warning',
+      })
+    } catch {
+      return
+    }
+  }
   selectedId.value = id
   if (realMode) void loadRealDetail()
   else void syncChecked()
@@ -154,6 +181,7 @@ async function saveRole() {
   }
   selected.value.ompPermissions = [...ompChecked.value]
   selected.value.wmsPermissions = [...wmsChecked.value]
+  rolesDirtyTracker.markClean(rolesSnapshot())
   ElMessage.success(`角色「${selected.value.name}」权限已保存（Mock）`)
 }
 </script>

@@ -163,7 +163,9 @@ import {
   type PlatformSyncRun,
   type PlatformThresholdAction,
   pageErrorText,
+  createDirtyTracker,
 } from '@fleex/shared'
+import { useDirtyDialogClose, useDirtyFormDialog, useDirtyLeaveGuard } from '@fleex/ui-shell'
 import { session } from '../session'
 
 /**
@@ -186,7 +188,7 @@ const realMode = isRealApiMode()
 const warehouseTz =
   session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode)?.timeZone || 'UTC'
 const fmtTime = (iso: string | null) => (iso ? formatDateTimeInTimeZone(iso, warehouseTz) : '—')
-const operator = computed(() => session.result?.profile.account ?? 'admin')
+const operator = computed(() => session.result?.profile.account ?? 'omp-admin')
 
 function errorText(error: unknown): string {
   return pageErrorText(error)
@@ -194,6 +196,15 @@ function errorText(error: unknown): string {
 
 const activeTab = ref('connections')
 const pageError = ref('')
+/** 手动刷新/筛选入口收口（深挖十九轮：裸 load 拒绝未捕获、错误不落区） */
+async function manualRefresh(load: () => Promise<void>) {
+  pageError.value = ''
+  try {
+    await load()
+  } catch (error) {
+    pageError.value = errorText(error)
+  }
+}
 
 // ---------------------------------------------------------------------------
 // 目录（客户/仓库：real 拉列表，mock 用种子目录）
@@ -284,6 +295,23 @@ const createForm = reactive({
   remark: '',
 })
 
+// 深挖二十二轮：登记连接脏守卫——warehouseIds 勾选集快照内排序
+// 防换序假脏；与登记平台连接各一条独立守卫
+const integrationCreateDirtyTracker = createDirtyTracker<unknown>(null)
+function createSnapshot() {
+  return { ...createForm, warehouseIds: [...createForm.warehouseIds].sort((a, b) => a - b) }
+}
+const isCreateDirty = () => integrationCreateDirtyTracker.isDirty(createSnapshot())
+useDirtyLeaveGuard(
+  () => createDialogVisible.value && isCreateDirty(),
+  'omp-integration-create-dirty-leave-dialog',
+)
+// 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
+const { beforeClose: createBeforeClose, requestClose: requestCloseCreate } = useDirtyDialogClose(
+  isCreateDirty,
+  'omp-integration-create-dirty-close-dialog',
+)
+
 function openCreateDialog() {
   createError.value = ''
   createForm.customerId = undefined
@@ -294,6 +322,7 @@ function openCreateDialog() {
   createForm.callbackUrl = ''
   createForm.remark = ''
   createDialogVisible.value = true
+  integrationCreateDirtyTracker.markClean(createSnapshot())
 }
 
 async function submitCreate() {
@@ -312,6 +341,7 @@ async function submitCreate() {
       ? integrationConnectionFromDto(await createOmpIntegrationConnection(getApiClient(), payload))
       : createIntegrationConnectionLocal(payload)
     upsertConnectionRow(conn)
+    integrationCreateDirtyTracker.markClean(createSnapshot())
     createDialogVisible.value = false
     ElMessage.success('连接已登记，待运营审核开通')
   } catch (error) {
@@ -408,6 +438,26 @@ const settingsForm = reactive({
   callbackUrl: '',
   warehouseIds: [] as number[],
 })
+// 深挖二十六轮：连接设置弹窗脏守卫（warehouseIds 排序防换序假脏，排除 error/target）
+const {
+  markClean: markSettingsClean,
+  onClosed: onSettingsClosed,
+  beforeClose: settingsBeforeClose,
+  requestClose: requestCloseSettings,
+} = useDirtyFormDialog(
+  () =>
+    settingsDialogVisible.value
+      ? {
+          directRelease: settingsForm.directRelease,
+          callbackUrl: settingsForm.callbackUrl,
+          warehouseIds: [...settingsForm.warehouseIds].sort((a, b) => a - b),
+        }
+      : null,
+  {
+    leave: 'omp-integration-settings-dirty-leave-dialog',
+    close: 'omp-integration-settings-dirty-close-dialog',
+  },
+)
 
 function openSettings(row: IntegrationConnection) {
   settingsError.value = ''
@@ -416,6 +466,7 @@ function openSettings(row: IntegrationConnection) {
   settingsForm.callbackUrl = row.callbackUrl ?? ''
   settingsForm.warehouseIds = [...row.warehouseIds]
   settingsDialogVisible.value = true
+  markSettingsClean()
 }
 
 async function submitSettings() {
@@ -433,6 +484,7 @@ async function submitSettings() {
         )
       : updateIntegrationConnectionLocal(settingsTarget.value.id, payload)
     upsertConnectionRow(conn)
+    markSettingsClean()
     settingsDialogVisible.value = false
     ElMessage.success('连接设置已更新')
   } catch (error) {
@@ -556,12 +608,26 @@ const poolRejectDialogVisible = ref(false)
 const poolRejectTarget = ref<OrderPoolEntry | null>(null)
 const poolRejectForm = reactive({ reason: '' })
 const poolRejectError = ref('')
+// 深挖二十六轮：订单池运营拒绝弹窗脏守卫（只看原因）
+const {
+  markClean: markPoolRejectClean,
+  onClosed: onPoolRejectClosed,
+  beforeClose: poolRejectBeforeClose,
+  requestClose: requestClosePoolReject,
+} = useDirtyFormDialog(
+  () => (poolRejectDialogVisible.value ? { reason: poolRejectForm.reason } : null),
+  {
+    leave: 'omp-integration-pool-reject-dirty-leave-dialog',
+    close: 'omp-integration-pool-reject-dirty-close-dialog',
+  },
+)
 
 function openPoolReject(row: OrderPoolEntry) {
   poolRejectTarget.value = row
   poolRejectForm.reason = ''
   poolRejectError.value = ''
   poolRejectDialogVisible.value = true
+  markPoolRejectClean()
 }
 
 async function submitPoolReject() {
@@ -582,6 +648,7 @@ async function submitPoolReject() {
     const index = poolRows.value.findIndex((e) => e.id === entry.id)
     if (index >= 0) poolRows.value.splice(index, 1, entry)
     if (poolDetailEntry.value?.id === entry.id) poolDetailEntry.value = entry
+    markPoolRejectClean()
     poolRejectDialogVisible.value = false
     ElMessage.success(`订单池单 ${entry.docNo} 已运营拒绝（终态不可逆）`)
   } catch (error) {
@@ -652,12 +719,26 @@ const forecastRejectDialogVisible = ref(false)
 const forecastRejectTarget = ref<ForecastPoolEntry | null>(null)
 const forecastRejectForm = reactive({ reason: '' })
 const forecastRejectError = ref('')
+// 深挖二十六轮：预报池运营拒绝弹窗脏守卫（只看原因）
+const {
+  markClean: markForecastRejectClean,
+  onClosed: onForecastRejectClosed,
+  beforeClose: forecastRejectBeforeClose,
+  requestClose: requestCloseForecastReject,
+} = useDirtyFormDialog(
+  () => (forecastRejectDialogVisible.value ? { reason: forecastRejectForm.reason } : null),
+  {
+    leave: 'omp-integration-forecast-reject-dirty-leave-dialog',
+    close: 'omp-integration-forecast-reject-dirty-close-dialog',
+  },
+)
 
 function openForecastReject(row: ForecastPoolEntry) {
   forecastRejectTarget.value = row
   forecastRejectForm.reason = ''
   forecastRejectError.value = ''
   forecastRejectDialogVisible.value = true
+  markForecastRejectClean()
 }
 
 async function submitForecastReject() {
@@ -682,6 +763,7 @@ async function submitForecastReject() {
     const index = forecastRows.value.findIndex((e) => e.id === entry.id)
     if (index >= 0) forecastRows.value.splice(index, 1, entry)
     if (forecastDetailEntry.value?.id === entry.id) forecastDetailEntry.value = entry
+    markForecastRejectClean()
     forecastRejectDialogVisible.value = false
     ElMessage.success(`预报池单 ${entry.docNo} 已运营拒绝（终态不可逆）`)
   } catch (error) {
@@ -700,6 +782,19 @@ const resolveDialogVisible = ref(false)
 const resolveTarget = ref<IntegrationExceptionRecord | null>(null)
 const resolveForm = reactive({ resolution: '' })
 const resolveError = ref('')
+// 深挖二十六轮：异常出清弹窗脏守卫（只看出清说明）
+const {
+  markClean: markResolveClean,
+  onClosed: onResolveClosed,
+  beforeClose: resolveBeforeClose,
+  requestClose: requestCloseResolve,
+} = useDirtyFormDialog(
+  () => (resolveDialogVisible.value ? { resolution: resolveForm.resolution } : null),
+  {
+    leave: 'omp-integration-resolve-dirty-leave-dialog',
+    close: 'omp-integration-resolve-dirty-close-dialog',
+  },
+)
 
 async function loadExceptions() {
   const status = exceptionStatusFilter.value || undefined
@@ -713,6 +808,7 @@ function openResolve(row: IntegrationExceptionRecord) {
   resolveForm.resolution = ''
   resolveError.value = ''
   resolveDialogVisible.value = true
+  markResolveClean()
 }
 
 async function submitResolve() {
@@ -732,9 +828,11 @@ async function submitResolve() {
         operator.value,
       )
     }
+    markResolveClean()
     resolveDialogVisible.value = false
-    await loadExceptions()
     ElMessage.success('接口异常已出清')
+    // 深挖十九轮：出清已落定，刷新失败落页内错误区（此前写进已关弹窗、无成功提示）
+    await manualRefresh(loadExceptions)
   } catch (error) {
     resolveError.value = errorText(error)
   }
@@ -814,6 +912,19 @@ const batchResult = ref<IntegrationBatchResult | null>(null)
 const batchResolveDialogVisible = ref(false)
 const batchResolveForm = reactive({ resolution: '' })
 const batchResolveError = ref('')
+// 深挖二十六轮：批量出清弹窗脏守卫（只看出清说明；batchResult 结果弹窗不接）
+const {
+  markClean: markBatchResolveClean,
+  onClosed: onBatchResolveClosed,
+  beforeClose: batchResolveBeforeClose,
+  requestClose: requestCloseBatchResolve,
+} = useDirtyFormDialog(
+  () => (batchResolveDialogVisible.value ? { resolution: batchResolveForm.resolution } : null),
+  {
+    leave: 'omp-integration-exception-batch-dirty-leave-dialog',
+    close: 'omp-integration-exception-batch-dirty-close-dialog',
+  },
+)
 
 function showBatchResult(title: string, result: IntegrationBatchResult) {
   batchResultTitle.value = title
@@ -840,6 +951,7 @@ function openBatchResolve() {
   batchResolveForm.resolution = ''
   batchResolveError.value = ''
   batchResolveDialogVisible.value = true
+  markBatchResolveClean()
 }
 
 async function submitBatchResolve() {
@@ -850,10 +962,11 @@ async function submitBatchResolve() {
     const result = realMode
       ? await batchResolveOmpIntegrationExceptions(getApiClient(), ids, resolution)
       : batchResolveIntegrationExceptionsLocal(ids, resolution, operator.value)
+    markBatchResolveClean()
     batchResolveDialogVisible.value = false
     showBatchResult('批量出清结果', result)
     exceptionSelection.value = []
-    await loadExceptions()
+    await manualRefresh(loadExceptions)
   } catch (error) {
     batchResolveError.value = errorText(error)
   }
@@ -946,6 +1059,24 @@ const platformCreateForm = reactive({
   remark: '',
 })
 
+// 深挖二十二轮：登记平台连接脏守卫（独立于登记连接守卫，
+// warehouseIds 勾选集快照内排序）
+const platformCreateDirtyTracker = createDirtyTracker<unknown>(null)
+function platformCreateSnapshot() {
+  return {
+    ...platformCreateForm,
+    warehouseIds: [...platformCreateForm.warehouseIds].sort((a, b) => a - b),
+  }
+}
+const isPlatformCreateDirty = () => platformCreateDirtyTracker.isDirty(platformCreateSnapshot())
+useDirtyLeaveGuard(
+  () => platformCreateVisible.value && isPlatformCreateDirty(),
+  'omp-platform-create-dirty-leave-dialog',
+)
+// 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
+const { beforeClose: platformCreateBeforeClose, requestClose: requestClosePlatformCreate } =
+  useDirtyDialogClose(isPlatformCreateDirty, 'omp-platform-create-dirty-close-dialog')
+
 function openPlatformCreate() {
   platformCreateError.value = ''
   platformCreateForm.customerId = undefined
@@ -957,6 +1088,7 @@ function openPlatformCreate() {
   platformCreateForm.defaultChannelCode = ''
   platformCreateForm.remark = ''
   platformCreateVisible.value = true
+  platformCreateDirtyTracker.markClean(platformCreateSnapshot())
 }
 
 async function submitPlatformCreate() {
@@ -976,6 +1108,7 @@ async function submitPlatformCreate() {
       ? platformConnectionFromDto(await createOmpPlatformConnection(getApiClient(), payload))
       : createPlatformConnectionLocal(payload)
     upsertPlatformRow(conn)
+    platformCreateDirtyTracker.markClean(platformCreateSnapshot())
     platformCreateVisible.value = false
     ElMessage.success('平台连接已登记，待发起授权')
   } catch (error) {
@@ -1009,6 +1142,16 @@ const platformTokenVisible = ref(false)
 const platformTokenError = ref('')
 const platformTokenTarget = ref<PlatformConnection | null>(null)
 const platformTokenForm = reactive({ accessToken: '', webhookSecret: '' })
+// 深挖二十六轮：custom app token 录入弹窗脏守卫（platformAuth 无表单输入不接）
+const {
+  markClean: markPlatformTokenClean,
+  onClosed: onPlatformTokenClosed,
+  beforeClose: platformTokenBeforeClose,
+  requestClose: requestClosePlatformToken,
+} = useDirtyFormDialog(() => (platformTokenVisible.value ? { ...platformTokenForm } : null), {
+  leave: 'omp-platform-token-dirty-leave-dialog',
+  close: 'omp-platform-token-dirty-close-dialog',
+})
 
 function openPlatformToken(row: PlatformConnection) {
   platformTokenError.value = ''
@@ -1016,6 +1159,7 @@ function openPlatformToken(row: PlatformConnection) {
   platformTokenForm.accessToken = ''
   platformTokenForm.webhookSecret = ''
   platformTokenVisible.value = true
+  markPlatformTokenClean()
 }
 
 async function submitPlatformToken() {
@@ -1036,6 +1180,7 @@ async function submitPlatformToken() {
         )
       : connectPlatformCustomTokenLocal(platformTokenTarget.value.id, payload)
     upsertPlatformRow(conn)
+    markPlatformTokenClean()
     platformTokenVisible.value = false
     platformTokenForm.accessToken = ''
     platformTokenForm.webhookSecret = ''
@@ -1081,6 +1226,16 @@ const platformSettingsForm = reactive({
   thresholdAction: 'SKIP' as PlatformThresholdAction,
   defaultChannelCode: '',
 })
+// 深挖二十六轮：平台同步设置弹窗脏守卫（tracker+离开+关闭路）
+const {
+  markClean: markPlatformSettingsClean,
+  onClosed: onPlatformSettingsClosed,
+  beforeClose: platformSettingsBeforeClose,
+  requestClose: requestClosePlatformSettings,
+} = useDirtyFormDialog(() => (platformSettingsVisible.value ? { ...platformSettingsForm } : null), {
+  leave: 'omp-platform-settings-dirty-leave-dialog',
+  close: 'omp-platform-settings-dirty-close-dialog',
+})
 
 function openPlatformSettings(row: PlatformConnection) {
   platformSettingsError.value = ''
@@ -1093,6 +1248,7 @@ function openPlatformSettings(row: PlatformConnection) {
   platformSettingsForm.thresholdAction = row.thresholdAction
   platformSettingsForm.defaultChannelCode = row.defaultChannelCode ?? ''
   platformSettingsVisible.value = true
+  markPlatformSettingsClean()
 }
 
 async function submitPlatformSettings() {
@@ -1118,6 +1274,7 @@ async function submitPlatformSettings() {
         )
       : changePlatformSyncSettingsLocal(platformSettingsTarget.value.id, payload)
     upsertPlatformRow(conn)
+    markPlatformSettingsClean()
     platformSettingsVisible.value = false
     ElMessage.success('同步设置已保存')
   } catch (error) {
@@ -1143,6 +1300,68 @@ const platformLocationForm = reactive({
   platformLocationCode: '',
   warehouseId: undefined as number | undefined,
 })
+// 深挖二十六轮：映射维护弹窗脏守卫。弹窗内 SKU/位置两面分别保存不关窗，
+// 快照归一：表单为空或与既有映射行等值记为干净，任一面保存成功后该面
+// 自动回干净、不误拦关闭，另一面未保存编辑仍判脏（排除 error/映射清单本身）。
+// （守卫定义见上注）
+const {
+  markClean: markPlatformMappingsClean,
+  onClosed: onPlatformMappingsClosed,
+  beforeClose: platformMappingsBeforeClose,
+  requestClose: requestClosePlatformMappings,
+} = useDirtyFormDialog(
+  () => {
+    if (!platformMappingsVisible.value) return null
+    const sku = {
+      platformSku: platformSkuForm.platformSku.trim(),
+      platformProductId: platformSkuForm.platformProductId.trim() || null,
+      platformVariantId: platformSkuForm.platformVariantId.trim() || null,
+      platformInventoryItemId: platformSkuForm.platformInventoryItemId.trim() || null,
+      productId: platformSkuForm.productId ?? null,
+    }
+    const skuEmpty =
+      sku.platformSku === '' &&
+      sku.platformProductId === null &&
+      sku.platformVariantId === null &&
+      sku.platformInventoryItemId === null &&
+      sku.productId === null
+    const skuSaved =
+      !skuEmpty &&
+      platformSkuMappings.value.some(
+        (m) =>
+          m.platformSku === sku.platformSku &&
+          (m.platformProductId ?? null) === sku.platformProductId &&
+          (m.platformVariantId ?? null) === sku.platformVariantId &&
+          (m.platformInventoryItemId ?? null) === sku.platformInventoryItemId &&
+          (m.productId ?? null) === sku.productId,
+      )
+    const location = {
+      platformLocationId: platformLocationForm.platformLocationId.trim(),
+      platformLocationCode: platformLocationForm.platformLocationCode.trim() || null,
+      warehouseId: platformLocationForm.warehouseId ?? null,
+    }
+    const locationEmpty =
+      location.platformLocationId === '' &&
+      location.platformLocationCode === null &&
+      location.warehouseId === null
+    const locationSaved =
+      !locationEmpty &&
+      platformLocationMappings.value.some(
+        (m) =>
+          m.platformLocationId === location.platformLocationId &&
+          (m.platformLocationCode ?? null) === location.platformLocationCode &&
+          m.warehouseId === location.warehouseId,
+      )
+    return {
+      sku: skuEmpty || skuSaved ? null : sku,
+      location: locationEmpty || locationSaved ? null : location,
+    }
+  },
+  {
+    leave: 'omp-platform-mappings-dirty-leave-dialog',
+    close: 'omp-platform-mappings-dirty-close-dialog',
+  },
+)
 
 async function loadPlatformMappings() {
   if (!platformMappingsTarget.value) return
@@ -1176,6 +1395,7 @@ async function openPlatformMappings(row: PlatformConnection) {
   try {
     await loadPlatformMappings()
     platformMappingsVisible.value = true
+    markPlatformMappingsClean()
   } catch (error) {
     pageError.value = errorText(error)
   }
@@ -1287,6 +1507,16 @@ const platformConfirmForm = reactive({
   trackingNo: '',
   notifyCustomer: true,
 })
+// 深挖二十六轮：发货确认弹窗脏守卫（tracker+离开+关闭路）
+const {
+  markClean: markPlatformConfirmClean,
+  onClosed: onPlatformConfirmClosed,
+  beforeClose: platformConfirmBeforeClose,
+  requestClose: requestClosePlatformConfirm,
+} = useDirtyFormDialog(() => (platformConfirmVisible.value ? { ...platformConfirmForm } : null), {
+  leave: 'omp-platform-confirm-dirty-leave-dialog',
+  close: 'omp-platform-confirm-dirty-close-dialog',
+})
 
 function openPlatformConfirm(row: PlatformConnection) {
   platformConfirmError.value = ''
@@ -1297,6 +1527,7 @@ function openPlatformConfirm(row: PlatformConnection) {
   platformConfirmForm.trackingNo = ''
   platformConfirmForm.notifyCustomer = true
   platformConfirmVisible.value = true
+  markPlatformConfirmClean()
 }
 
 async function submitPlatformConfirm() {
@@ -1315,6 +1546,7 @@ async function submitPlatformConfirm() {
           await confirmOmpPlatformShipment(getApiClient(), platformConfirmTarget.value.id, payload),
         )
       : confirmPlatformShipmentLocal(platformConfirmTarget.value.id, payload)
+    markPlatformConfirmClean()
     platformConfirmVisible.value = false
     ElMessage.success(platformRunSummary(run))
   } catch (error) {
@@ -1335,9 +1567,7 @@ async function loadAll() {
     loadMessages(),
     loadPlatformConnections(),
   ])
-  const failures = results.filter(
-    (r): r is PromiseRejectedResult => r.status === 'rejected',
-  )
+  const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected')
   if (failures.length) {
     pageError.value = failures.map((f) => errorText(f.reason)).join('；')
   }
@@ -1387,7 +1617,10 @@ onMounted(loadAll)
           >
             登记连接
           </el-button>
-          <el-button data-testid="omp-integration-connection-refresh" @click="loadConnections">
+          <el-button
+            data-testid="omp-integration-connection-refresh"
+            @click="manualRefresh(loadConnections)"
+          >
             刷新
           </el-button>
         </div>
@@ -1509,7 +1742,10 @@ onMounted(loadAll)
           <el-button type="primary" data-testid="omp-platform-create" @click="openPlatformCreate">
             登记平台连接
           </el-button>
-          <el-button data-testid="omp-platform-refresh" @click="loadPlatformConnections">
+          <el-button
+            data-testid="omp-platform-refresh"
+            @click="manualRefresh(loadPlatformConnections)"
+          >
             刷新
           </el-button>
           <el-button data-testid="omp-platform-health-patrol" @click="patrolPlatformHealth">
@@ -1521,7 +1757,8 @@ onMounted(loadAll)
             data-testid="omp-platform-health-patrol-result"
           >
             巡检 {{ platformPatrolResult.scanned }} 个连接：临期
-            {{ platformPatrolResult.expiringSoon }}、过期 {{ platformPatrolResult.expired }}、新增异常
+            {{ platformPatrolResult.expiringSoon }}、过期
+            {{ platformPatrolResult.expired }}、新增异常
             {{ platformPatrolResult.exceptionsRaised }}、置授权过期
             {{ platformPatrolResult.markedAuthExpired }}
           </span>
@@ -1624,7 +1861,10 @@ onMounted(loadAll)
               </el-button>
               <el-button
                 size="small"
-                :disabled="row.status === 'DISABLED' || !platformRegistrationProfile(row.platformCode).customTokenSupported"
+                :disabled="
+                  row.status === 'DISABLED' ||
+                  !platformRegistrationProfile(row.platformCode).customTokenSupported
+                "
                 :data-testid="`omp-platform-token-${row.id}`"
                 @click="openPlatformToken(row)"
               >
@@ -1697,7 +1937,7 @@ onMounted(loadAll)
             clearable
             placeholder="全部状态"
             data-testid="omp-integration-pool-status-select"
-            @change="loadPool"
+            @change="manualRefresh(loadPool)"
           >
             <el-option
               v-for="(label, value) in ORDER_POOL_STATUS_LABELS"
@@ -1706,7 +1946,9 @@ onMounted(loadAll)
               :value="value"
             />
           </el-select>
-          <el-button data-testid="omp-integration-pool-refresh" @click="loadPool">刷新</el-button>
+          <el-button data-testid="omp-integration-pool-refresh" @click="manualRefresh(loadPool)"
+            >刷新</el-button
+          >
           <el-button
             type="primary"
             :disabled="!poolSelection.length"
@@ -1715,7 +1957,9 @@ onMounted(loadAll)
           >
             批量放行
           </el-button>
-          <span data-testid="omp-integration-pool-batch-count">已勾选 {{ poolSelection.length }} 单（上限 200）</span>
+          <span data-testid="omp-integration-pool-batch-count"
+            >已勾选 {{ poolSelection.length }} 单（上限 200）</span
+          >
         </div>
         <el-table
           :data="poolRows"
@@ -1796,7 +2040,7 @@ onMounted(loadAll)
             clearable
             placeholder="全部类型"
             data-testid="omp-integration-forecast-type-select"
-            @change="loadForecastPool"
+            @change="manualRefresh(loadForecastPool)"
           >
             <el-option
               v-for="(label, value) in FORECAST_TYPE_LABELS"
@@ -1810,7 +2054,7 @@ onMounted(loadAll)
             clearable
             placeholder="全部状态"
             data-testid="omp-integration-forecast-status-select"
-            @change="loadForecastPool"
+            @change="manualRefresh(loadForecastPool)"
           >
             <el-option
               v-for="(label, value) in FORECAST_POOL_STATUS_LABELS"
@@ -1819,7 +2063,10 @@ onMounted(loadAll)
               :value="value"
             />
           </el-select>
-          <el-button data-testid="omp-integration-forecast-refresh" @click="loadForecastPool">
+          <el-button
+            data-testid="omp-integration-forecast-refresh"
+            @click="manualRefresh(loadForecastPool)"
+          >
             刷新
           </el-button>
         </div>
@@ -1902,7 +2149,7 @@ onMounted(loadAll)
             clearable
             placeholder="全部状态"
             data-testid="omp-integration-exception-status-select"
-            @change="loadExceptions"
+            @change="manualRefresh(loadExceptions)"
           >
             <el-option
               v-for="(label, value) in INTEGRATION_EXCEPTION_STATUS_LABELS"
@@ -1911,7 +2158,10 @@ onMounted(loadAll)
               :value="value"
             />
           </el-select>
-          <el-button data-testid="omp-integration-exception-refresh" @click="loadExceptions">
+          <el-button
+            data-testid="omp-integration-exception-refresh"
+            @click="manualRefresh(loadExceptions)"
+          >
             刷新
           </el-button>
           <el-button
@@ -1922,7 +2172,9 @@ onMounted(loadAll)
           >
             批量出清
           </el-button>
-          <span data-testid="omp-integration-exception-batch-count">已勾选 {{ exceptionSelection.length }} 条（上限 200）</span>
+          <span data-testid="omp-integration-exception-batch-count"
+            >已勾选 {{ exceptionSelection.length }} 条（上限 200）</span
+          >
         </div>
         <el-table
           :data="exceptionRows"
@@ -1990,7 +2242,10 @@ onMounted(loadAll)
           >
             手动冲刷回传
           </el-button>
-          <el-button data-testid="omp-integration-message-refresh" @click="loadMessages">
+          <el-button
+            data-testid="omp-integration-message-refresh"
+            @click="manualRefresh(loadMessages)"
+          >
             刷新
           </el-button>
           <span v-if="dispatchResult" data-testid="omp-integration-message-dispatch-result">
@@ -2004,7 +2259,9 @@ onMounted(loadAll)
           >
             批量重放
           </el-button>
-          <span data-testid="omp-integration-message-batch-count">已勾选 {{ messageSelection.length }} 条（上限 200）</span>
+          <span data-testid="omp-integration-message-batch-count"
+            >已勾选 {{ messageSelection.length }} 条（上限 200）</span
+          >
         </div>
         <el-table
           :data="messageRows"
@@ -2068,6 +2325,7 @@ onMounted(loadAll)
       title="登记对接连接（待运营审核）"
       width="560px"
       data-testid="omp-integration-create-dialog"
+      :before-close="createBeforeClose"
     >
       <el-alert
         v-if="createError"
@@ -2146,7 +2404,10 @@ onMounted(loadAll)
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button data-testid="omp-integration-create-cancel" @click="createDialogVisible = false">
+        <el-button
+          data-testid="omp-integration-create-cancel"
+          @click="requestCloseCreate(() => (createDialogVisible = false))"
+        >
           取消
         </el-button>
         <el-button
@@ -2208,6 +2469,8 @@ onMounted(loadAll)
       title="连接设置"
       width="520px"
       data-testid="omp-integration-settings-dialog"
+      :before-close="settingsBeforeClose"
+      @closed="onSettingsClosed"
     >
       <el-alert
         v-if="settingsError"
@@ -2249,7 +2512,7 @@ onMounted(loadAll)
       <template #footer>
         <el-button
           data-testid="omp-integration-settings-cancel"
-          @click="settingsDialogVisible = false"
+          @click="requestCloseSettings(() => (settingsDialogVisible = false))"
         >
           取消
         </el-button>
@@ -2434,6 +2697,8 @@ onMounted(loadAll)
       :title="`运营拒绝 · ${poolRejectTarget?.docNo ?? ''}`"
       width="520px"
       data-testid="omp-integration-pool-reject-dialog"
+      :before-close="poolRejectBeforeClose"
+      @closed="onPoolRejectClosed"
     >
       <el-alert
         v-if="poolRejectError"
@@ -2457,7 +2722,7 @@ onMounted(loadAll)
       <template #footer>
         <el-button
           data-testid="omp-integration-pool-reject-cancel"
-          @click="poolRejectDialogVisible = false"
+          @click="requestClosePoolReject(() => (poolRejectDialogVisible = false))"
         >
           取消
         </el-button>
@@ -2572,6 +2837,8 @@ onMounted(loadAll)
       :title="`运营拒绝预报 · ${forecastRejectTarget?.docNo ?? ''}`"
       width="520px"
       data-testid="omp-integration-forecast-reject-dialog"
+      :before-close="forecastRejectBeforeClose"
+      @closed="onForecastRejectClosed"
     >
       <el-alert
         v-if="forecastRejectError"
@@ -2596,7 +2863,7 @@ onMounted(loadAll)
       <template #footer>
         <el-button
           data-testid="omp-integration-forecast-reject-cancel"
-          @click="forecastRejectDialogVisible = false"
+          @click="requestCloseForecastReject(() => (forecastRejectDialogVisible = false))"
         >
           取消
         </el-button>
@@ -2616,6 +2883,8 @@ onMounted(loadAll)
       title="接口异常出清"
       width="520px"
       data-testid="omp-integration-resolve-dialog"
+      :before-close="resolveBeforeClose"
+      @closed="onResolveClosed"
     >
       <el-alert
         v-if="resolveError"
@@ -2635,7 +2904,7 @@ onMounted(loadAll)
       <template #footer>
         <el-button
           data-testid="omp-integration-resolve-cancel"
-          @click="resolveDialogVisible = false"
+          @click="requestCloseResolve(() => (resolveDialogVisible = false))"
         >
           取消
         </el-button>
@@ -2655,6 +2924,8 @@ onMounted(loadAll)
       title="接口异常批量出清"
       width="520px"
       data-testid="omp-integration-exception-batch-dialog"
+      :before-close="batchResolveBeforeClose"
+      @closed="onBatchResolveClosed"
     >
       <el-alert
         v-if="batchResolveError"
@@ -2664,7 +2935,9 @@ onMounted(loadAll)
         :closable="false"
         data-testid="omp-integration-exception-batch-error"
       />
-      <p class="resolve-reason">已勾选 {{ exceptionSelection.length }} 条，逐条独立出清，部分失败不回滚已出清。</p>
+      <p class="resolve-reason">
+        已勾选 {{ exceptionSelection.length }} 条，逐条独立出清，部分失败不回滚已出清。
+      </p>
       <el-input
         v-model="batchResolveForm.resolution"
         type="textarea"
@@ -2674,7 +2947,7 @@ onMounted(loadAll)
       <template #footer>
         <el-button
           data-testid="omp-integration-exception-batch-cancel"
-          @click="batchResolveDialogVisible = false"
+          @click="requestCloseBatchResolve(() => (batchResolveDialogVisible = false))"
         >
           取消
         </el-button>
@@ -2728,6 +3001,7 @@ onMounted(loadAll)
       title="登记平台连接（待授权）"
       width="560px"
       data-testid="omp-platform-create-dialog"
+      :before-close="platformCreateBeforeClose"
     >
       <el-alert
         v-if="platformCreateError"
@@ -2765,16 +3039,20 @@ onMounted(loadAll)
             />
           </el-select>
         </el-form-item>
-        <el-form-item :label="platformRegistrationProfile(platformCreateForm.platformCode).shopCodeLabel">
+        <el-form-item
+          :label="platformRegistrationProfile(platformCreateForm.platformCode).shopCodeLabel"
+        >
           <el-input
             v-model="platformCreateForm.shopCode"
             :placeholder="platformRegistrationProfile(platformCreateForm.platformCode).shopCodeHint"
             data-testid="omp-platform-create-shop-input"
           />
           <span class="form-note" data-testid="omp-platform-create-token-matrix">
-            {{ platformRegistrationProfile(platformCreateForm.platformCode).customTokenSupported
-              ? `支持录入 ${platformRegistrationProfile(platformCreateForm.platformCode).tokenLabel}`
-              : '不支持录入 token，走 OAuth 授权' }}
+            {{
+              platformRegistrationProfile(platformCreateForm.platformCode).customTokenSupported
+                ? `支持录入 ${platformRegistrationProfile(platformCreateForm.platformCode).tokenLabel}`
+                : '不支持录入 token，走 OAuth 授权'
+            }}
           </span>
         </el-form-item>
         <el-form-item label="店铺名称">
@@ -2819,7 +3097,10 @@ onMounted(loadAll)
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button data-testid="omp-platform-create-cancel" @click="platformCreateVisible = false">
+        <el-button
+          data-testid="omp-platform-create-cancel"
+          @click="requestClosePlatformCreate(() => (platformCreateVisible = false))"
+        >
           取消
         </el-button>
         <el-button
@@ -2869,9 +3150,11 @@ onMounted(loadAll)
 
     <el-dialog
       v-model="platformTokenVisible"
-       :title="`录入 ${platformTokenTarget ? (platformRegistrationProfile(platformTokenTarget.platformCode).tokenLabel ?? 'token') : 'token'}`"
+      :title="`录入 ${platformTokenTarget ? (platformRegistrationProfile(platformTokenTarget.platformCode).tokenLabel ?? 'token') : 'token'}`"
       width="560px"
       data-testid="omp-platform-token-dialog"
+      :before-close="platformTokenBeforeClose"
+      @closed="onPlatformTokenClosed"
     >
       <el-alert
         v-if="platformTokenError"
@@ -2881,10 +3164,21 @@ onMounted(loadAll)
         data-testid="omp-platform-token-error"
       />
       <p class="form-note" data-testid="omp-platform-token-hint">
-        {{ platformTokenTarget ? platformRegistrationProfile(platformTokenTarget.platformCode).tokenHint : '' }}
+        {{
+          platformTokenTarget
+            ? platformRegistrationProfile(platformTokenTarget.platformCode).tokenHint
+            : ''
+        }}
       </p>
       <el-form label-width="130px">
-        <el-form-item :label="platformTokenTarget ? (platformRegistrationProfile(platformTokenTarget.platformCode).tokenLabel ?? 'Access token') : 'Access token'">
+        <el-form-item
+          :label="
+            platformTokenTarget
+              ? (platformRegistrationProfile(platformTokenTarget.platformCode).tokenLabel ??
+                'Access token')
+              : 'Access token'
+          "
+        >
           <el-input
             v-model="platformTokenForm.accessToken"
             type="password"
@@ -2905,7 +3199,10 @@ onMounted(loadAll)
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button data-testid="omp-platform-token-cancel" @click="platformTokenVisible = false">
+        <el-button
+          data-testid="omp-platform-token-cancel"
+          @click="requestClosePlatformToken(() => (platformTokenVisible = false))"
+        >
           取消
         </el-button>
         <el-button
@@ -2922,6 +3219,8 @@ onMounted(loadAll)
       title="平台同步设置"
       width="560px"
       data-testid="omp-platform-settings-dialog"
+      :before-close="platformSettingsBeforeClose"
+      @closed="onPlatformSettingsClosed"
     >
       <el-alert
         v-if="platformSettingsError"
@@ -2996,7 +3295,7 @@ onMounted(loadAll)
       <template #footer>
         <el-button
           data-testid="omp-platform-settings-cancel"
-          @click="platformSettingsVisible = false"
+          @click="requestClosePlatformSettings(() => (platformSettingsVisible = false))"
         >
           取消
         </el-button>
@@ -3016,6 +3315,8 @@ onMounted(loadAll)
       title="平台映射维护"
       width="820px"
       data-testid="omp-platform-mappings-dialog"
+      :before-close="platformMappingsBeforeClose"
+      @closed="onPlatformMappingsClosed"
     >
       <el-alert
         v-if="platformMappingsError"
@@ -3121,7 +3422,7 @@ onMounted(loadAll)
       <template #footer>
         <el-button
           data-testid="omp-platform-mappings-close"
-          @click="platformMappingsVisible = false"
+          @click="requestClosePlatformMappings(() => (platformMappingsVisible = false))"
         >
           关闭
         </el-button>
@@ -3158,7 +3459,7 @@ onMounted(loadAll)
         <el-table-column prop="errorMessage" label="说明" min-width="180" />
       </el-table>
       <template #footer>
-        <el-button data-testid="omp-platform-runs-refresh" @click="loadPlatformRuns"
+        <el-button data-testid="omp-platform-runs-refresh" @click="manualRefresh(loadPlatformRuns)"
           >刷新</el-button
         >
         <el-button data-testid="omp-platform-runs-close" @click="platformRunsVisible = false">
@@ -3173,6 +3474,8 @@ onMounted(loadAll)
       title="平台发货确认（tracking 回传）"
       width="560px"
       data-testid="omp-platform-confirm-dialog"
+      :before-close="platformConfirmBeforeClose"
+      @closed="onPlatformConfirmClosed"
     >
       <el-alert
         v-if="platformConfirmError"
@@ -3217,7 +3520,7 @@ onMounted(loadAll)
       <template #footer>
         <el-button
           data-testid="omp-platform-confirm-cancel"
-          @click="platformConfirmVisible = false"
+          @click="requestClosePlatformConfirm(() => (platformConfirmVisible = false))"
         >
           取消
         </el-button>

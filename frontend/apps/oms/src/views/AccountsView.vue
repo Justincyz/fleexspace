@@ -31,7 +31,7 @@ import {
   pageErrorText,
   createDirtyTracker,
 } from '@fleex/shared'
-import { useDirtyLeaveGuard } from '@fleex/ui-shell'
+import { useDirtyDialogClose, useDirtyFormDialog, useDirtyLeaveGuard } from '@fleex/ui-shell'
 import { session } from '../session'
 
 const props = defineProps<{ tab?: 'accounts' | 'roles' }>()
@@ -104,12 +104,21 @@ const createForm = reactive({
 })
 const accountDirtyTracker = createDirtyTracker(form)
 const realCreateDirtyTracker = createDirtyTracker(createForm)
+const isAccountDialogDirty = () => accountDirtyTracker.isDirty(form)
+const isRealCreateDialogDirty = () => realCreateDirtyTracker.isDirty(createForm)
 useDirtyLeaveGuard(
   () =>
-    (dialogVisible.value && accountDirtyTracker.isDirty(form)) ||
-    (createVisible.value && realCreateDirtyTracker.isDirty(createForm)),
+    (dialogVisible.value && isAccountDialogDirty()) ||
+    (createVisible.value && isRealCreateDialogDirty()),
   'oms-accounts-dirty-leave-dialog',
 )
+// 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
+const { beforeClose: accountBeforeClose, requestClose: requestCloseAccount } = useDirtyDialogClose(
+  isAccountDialogDirty,
+  'oms-accounts-dirty-close-dialog',
+)
+const { beforeClose: realCreateBeforeClose, requestClose: requestCloseRealCreate } =
+  useDirtyDialogClose(isRealCreateDialogDirty, 'oms-accounts-create-dirty-close-dialog')
 
 function openCreate() {
   editingAccount.value = null
@@ -199,11 +208,19 @@ const mockRoleEditingId = ref<string | null>(null)
 const mockRoleForm = reactive({ name: '' })
 const mockRoleChecked = ref<string[]>([])
 
+// 深挖二十二轮：角色弹窗脏守卫（mock/real 两模式互斥，一条守卫 OR 合一，
+// 注册在 real 角色面声明之后）——快照 {name, checked 排序} 防勾选换序假脏
+const mockRoleDirtyTracker = createDirtyTracker<unknown>(null)
+function mockRoleSnapshot() {
+  return { name: mockRoleForm.name, checked: [...mockRoleChecked.value].sort() }
+}
+
 function openMockRoleCreate() {
   mockRoleEditingId.value = null
   mockRoleForm.name = ''
   mockRoleChecked.value = []
   mockRoleDialogVisible.value = true
+  mockRoleDirtyTracker.markClean(mockRoleSnapshot())
 }
 
 function openMockRoleEdit(role: OmsRole) {
@@ -213,6 +230,8 @@ function openMockRoleEdit(role: OmsRole) {
     ? [...mockTreeCodes]
     : [...role.permissions]
   mockRoleDialogVisible.value = true
+  // '*' 展开全码后的勾选集为基线（展开本身不算修改）
+  mockRoleDirtyTracker.markClean(mockRoleSnapshot())
 }
 
 /** el-tree 勾选事件：checkedKeys 即当前勾选集（check-strictly 下不级联） */
@@ -381,12 +400,23 @@ const resetVisible = ref(false)
 const resetTarget = ref('')
 const resetError = ref('')
 const resetForm = reactive({ newPassword: '' })
+// 深挖二十六轮：重置密码弹窗脏守卫（snapshot 排除 visible/error/target）
+const {
+  markClean: markResetClean,
+  onClosed: onResetClosed,
+  beforeClose: resetBeforeClose,
+  requestClose: requestCloseReset,
+} = useDirtyFormDialog(() => (resetVisible.value ? { newPassword: resetForm.newPassword } : null), {
+  leave: 'oms-accounts-reset-dirty-leave-dialog',
+  close: 'oms-accounts-reset-dirty-close-dialog',
+})
 
 function openRealReset(row: OmsAccountDto) {
   resetTarget.value = row.account
   resetForm.newPassword = ''
   resetError.value = ''
   resetVisible.value = true
+  markResetClean()
 }
 
 async function submitRealReset() {
@@ -401,6 +431,7 @@ async function submitRealReset() {
     ElMessage.success(
       `子账号 ${resetTarget.value} 密码已重置（下次登录须走强制改密 → 新设备二次验证链）`,
     )
+    markResetClean()
     resetVisible.value = false
     await loadRealAll()
   } catch (error) {
@@ -413,6 +444,22 @@ const scopeVisible = ref(false)
 const scopeTarget = ref('')
 const scopeError = ref('')
 const scopeForm = reactive({ scopeAll: true, warehouseIds: [] as number[] })
+// 深挖二十六轮：仓库数据范围弹窗脏守卫（snapshot 排除 visible/error/target/选项源）
+const {
+  markClean: markScopeClean,
+  onClosed: onScopeClosed,
+  beforeClose: scopeBeforeClose,
+  requestClose: requestCloseScope,
+} = useDirtyFormDialog(
+  () =>
+    scopeVisible.value
+      ? { scopeAll: scopeForm.scopeAll, warehouseIds: [...scopeForm.warehouseIds] }
+      : null,
+  {
+    leave: 'oms-accounts-scope-dirty-leave-dialog',
+    close: 'oms-accounts-scope-dirty-close-dialog',
+  },
+)
 
 function openRealScope(row: OmsAccountDto) {
   scopeTarget.value = row.account
@@ -420,6 +467,7 @@ function openRealScope(row: OmsAccountDto) {
   scopeForm.warehouseIds = [...row.warehouseIds]
   scopeError.value = ''
   scopeVisible.value = true
+  markScopeClean()
 }
 
 async function submitRealScope() {
@@ -430,6 +478,7 @@ async function submitRealScope() {
       warehouseIds: scopeForm.scopeAll ? null : scopeForm.warehouseIds,
     })
     ElMessage.success(`子账号 ${scopeTarget.value} 仓库数据范围已更新`)
+    markScopeClean()
     scopeVisible.value = false
     await loadRealAll()
   } catch (error) {
@@ -467,6 +516,24 @@ const roleForm = reactive({ name: '' })
 const roleChecked = ref<string[]>([])
 const roleOriginal = ref<{ name: string; permissions: string[] } | null>(null)
 
+const realRoleDirtyTracker = createDirtyTracker<unknown>(null)
+function realRoleSnapshot() {
+  return { name: roleForm.name, checked: [...roleChecked.value].sort() }
+}
+const isMockRoleDialogDirty = () => mockRoleDirtyTracker.isDirty(mockRoleSnapshot())
+const isRealRoleDialogDirty = () => realRoleDirtyTracker.isDirty(realRoleSnapshot())
+useDirtyLeaveGuard(
+  () =>
+    (mockRoleDialogVisible.value && isMockRoleDialogDirty()) ||
+    (roleDialogVisible.value && isRealRoleDialogDirty()),
+  'oms-roles-dirty-leave-dialog',
+)
+// 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
+const { beforeClose: mockRoleBeforeClose, requestClose: requestCloseMockRole } =
+  useDirtyDialogClose(isMockRoleDialogDirty, 'oms-roles-dirty-close-dialog')
+const { beforeClose: realRoleBeforeClose, requestClose: requestCloseRealRole } =
+  useDirtyDialogClose(isRealRoleDialogDirty, 'oms-roles-real-dirty-close-dialog')
+
 function openRealRoleCreate() {
   roleEditingId.value = null
   roleOriginal.value = null
@@ -474,6 +541,7 @@ function openRealRoleCreate() {
   roleChecked.value = []
   roleError.value = ''
   roleDialogVisible.value = true
+  realRoleDirtyTracker.markClean(realRoleSnapshot())
 }
 
 function openRealRoleEdit(role: OmsRoleDto) {
@@ -483,6 +551,7 @@ function openRealRoleEdit(role: OmsRoleDto) {
   roleChecked.value = [...role.menuPermissions]
   roleError.value = ''
   roleDialogVisible.value = true
+  realRoleDirtyTracker.markClean(realRoleSnapshot())
 }
 
 /** el-tree 勾选事件：checkedKeys 即当前勾选集（check-strictly 下不级联展开） */
@@ -789,6 +858,7 @@ async function submitRealRole() {
       :title="editingAccount === null ? '新建子账号' : '编辑子账号'"
       width="560px"
       data-testid="oms-accounts-dialog"
+      :before-close="accountBeforeClose"
     >
       <el-form :model="form" label-width="100px">
         <el-form-item label="账号">
@@ -840,7 +910,9 @@ async function submitRealRole() {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button data-testid="oms-accounts-dialog-cancel" @click="dialogVisible = false"
+        <el-button
+          data-testid="oms-accounts-dialog-cancel"
+          @click="requestCloseAccount(() => (dialogVisible = false))"
           >取消</el-button
         >
         <el-button type="primary" data-testid="oms-accounts-dialog-confirm" @click="saveSubAccount"
@@ -855,6 +927,7 @@ async function submitRealRole() {
       :title="mockRoleEditingId === null ? '新建角色' : '编辑角色'"
       width="560px"
       data-testid="oms-roles-dialog"
+      :before-close="mockRoleBeforeClose"
     >
       <el-form :model="mockRoleForm" label-width="100px">
         <el-form-item label="角色名称">
@@ -873,7 +946,9 @@ async function submitRealRole() {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button data-testid="oms-roles-dialog-cancel" @click="mockRoleDialogVisible = false"
+        <el-button
+          data-testid="oms-roles-dialog-cancel"
+          @click="requestCloseMockRole(() => (mockRoleDialogVisible = false))"
           >取消</el-button
         >
         <el-button type="primary" data-testid="oms-roles-dialog-confirm" @click="saveMockRole"
@@ -888,6 +963,7 @@ async function submitRealRole() {
       title="新建子账号"
       width="560px"
       data-testid="oms-accounts-create-dialog"
+      :before-close="realCreateBeforeClose"
     >
       <el-alert
         v-if="createError"
@@ -948,7 +1024,9 @@ async function submitRealRole() {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button data-testid="oms-accounts-create-cancel" @click="createVisible = false"
+        <el-button
+          data-testid="oms-accounts-create-cancel"
+          @click="requestCloseRealCreate(() => (createVisible = false))"
           >取消</el-button
         >
         <el-button
@@ -1009,6 +1087,8 @@ async function submitRealRole() {
       :title="`重置密码 · ${resetTarget}`"
       width="480px"
       data-testid="oms-accounts-reset-dialog"
+      :before-close="resetBeforeClose"
+      @closed="onResetClosed"
     >
       <el-alert
         v-if="resetError"
@@ -1031,7 +1111,9 @@ async function submitRealRole() {
       </el-form>
       <p class="note">重置后该子账号被置强制改密标记，下次登录须先改密并完成新设备二次验证。</p>
       <template #footer>
-        <el-button data-testid="oms-accounts-reset-cancel" @click="resetVisible = false"
+        <el-button
+          data-testid="oms-accounts-reset-cancel"
+          @click="requestCloseReset(() => (resetVisible = false))"
           >取消</el-button
         >
         <el-button type="primary" data-testid="oms-accounts-reset-confirm" @click="submitRealReset"
@@ -1046,6 +1128,8 @@ async function submitRealRole() {
       :title="`仓库数据范围 · ${scopeTarget}`"
       width="520px"
       data-testid="oms-accounts-scope-dialog"
+      :before-close="scopeBeforeClose"
+      @closed="onScopeClosed"
     >
       <el-alert
         v-if="scopeError"
@@ -1079,7 +1163,9 @@ async function submitRealRole() {
       </el-form>
       <p class="note">仓库范围只改数据口径、不动角色权限（TC-WP01-004 设置腿口径）。</p>
       <template #footer>
-        <el-button data-testid="oms-accounts-scope-cancel" @click="scopeVisible = false"
+        <el-button
+          data-testid="oms-accounts-scope-cancel"
+          @click="requestCloseScope(() => (scopeVisible = false))"
           >取消</el-button
         >
         <el-button type="primary" data-testid="oms-accounts-scope-confirm" @click="submitRealScope"
@@ -1094,6 +1180,7 @@ async function submitRealRole() {
       :title="roleEditingId === null ? '新建角色' : '编辑角色'"
       width="620px"
       data-testid="oms-roles-real-dialog"
+      :before-close="realRoleBeforeClose"
     >
       <el-alert
         v-if="roleError"
@@ -1122,7 +1209,9 @@ async function submitRealRole() {
       </el-form>
       <p class="note">勾选集按目录节点 code 原样落存、不自动级联展开（与服务层口径一致）。</p>
       <template #footer>
-        <el-button data-testid="oms-roles-real-dialog-cancel" @click="roleDialogVisible = false"
+        <el-button
+          data-testid="oms-roles-real-dialog-cancel"
+          @click="requestCloseRealRole(() => (roleDialogVisible = false))"
           >取消</el-button
         >
         <el-button

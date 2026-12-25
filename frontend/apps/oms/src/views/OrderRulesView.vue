@@ -36,7 +36,7 @@ import {
   createDirtyTracker,
   pageErrorText,
 } from '@fleex/shared'
-import { useDirtyLeaveGuard } from '@fleex/ui-shell'
+import { useDirtyDialogClose, useDirtyLeaveGuard } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 import { confirmBox } from '../confirm'
 
@@ -251,9 +251,12 @@ const form = reactive({
 })
 
 const dirtyTracker = createDirtyTracker(form)
-useDirtyLeaveGuard(
-  () => dialog.value && dirtyTracker.isDirty(form),
-  'oms-order-rules-dirty-leave-dialog',
+const isRuleDialogDirty = () => dirtyTracker.isDirty(form)
+useDirtyLeaveGuard(() => dialog.value && isRuleDialogDirty(), 'oms-order-rules-dirty-leave-dialog')
+// 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
+const { beforeClose: ruleBeforeClose, requestClose: requestCloseRule } = useDirtyDialogClose(
+  isRuleDialogDirty,
+  'oms-order-rules-dirty-close-dialog',
 )
 
 function openCreate() {
@@ -493,6 +496,7 @@ async function save() {
       :title="editingId === null ? '新建规则' : '编辑规则'"
       width="720px"
       data-testid="oms-order-rules-dialog"
+      :before-close="ruleBeforeClose"
     >
       <el-alert
         v-if="dialogError"
@@ -586,7 +590,9 @@ async function save() {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button data-testid="oms-order-rules-dialog-cancel" @click="dialog = false"
+        <el-button
+          data-testid="oms-order-rules-dialog-cancel"
+          @click="requestCloseRule(() => (dialog = false))"
           >取消</el-button
         >
         <el-button type="primary" data-testid="oms-order-rules-dialog-confirm" @click="save"

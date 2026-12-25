@@ -86,7 +86,7 @@ describe('OMP 审计日志（mock）', () => {
     expect(wrapper.text()).toContain('配置变更')
     await chooseSelectOption('omp-audit-logs-category-select', '批量操作（BATCH）')
     await chooseSelectOption('omp-audit-logs-actor-type-select', '员工（EMPLOYEE）')
-    await setInputValue('omp-audit-logs-keyword-input', 'total=3')
+    await setInputValue('omp-audit-logs-keyword-input', 'batch_released')
     byTestId('omp-audit-logs-query').click()
     await settle()
     const rows = wrapper.findAll('[data-testid="omp-audit-logs-table"] tbody tr')

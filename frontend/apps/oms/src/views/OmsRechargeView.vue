@@ -10,6 +10,7 @@ import {
   RECHARGE_VOUCHER_SCAN_LABELS,
   RECHARGE_VOUCHER_STATUS_LABELS,
   appendRechargeVoucher,
+  attachmentCapacityErrorHint,
   createDirtyTracker,
   createLocalRechargeVoucherStore,
   createSubmitIntent,
@@ -140,6 +141,12 @@ async function runSubmit() {
       recharges.value = [record, ...recharges.value]
     }
     intent.succeed()
+    // 深挖十九轮：成功后清金额/流水号/凭证引用（币种保留）——此前表单
+    // 原值保留且意图键即清，快网双击第二击落在落定后即新意图新键
+    // 落第二笔充值单；清表单后第二击被金额校验拦截，再充须重新填写。
+    form.amount = ''
+    form.serialNo = ''
+    form.voucherRef = ''
     dirtyTracker.markClean({ ...form })
     ElMessage.success('充值已提交，待 OMP 审核')
   } catch (error) {
@@ -195,7 +202,9 @@ async function runVoucherUpload() {
     voucherFile.value = null
     ElMessage.success('凭证已上传')
   } catch (error) {
-    voucherError.value = pageErrorText(error)
+    // 容量共池拒收（backend §148）：后端原文保留 + 出清提示，文件保留可重试
+    const hint = attachmentCapacityErrorHint(error)
+    voucherError.value = hint ? `${pageErrorText(error)}；${hint}` : pageErrorText(error)
   } finally {
     voucherUploading.value = false
   }
@@ -227,8 +236,12 @@ onMounted(() => {
   <div v-if="!canAccess">
     <h2 class="page-title">充值</h2>
     <el-alert
-type="warning" show-icon :closable="false" data-testid="oms-recharge-forbidden"
-      title="当前账号角色无「充值」权限：本页不可见（菜单未装配，直链同样收口）。" />
+      type="warning"
+      show-icon
+      :closable="false"
+      data-testid="oms-recharge-forbidden"
+      title="当前账号角色无「充值」权限：本页不可见（菜单未装配，直链同样收口）。"
+    />
   </div>
   <div v-else>
     <h2>充值</h2>
@@ -341,7 +354,11 @@ type="warning" show-icon :closable="false" data-testid="oms-recharge-forbidden"
         <el-table-column label="状态" width="150">
           <template #default="{ row }">
             <el-tag :type="row.status === 'READY' ? 'success' : 'danger'">
-              {{ RECHARGE_VOUCHER_STATUS_LABELS[row.status as keyof typeof RECHARGE_VOUCHER_STATUS_LABELS] }}
+              {{
+                RECHARGE_VOUCHER_STATUS_LABELS[
+                  row.status as keyof typeof RECHARGE_VOUCHER_STATUS_LABELS
+                ]
+              }}
             </el-tag>
             <span>
               {{
@@ -370,12 +387,14 @@ type="warning" show-icon :closable="false" data-testid="oms-recharge-forbidden"
           type="file"
           data-testid="oms-recharge-voucher-file-input"
           @change="onVoucherFileChange"
-        >
+        />
         <el-button
           type="primary"
           data-testid="oms-recharge-voucher-upload"
           :loading="voucherUploading"
-          :disabled="!voucherFile || voucherUploading || vouchers.length >= RECHARGE_VOUCHER_MAX_COUNT"
+          :disabled="
+            !voucherFile || voucherUploading || vouchers.length >= RECHARGE_VOUCHER_MAX_COUNT
+          "
           @click="runVoucherUpload"
           >上传凭证（最多 {{ RECHARGE_VOUCHER_MAX_COUNT }} 份，单个 ≤10MB）</el-button
         >

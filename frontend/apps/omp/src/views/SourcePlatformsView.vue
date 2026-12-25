@@ -13,6 +13,7 @@ import {
   type SourceTypeCode,
   pageErrorText,
 } from '@fleex/shared'
+import { useDirtyFormDialog } from '@fleex/ui-shell'
 
 /**
  * 来源平台维护（主数据簇接线包 2026-12-09，契约 OMP v1.0.13，TC-WP01-016 /
@@ -66,6 +67,16 @@ const form = reactive({
   adapterId: '',
   authorizable: true,
 })
+// 深挖二十六轮：新建来源弹窗脏守卫（tracker+离开+关闭路）
+const {
+  markClean: markSourceClean,
+  onClosed: onSourceClosed,
+  beforeClose: sourceBeforeClose,
+  requestClose: requestCloseSource,
+} = useDirtyFormDialog(() => (dialogVisible.value ? { ...form } : null), {
+  leave: 'omp-source-platforms-dirty-leave-dialog',
+  close: 'omp-source-platforms-dirty-close-dialog',
+})
 
 function openCreate() {
   Object.assign(form, {
@@ -76,6 +87,7 @@ function openCreate() {
     authorizable: true,
   })
   dialogVisible.value = true
+  markSourceClean()
 }
 
 async function saveCreate() {
@@ -99,6 +111,7 @@ async function saveCreate() {
       })
       sources.value.push(sourcePlatformFromDto(dto))
       ElMessage.success('来源已创建')
+      markSourceClean()
       dialogVisible.value = false
     } catch (error) {
       ElMessage.error(errorText(error))
@@ -109,6 +122,7 @@ async function saveCreate() {
   if (!result.ok || !result.value) return ElMessage.error(result.message)
   sources.value.push(result.value)
   ElMessage.success('来源已创建')
+  markSourceClean()
   dialogVisible.value = false
 }
 </script>
@@ -164,6 +178,8 @@ async function saveCreate() {
       title="新建来源"
       width="480px"
       data-testid="omp-source-platforms-dialog"
+      :before-close="sourceBeforeClose"
+      @closed="onSourceClosed"
     >
       <el-form label-width="90px">
         <el-form-item label="来源代码">
@@ -197,7 +213,9 @@ async function saveCreate() {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button data-testid="omp-source-platforms-dialog-cancel" @click="dialogVisible = false"
+        <el-button
+          data-testid="omp-source-platforms-dialog-cancel"
+          @click="requestCloseSource(() => (dialogVisible = false))"
           >取消</el-button
         >
         <el-button

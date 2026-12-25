@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import { useDirtyFormDialog } from '@fleex/ui-shell'
 import { confirmBox } from '../confirm'
 import {
   BILL_STATUS_LABELS,
@@ -230,6 +231,16 @@ async function runGenerate() {
 // ---- 账单动作 ----
 const writeOffVisible = ref(false)
 const writeOffForm = reactive({ amount: '' })
+// 深挖二十六轮：核销弹窗脏守卫（tracker+离开+关闭路）
+const {
+  markClean: markWriteOffClean,
+  onClosed: onWriteOffClosed,
+  beforeClose: writeOffBeforeClose,
+  requestClose: requestCloseWriteOff,
+} = useDirtyFormDialog(() => (writeOffVisible.value ? { amount: writeOffForm.amount } : null), {
+  leave: 'omp-bill-writeoff-dirty-leave-dialog',
+  close: 'omp-bill-writeoff-dirty-close-dialog',
+})
 const activeBill = ref<BillRecord | null>(null)
 
 function replaceBill(next: BillRecord) {
@@ -266,6 +277,7 @@ function openWriteOff(bill: BillRecord) {
   activeBill.value = bill
   writeOffForm.amount = ''
   writeOffVisible.value = true
+  markWriteOffClean()
 }
 async function runWriteOff() {
   const bill = activeBill.value
@@ -277,6 +289,7 @@ async function runWriteOff() {
       replaceBill(
         billFromDto(dto, { customerCodeById: customerCodeDirectory(realCustomers.value) }),
       )
+      markWriteOffClean()
       writeOffVisible.value = false
       ElMessage.success('核销已记录（核销状态与金额同步 OMS）')
     } catch (error) {
@@ -286,6 +299,7 @@ async function runWriteOff() {
   }
   try {
     replaceBill(writeOffBill(bill, writeOffForm.amount || '0'))
+    markWriteOffClean()
     writeOffVisible.value = false
     ElMessage.success('核销已记录（核销状态与金额同步 OMS）')
   } catch (e) {
@@ -598,6 +612,8 @@ async function openDetail(bill: BillRecord) {
       title="核销账单"
       width="420px"
       data-testid="omp-bill-writeoff-dialog"
+      :before-close="writeOffBeforeClose"
+      @closed="onWriteOffClosed"
     >
       <el-form label-width="90px">
         <el-form-item label="核销金额">
@@ -609,7 +625,9 @@ async function openDetail(bill: BillRecord) {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button data-testid="omp-bill-writeoff-dialog-cancel" @click="writeOffVisible = false"
+        <el-button
+          data-testid="omp-bill-writeoff-dialog-cancel"
+          @click="requestCloseWriteOff(() => (writeOffVisible = false))"
           >取消</el-button
         >
         <el-button

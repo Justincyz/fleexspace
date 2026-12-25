@@ -31,6 +31,7 @@ import {
   type LogisticsChannel,
   pageErrorText,
 } from '@fleex/shared'
+import { useDirtyFormDialog } from '@fleex/ui-shell'
 
 const props = defineProps<{ tab?: 'carriers' | 'channels' | 'routing' }>()
 const activeTab = ref(props.tab ?? 'carriers')
@@ -44,10 +45,21 @@ const carrierForm = reactive<LogisticsCarrier>({
   kind: '自定义物流商',
   enabled: true,
 })
+// 深挖二十六轮：新建物流商弹窗脏守卫（tracker+离开+关闭路）
+const {
+  markClean: markCarrierClean,
+  onClosed: onCarrierClosed,
+  beforeClose: carrierBeforeClose,
+  requestClose: requestCloseCarrier,
+} = useDirtyFormDialog(() => (carrierDialog.value ? { ...carrierForm } : null), {
+  leave: 'omp-logistics-carrier-dirty-leave-dialog',
+  close: 'omp-logistics-carrier-dirty-close-dialog',
+})
 
 function openCarrierCreate() {
   Object.assign(carrierForm, { code: '', name: '', kind: '自定义物流商', enabled: true })
   carrierDialog.value = true
+  markCarrierClean()
 }
 
 function saveCarrier() {
@@ -58,6 +70,7 @@ function saveCarrier() {
     return ElMessage.error('物流商编码已存在')
   }
   carriers.value.push({ ...carrierForm, code: carrierForm.code.trim() })
+  markCarrierClean()
   carrierDialog.value = false
   ElMessage.success('物流商已创建')
 }
@@ -77,6 +90,22 @@ const channelForm = reactive<LogisticsChannel>({
   freightId: null,
   enabled: true,
 })
+// 深挖二十六轮：渠道弹窗脏守卫（tracker+离开+关闭路）
+const {
+  markClean: markChannelClean,
+  onClosed: onChannelClosed,
+  beforeClose: channelBeforeClose,
+  requestClose: requestCloseChannel,
+} = useDirtyFormDialog(
+  () =>
+    channelDialog.value
+      ? { ...channelForm, warehouseCodes: [...channelForm.warehouseCodes] }
+      : null,
+  {
+    leave: 'omp-logistics-channel-dirty-leave-dialog',
+    close: 'omp-logistics-channel-dirty-close-dialog',
+  },
+)
 
 const freightName = (id: string | null) =>
   id ? (MOCK_FREIGHTS.find((f) => f.id === id)?.name ?? id) : '—'
@@ -102,12 +131,14 @@ function openChannelCreate() {
     enabled: true,
   })
   channelDialog.value = true
+  markChannelClean()
 }
 
 function openChannelEdit(row: LogisticsChannel) {
   editingChannelCode.value = row.code
   Object.assign(channelForm, { ...row, warehouseCodes: [...row.warehouseCodes] })
   channelDialog.value = true
+  markChannelClean()
 }
 
 function saveChannel() {
@@ -123,6 +154,7 @@ function saveChannel() {
     Object.assign(original, { ...channelForm, warehouseCodes: [...channelForm.warehouseCodes] })
     ElMessage.success('渠道已保存')
   }
+  markChannelClean()
   channelDialog.value = false
 }
 // --- 物流优选：多仓选仓配置 + zone 表（D0018 / 规格 §5.9，只做美国） --------
@@ -509,6 +541,8 @@ onMounted(() => {
       title="新建物流商"
       width="460px"
       data-testid="omp-logistics-carrier-dialog"
+      :before-close="carrierBeforeClose"
+      @closed="onCarrierClosed"
     >
       <el-form :model="carrierForm" label-width="90px">
         <el-form-item label="编码">
@@ -525,7 +559,9 @@ onMounted(() => {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button data-testid="omp-logistics-carrier-dialog-cancel" @click="carrierDialog = false"
+        <el-button
+          data-testid="omp-logistics-carrier-dialog-cancel"
+          @click="requestCloseCarrier(() => (carrierDialog = false))"
           >取消</el-button
         >
         <el-button
@@ -542,6 +578,8 @@ onMounted(() => {
       data-testid="omp-logistics-channel-dialog"
       :title="editingChannelCode === null ? '新建渠道' : '编辑渠道'"
       width="560px"
+      :before-close="channelBeforeClose"
+      @closed="onChannelClosed"
     >
       <el-form :model="channelForm" label-width="90px">
         <el-form-item label="渠道编码">
@@ -594,7 +632,9 @@ onMounted(() => {
         :title="`以下费用项尚未绑定到新渠道，走该渠道的订单将不计这些费用：${unboundHint.map((i) => i.name).join('、')}`"
       />
       <template #footer>
-        <el-button data-testid="omp-logistics-channel-dialog-cancel" @click="channelDialog = false"
+        <el-button
+          data-testid="omp-logistics-channel-dialog-cancel"
+          @click="requestCloseChannel(() => (channelDialog = false))"
           >取消</el-button
         >
         <el-button

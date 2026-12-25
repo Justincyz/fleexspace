@@ -95,7 +95,7 @@ const LOG_PAGE = {
     {
       id: 301,
       actorType: 'EMPLOYEE',
-      actorAccount: 'omp-operator',
+      actorAccount: 'omp-admin',
       action: 'EXCHANGE_RATE_UPDATED',
       targetType: 'ExchangeRate',
       targetId: '11',

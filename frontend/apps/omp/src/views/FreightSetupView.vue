@@ -30,6 +30,7 @@ import {
   updateOmpSurcharge,
   zoneRowFromDto,
   pageErrorText,
+  createDirtyTracker,
   validateZoneScheme,
   zoneRowMatchType,
   type BillingWeightParams,
@@ -42,6 +43,7 @@ import {
   type OmpSurchargeForm,
   type ZoneScheme,
 } from '@fleex/shared'
+import { useDirtyDialogClose, useDirtyFormDialog, useDirtyLeaveGuard } from '@fleex/ui-shell'
 import BillingWeightPipelineForm from '../components/BillingWeightPipelineForm.vue'
 import { useMenuGate } from '../menu-gate'
 
@@ -191,18 +193,30 @@ function removeZoneRow(index: number) {
 // --- 清单批量导入（整体替换该行清单，其余行不动） --------------------------------
 const listDialog = ref(false)
 const listText = ref('')
+// 深挖二十六轮：邮编清单弹窗脏守卫（只看清单文本；surchargeDialog 已接勿动）
+const {
+  markClean: markListClean,
+  onClosed: onListClosed,
+  beforeClose: listBeforeClose,
+  requestClose: requestCloseList,
+} = useDirtyFormDialog(() => (listDialog.value ? { text: listText.value } : null), {
+  leave: 'omp-freight-setup-zone-list-dirty-leave-dialog',
+  close: 'omp-freight-setup-zone-list-dirty-close-dialog',
+})
 const listTarget = ref<ZoneRow | null>(null)
 
 function openListImport(row: ZoneRow) {
   listTarget.value = row
   listText.value = (row.listValues ?? []).join('\n')
   listDialog.value = true
+  markListClean()
 }
 
 function applyListImport() {
   if (!listTarget.value) return
   // 整体替换：导入内容即该行的完整清单（逗号/分号/换行分隔，去重）
   listTarget.value.listValues = parseZoneListImport(listText.value)
+  markListClean()
   listDialog.value = false
   ElMessage.success(`清单已整体替换为 ${listTarget.value.listValues.length} 个邮编`)
 }
@@ -228,7 +242,25 @@ const surchargeSaving = ref(false)
 const mockForm = ref<SurchargeDef | null>(null)
 const mockStateRates = ref<Array<{ province: string; ratePct?: number }>>([])
 
+// 深挖十九轮：附加费全字段编辑脏守卫（real 异步回读赋值后 markClean；
+// mock 深拷贝即基线）+ 打开竞态令牌（开 A 关开 B，A 回读不覆 B 表单）
+const surchargeDirtyTracker = createDirtyTracker<unknown>(null)
+let surchargeOpenToken = 0
+const isSurchargeDirty = () =>
+  surchargeDirtyTracker.isDirty(
+    realMode ? surchargeForm.value : { form: mockForm.value, rates: mockStateRates.value },
+  )
+useDirtyLeaveGuard(
+  () => surchargeDialog.value && isSurchargeDirty(),
+  'omp-freight-setup-surcharge-dirty-leave-dialog',
+)
+// 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定，保存中不关
+const { beforeClose: surchargeBeforeClose, requestClose: requestCloseSurcharge } =
+  useDirtyDialogClose(isSurchargeDirty, 'omp-freight-setup-surcharge-dirty-close-dialog', {
+    busy: () => surchargeSaving.value,
+  })
 async function openSurchargeEdit(row: SurchargeDef) {
+  const token = ++surchargeOpenToken
   surchargeTarget.value = row
   surchargeForm.value = null
   mockForm.value = {
@@ -241,12 +273,18 @@ async function openSurchargeEdit(row: SurchargeDef) {
     ratePct,
   }))
   surchargeDialog.value = true
+  surchargeDirtyTracker.markClean(
+    realMode ? null : { form: mockForm.value, rates: mockStateRates.value },
+  )
   if (!realMode) return
   try {
     const view = await getOmpSurcharge(getApiClient(), Number(row.id))
+    if (token !== surchargeOpenToken) return
     surchargeFreightId.value = view.surcharge.freightId
     surchargeForm.value = surchargeFormFromDto(view)
+    surchargeDirtyTracker.markClean(surchargeForm.value)
   } catch (error) {
+    if (token !== surchargeOpenToken) return
     realError.value = `附加费回读失败：${pageErrorText(error)}`
   }
 }
@@ -264,6 +302,7 @@ async function saveSurcharge() {
         Number(surchargeTarget.value.id),
         surchargePayloadFromForm(surchargeFreightId.value, form),
       )
+      surchargeDirtyTracker.markClean(surchargeForm.value)
       surchargeDialog.value = false
       ElMessage.success('附加费已保存')
       await loadRealSurcharges()
@@ -284,6 +323,7 @@ async function saveSurcharge() {
       .map((r) => [r.province.trim(), r.ratePct ?? 0]),
   )
   Object.assign(surchargeTarget.value, form)
+  surchargeDirtyTracker.markClean({ form: mockForm.value, rates: mockStateRates.value })
   surchargeDialog.value = false
   ElMessage.success('附加费已保存')
 }
@@ -305,6 +345,31 @@ function applyTemplatePipeline(value: BillingWeightParams) {
 const importDialog = ref(false)
 const importText = ref('')
 const importFile = ref<File | null>(null)
+// 深挖二十六轮：导入段表弹窗脏守卫（粘贴文本 + 已选文件标识，排除错误清单）
+const {
+  markClean: markImportClean,
+  onClosed: onImportClosed,
+  beforeClose: importBeforeClose,
+  requestClose: requestCloseImport,
+} = useDirtyFormDialog(
+  () =>
+    importDialog.value
+      ? {
+          text: importText.value,
+          file: importFile.value
+            ? {
+                name: importFile.value.name,
+                size: importFile.value.size,
+                lastModified: importFile.value.lastModified,
+              }
+            : null,
+        }
+      : null,
+  {
+    leave: 'omp-freight-setup-import-dirty-leave-dialog',
+    close: 'omp-freight-setup-import-dirty-close-dialog',
+  },
+)
 const importErrors = ref<{ row: number; message: string }[]>([])
 
 function openImport() {
@@ -312,6 +377,7 @@ function openImport() {
   importFile.value = null
   importErrors.value = []
   importDialog.value = true
+  markImportClean()
 }
 
 function onImportFileChange(event: Event) {
@@ -325,12 +391,21 @@ async function runImport() {
   if (!template) return
   // 正式 xlsx 文件解析（盘点 A16）：选了文件走文件解析（矩阵式/长表式，
   // 原子校验口径不变）；未选文件回落粘贴等价文本备选路。
-  const { rows, errors } = importFile.value
-    ? await parseBandXlsx(
-        await readAnnouncementAttachmentFileBytes(importFile.value),
-        template.unit,
-      )
-    : parseBandImport(importText.value)
+  let rows: ReturnType<typeof parseBandImport>['rows']
+  let errors: ReturnType<typeof parseBandImport>['errors']
+  try {
+    ;({ rows, errors } = importFile.value
+      ? await parseBandXlsx(
+          await readAnnouncementAttachmentFileBytes(importFile.value),
+          template.unit,
+        )
+      : parseBandImport(importText.value))
+  } catch (error) {
+    // 深挖十九轮：文件读取/解析拒绝落导入错误区（此前 try 外未捕获）
+    importErrors.value = [{ row: 0, message: `文件读取失败：${pageErrorText(error)}` }]
+    ElMessage.error('导入失败：文件读取失败，段表未变更')
+    return
+  }
   importErrors.value = errors
   if (errors.length) {
     // 整文件原子导入：一行不合规全文件失败、一条不落（规格 §7.4）
@@ -348,6 +423,7 @@ async function runImport() {
   }
   template.bands = rows
   template.updatedAt = new Date().toISOString().slice(0, 10)
+  markImportClean()
   importDialog.value = false
   ElMessage.success(`已导入 ${rows.length} 行段表`)
 }
@@ -632,6 +708,8 @@ async function runImport() {
       title="编辑邮编清单（批量导入 · 整体替换）"
       width="560px"
       data-testid="omp-freight-setup-zone-list-dialog"
+      :before-close="listBeforeClose"
+      @closed="onListClosed"
     >
       <p class="muted">
         一行一个邮编，也可用逗号/分号分隔；确认后整体替换该分区行的清单（其余行不动），重复值自动去重。
@@ -646,7 +724,7 @@ async function runImport() {
       <template #footer>
         <el-button
           data-testid="omp-freight-setup-zone-list-dialog-cancel"
-          @click="listDialog = false"
+          @click="requestCloseList(() => (listDialog = false))"
           >取消</el-button
         >
         <el-button
@@ -663,6 +741,7 @@ async function runImport() {
       title="编辑附加费"
       width="720px"
       data-testid="omp-freight-setup-surcharge-dialog"
+      :before-close="surchargeBeforeClose"
     >
       <el-form v-if="realMode && surchargeForm" label-width="130px">
         <el-form-item label="名称">
@@ -1055,7 +1134,7 @@ async function runImport() {
       <template #footer>
         <el-button
           data-testid="omp-freight-setup-surcharge-dialog-cancel"
-          @click="surchargeDialog = false"
+          @click="requestCloseSurcharge(() => (surchargeDialog = false))"
           >取消</el-button
         >
         <el-button
@@ -1073,6 +1152,8 @@ async function runImport() {
       title="导入段表（覆盖导入）"
       width="620px"
       data-testid="omp-freight-setup-dialog"
+      :before-close="importBeforeClose"
+      @closed="onImportClosed"
     >
       <p class="muted">
         选择 xlsx
@@ -1108,7 +1189,9 @@ async function runImport() {
         class="warn"
       />
       <template #footer>
-        <el-button data-testid="omp-freight-setup-dialog-cancel" @click="importDialog = false"
+        <el-button
+          data-testid="omp-freight-setup-dialog-cancel"
+          @click="requestCloseImport(() => (importDialog = false))"
           >取消</el-button
         >
         <el-button type="primary" data-testid="omp-freight-setup-dialog-confirm" @click="runImport"

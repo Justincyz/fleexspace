@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus'
 import { confirmBox } from '../confirm'
 import {
   canCustomerTransition,
+  changeOmpCustomerStatus,
   createOmpCustomer,
   creditLimitFromDto,
   customerFromDto,
@@ -31,6 +32,7 @@ import {
   setOmpCustomerResponsibleEmployee,
   setOmpCustomerWarningBalance,
   startOmpCustomerSsoLogin,
+  updateOmpCustomer,
   upsertCreditLimitLocal,
   type CustomerCreditLimitRecord,
   type CustomerRecord,
@@ -41,7 +43,7 @@ import {
   pageErrorText,
   createDirtyTracker,
 } from '@fleex/shared'
-import { useDirtyLeaveGuard } from '@fleex/ui-shell'
+import { useDirtyDialogClose, useDirtyFormDialog, useDirtyLeaveGuard } from '@fleex/ui-shell'
 import { session } from '../session'
 import { useMenuGate } from '../menu-gate'
 
@@ -53,7 +55,8 @@ const canHighRisk = useMenuGate('omp.customer.list')
  * （契约 v1.0.4 分页变体，联调登记项销项）：page 0 起、分页控件接服务端 total；
  * 参数非法 400 等加载失败落页内错误区（omp-customer-error）明示（错误码 + 后端文案）。
  * 工具栏筛选在 real 模式只作用于当前页（服务端筛选未在契约内，不自创参数）；
- * 新建/编辑/状态流转等写动作仍为本地口径（作用于当前页行集，写端点接入留下轮）。
+ * 新建/状态流转/编辑（backend §145 更新端点）real 均走服务端；编辑面只含
+ * 资料维与联系方式，授信/预警/限制下单各有专用面，real 编辑禁用不假保存。
  * mock 模式：分页控件对本地全量做本地分页，行为口径与 real 一致。
  */
 const realMode = isRealApiMode()
@@ -75,7 +78,11 @@ const realMetaByCode = ref<Map<string, { id: number; warningBalance: number | st
 async function loadRealPage() {
   try {
     const page = await pageOmpCustomers(getApiClient(), currentPage.value - 1, pageSize.value)
-    customers.value = page.items.map((dto) => customerFromDto(dto))
+    // 可用仓库 id → 代码回填（编辑保存按代码寻址；目录失败退 ID: 明示不静默）
+    const warehouseCodeById = await listOmpWarehouses(getApiClient())
+      .then((warehouses) => new Map(warehouses.map((w) => [w.id, w.code])))
+      .catch(() => undefined)
+    customers.value = page.items.map((dto) => customerFromDto(dto, warehouseCodeById))
     realMetaByCode.value = new Map(
       page.items.map((dto) => [dto.code, { id: dto.id, warningBalance: dto.warningBalance }]),
     )
@@ -262,6 +269,19 @@ const bindingDialog = reactive({
   canMaintain: false,
   selfResponsible: false,
 })
+// 深挖二十六轮：负责员工弹窗脏守卫（只看目标员工，排除 visible/error/警告/权限态）
+const {
+  markClean: markBindingClean,
+  onClosed: onBindingClosed,
+  beforeClose: bindingBeforeClose,
+  requestClose: requestCloseBinding,
+} = useDirtyFormDialog(
+  () => (bindingDialog.visible ? { targetId: bindingDialog.targetId } : null),
+  {
+    leave: 'omp-customer-binding-dirty-leave-dialog',
+    close: 'omp-customer-binding-dirty-close-dialog',
+  },
+)
 
 /** 目标候选：启用且可见客户维可达该客户（空集 = 全部可见） */
 const bindingTargetCandidates = computed<EmployeeCandidate[]>(() => {
@@ -309,6 +329,7 @@ function openBindingDialog(row: CustomerRecord) {
   bindingDialog.canMaintain = canMaintainBinding(row)
   bindingDialog.selfResponsible = isSelfResponsible(row)
   bindingDialog.visible = true
+  markBindingClean()
 }
 
 async function submitBinding(employeeId: number | null) {
@@ -329,6 +350,7 @@ async function submitBinding(employeeId: number | null) {
       mockVersion.value += 1
     }
     await loadResponsibility()
+    markBindingClean()
     bindingDialog.visible = false
     ElMessage.success(
       employeeId === null
@@ -400,9 +422,23 @@ function balanceText(row: CustomerRecord): string {
 }
 
 // --- 状态与监管动作 -----------------------------------------------------------
-function changeStatus(row: CustomerRecord, to: CustomerStatus) {
+async function changeStatus(row: CustomerRecord, to: CustomerStatus) {
   if (!canCustomerTransition(row.status, to)) {
     return ElMessage.error(`客户状态不可从「${row.status}」直接变更为「${to}」`)
+  }
+  // 深挖十九轮：real 启停接状态端点（此前纯本地假成功，刷新即回滚）
+  if (realMode) {
+    const meta = realMetaByCode.value.get(row.code)
+    if (!meta) return ElMessage.error(`未找到客户 ${row.code} 的服务端 ID，无法变更状态`)
+    try {
+      const target = to === '停用' ? 'DISABLED' : to === '待激活' ? 'PENDING_ACTIVATION' : 'ACTIVE'
+      await changeOmpCustomerStatus(getApiClient(), meta.id, target)
+      row.status = to
+      ElMessage.success(`客户 ${row.code} 已变更为「${to}」`)
+    } catch (error) {
+      ElMessage.error(`客户状态变更失败：${pageErrorText(error)}`)
+    }
+    return
   }
   row.status = to
   ElMessage.success(`客户 ${row.code} 已变更为「${to}」`)
@@ -503,6 +539,19 @@ const resetDialog = reactive({
   newPassword: '',
   error: '',
 })
+// 深挖二十六轮：重置密码弹窗脏守卫（只看新密码输入，排除 visible/error）
+const {
+  markClean: markResetClean,
+  onClosed: onResetClosed,
+  beforeClose: resetBeforeClose,
+  requestClose: requestCloseReset,
+} = useDirtyFormDialog(
+  () => (resetDialog.visible ? { newPassword: resetDialog.newPassword } : null),
+  {
+    leave: 'omp-customer-reset-dirty-leave-dialog',
+    close: 'omp-customer-reset-dirty-close-dialog',
+  },
+)
 
 function openResetDialog(row: CustomerRecord) {
   resetDialog.customerCode = row.code
@@ -510,6 +559,7 @@ function openResetDialog(row: CustomerRecord) {
   resetDialog.newPassword = ''
   resetDialog.error = ''
   resetDialog.visible = true
+  markResetClean()
 }
 
 async function submitResetPassword() {
@@ -534,6 +584,7 @@ async function submitResetPassword() {
     return
   }
   const code = resetDialog.customerCode
+  markResetClean()
   resetDialog.visible = false
   resetDialog.newPassword = ''
   ElMessage.success(`客户 ${code} 管理员密码已重置，该账号下次登录须先强制改密`)
@@ -566,6 +617,8 @@ const form = reactive<CustomerRecord>({
   country: 'CN',
   adminAccount: '',
   usableWarehouses: [],
+  contactEmail: '',
+  contactPhone: '',
   productReviewExempt: false,
   status: '待激活',
   balances: { USD: '0.0000' },
@@ -591,10 +644,14 @@ const customerSnapshot = () => ({
   formAdminPassword: formAdminPassword.value,
 })
 const customerDirtyTracker = createDirtyTracker(customerSnapshot())
+const isCustomerDirty = () => customerDirtyTracker.isDirty(customerSnapshot())
 useDirtyLeaveGuard(
-  () => dialogVisible.value && customerDirtyTracker.isDirty(customerSnapshot()),
+  () => dialogVisible.value && isCustomerDirty(),
   'omp-customer-dirty-leave-dialog',
 )
+// 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
+const { beforeClose: customerBeforeClose, requestClose: requestCloseCustomer } =
+  useDirtyDialogClose(isCustomerDirty, 'omp-customer-dirty-close-dialog')
 
 function openCreate() {
   editingCode.value = null
@@ -606,6 +663,8 @@ function openCreate() {
     country: 'CN',
     adminAccount: '',
     usableWarehouses: [],
+    contactEmail: '',
+    contactPhone: '',
     productReviewExempt: false,
     status: '待激活',
     balances: { USD: '0.0000' },
@@ -623,7 +682,13 @@ function openCreate() {
 
 function openEdit(row: CustomerRecord) {
   editingCode.value = row.code
-  Object.assign(form, { ...row, balances: { ...row.balances } })
+  Object.assign(form, {
+    ...row,
+    contactEmail: row.contactEmail ?? '',
+    contactPhone: row.contactPhone ?? '',
+    usableWarehouses: [...row.usableWarehouses],
+    balances: { ...row.balances },
+  })
   dialogVisible.value = true
   customerDirtyTracker.markClean(customerSnapshot())
 }
@@ -641,6 +706,49 @@ const billingError = ref('')
 const mockCreditByCustomer = ref<Map<string, CustomerCreditLimitRecord[]>>(new Map())
 /** mock 模式预警余额原始状态（按客户代码；未播种时按行值 > 0 推定已配置） */
 const mockWarningByCode = ref<Map<string, string | null>>(new Map())
+// 深挖二十六轮：计费维护弹窗脏守卫。弹窗内多保存不关窗（预警/清除/授信行），
+// 快照归一：与已保存状态等值的输入记为干净（预警等于 warningState、授信表单
+// 为空或与既有授信行等值），任一保存成功后该面自动回干净、不误拦关闭，
+// 另一面未保存编辑仍判脏。
+const {
+  markClean: markBillingClean,
+  onClosed: onBillingClosed,
+  beforeClose: billingBeforeClose,
+  requestClose: requestCloseBilling,
+} = useDirtyFormDialog(
+  () => {
+    if (!billingVisible.value) return null
+    const warningSaved =
+      warningInput.value.trim() !== '' &&
+      warningState.value !== null &&
+      Number(warningInput.value) === Number(warningState.value)
+    const creditCurrency = creditForm.currency.trim().toUpperCase()
+    const creditEmpty =
+      creditCurrency === '' && creditForm.limitAmount.trim() === '' && !creditForm.expiryDate
+    const creditSaved =
+      !creditEmpty &&
+      creditRows.value.some(
+        (r) =>
+          r.currency === creditCurrency &&
+          Number(r.limitAmount) === Number(creditForm.limitAmount) &&
+          (r.expiryDate ?? '') === (creditForm.expiryDate || ''),
+      )
+    return {
+      warningInput:
+        warningSaved || (warningState.value === null && warningInput.value === '')
+          ? ''
+          : warningInput.value,
+      creditForm:
+        creditEmpty || creditSaved
+          ? { currency: '', limitAmount: '', expiryDate: '' }
+          : { ...creditForm },
+    }
+  },
+  {
+    leave: 'omp-customer-billing-dirty-leave-dialog',
+    close: 'omp-customer-billing-dirty-close-dialog',
+  },
+)
 
 function billingFail(error: unknown) {
   const text = pageErrorText(error)
@@ -662,6 +770,7 @@ async function openBilling(row: CustomerRecord) {
     warningInput.value = warningState.value ?? ''
     creditRows.value = []
     billingVisible.value = true
+    markBillingClean()
     if (meta) {
       try {
         const dtos = await listOmpCustomerCreditLimits(getApiClient(), meta.id)
@@ -690,6 +799,7 @@ async function openBilling(row: CustomerRecord) {
   }
   creditRows.value = mockCreditByCustomer.value.get(row.code) ?? []
   billingVisible.value = true
+  markBillingClean()
 }
 
 async function saveWarningBalance() {
@@ -794,9 +904,43 @@ async function saveCustomer() {
   if (!form.name.trim()) return ElMessage.error('客户名称不能为空')
   if (!form.adminAccount.trim()) return ElMessage.error('管理员账号不能为空')
   if (editingCode.value !== null) {
+    // backend §145：real 编辑走资料更新端点（空串清除可空维）；财务字段不在本面
+    if (realMode) {
+      const meta = realMetaByCode.value.get(editingCode.value)
+      if (!meta) return ElMessage.error('客户记录缺少服务端标识，无法保存')
+      try {
+        const warehouses = await listOmpWarehouses(getApiClient())
+        const idByCode = new Map(warehouses.map((w) => [w.code, w.id]))
+        const usableWarehouseIds: number[] = []
+        for (const code of form.usableWarehouses) {
+          const id = idByCode.get(code)
+          if (id === undefined) return ElMessage.error(`可用仓库 ${code} 在服务端目录中不存在`)
+          usableWarehouseIds.push(id)
+        }
+        await updateOmpCustomer(getApiClient(), meta.id, {
+          name: form.name.trim(),
+          company: form.company.trim(),
+          country: form.country.trim(),
+          productReviewExempt: form.productReviewExempt,
+          usableWarehouseIds,
+          contactEmail: (form.contactEmail ?? '').trim(),
+          contactPhone: (form.contactPhone ?? '').trim(),
+        })
+        ElMessage.success('客户已保存')
+        // 深挖二十四轮：保存成功关窗前 markClean，防再开/点 X 误报
+        customerDirtyTracker.markClean(customerSnapshot())
+        dialogVisible.value = false
+        await loadRealPage()
+      } catch (error) {
+        ElMessage.error(`客户保存失败：${pageErrorText(error)}`)
+      }
+      return
+    }
     const original = customers.value.find((c) => c.code === editingCode.value)
     if (original) Object.assign(original, { ...form, balances: { ...form.balances } })
     ElMessage.success('客户已保存')
+    // 深挖二十四轮：保存成功关窗前 markClean，防再开/点 X 误报
+    customerDirtyTracker.markClean(customerSnapshot())
     dialogVisible.value = false
     return
   }
@@ -809,6 +953,8 @@ async function saveCustomer() {
       const result = setCustomerBindingLocal(mockState, customerId, responsibleId, actor.value)
       if (!result.ok) {
         ElMessage.warning(`客户 ${form.code} 已创建，但负责员工绑定失败：${pageErrorText(result)}`)
+        // 深挖二十四轮：保存成功关窗前 markClean，防再开/点 X 误报
+        customerDirtyTracker.markClean(customerSnapshot())
         dialogVisible.value = false
         return
       }
@@ -816,6 +962,8 @@ async function saveCustomer() {
       await loadResponsibility()
     }
     ElMessage.success(`客户 ${form.code} 已创建（系统已自动生成 1 对 API Key，见 OMS API 信息页）`)
+    // 深挖二十四轮：保存成功关窗前 markClean，防再开/点 X 误报
+    customerDirtyTracker.markClean(customerSnapshot())
     dialogVisible.value = false
     return
   }
@@ -838,6 +986,8 @@ async function saveCustomer() {
       adminPassword: formAdminPassword.value,
       productReviewExempt: form.productReviewExempt,
       usableWarehouseIds,
+      contactEmail: (form.contactEmail ?? '').trim() || null,
+      contactPhone: (form.contactPhone ?? '').trim() || null,
     })
     formAdminPassword.value = ''
     if (responsibleId !== null) {
@@ -846,6 +996,8 @@ async function saveCustomer() {
       } catch (error) {
         const text = pageErrorText(error)
         ElMessage.warning(`客户 ${dto.code} 已创建，但负责员工绑定失败：${text}`)
+        // 深挖二十四轮：保存成功关窗前 markClean，防再开/点 X 误报
+        customerDirtyTracker.markClean(customerSnapshot())
         dialogVisible.value = false
         await loadRealPage()
         await loadResponsibility()
@@ -853,6 +1005,8 @@ async function saveCustomer() {
       }
     }
     ElMessage.success(`客户 ${dto.code} 已创建（系统已自动生成 1 对 API Key，见 OMS API 信息页）`)
+    // 深挖二十四轮：保存成功关窗前 markClean，防再开/点 X 误报
+    customerDirtyTracker.markClean(customerSnapshot())
     dialogVisible.value = false
     await loadRealPage()
     await loadResponsibility()
@@ -1079,6 +1233,7 @@ async function saveCustomer() {
       data-testid="omp-customer-dialog"
       :title="editingCode === null ? '新建客户' : '编辑客户'"
       width="620px"
+      :before-close="customerBeforeClose"
     >
       <el-form :model="form" label-width="110px">
         <el-form-item label="客户代码">
@@ -1092,6 +1247,12 @@ async function saveCustomer() {
         </el-form-item>
         <el-form-item label="国家">
           <el-input v-model="form.country" data-testid="omp-customer-country-input" />
+        </el-form-item>
+        <el-form-item label="联系邮箱">
+          <el-input v-model="form.contactEmail" data-testid="omp-customer-contact-email-input" />
+        </el-form-item>
+        <el-form-item label="联系电话">
+          <el-input v-model="form.contactPhone" data-testid="omp-customer-contact-phone-input" />
         </el-form-item>
         <el-form-item label="管理员账号">
           <el-input
@@ -1148,13 +1309,18 @@ async function saveCustomer() {
           <span class="hint">开启后该客户产品免 OMP 审核、直接生效</span>
         </el-form-item>
         <el-form-item label="授信额度">
-          <el-input v-model="form.creditLimit" data-testid="omp-customer-credit-limit-input" />
+          <el-input
+            v-model="form.creditLimit"
+            :disabled="realMode && editingCode !== null"
+            data-testid="omp-customer-credit-limit-input"
+          />
         </el-form-item>
         <el-form-item label="授信到期日">
           <!-- el-date-picker 不透传 data-testid 到根元素，外包 div 承载标记（§53 口径） -->
           <div data-testid="omp-customer-credit-expiry-picker">
             <el-date-picker
               v-model="form.creditExpiry"
+              :disabled="realMode && editingCode !== null"
               type="date"
               value-format="YYYY-MM-DD"
               placeholder="不设到期日"
@@ -1164,15 +1330,25 @@ async function saveCustomer() {
         <el-form-item label="预警余额">
           <el-input
             v-model="form.warningBalance"
+            :disabled="realMode && editingCode !== null"
             data-testid="omp-customer-warning-balance-input"
           />
         </el-form-item>
         <el-form-item label="限制下单金额">
-          <el-input v-model="form.orderLimitAmount" data-testid="omp-customer-order-limit-input" />
+          <el-input
+            v-model="form.orderLimitAmount"
+            :disabled="realMode && editingCode !== null"
+            data-testid="omp-customer-order-limit-input"
+          />
+          <span v-if="realMode && editingCode !== null" class="hint"
+            >授信/预警/限制下单请在「计费维护」维护，编辑保存不改财务字段</span
+          >
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button data-testid="omp-customer-dialog-cancel" @click="dialogVisible = false"
+        <el-button
+          data-testid="omp-customer-dialog-cancel"
+          @click="requestCloseCustomer(() => (dialogVisible = false))"
           >取消</el-button
         >
         <el-button type="primary" data-testid="omp-customer-dialog-confirm" @click="saveCustomer"
@@ -1186,6 +1362,8 @@ async function saveCustomer() {
       data-testid="omp-customer-billing-dialog"
       :title="`计费维护 · ${billingCustomer?.code ?? ''}`"
       width="640px"
+      :before-close="billingBeforeClose"
+      @closed="onBillingClosed"
     >
       <el-alert
         v-if="billingError"
@@ -1274,7 +1452,9 @@ async function saveCustomer() {
       </el-form>
       <p class="note">同币种重复保存为覆盖该行、其余币种行不受影响；到期清零由运维处置页触发。</p>
       <template #footer>
-        <el-button data-testid="omp-customer-billing-dialog-close" @click="billingVisible = false"
+        <el-button
+          data-testid="omp-customer-billing-dialog-close"
+          @click="requestCloseBilling(() => (billingVisible = false))"
           >关闭</el-button
         >
       </template>
@@ -1285,6 +1465,8 @@ async function saveCustomer() {
       :title="`负责员工 · ${bindingDialog.customerCode} ${bindingDialog.customerName}`"
       width="520px"
       data-testid="omp-customer-binding-dialog"
+      :before-close="bindingBeforeClose"
+      @closed="onBindingClosed"
     >
       <el-alert
         v-if="bindingDialog.error"
@@ -1330,7 +1512,7 @@ async function saveCustomer() {
       <template #footer>
         <el-button
           data-testid="omp-customer-binding-dialog-cancel"
-          @click="bindingDialog.visible = false"
+          @click="requestCloseBinding(() => (bindingDialog.visible = false))"
           >取消</el-button
         >
         <el-button
@@ -1357,6 +1539,8 @@ async function saveCustomer() {
       title="重置管理员密码"
       width="480px"
       data-testid="omp-customer-reset-dialog"
+      :before-close="resetBeforeClose"
+      @closed="onResetClosed"
     >
       <el-alert
         v-if="resetDialog.error"
@@ -1387,7 +1571,7 @@ async function saveCustomer() {
       <template #footer>
         <el-button
           data-testid="omp-customer-reset-dialog-cancel"
-          @click="resetDialog.visible = false"
+          @click="requestCloseReset(() => (resetDialog.visible = false))"
           >取消</el-button
         >
         <el-button

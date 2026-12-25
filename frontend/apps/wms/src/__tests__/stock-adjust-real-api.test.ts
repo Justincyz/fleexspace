@@ -234,7 +234,7 @@ function stubFetch() {
         afterTotal: row.qtyTotal,
         afterAvailable: row.qtyAvailable,
         afterLocked: row.qtyLocked,
-        operator: 'wms-operator',
+        operator: 'wms-admin',
         remark: null,
         occurredAt: '2026-12-08T01:00:00Z',
         warehouseLocalTime: '2026-12-07T17:00:00',

@@ -85,12 +85,22 @@ const query = reactive({
   productId: undefined as number | undefined,
 })
 const error = ref('')
+/** 深挖二十二轮：客户/产品目录失败独立收集落既有错误区，刷新失败保留旧目录 */
+const directoryErrors = ref<Record<string, string>>({})
+const directoryError = computed(() => Object.values(directoryErrors.value).join('；'))
+function setDirectoryError(key: string, message: string | null) {
+  const next = { ...directoryErrors.value }
+  if (message) next[key] = message
+  else delete next[key]
+  directoryErrors.value = next
+}
 
 async function loadProducts() {
   try {
     productOptions.value = await listOmpProducts(getApiClient(), query.customerId)
-  } catch {
-    productOptions.value = []
+    setDirectoryError('products', null)
+  } catch (e) {
+    setDirectoryError('products', `产品目录加载失败：${pageErrorText(e)}`)
   }
 }
 
@@ -100,8 +110,9 @@ async function loadCustomers() {
     customerOptions.value = customers.map((c) => ({ id: c.id, code: c.code, name: c.name }))
     const current = customerOptions.value.find((c) => c.code === session.currentCustomerCode)
     query.customerId = (current ?? customerOptions.value[0])?.id
-  } catch {
-    customerOptions.value = []
+    setDirectoryError('customers', null)
+  } catch (e) {
+    setDirectoryError('customers', `客户目录加载失败：${pageErrorText(e)}`)
   }
   await loadProducts()
 }
@@ -205,10 +216,10 @@ onMounted(() => {
       </el-form-item>
     </el-form>
     <el-alert
-      v-if="realMode && error"
+      v-if="realMode && (error || directoryError)"
       type="error"
       :closable="false"
-      :title="error"
+      :title="[error, directoryError].filter(Boolean).join('；')"
       :data-testid="`omp-inventory-${tab}-error`"
       class="load-error"
     />

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   claimExpiryRunLocal,
@@ -106,6 +106,17 @@ async function runClaimExpiry() {
 
 const mockOrders = ref<InboundOrderRecord[]>(MOCK_OPS_INBOUND_ORDERS.map((o) => ({ ...o })))
 const cancelError = ref('')
+/** 深挖二十二轮：客户/仓库标签目录失败独立收集落取消清单错误区，刷新失败保留旧目录 */
+const directoryErrors = ref<Record<string, string>>({})
+const directoryError = computed(() => Object.values(directoryErrors.value).join('；'))
+function setDirectoryError(key: string, message: string | null) {
+  const next = { ...directoryErrors.value }
+  if (message) next[key] = message
+  else delete next[key]
+  directoryErrors.value = next
+}
+const cancelCustomerDirectory = ref<Map<number, string>>(new Map())
+const cancelWarehouseDirectory = ref<Map<number, string>>(new Map())
 const cancelResult = ref('')
 
 async function completeCancelMock(order: InboundOrderRecord) {
@@ -129,13 +140,34 @@ const cancelIdByCode = ref<Map<string, number>>(new Map())
 async function loadCancelling() {
   const client = getApiClient()
   try {
+    let mainError: unknown = null
     const [page, customers, warehouses] = await Promise.all([
-      listOmpInboundOrders(client, { status: 'CANCELLING', page: 0, size: 50 }),
-      listOmpCustomers(client).catch(() => []),
-      listOmpWarehouses(client).catch(() => []),
+      listOmpInboundOrders(client, { status: 'CANCELLING', page: 0, size: 50 }).catch(
+        (error: unknown) => {
+          mainError = error
+          return null
+        },
+      ),
+      listOmpCustomers(client).catch((error: unknown) => {
+        setDirectoryError('customers', `客户目录加载失败：${pageErrorText(error)}`)
+        return null
+      }),
+      listOmpWarehouses(client).catch((error: unknown) => {
+        setDirectoryError('warehouses', `仓库目录加载失败：${pageErrorText(error)}`)
+        return null
+      }),
     ])
-    const customerDirectory = customerCodeDirectory(customers)
-    const warehouseDirectory = warehouseCodeDirectory(warehouses)
+    if (customers) {
+      cancelCustomerDirectory.value = customerCodeDirectory(customers)
+      setDirectoryError('customers', null)
+    }
+    if (warehouses) {
+      cancelWarehouseDirectory.value = warehouseCodeDirectory(warehouses)
+      setDirectoryError('warehouses', null)
+    }
+    const customerDirectory = cancelCustomerDirectory.value
+    const warehouseDirectory = cancelWarehouseDirectory.value
+    if (!page) throw mainError
     cancelIdByCode.value = new Map(page.items.map((dto) => [dto.docNo, dto.id]))
     realOrders.value = page.items.map((dto) =>
       inboundOrderFromDto(dto, {
@@ -426,10 +458,10 @@ const CANCEL_STATUS_LABELS: Record<string, string> = {
         </el-table-column>
       </el-table>
       <el-alert
-        v-if="cancelError"
+        v-if="cancelError || directoryError"
         type="error"
         :closable="false"
-        :title="cancelError"
+        :title="[cancelError, directoryError].filter(Boolean).join('；')"
         data-testid="omp-ops-cancel-error"
         class="result-alert"
       />

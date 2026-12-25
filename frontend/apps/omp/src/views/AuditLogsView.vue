@@ -24,7 +24,8 @@ import { session } from '../session'
  * 按分类/操作者类型/关键词/对象类型/对象 ID/动作/操作者/时间窗筛选，
  * id 降序服务端分页（page 0 起、size 1~200，非法由后端 400 明示、本页
  * 原文呈现不钳制）。分类列中文标签 + 枚举码同列，detail 以后端脱敏后
- * 原文呈现。审计日志只增不改，本页无任何写入口。
+ * 原文呈现。keyword 语义 backend §145 收窄：只搜动作/对象/操作者，不搜
+ * detail 原文。审计日志只增不改，本页无任何写入口。
  * 菜单挂载口径沿 OpsView 先例：OMP 菜单骨架为实测权威枚举，不新增菜单
  * 节点；本页经任务中心（omp.tools.tasks → 目录 OMP-11.1）页内入口进入，
  * 路由 /tools/audit-logs 显式注册，menu-catalog 增页内入口条目
@@ -181,7 +182,7 @@ onMounted(() => {
       </el-select>
       <el-input
         v-model="filters.keyword"
-        placeholder="关键词（动作/对象/操作者/详情）"
+        placeholder="关键词（动作/对象/操作者，不含详情）"
         clearable
         class="filter-input-xl"
         data-testid="omp-audit-logs-keyword-input"

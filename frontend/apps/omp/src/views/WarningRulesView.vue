@@ -31,6 +31,7 @@ import {
   type WarningTestPushResultDto,
   pageErrorText,
 } from '@fleex/shared'
+import { useDirtyFormDialog } from '@fleex/ui-shell'
 import { session } from '../session'
 
 /**
@@ -123,6 +124,30 @@ function resetConditions(prefill: WarningConditionSpecDto[] = []) {
   )
 }
 resetConditions()
+// 深挖二十六轮：预警规则弹窗脏守卫（排除 visible/error；saving 时不关）
+const {
+  markClean: markRuleClean,
+  onClosed: onRuleClosed,
+  beforeClose: ruleBeforeClose,
+  requestClose: requestCloseRule,
+} = useDirtyFormDialog(
+  () =>
+    dialogVisible.value
+      ? {
+          name: form.name,
+          remindType: form.remindType,
+          targetInput: form.targetInput,
+          conditions: Object.fromEntries(
+            Object.entries(form.conditions).map(([code, c]) => [code, { ...c }]),
+          ),
+        }
+      : null,
+  {
+    leave: 'omp-warning-rules-dirty-leave-dialog',
+    close: 'omp-warning-rules-dirty-close-dialog',
+  },
+  { busy: () => saving.value },
+)
 
 function openCreate() {
   editingId.value = null
@@ -133,6 +158,7 @@ function openCreate() {
   dialogError.value = ''
   resetConditions()
   dialogVisible.value = true
+  markRuleClean()
 }
 
 function openEdit(row: WarningRuleViewDto) {
@@ -145,6 +171,7 @@ function openEdit(row: WarningRuleViewDto) {
   dialogError.value = ''
   resetConditions(row.conditions)
   dialogVisible.value = true
+  markRuleClean()
 }
 
 function buildConditions(): WarningConditionSpecDto[] {
@@ -154,7 +181,10 @@ function buildConditions(): WarningConditionSpecDto[] {
   }))
 }
 
+const saving = ref(false)
 async function saveRule() {
+  if (saving.value) return
+  saving.value = true
   dialogError.value = ''
   const conditions = buildConditions()
   const isEdit = editingId.value != null
@@ -212,9 +242,12 @@ async function saveRule() {
         ElMessage.success(result.message)
       }
     }
+    markRuleClean()
     dialogVisible.value = false
   } catch (error) {
     dialogError.value = errorText(error)
+  } finally {
+    saving.value = false
   }
 }
 
@@ -417,6 +450,8 @@ function targetCellText(row: WarningRuleViewDto): string {
       :title="editingId == null ? '新建预警规则' : '编辑预警规则'"
       width="720px"
       data-testid="omp-warning-rules-dialog"
+      :before-close="ruleBeforeClose"
+      @closed="onRuleClosed"
     >
       <el-alert
         v-if="dialogError"
@@ -491,10 +526,19 @@ function targetCellText(row: WarningRuleViewDto): string {
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button data-testid="omp-warning-rules-dialog-cancel" @click="dialogVisible = false">
+        <el-button
+          data-testid="omp-warning-rules-dialog-cancel"
+          @click="requestCloseRule(() => (dialogVisible = false))"
+        >
           取消
         </el-button>
-        <el-button type="primary" data-testid="omp-warning-rules-dialog-confirm" @click="saveRule">
+        <el-button
+          type="primary"
+          :loading="saving"
+          :disabled="saving"
+          data-testid="omp-warning-rules-dialog-confirm"
+          @click="saveRule"
+        >
           保存
         </el-button>
       </template>

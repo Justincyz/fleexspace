@@ -100,6 +100,16 @@ const claimPageSize = ref(10)
 const claimTotal = ref(0)
 const claimRows = ref<ClaimRecord[]>([])
 const claimError = ref('')
+/** 深挖二十二轮：客户/仓库目录失败独立收集落认领错误区，成对拆独立 catch、刷新保留旧目录 */
+const directoryErrors = ref<Record<string, string>>({})
+const directoryError = computed(() => Object.values(directoryErrors.value).join('；'))
+function setDirectoryError(key: string, message: string | null) {
+  const next = { ...directoryErrors.value }
+  if (message) next[key] = message
+  else delete next[key]
+  directoryErrors.value = next
+}
+
 const claimDetail = ref<ClaimRecord | null>(null)
 const claimDetailVisible = ref(false)
 
@@ -118,24 +128,31 @@ async function loadClaimDirectories() {
     }))
     return
   }
-  try {
-    const [customers, warehouses] = await Promise.all([
-      listOmpCustomers(getApiClient()),
-      listOmpWarehouses(getApiClient()),
-    ])
+  const [customers, warehouses] = await Promise.all([
+    listOmpCustomers(getApiClient()).catch((error: unknown) => {
+      setDirectoryError('customers', `客户目录加载失败：${errText(error)}`)
+      return null
+    }),
+    listOmpWarehouses(getApiClient()).catch((error: unknown) => {
+      setDirectoryError('warehouses', `仓库目录加载失败：${errText(error)}`)
+      return null
+    }),
+  ])
+  if (customers) {
     customerCodeById.value = new Map(customers.map((c) => [c.id, c.code]))
-    warehouseCodeById.value = new Map(warehouses.map((w) => [w.id, w.code]))
     customerOptions.value = customers.map((c) => ({
       value: String(c.id),
       label: `${c.name}（${c.code}）`,
     }))
+    setDirectoryError('customers', null)
+  }
+  if (warehouses) {
+    warehouseCodeById.value = new Map(warehouses.map((w) => [w.id, w.code]))
     warehouseOptions.value = warehouses.map((w) => ({
       value: String(w.id),
       label: `${w.name}（${w.code}）`,
     }))
-  } catch {
-    customerOptions.value = []
-    warehouseOptions.value = []
+    setDirectoryError('warehouses', null)
   }
 }
 
@@ -289,10 +306,10 @@ onMounted(() => {
         </el-form-item>
       </el-form>
       <el-alert
-        v-if="claimError"
+        v-if="claimError || directoryError"
         type="error"
         :closable="false"
-        :title="claimError"
+        :title="[claimError, directoryError].filter(Boolean).join('；')"
         data-testid="omp-claims-error"
         class="load-error"
       />

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import {
+  createDirtyTracker,
   formatDashboardValue,
   type DashboardConfig,
   type DashboardConfigItem,
@@ -9,6 +10,7 @@ import {
   type DashboardValues,
   pageErrorText,
 } from '@fleex/shared'
+import { useDirtyDialogClose, useDirtyLeaveGuard } from '@fleex/ui-shell'
 
 /**
  * B5 看板自定义勾选 UI（D0017 / P0017 规格 §9.2，backend/README §91）：
@@ -38,6 +40,21 @@ const error = ref('')
 const customizeOpen = ref(false)
 const draft = ref<DashboardConfigItem[]>([])
 const saving = ref(false)
+
+// 深挖二十二轮：自定义勾选脏守卫——基线为 openCustomize 展开归一后的
+// draft（全字段补行/sortOrder 重编/params 默认合并），归一本身不算修改；
+// draft 行序即呈现序，数组顺序敏感（上移/下移致脏）
+const customizeDirtyTracker = createDirtyTracker<unknown>(null)
+const isCustomizeDirty = () => customizeDirtyTracker.isDirty(draft.value)
+useDirtyLeaveGuard(
+  () => customizeOpen.value && isCustomizeDirty(),
+  `${props.prefix}-dashboard-customize-dirty-leave-dialog`,
+)
+// 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
+const { beforeClose: customizeBeforeClose, requestClose: requestCloseCustomize } =
+  useDirtyDialogClose(isCustomizeDirty, `${props.prefix}-dashboard-customize-dirty-close-dialog`, {
+    busy: () => saving.value,
+  })
 
 const fieldByKey = computed(() => new Map(fields.value.map((f) => [f.key, f])))
 const categories = computed(() => {
@@ -83,12 +100,21 @@ function openCustomize() {
         visible: item?.visible ?? false,
         sortOrder: idx,
         params: {
-          ...Object.fromEntries(f.configurableParams.map((p) => [p.name, p.defaultValue])),
           ...(item?.params ?? {}),
+          // INTEGER 参数归一为数字：目录默认值/回读值可为字符串，
+          // el-input-number 渲染期会 emit Number(...) 回写 draft，
+          // 不在基线前归一则打开即假脏（仿 PricingView 方案预填先例）
+          ...Object.fromEntries(
+            f.configurableParams.map((p) => {
+              const raw = item?.params?.[p.name] ?? p.defaultValue
+              return [p.name, p.type === 'INTEGER' ? Number(raw) : raw]
+            }),
+          ),
         },
       }
     })
   customizeOpen.value = true
+  customizeDirtyTracker.markClean(draft.value)
 }
 
 function moveDraft(index: number, delta: number) {
@@ -105,6 +131,7 @@ async function saveCustomize() {
   error.value = ''
   try {
     config.value = await props.saveConfig(draft.value.map((r, i) => ({ ...r, sortOrder: i })))
+    customizeDirtyTracker.markClean(draft.value)
     customizeOpen.value = false
     values.value = await props.fetchValues()
   } catch (e) {
@@ -181,6 +208,7 @@ watch(
       title="自定义看板字段（勾选显隐 / 排序 / 参数）"
       width="860px"
       :data-testid="`${prefix}-dashboard-customize-dialog`"
+      :before-close="customizeBeforeClose"
     >
       <div v-for="cat in categories" :key="cat.code" class="cat-block">
         <div class="cat-title">{{ cat.label }}</div>
@@ -244,7 +272,7 @@ watch(
       <template #footer>
         <el-button
           :data-testid="`${prefix}-dashboard-customize-cancel`"
-          @click="customizeOpen = false"
+          @click="requestCloseCustomize(() => (customizeOpen = false))"
         >
           取消
         </el-button>

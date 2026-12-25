@@ -177,6 +177,9 @@ function stubBackend(opts: { listFails?: boolean; confirmFails?: boolean } = {})
     calls.push({ url, method, body })
     const u = new URL(url)
     const path = u.pathname
+    if (path === '/api/oms/warehouses/business') {
+      return jsonResponse(ok([{ id: 21, code: 'MUSEZIYING', name: '自营仓', enabled: true }]))
+    }
     if (path === '/api/oms/outbound-orders/selectable-products') {
       return jsonResponse(ok([{ productId: 31, sku: 'MUSETESTSKU01', availableQty: 100 }]))
     }

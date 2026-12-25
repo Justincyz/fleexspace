@@ -14,9 +14,12 @@ import java.time.Instant;
 import java.util.List;
 
 /**
- * 公告附件卷租户容量水位与巡检（D0014 容量口径落地）：租户已用 =
- * READY + QUARANTINED 附件 size_bytes 合计（文件体仍在卷上；REMOVED
- * 文件体已删、LEGACY_UNAVAILABLE 无文件体，均不计）。阈值默认 2GiB、
+ * 附件卷租户容量水位与巡检（D0014 容量口径落地）：租户已用 =
+ * 公告附件 READY + QUARANTINED size_bytes 合计（文件体仍在卷上；
+ * REMOVED 文件体已删、LEGACY_UNAVAILABLE 无文件体，均不计）
+ * + 贡献者 SPI 分项（深挖二十五轮：充值凭证同卷合并计量，billing
+ * 实现 {@link AttachmentCapacityContributor}；凭证无 REMOVED 态、
+ * 无删除面，该分项只增不减，出清靠扩容调阈值，登记）。阈值默认 2GiB、
  * 告警水位默认 80%，均 env 可调（数值待 Justin 定，机制先行）；
  * 超限阻新上传（存前预检 + 存后按实际字节复检，超限删对象拒收）。
  *
@@ -47,12 +50,14 @@ public class AttachmentCapacityService {
     private final AnnouncementAttachmentRepository attachmentRepository;
     private final AuditLogRepository auditLogRepository;
     private final AuditService auditService;
+    private final List<AttachmentCapacityContributor> contributors;
     private final long limitBytes;
     private final double warnRatio;
 
     public AttachmentCapacityService(AnnouncementAttachmentRepository attachmentRepository,
                                      AuditLogRepository auditLogRepository,
                                      AuditService auditService,
+                                     List<AttachmentCapacityContributor> contributors,
                                      @Value("${fleex.announcement.attachment.tenant-capacity-bytes:2147483648}")
                                      long limitBytes,
                                      @Value("${fleex.announcement.attachment.capacity-warn-ratio:0.8}")
@@ -60,6 +65,7 @@ public class AttachmentCapacityService {
         this.attachmentRepository = attachmentRepository;
         this.auditLogRepository = auditLogRepository;
         this.auditService = auditService;
+        this.contributors = contributors == null ? List.of() : contributors;
         this.limitBytes = Math.max(1, limitBytes);
         this.warnRatio = warnRatio <= 0 || warnRatio >= 1 ? 0.8 : warnRatio;
     }
@@ -102,9 +108,9 @@ public class AttachmentCapacityService {
         if (level != Level.NORMAL && !alertedRecently(tenantId)) {
             auditService.record(tenantId, "SYSTEM", operator, ALERT_ACTION,
                     "AnnouncementAttachmentCapacity", String.valueOf(tenantId),
-                    "usedBytes=" + used + ", limitBytes=" + limitBytes
+                    "usedBytes=" + used + breakdown(tenantId) + ", limitBytes=" + limitBytes
                             + ", usageRatio=" + ratio(used) + ", level=" + level.name()
-                            + "；出清：扩容调阈值或处置存量附件");
+                            + "；出清：扩容调阈值或处置存量公告附件（凭证无删除面、只增不减）");
             raised = true;
         }
         return new PatrolResult(tenantId, used, limitBytes, ratio(used),
@@ -123,7 +129,35 @@ public class AttachmentCapacityService {
 
     private long usedBytes(Long tenantId) {
         Long sum = attachmentRepository.sumStoredBytesByTenantId(tenantId);
-        return sum == null ? 0 : sum;
+        long used = sum == null ? 0 : sum;
+        for (AttachmentCapacityContributor contributor : contributors) {
+            used += contributor.usedBytes(tenantId);
+        }
+        return used;
+    }
+
+    /** 巡检审计分项：announcementBytes + 各贡献者分项（运营看清哪边占的）。 */
+    private String breakdown(Long tenantId) {
+        Long sum = attachmentRepository.sumStoredBytesByTenantId(tenantId);
+        StringBuilder sb = new StringBuilder(", announcementBytes=")
+                .append(sum == null ? 0 : sum);
+        for (AttachmentCapacityContributor contributor : contributors) {
+            sb.append(", ").append(contributor.name()).append("Bytes=")
+                    .append(contributor.usedBytes(tenantId));
+        }
+        return sb.toString();
+    }
+
+    /**
+     * 租户容量 advisory 事务锁（深挖二十五轮抽取）：定版短事务内取锁后
+     * 复检容量，串行化跨公告/跨凭证并发上传。锁序恒为业务行→advisory，
+     * 无反序路径、无环。须在事务内调用（xact 锁随事务释放）。
+     */
+    public void lockTenantCapacity(jakarta.persistence.EntityManager entityManager,
+                                   Long tenantId) {
+        entityManager.createNativeQuery("select pg_advisory_xact_lock(:k)")
+                .setParameter("k", 0x464C_4500L + tenantId)
+                .getSingleResult();
     }
 
     private long warnBytes() {
@@ -143,7 +177,7 @@ public class AttachmentCapacityService {
 
     private BizException exceeded(long used, long incomingBytes) {
         return new BizException(ErrorCode.VALIDATION_FAILED,
-                "公告附件租户容量已达上限，拒绝新上传: usedBytes=" + used
+                "附件卷租户容量已达上限，拒绝新上传: usedBytes=" + used
                         + ", incomingBytes=" + incomingBytes
                         + ", limitBytes=" + limitBytes);
     }
