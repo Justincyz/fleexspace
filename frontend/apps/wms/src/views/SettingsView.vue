@@ -24,6 +24,10 @@ const realMode = isRealApiMode()
 const allowOverReceipt = ref(false)
 const pageError = ref('')
 const saving = ref(false)
+/** 深挖三十轮：real 未回读成功前状态未知、开关禁用（防默认关误拨）；mock 本地态即真源 */
+const loaded = ref(!realMode)
+/** 切仓序号：旧仓迟到响应不写新仓 */
+let loadSeq = 0
 
 /**
  * 当前仓数字 ID（仓库上下文统一包，§48 换标页同口径推广）：会话装配下发的
@@ -35,15 +39,20 @@ const currentWarehouseId = computed<number | undefined>(() => sessionContext().w
 
 async function loadSettings() {
   const warehouseId = currentWarehouseId.value
+  const seq = ++loadSeq
+  loaded.value = false
   if (warehouseId === undefined) {
     pageError.value = '会话上下文缺失：会话装配无当前仓 warehouseId（请重新登录），无法加载入库设置'
     return
   }
   try {
     const view = await getWmsInboundSettings(getApiClient(), warehouseId)
+    if (seq !== loadSeq || currentWarehouseId.value !== warehouseId) return
     allowOverReceipt.value = view.allowOverReceipt
+    loaded.value = true
     pageError.value = ''
   } catch (error) {
+    if (seq !== loadSeq || currentWarehouseId.value !== warehouseId) return
     const text = pageErrorText(error)
     pageError.value = `入库设置加载失败：${text}`
   }
@@ -55,6 +64,10 @@ async function onToggleOverReceipt(next: boolean) {
     ElMessage.success(`超收开关已${next ? '开启' : '关闭'}（本地演示状态）`)
     return
   }
+  if (!loaded.value) {
+    pageError.value = '入库设置尚未回读成功，状态未知，已拦截拨动（请刷新后重试）'
+    return
+  }
   const warehouseId = currentWarehouseId.value
   if (warehouseId === undefined) {
     pageError.value = '会话上下文缺失：会话装配无当前仓 warehouseId（请重新登录），无法保存入库设置'
@@ -63,6 +76,7 @@ async function onToggleOverReceipt(next: boolean) {
   saving.value = true
   try {
     const saved = await setWmsOverReceipt(getApiClient(), warehouseId, next)
+    if (currentWarehouseId.value !== warehouseId) return
     allowOverReceipt.value = saved.allowOverReceipt
     pageError.value = ''
     ElMessage.success(`超收开关已${saved.allowOverReceipt ? '开启' : '关闭'}`)
@@ -106,10 +120,11 @@ watch(
             :model-value="allowOverReceipt"
             data-testid="wms-settings-over-receipt-switch"
             :loading="saving"
+            :disabled="!loaded || saving"
             @change="onToggleOverReceipt"
           />
           <span class="state-text" data-testid="wms-settings-over-receipt-state">
-            {{ allowOverReceipt ? '已开启' : '已关闭（默认）' }}
+            {{ !loaded ? '状态未知（未回读成功）' : allowOverReceipt ? '已开启' : '已关闭（默认）' }}
           </span>
         </el-form-item>
       </el-form>

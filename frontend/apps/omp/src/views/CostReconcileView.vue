@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import {
-  MOCK_FEE_DOCUMENTS,
+  sharedMockBillingState,
   feeDocumentCostTotal,
   feeDocumentFromDto,
   feeDocumentReceivableTotal,
@@ -17,7 +17,10 @@ import {
   type CustomerDto,
   type FeeDocumentRecord,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
 import { session } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRealDocsSeq = useRequestSeq()
 
 /**
  * 成本对账：费用单双面（应收/成本）对照。
@@ -27,12 +30,14 @@ import { session } from '../session'
  * 回读（customerId 必填为契约口径），不再呈演示单据；mock 本地同语义。
  */
 const realMode = isRealApiMode()
-const docs = ref<FeeDocumentRecord[]>(realMode ? [] : MOCK_FEE_DOCUMENTS)
+// mock 同账单例（深挖三十轮）：与费用页/账单页同读一本账
+const docs = ref<FeeDocumentRecord[]>(realMode ? [] : sharedMockBillingState().feeDocuments)
 const realCustomers = ref<CustomerDto[]>([])
 const selectedCustomerId = ref<number | undefined>(undefined)
 const loadError = ref('')
 
 async function loadRealDocs() {
+  const isCurrentLoadRealDocs = loadRealDocsSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const customer = realCustomers.value.find((c) => c.id === selectedCustomerId.value)
   if (!customer) {
     docs.value = []
@@ -40,6 +45,7 @@ async function loadRealDocs() {
   }
   try {
     const dtos = await listOmpFeeDocuments(getApiClient(), customer.id)
+    if (!isCurrentLoadRealDocs()) return
     const warehouseCodeById = new Map(
       (session.result?.warehouses ?? [])
         .filter((w) => w.id !== undefined)
@@ -49,11 +55,14 @@ async function loadRealDocs() {
       feeDocumentFromDto(dto, {
         customerCode: customer.code,
         warehouseCode:
-          dto.warehouseId === null ? '' : (warehouseCodeById.get(dto.warehouseId) ?? String(dto.warehouseId)),
+          dto.warehouseId === null
+            ? ''
+            : (warehouseCodeById.get(dto.warehouseId) ?? String(dto.warehouseId)),
       }),
     )
     loadError.value = ''
   } catch (error) {
+    if (!isCurrentLoadRealDocs()) return
     loadError.value = `费用单加载失败：${pageErrorText(error)}`
   }
 }

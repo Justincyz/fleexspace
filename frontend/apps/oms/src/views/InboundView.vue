@@ -37,9 +37,15 @@ import {
   type SelectableProductDto,
   pageErrorText,
 } from '@fleex/shared'
-import { useDirtyFormDialog } from '@fleex/ui-shell'
+import { useDirtyFormDialog, useRequestSeq } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 import { useMenuGate } from '../menu-gate'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadBusinessWarehousesSeq = useRequestSeq()
+const loadRealListSeq = useRequestSeq()
+const ensureProductDirectorySeq = useRequestSeq()
+const loadDetailSeq = useRequestSeq()
+const refreshSelectedSeq = useRequestSeq()
 
 /**
  * 入库预报（第 3 波 #17）：新建/列表/详情（常规入库）。
@@ -139,10 +145,13 @@ const warehouseCodeById = computed(
 )
 
 async function loadBusinessWarehouses() {
+  const isCurrentLoadBusinessWarehouses = loadBusinessWarehousesSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   try {
     businessWarehouses.value = await listOmsBusinessWarehouses(getApiClient())
+    if (!isCurrentLoadBusinessWarehouses()) return
     setDirectoryError('businessWarehouses', null)
   } catch (error) {
+    if (!isCurrentLoadBusinessWarehouses()) return
     setDirectoryError('businessWarehouses', `业务仓库目录加载失败：${errText(error)}`)
   }
 }
@@ -203,6 +212,7 @@ function applyRealListItem(dto: InboundOrderDto) {
  * 失败保留既有列表、原文落列表错误区，不以空列表冒充回读成功。
  */
 async function loadRealList() {
+  const isCurrentLoadRealList = loadRealListSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (filterWarehouse.value && filterWarehouseId.value === undefined) {
     listError.value =
       `所选仓库「${filterWarehouse.value}」无法解析为仓库 ID` +
@@ -223,6 +233,7 @@ async function loadRealList() {
       page: page.value - 1,
       size: pageSize.value,
     })
+    if (!isCurrentLoadRealList()) return
     if (!pageDto || !Array.isArray(pageDto.items)) {
       throw new Error('列表回读形状异常：响应缺少 items 数组')
     }
@@ -230,22 +241,26 @@ async function loadRealList() {
     realTotal.value = pageDto.total
     listError.value = ''
   } catch (error) {
+    if (!isCurrentLoadRealList()) return
     listError.value = `列表回读失败：${errText(error)}`
   }
 }
 
 /** 产品目录懒加载（详情 SKU 回填用）：失败不阻塞详情，SKU 回落数值 ID 呈现 */
 async function ensureProductDirectory() {
+  const isCurrentEnsureProductDirectory = ensureProductDirectorySeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (productDirectoryLoaded) return
   const { customerId } = apiContext.value
   if (customerId === undefined) return
   try {
     const products = await listOmsProducts(getApiClient(), customerId)
+    if (!isCurrentEnsureProductDirectory()) return
     skuByProductId.value = new Map(products.map((p) => [p.id, p.sku]))
     // 深挖十九轮：成功后才置已加载（此前失败永久缓存空目录、SKU 恒 #id）
     productDirectoryLoaded = true
     setDirectoryError('products', null)
   } catch (error) {
+    if (!isCurrentEnsureProductDirectory()) return
     setDirectoryError('products', `产品目录加载失败：${errText(error)}`)
   }
 }
@@ -255,11 +270,14 @@ async function ensureProductDirectory() {
  * （不替换对象，保 el-table 选中态）；失败保留既有呈现、原文落详情错误区。
  */
 async function loadDetail(order: InboundOrderRecord) {
+  const isCurrentLoadDetail = loadDetailSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const id = realIds.value.get(order.code)
   if (id === undefined) return
   try {
     await ensureProductDirectory()
+    if (!isCurrentLoadDetail()) return
     const detail = await getOmsInboundOrderDetail(getApiClient(), account.value, id)
+    if (!isCurrentLoadDetail()) return
     realDetailDto.value = detail
     const mapped = omsInboundDetailToOrder(detail, {
       warehouseCode: order.warehouseCode,
@@ -272,26 +290,31 @@ async function loadDetail(order: InboundOrderRecord) {
     realApiStatus.value.set(order.code, detail.order.status)
     detailError.value = ''
   } catch (error) {
+    if (!isCurrentLoadDetail()) return
     detailError.value = `详情回读失败：${errText(error)}`
   }
 }
 
 /** 状态 + 详情双回读（「刷新状态」）：状态端点与行级详情各回读一次，以服务端为准 */
 async function refreshSelected() {
+  const isCurrentRefreshSelected = refreshSelectedSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!selected.value) return
   const order = selected.value
   const id = realIds.value.get(order.code)
   if (id === undefined) return
   try {
     const apiStatus = await getOmsInboundOrderStatus(getApiClient(), account.value, id)
+    if (!isCurrentRefreshSelected()) return
     realApiStatus.value.set(order.code, apiStatus)
     order.status = INBOUND_STATUS_FROM_API[apiStatus] ?? apiStatus.toLowerCase()
     detailError.value = ''
   } catch (error) {
+    if (!isCurrentRefreshSelected()) return
     detailError.value = `状态回读失败：${errText(error)}`
     return
   }
   await loadDetail(order)
+  if (!isCurrentRefreshSelected()) return
 }
 
 onMounted(() => {
@@ -527,6 +550,8 @@ const {
   markClean: markInboundCreateClean,
   onClosed: onInboundCreateClosed,
   beforeClose: inboundCreateBeforeClose,
+  saving: inboundCreateSaving,
+  runSaving: runInboundCreateSaving,
   requestClose: requestCloseInboundCreate,
 } = useDirtyFormDialog(() => (dialogVisible.value ? { ...form } : null), {
   leave: 'oms-inbound-create-dirty-leave-dialog',
@@ -561,7 +586,13 @@ async function openCreate() {
   }
 }
 
+// 深挖三十一轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
 async function submitCreate() {
+  await runInboundCreateSaving(async () => {
+    await submitCreateInner()
+  })
+}
+async function submitCreateInner() {
   createError.value = ''
   if (!form.trackingNo.trim()) return ElMessage.error('跟踪号必填')
   if (form.qty <= 0) return ElMessage.error('预报数量必须大于 0')
@@ -587,8 +618,8 @@ async function submitCreate() {
         lines: [{ productId: form.productId, forecastQty: form.qty }],
       })
       const product = realProducts.value.find((p) => p.productId === form.productId)
-      // 箱唛不在建单契约字段内，仅作本页会话内呈现保留（sessionMarks）
-      sessionMarks.value.set(dto.docNo, { boxMark: form.boxMark })
+      // 深挖三十轮：箱唛 real 未接通（建单契约无此字段），输入已禁用，
+      // 不再会话保留冒充服务端事实
       applyRealDto(dto, [
         { sku: product?.sku ?? '', forecastQty: form.qty, receivedQty: 0, putawayQty: 0 },
       ])
@@ -716,7 +747,9 @@ async function submitCreate() {
       >
         <el-table-column prop="code" label="入库单号" width="150" />
         <el-table-column prop="trackingNo" label="跟踪号" min-width="160" />
-        <el-table-column prop="boxMark" label="箱唛" width="130" />
+        <el-table-column label="箱唛" width="130">
+          <template #default="{ row }">{{ row.boxMark || '—' }}</template>
+        </el-table-column>
         <el-table-column label="预计到达" width="110">
           <template #default="{ row }">{{ row.expectedArrivalDate || '—' }}</template>
         </el-table-column>
@@ -910,9 +943,16 @@ async function submitCreate() {
           <el-form-item label="跟踪号"
             ><el-input v-model="form.trackingNo" data-testid="oms-inbound-tracking-input"
           /></el-form-item>
-          <el-form-item label="箱唛"
-            ><el-input v-model="form.boxMark" data-testid="oms-inbound-box-mark-input"
-          /></el-form-item>
+          <el-form-item label="箱唛">
+            <el-input
+              v-model="form.boxMark"
+              :disabled="realMode"
+              data-testid="oms-inbound-box-mark-input"
+            />
+            <span v-if="realMode" class="note" data-testid="oms-inbound-box-mark-real-note">
+              箱唛未接通服务端（建单契约无此字段），真实模式不录入、不保存
+            </span>
+          </el-form-item>
           <el-form-item label="预计到达">
             <!-- el-date-picker 不透传 data-testid 到根元素，外包 div 承载标记（§53 口径） -->
             <div data-testid="oms-inbound-expected-arrival-picker">
@@ -985,7 +1025,12 @@ async function submitCreate() {
             @click="requestCloseInboundCreate(() => (dialogVisible = false))"
             >取消</el-button
           >
-          <el-button type="primary" data-testid="oms-inbound-dialog-confirm" @click="submitCreate"
+          <el-button
+            type="primary"
+            data-testid="oms-inbound-dialog-confirm"
+            :loading="inboundCreateSaving"
+            :disabled="inboundCreateSaving"
+            @click="submitCreate"
             >提交预报</el-button
           >
         </template>

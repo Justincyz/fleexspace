@@ -28,7 +28,10 @@ import {
   type InboundOrderRecord,
   pageErrorText,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
 import { session } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadCancellingSeq = useRequestSeq()
 
 /**
  * 运维处置（库存分质量对齐 + WP-04 新端点接线包 2026-12-08，契约
@@ -134,20 +137,37 @@ async function completeCancelMock(order: InboundOrderRecord) {
 
 /** real 模式取消中清单（GET /api/omp/inbound-orders?status=CANCELLING） */
 const realOrders = ref<InboundOrderRecord[]>([])
+/** 深挖三十轮：取消中清单 total（逐页拉全后与已加载数同显，不截断丢单） */
+const cancelTotal = ref(0)
 /** real 模式列表 DTO 的数值 ID 索引（单号 → id，完成取消端点寻址用） */
 const cancelIdByCode = ref<Map<string, number>>(new Map())
 
 async function loadCancelling() {
+  const isCurrentLoadCancelling = loadCancellingSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const client = getApiClient()
   try {
     let mainError: unknown = null
+    // 深挖三十轮：逐页拉全（固定 size:50 丢 total 会截断丢单）
+    const fetchAllCancelling = async () => {
+      const items: Awaited<ReturnType<typeof listOmpInboundOrders>>['items'] = []
+      let total = Number.POSITIVE_INFINITY
+      for (let pageNo = 0; items.length < total; pageNo += 1) {
+        const page = await listOmpInboundOrders(client, {
+          status: 'CANCELLING',
+          page: pageNo,
+          size: 50,
+        })
+        total = page.total
+        items.push(...page.items)
+        if (page.items.length === 0) break
+      }
+      return { items, total }
+    }
     const [page, customers, warehouses] = await Promise.all([
-      listOmpInboundOrders(client, { status: 'CANCELLING', page: 0, size: 50 }).catch(
-        (error: unknown) => {
-          mainError = error
-          return null
-        },
-      ),
+      fetchAllCancelling().catch((error: unknown) => {
+        mainError = error
+        return null
+      }),
       listOmpCustomers(client).catch((error: unknown) => {
         setDirectoryError('customers', `客户目录加载失败：${pageErrorText(error)}`)
         return null
@@ -157,6 +177,7 @@ async function loadCancelling() {
         return null
       }),
     ])
+    if (!isCurrentLoadCancelling()) return
     if (customers) {
       cancelCustomerDirectory.value = customerCodeDirectory(customers)
       setDirectoryError('customers', null)
@@ -168,6 +189,7 @@ async function loadCancelling() {
     const customerDirectory = cancelCustomerDirectory.value
     const warehouseDirectory = cancelWarehouseDirectory.value
     if (!page) throw mainError
+    cancelTotal.value = page.total
     cancelIdByCode.value = new Map(page.items.map((dto) => [dto.docNo, dto.id]))
     realOrders.value = page.items.map((dto) =>
       inboundOrderFromDto(dto, {
@@ -177,6 +199,7 @@ async function loadCancelling() {
     )
     cancelError.value = ''
   } catch (error) {
+    if (!isCurrentLoadCancelling()) return
     const text = pageErrorText(error)
     cancelError.value = `取消中清单加载失败：${text}`
   }
@@ -429,6 +452,11 @@ const CANCEL_STATUS_LABELS: Record<string, string> = {
           </el-table-column>
         </el-table>
         <el-empty v-if="realOrders.length === 0" description="暂无取消中入库单" />
+        <p class="note" data-testid="omp-ops-cancel-total">
+          共 {{ cancelTotal }} 单，已加载 {{ realOrders.length }} 单{{
+            realOrders.length < cancelTotal ? '（清单截断，请刷新重试）' : ''
+          }}
+        </p>
         <p class="note">
           清单来自 GET /api/omp/inbound-orders?status=CANCELLING（租户维度，行级处置；
           处置成功后自动重拉清单）。

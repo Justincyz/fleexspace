@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import type { ElTree } from 'element-plus'
 import { confirmBox } from '../confirm'
-import { useDirtyLeaveGuard } from '@fleex/ui-shell'
+import { useDirtyLeaveGuard, useRequestSeq } from '@fleex/ui-shell'
 import {
   collectMenuCodes,
   createDirtyTracker,
@@ -19,6 +19,9 @@ import {
   WMS_PERMISSION_TREE,
   type PlatformRole,
 } from '@fleex/shared'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRealRolesSeq = useRequestSeq()
+const loadRealDetailSeq = useRequestSeq()
 
 /**
  * 契约缺口三面前端接线（backend §135）：real 角色列表走 GET /roles，
@@ -37,10 +40,18 @@ const roles = ref<PlatformRole[]>(
 )
 const loadError = ref('')
 const newRoleName = ref('')
+/** 深挖二十八轮：已成功回读权限集的角色 id 集——未回读/回读失败保存禁用，防空集全量替换清空权限 */
+const detailLoadedIds = ref<Set<string>>(new Set())
+const selectedDetailLoaded = computed(
+  () => !realMode || (selectedId.value !== '' && detailLoadedIds.value.has(selectedId.value)),
+)
 
 async function loadRealRoles() {
+  const isCurrentLoadRealRoles = loadRealRolesSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   try {
     const dtos = await listOmpRoles(getApiClient())
+    if (!isCurrentLoadRealRoles()) return
+    detailLoadedIds.value = new Set()
     roles.value = dtos.map((d) => ({
       id: String(d.id),
       name: d.name,
@@ -52,7 +63,9 @@ async function loadRealRoles() {
     }
     loadError.value = ''
     await loadRealDetail()
+    if (!isCurrentLoadRealRoles()) return
   } catch (error) {
+    if (!isCurrentLoadRealRoles()) return
     loadError.value = `角色列表加载失败：${pageErrorText(error)}`
   }
 }
@@ -115,7 +128,8 @@ function rolesSnapshot() {
 useDirtyLeaveGuard(() => rolesDirtyTracker.isDirty(rolesSnapshot()), 'omp-roles-dirty-leave-dialog')
 async function selectRole(id: string) {
   if (id === selectedId.value) return
-  if (rolesDirtyTracker.isDirty(rolesSnapshot())) {
+  // 当前角色未回读成功时勾选不可保存，切换不弹脏确认（竞态下可切回）
+  if (selectedDetailLoaded.value && rolesDirtyTracker.isDirty(rolesSnapshot())) {
     try {
       await confirmBox('当前角色权限勾选未保存，切换角色将丢弃，继续？', '未保存修改', {
         testId: 'omp-roles-switch-dirty-dialog',
@@ -132,18 +146,33 @@ async function selectRole(id: string) {
 
 /** real 选中角色回读权限集（GET /roles/{id}）落勾选树与计数 */
 async function loadRealDetail() {
+  const isCurrentLoadRealDetail = loadRealDetailSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const role = selected.value
   if (!role) return
+  // 深挖二十八轮竞态：捕获 roleId，响应到达时已切走则丢弃，不覆盖当前选中
+  const roleId = role.id
   try {
-    const detail = await getOmpRole(getApiClient(), Number(role.id))
+    const detail = await getOmpRole(getApiClient(), Number(roleId))
+    if (!isCurrentLoadRealDetail()) return
+    if (selectedId.value !== roleId) return
     role.name = detail.name ?? role.name
     role.ompPermissions = [...(detail.ompPermissions ?? [])]
     role.wmsPermissions = [...(detail.wmsPermissions ?? [])]
+    detailLoadedIds.value = new Set(detailLoadedIds.value).add(roleId)
     loadError.value = ''
   } catch (error) {
+    if (!isCurrentLoadRealDetail()) return
+    if (selectedId.value !== roleId) return
+    const next = new Set(detailLoadedIds.value)
+    next.delete(roleId)
+    detailLoadedIds.value = next
     loadError.value = `角色权限回读失败：${pageErrorText(error)}`
+    // 回读失败不 syncChecked 空集：勾选树保留原样且保存禁用（见 selectedDetailLoaded）
+    return
   }
+  if (selectedId.value !== roleId) return
   await syncChecked()
+  if (!isCurrentLoadRealDetail()) return
 }
 
 interface TreeCheckState {
@@ -157,6 +186,8 @@ function onWmsCheck(_node: unknown, data: TreeCheckState) {
 }
 
 function permissionCount(role: PlatformRole): string {
+  // 未回读角色权限集未知，显 — 不显 0（0 会被误读为无权限）
+  if (realMode && !detailLoadedIds.value.has(role.id)) return '—'
   const omp = role.ompPermissions.includes('*') ? '全部' : String(role.ompPermissions.length)
   const wms = role.wmsPermissions.includes('*') ? '全部' : String(role.wmsPermissions.length)
   return `OMP ${omp} · WMS ${wms}`
@@ -164,6 +195,9 @@ function permissionCount(role: PlatformRole): string {
 
 async function saveRole() {
   if (!selected.value) return
+  if (!selectedDetailLoaded.value) {
+    return ElMessage.error('当前角色权限未回读成功，保存已禁用（防空集全量替换清空权限）')
+  }
   if (realMode) {
     try {
       const detail = await updateOmpRole(getApiClient(), Number(selected.value.id), {
@@ -196,6 +230,14 @@ async function saveRole() {
       style="margin-bottom: 12px"
       data-testid="omp-roles-real-note"
       title="真实数据：角色列表与选中角色权限集来自服务端，保存全量替换权限集；新建权限随建下发。"
+    />
+    <el-alert
+      v-if="realMode && selected && !selectedDetailLoaded"
+      type="warning"
+      :closable="false"
+      style="margin-bottom: 12px"
+      title="当前角色权限未回读成功，保存已禁用（防空集全量替换清空权限），请重新选择或刷新后重试。"
+      data-testid="omp-roles-detail-unloaded"
     />
     <el-alert
       v-if="loadError"
@@ -267,7 +309,11 @@ async function saveRole() {
             </el-col>
           </el-row>
           <div class="actions">
-            <el-button type="primary" data-testid="omp-roles-save" @click="saveRole"
+            <el-button
+              type="primary"
+              :disabled="!selectedDetailLoaded"
+              data-testid="omp-roles-save"
+              @click="saveRole"
               >保存权限</el-button
             >
           </div>

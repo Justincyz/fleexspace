@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   MOCK_CARRIERS,
@@ -24,20 +24,43 @@ import {
   saveOmpWarehouseRoutingConfig,
   saveWarehouseRoutingConfigLocal,
   unboundFeeItemsForChannel,
+  carrierFromDto,
+  carrierKindToDto,
+  channelFromDto,
+  channelKindToDto,
+  createOmpLogisticsCarrier,
+  createOmpLogisticsChannel,
+  listOmpFreights,
+  listOmpLogisticsCarriers,
+  listOmpLogisticsChannels,
+  updateOmpLogisticsCarrier,
+  updateOmpLogisticsChannel,
   upsertCarrierZoneLocal,
   upsertOmpCarrierZone,
   type CarrierZoneRule,
   type LogisticsCarrier,
   type LogisticsChannel,
   pageErrorText,
+  settleFaces,
 } from '@fleex/shared'
-import { useDirtyFormDialog } from '@fleex/ui-shell'
+import { useDirtyFormDialog, useRequestSeq } from '@fleex/ui-shell'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRoutingDirectoriesSeq = useRequestSeq()
 
 const props = defineProps<{ tab?: 'carriers' | 'channels' | 'routing' }>()
 const activeTab = ref(props.tab ?? 'carriers')
+watch(
+  () => props.tab,
+  (tab) => {
+    if (tab) activeTab.value = tab
+  },
+)
+const realMode = isRealApiMode()
 
 // --- 物流商账号 ---------------------------------------------------------------
-const carriers = ref<LogisticsCarrier[]>(MOCK_CARRIERS.map((c) => ({ ...c })))
+const carriers = ref<LogisticsCarrier[]>(realMode ? [] : MOCK_CARRIERS.map((c) => ({ ...c })))
+const logisticsError = ref('')
+const realFreightOptions = ref<Array<{ id: string; name: string }>>([])
 const carrierDialog = ref(false)
 const carrierForm = reactive<LogisticsCarrier>({
   code: '',
@@ -50,6 +73,8 @@ const {
   markClean: markCarrierClean,
   onClosed: onCarrierClosed,
   beforeClose: carrierBeforeClose,
+  saving: carrierSaving,
+  runSaving: runCarrierSaving,
   requestClose: requestCloseCarrier,
 } = useDirtyFormDialog(() => (carrierDialog.value ? { ...carrierForm } : null), {
   leave: 'omp-logistics-carrier-dirty-leave-dialog',
@@ -62,7 +87,33 @@ function openCarrierCreate() {
   markCarrierClean()
 }
 
-function saveCarrier() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function saveCarrier(...args: Parameters<typeof saveCarrierInner>) {
+  await runCarrierSaving(async () => {
+    await saveCarrierInner(...args)
+  })
+}
+async function saveCarrierInner() {
+  if (realMode) {
+    if (!carrierForm.code.trim() || !carrierForm.name.trim()) {
+      return ElMessage.error('物流商编码与名称不能为空')
+    }
+    try {
+      const dto = await createOmpLogisticsCarrier(getApiClient(), {
+        code: carrierForm.code.trim(),
+        name: carrierForm.name.trim(),
+        kind: carrierKindToDto(carrierForm.kind),
+        enabled: carrierForm.enabled,
+      })
+      carriers.value.push(carrierFromDto(dto))
+      markCarrierClean()
+      carrierDialog.value = false
+      ElMessage.success('物流商已创建')
+    } catch (error) {
+      logisticsError.value = pageErrorText(error)
+    }
+    return
+  }
   if (!carrierForm.code.trim() || !carrierForm.name.trim()) {
     return ElMessage.error('物流商编码与名称不能为空')
   }
@@ -77,7 +128,7 @@ function saveCarrier() {
 
 // --- 物流渠道（绑仓 + 绑物流费） ------------------------------------------------
 const channels = ref<LogisticsChannel[]>(
-  MOCK_CHANNELS.map((c) => ({ ...c, warehouseCodes: [...c.warehouseCodes] })),
+  realMode ? [] : MOCK_CHANNELS.map((c) => ({ ...c, warehouseCodes: [...c.warehouseCodes] })),
 )
 const channelDialog = ref(false)
 const editingChannelCode = ref<string | null>(null)
@@ -95,6 +146,8 @@ const {
   markClean: markChannelClean,
   onClosed: onChannelClosed,
   beforeClose: channelBeforeClose,
+  saving: channelSaving,
+  runSaving: runChannelSaving,
   requestClose: requestCloseChannel,
 } = useDirtyFormDialog(
   () =>
@@ -108,13 +161,15 @@ const {
 )
 
 const freightName = (id: string | null) =>
-  id ? (MOCK_FREIGHTS.find((f) => f.id === id)?.name ?? id) : '—'
+  id
+    ? ((realMode ? realFreightOptions.value : MOCK_FREIGHTS).find((f) => f.id === id)?.name ?? id)
+    : '—'
 const carrierName = (code: string) =>
   code ? (carriers.value.find((c) => c.code === code)?.name ?? code) : '—'
 
 /** 新建渠道时提示未绑定的费用项（规格 §7.2：费用项按渠道绑定计费，未绑不计） */
 const unboundHint = computed(() =>
-  editingChannelCode.value === null && channelForm.code
+  !realMode && editingChannelCode.value === null && channelForm.code
     ? unboundFeeItemsForChannel(MOCK_FEE_ITEMS, channelForm.code)
     : [],
 )
@@ -141,12 +196,64 @@ function openChannelEdit(row: LogisticsChannel) {
   markChannelClean()
 }
 
-function saveChannel() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function saveChannel(...args: Parameters<typeof saveChannelInner>) {
+  await runChannelSaving(async () => {
+    await saveChannelInner(...args)
+  })
+}
+async function saveChannelInner() {
+  if (realMode) {
+    if (!channelForm.name.trim()) return ElMessage.error('渠道名称不能为空')
+    if (editingChannelCode.value === null && !channelForm.code.trim())
+      return ElMessage.error('渠道编码不能为空')
+    if (!channelForm.warehouseCodes.length) return ElMessage.error('渠道至少绑定一个仓库')
+    const payload = {
+      name: channelForm.name.trim(),
+      carrierCode: channelForm.carrierCode || null,
+      kind: channelKindToDto(channelForm.kind),
+      warehouseCodes: [...channelForm.warehouseCodes],
+      freightId: channelForm.freightId ? Number(channelForm.freightId) : null,
+      clearFreight: !channelForm.freightId,
+      enabled: channelForm.enabled,
+    }
+    try {
+      if (editingChannelCode.value === null) {
+        const dto = await createOmpLogisticsChannel(getApiClient(), {
+          ...payload,
+          code: channelForm.code.trim(),
+        })
+        channels.value.push(channelFromDto(dto))
+        ElMessage.success('渠道已创建')
+      } else {
+        const original = channels.value.find((c) => c.code === editingChannelCode.value)
+        if (!original?.id) return ElMessage.error('渠道缺服务端 id，请刷新后重试')
+        const dto = await updateOmpLogisticsChannel(getApiClient(), original.id, payload)
+        Object.assign(original, channelFromDto(dto))
+        ElMessage.success('渠道已保存')
+      }
+      markChannelClean()
+      channelDialog.value = false
+    } catch (error) {
+      logisticsError.value = pageErrorText(error)
+    }
+    return
+  }
   if (!channelForm.name.trim()) return ElMessage.error('渠道名称不能为空')
-  if (!channelForm.warehouseCodes.length) return ElMessage.error('渠道至少绑定一个仓库')
   if (editingChannelCode.value === null) {
     if (!channelForm.code.trim()) return ElMessage.error('渠道编码不能为空')
-    channels.value.push({ ...channelForm, warehouseCodes: [...channelForm.warehouseCodes] })
+    // 深挖二十八轮：渠道新建 code 唯一校验（与物流商同口径）
+    if (channels.value.some((c) => c.code === channelForm.code.trim())) {
+      return ElMessage.error('渠道编码已存在')
+    }
+  }
+  if (!channelForm.warehouseCodes.length) return ElMessage.error('渠道至少绑定一个仓库')
+  if (editingChannelCode.value === null) {
+    channels.value.push({
+      ...channelForm,
+      code: channelForm.code.trim(),
+      warehouseCodes: [...channelForm.warehouseCodes],
+    })
     ElMessage.success('渠道已创建')
   } else {
     const original = channels.value.find((c) => c.code === editingChannelCode.value)
@@ -157,8 +264,52 @@ function saveChannel() {
   markChannelClean()
   channelDialog.value = false
 }
+// 深挖三十四轮：启停开关 real 走更新端点，失败回滚开关并明示
+async function toggleCarrier(row: LogisticsCarrier, enabled: boolean) {
+  if (!realMode) return
+  if (!row.id) return
+  try {
+    Object.assign(
+      row,
+      carrierFromDto(await updateOmpLogisticsCarrier(getApiClient(), row.id, { enabled })),
+    )
+  } catch (error) {
+    row.enabled = !enabled
+    logisticsError.value = pageErrorText(error)
+  }
+}
+async function toggleChannel(row: LogisticsChannel, enabled: boolean) {
+  if (!realMode) return
+  if (!row.id) return
+  try {
+    Object.assign(
+      row,
+      channelFromDto(await updateOmpLogisticsChannel(getApiClient(), row.id, { enabled })),
+    )
+  } catch (error) {
+    row.enabled = !enabled
+    logisticsError.value = pageErrorText(error)
+  }
+}
+async function loadLogisticsDirectory() {
+  if (!realMode) return
+  const { values, errors } = await settleFaces(
+    [
+      listOmpLogisticsCarriers(getApiClient()),
+      listOmpLogisticsChannels(getApiClient()),
+      listOmpFreights(getApiClient()),
+    ],
+    [null, null, null],
+  )
+  if (values[0]) carriers.value = values[0].map(carrierFromDto)
+  if (values[1]) channels.value = values[1].map(channelFromDto)
+  if (values[2])
+    realFreightOptions.value = values[2].map((f) => ({ id: String(f.id), name: f.name }))
+  if (errors.length)
+    logisticsError.value = `物流目录加载失败：${errors.map((e) => pageErrorText(e)).join('；')}`
+}
+
 // --- 物流优选：多仓选仓配置 + zone 表（D0018 / 规格 §5.9，只做美国） --------
-const realMode = isRealApiMode()
 interface DirectoryOption {
   id: number
   code: string
@@ -174,49 +325,78 @@ const routingForm = reactive({
   priorityWarehouseIds: [] as number[],
 })
 const routingConfigured = ref(false)
+/** 深挖二十八轮：选仓配置非 404 加载失败时清空表单并禁用保存，防上一客户策略误写当前客户 */
+const routingLoadFailed = ref(false)
 
 function routingErrText(error: unknown): string {
   return pageErrorText(error)
 }
 
 async function loadRoutingDirectories() {
+  const isCurrentLoadRoutingDirectories = loadRoutingDirectoriesSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!realMode) return
-  const [customers, warehouses] = await Promise.all([
-    listOmpCustomers(getApiClient()),
-    listOmpWarehouses(getApiClient()),
-  ])
-  routingCustomers.value = customers.map((c) => ({ id: c.id, code: c.code, name: c.name }))
-  routingWarehouses.value = warehouses.map((w) => ({ id: w.id, code: w.code, name: w.name }))
+  // 深挖三十一轮：客户/仓库目录分面，一面失败另一面照常+错误明示
+  const {
+    values: [customers, warehouses],
+    errors,
+  } = await settleFaces(
+    [listOmpCustomers(getApiClient()), listOmpWarehouses(getApiClient())],
+    [null, null],
+  )
+  if (!isCurrentLoadRoutingDirectories()) return
+  if (customers)
+    routingCustomers.value = customers.map((c) => ({ id: c.id, code: c.code, name: c.name }))
+  if (warehouses)
+    routingWarehouses.value = warehouses.map((w) => ({ id: w.id, code: w.code, name: w.name }))
+  if (errors.length)
+    routingError.value = `目录加载失败：${errors.map((e) => pageErrorText(e)).join('；')}`
 }
 
+// 深挖三十轮：切客户/切仓请求序号——旧响应迟到不回写当前选择（防跨客户写配置）
+let routingLoadSeq = 0
+let zoneLoadSeq = 0
 async function loadRoutingConfig() {
+  const customerId = routingCustomerId.value
+  const seq = ++routingLoadSeq
+  const isCurrent = () => seq === routingLoadSeq && routingCustomerId.value === customerId
   routingError.value = ''
-  if (!routingCustomerId.value) return
+  if (!customerId) return
   try {
     const config = realMode
-      ? await getOmpWarehouseRoutingConfig(getApiClient(), routingCustomerId.value).catch(
-          (error: unknown) => {
-            // 未配置后端回 404：呈现未配置空态，不冒充已配置
-            if (error instanceof ApiError && error.code === 'NOT_FOUND') return null
-            throw error
-          },
-        )
-      : getWarehouseRoutingConfigLocal(routingCustomerId.value)
+      ? await getOmpWarehouseRoutingConfig(getApiClient(), customerId).catch((error: unknown) => {
+          // 未配置后端回 404：呈现未配置空态，不冒充已配置
+          if (error instanceof ApiError && error.code === 'NOT_FOUND') return null
+          throw error
+        })
+      : getWarehouseRoutingConfigLocal(customerId)
+    if (!isCurrent()) return
+    routingLoadFailed.value = false
     routingConfigured.value = config !== null
     routingForm.enabled = config?.enabled ?? false
     routingForm.carrierCode = config?.carrierCode ?? 'UPS'
     routingForm.priorityWarehouseIds = [...(config?.priorityWarehouseIds ?? [])]
   } catch (error) {
+    if (!isCurrent()) return
+    routingLoadFailed.value = true
+    routingConfigured.value = false
+    routingForm.enabled = false
+    routingForm.carrierCode = 'UPS'
+    routingForm.priorityWarehouseIds = []
     routingError.value = routingErrText(error)
   }
 }
 
 async function saveRoutingConfig() {
+  if (routingLoadFailed.value) {
+    routingError.value = '选仓配置加载失败，保存已禁用，请重新选择客户或刷新后重试'
+    return
+  }
   routingError.value = ''
   if (!routingCustomerId.value) {
     routingError.value = '请先选择客户'
     return
   }
+  const customerId = routingCustomerId.value
   const payload = {
     enabled: routingForm.enabled,
     carrierCode: routingForm.carrierCode,
@@ -224,11 +404,11 @@ async function saveRoutingConfig() {
   }
   try {
     if (realMode) {
-      await saveOmpWarehouseRoutingConfig(getApiClient(), routingCustomerId.value, payload)
+      await saveOmpWarehouseRoutingConfig(getApiClient(), customerId, payload)
     } else {
-      saveWarehouseRoutingConfigLocal(routingCustomerId.value, payload)
+      saveWarehouseRoutingConfigLocal(customerId, payload)
     }
-    routingConfigured.value = true
+    if (routingCustomerId.value === customerId) routingConfigured.value = true
     ElMessage.success('选仓配置已保存')
   } catch (error) {
     routingError.value = routingErrText(error)
@@ -241,20 +421,34 @@ const zoneCarrierCode = ref('UPS')
 const zoneRows = ref<CarrierZoneRule[]>([])
 const zoneForm = reactive({ zipFrom: '', zipTo: '', zone: 2 })
 const zoneImportText = ref('')
+/** 深挖三十轮：zone 行保存/整表导入 busy 防重复提交 */
+const zoneSaving = ref(false)
+const zoneImporting = ref(false)
 
 async function loadZones() {
+  const warehouseId = zoneWarehouseId.value
+  const carrierCode = zoneCarrierCode.value
+  const seq = ++zoneLoadSeq
+  const isCurrent = () =>
+    seq === zoneLoadSeq &&
+    zoneWarehouseId.value === warehouseId &&
+    zoneCarrierCode.value === carrierCode
   routingError.value = ''
-  if (!zoneWarehouseId.value) return
+  if (!warehouseId) return
   try {
-    zoneRows.value = realMode
-      ? await listOmpCarrierZones(getApiClient(), zoneWarehouseId.value, zoneCarrierCode.value)
-      : listCarrierZonesLocal(zoneWarehouseId.value, zoneCarrierCode.value)
+    const rows = realMode
+      ? await listOmpCarrierZones(getApiClient(), warehouseId, carrierCode)
+      : listCarrierZonesLocal(warehouseId, carrierCode)
+    if (!isCurrent()) return
+    zoneRows.value = rows
   } catch (error) {
+    if (!isCurrent()) return
     routingError.value = routingErrText(error)
   }
 }
 
 async function saveZoneRow() {
+  if (zoneSaving.value) return
   routingError.value = ''
   if (!zoneWarehouseId.value) {
     routingError.value = '请先选择仓库'
@@ -267,6 +461,7 @@ async function saveZoneRow() {
     zipTo: zoneForm.zipTo.trim(),
     zone: zoneForm.zone,
   }
+  zoneSaving.value = true
   try {
     if (realMode) await upsertOmpCarrierZone(getApiClient(), payload)
     else upsertCarrierZoneLocal(payload)
@@ -274,10 +469,13 @@ async function saveZoneRow() {
     await loadZones()
   } catch (error) {
     routingError.value = routingErrText(error)
+  } finally {
+    zoneSaving.value = false
   }
 }
 
 async function importZones() {
+  if (zoneImporting.value) return
   routingError.value = ''
   if (!zoneWarehouseId.value) {
     routingError.value = '请先选择仓库'
@@ -296,6 +494,7 @@ async function importZones() {
     routingError.value = '导入内容为空：每行「邮编起,邮编止,zone」'
     return
   }
+  zoneImporting.value = true
   try {
     const result = realMode
       ? await importOmpCarrierZones(
@@ -309,6 +508,8 @@ async function importZones() {
     await loadZones()
   } catch (error) {
     routingError.value = routingErrText(error)
+  } finally {
+    zoneImporting.value = false
   }
 }
 
@@ -319,6 +520,7 @@ onMounted(() => {
     } catch (error) {
       routingError.value = routingErrText(error)
     }
+    await loadLogisticsDirectory()
     await loadRoutingConfig()
     await loadZones()
   })()
@@ -328,8 +530,24 @@ onMounted(() => {
 <template>
   <div>
     <h2 class="page-title">物流管理</h2>
+    <el-alert
+      v-if="logisticsError"
+      type="error"
+      :closable="false"
+      style="margin-bottom: 12px"
+      :title="logisticsError"
+      data-testid="omp-logistics-error"
+    />
     <el-tabs v-model="activeTab" data-testid="omp-logistics-tabs">
       <el-tab-pane label="物流商账号" name="carriers" data-testid="omp-logistics-tab-carriers">
+        <el-alert
+          v-if="realMode"
+          type="info"
+          :closable="false"
+          style="margin-bottom: 12px"
+          title="物流商账号已接通服务端：列表/新建/启停走服务端目录。"
+          data-testid="omp-logistics-carriers-real-note"
+        />
         <div class="toolbar">
           <el-button
             type="primary"
@@ -347,6 +565,7 @@ onMounted(() => {
               <el-switch
                 v-model="row.enabled"
                 :data-testid="`omp-logistics-carrier-row-enabled-${row.code}`"
+                @change="(v: boolean) => toggleCarrier(row, v)"
               />
             </template>
           </el-table-column>
@@ -354,6 +573,14 @@ onMounted(() => {
       </el-tab-pane>
 
       <el-tab-pane label="物流渠道列表" name="channels" data-testid="omp-logistics-tab-channels">
+        <el-alert
+          v-if="realMode"
+          type="info"
+          :closable="false"
+          style="margin-bottom: 12px"
+          title="物流渠道已接通服务端：列表/新建/编辑/启停走服务端目录，绑仓与绑物流费以服务端校验为准。"
+          data-testid="omp-logistics-channels-real-note"
+        />
         <div class="toolbar">
           <el-button
             type="primary"
@@ -379,6 +606,7 @@ onMounted(() => {
               <el-switch
                 v-model="row.enabled"
                 :data-testid="`omp-logistics-channel-row-enabled-${row.code}`"
+                @change="(v: boolean) => toggleChannel(row, v)"
               />
             </template>
           </el-table-column>
@@ -460,7 +688,12 @@ onMounted(() => {
             </el-select>
           </el-form-item>
           <el-form-item>
-            <el-button type="primary" data-testid="omp-routing-save" @click="saveRoutingConfig">
+            <el-button
+              type="primary"
+              :disabled="routingLoadFailed"
+              data-testid="omp-routing-save"
+              @click="saveRoutingConfig"
+            >
               保存选仓配置
             </el-button>
           </el-form-item>
@@ -512,7 +745,13 @@ onMounted(() => {
             />
           </el-form-item>
           <el-form-item>
-            <el-button type="primary" data-testid="omp-routing-zone-save" @click="saveZoneRow">
+            <el-button
+              type="primary"
+              :loading="zoneSaving"
+              :disabled="zoneSaving"
+              data-testid="omp-routing-zone-save"
+              @click="saveZoneRow"
+            >
               保存 zone 行
             </el-button>
           </el-form-item>
@@ -528,7 +767,12 @@ onMounted(() => {
             />
           </el-form-item>
           <el-form-item>
-            <el-button data-testid="omp-routing-zone-import" @click="importZones">
+            <el-button
+              :loading="zoneImporting"
+              :disabled="zoneImporting"
+              data-testid="omp-routing-zone-import"
+              @click="importZones"
+            >
               导入 zone 表
             </el-button>
           </el-form-item>
@@ -566,7 +810,9 @@ onMounted(() => {
         >
         <el-button
           type="primary"
+          :disabled="carrierSaving"
           data-testid="omp-logistics-carrier-dialog-confirm"
+          :loading="carrierSaving"
           @click="saveCarrier"
           >保存</el-button
         >
@@ -601,6 +847,13 @@ onMounted(() => {
             <el-option v-for="c in carriers" :key="c.code" :label="c.name" :value="c.code" />
           </el-select>
         </el-form-item>
+        <el-form-item label="渠道类型">
+          <el-select v-model="channelForm.kind" data-testid="omp-logistics-channel-kind-select">
+            <el-option label="物流商渠道" value="物流商渠道" />
+            <el-option label="上传物流面单" value="上传物流面单" />
+            <el-option label="无需物流服务" value="无需物流服务" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="绑定仓库">
           <el-select
             v-model="channelForm.warehouseCodes"
@@ -608,7 +861,7 @@ onMounted(() => {
             data-testid="omp-logistics-channel-warehouses-select"
           >
             <el-option
-              v-for="w in MOCK_WAREHOUSE_RECORDS"
+              v-for="w in realMode ? routingWarehouses : MOCK_WAREHOUSE_RECORDS"
               :key="w.code"
               :label="`${w.name}（${w.code}）`"
               :value="w.code"
@@ -621,7 +874,12 @@ onMounted(() => {
             clearable
             data-testid="omp-logistics-channel-freight-select"
           >
-            <el-option v-for="f in MOCK_FREIGHTS" :key="f.id" :label="f.name" :value="f.id" />
+            <el-option
+              v-for="f in realMode ? realFreightOptions : MOCK_FREIGHTS"
+              :key="f.id"
+              :label="f.name"
+              :value="f.id"
+            />
           </el-select>
         </el-form-item>
       </el-form>
@@ -639,7 +897,9 @@ onMounted(() => {
         >
         <el-button
           type="primary"
+          :disabled="channelSaving"
           data-testid="omp-logistics-channel-dialog-confirm"
+          :loading="channelSaving"
           @click="saveChannel"
           >保存</el-button
         >

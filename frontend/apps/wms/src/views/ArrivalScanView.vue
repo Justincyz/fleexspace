@@ -24,8 +24,10 @@ import {
   scanWmsArrival,
   type LocationDirectoryEntryDto,
 } from '@fleex/shared'
-import { useDirtyFormDialog } from '@fleex/ui-shell'
+import { useDirtyFormDialog, useRequestSeq } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadDirectoriesSeq = useRequestSeq()
 
 /** §109 真列表：real 扫码/认领创建走服务端，台账走 GET /api/wms/claims 本仓列表面 */
 const realMode = isRealApiMode()
@@ -43,8 +45,31 @@ const warehouseTz = computed(() => warehouse.value?.timeZone ?? 'UTC')
 const scanCode = ref('')
 const lastChannel = ref<'扫码枪' | '手工录入' | ''>('')
 const match = ref<ArrivalMatch | null>(null)
+/**
+ * 深挖二十八轮：已扫描码快照——match 只对快照有效；输入变更（与快照不一致）
+ * 或切仓即失效 match，认领单跟踪号取快照不取当前输入框。
+ */
+const scannedCode = ref('')
+const claimBusy = ref(false)
+
+watch(scanCode, (value) => {
+  if (match.value && value.trim() !== scannedCode.value) {
+    match.value = null
+    scannedCode.value = ''
+  }
+})
 
 const loadError = ref('')
+/** 深挖三十轮：库位/客户目录失败独立收集，主队列（认领台账）照常赋值、旧目录保留 */
+const directoryErrors = ref<Record<string, string>>({})
+const directoryError = computed(() => Object.values(directoryErrors.value).join('；'))
+function setDirectoryError(key: string, message: string | null) {
+  const next = { ...directoryErrors.value }
+  if (message) next[key] = message
+  else delete next[key]
+  directoryErrors.value = next
+}
+const locationDirectory = ref<Map<number, string>>(new Map())
 /** §110 认领台账分页：real 服务端分页（page 0 起），mock 本地同语义切片 */
 const claimsPage = ref(1)
 const claimsPageSize = ref(50)
@@ -53,39 +78,58 @@ const realLocations = ref<LocationDirectoryEntryDto[]>([])
 const customerIdByCode = ref<Map<string, number>>(new Map())
 const customerDirectory = ref<Map<number, string>>(new Map())
 async function loadDirectories() {
+  const isCurrentLoadDirectories = loadDirectoriesSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const warehouseId = sessionContext().warehouseId
   if (warehouseId === undefined) {
     loadError.value = '会话上下文缺失：无当前仓 warehouseId，无法到仓扫描'
     return
   }
-  try {
-    const client = getApiClient()
-    const [locations, customers, claimPage] = await Promise.all([
-      listWmsLocations(client, warehouseId),
-      listWmsCustomers(client),
-      listWmsClaims(client, {
-        warehouseId,
-        page: claimsPage.value - 1,
-        size: claimsPageSize.value,
-      }),
-    ])
+  const client = getApiClient()
+  let mainError: unknown = null
+  const [locations, customers, claimPage] = await Promise.all([
+    listWmsLocations(client, warehouseId).catch((error: unknown) => {
+      setDirectoryError('locations', `库位目录加载失败：${pageErrorText(error)}`)
+      return null
+    }),
+    listWmsCustomers(client).catch((error: unknown) => {
+      setDirectoryError('customers', `客户目录加载失败：${pageErrorText(error)}`)
+      return null
+    }),
+    listWmsClaims(client, {
+      warehouseId,
+      page: claimsPage.value - 1,
+      size: claimsPageSize.value,
+    }).catch((error: unknown) => {
+      mainError = error
+      return null
+    }),
+  ])
+  if (!isCurrentLoadDirectories()) return
+  if (locations) {
     realLocations.value = locations.filter((l) => l.enabled && !l.systemVirtual)
+    locationDirectory.value = locationCodeDirectory(locations)
+    setDirectoryError('locations', null)
+  }
+  if (customers) {
     customerDirectory.value = customerCodeDirectory(customers)
     customerIdByCode.value = new Map(customers.map((c) => [c.code, c.id]))
-    if (!realLocations.value.some((l) => l.code === claimForm.stagingLocationCode)) {
-      claimForm.stagingLocationCode = realLocations.value[0]?.code ?? ''
-    }
+    setDirectoryError('customers', null)
+  }
+  if (!realLocations.value.some((l) => l.code === claimForm.stagingLocationCode)) {
+    claimForm.stagingLocationCode = realLocations.value[0]?.code ?? ''
+  }
+  if (claimPage) {
     claimsTotal.value = claimPage.total
     claims.value = claimPage.items.map((dto) =>
       claimFromDto(dto, {
         customerCodeById: customerDirectory.value,
         warehouseCodeById: new Map([[warehouseId, session.currentWarehouseCode]]),
-        locationCodeById: locationCodeDirectory(locations),
+        locationCodeById: locationDirectory.value,
       }),
     )
     loadError.value = ''
-  } catch (error) {
-    loadError.value = `到仓目录加载失败：${pageErrorText(error)}`
+  } else if (mainError) {
+    loadError.value = `认领台账加载失败：${pageErrorText(mainError)}`
   }
 }
 onMounted(() => {
@@ -94,6 +138,9 @@ onMounted(() => {
 watch(
   () => session.currentWarehouseCode,
   () => {
+    // 切仓失效上一仓的匹配结果（mock/real 同口径）
+    match.value = null
+    scannedCode.value = ''
     if (realMode) {
       claims.value = []
       claimsPage.value = 1
@@ -111,6 +158,8 @@ async function onClaimsSizeChange() {
 }
 
 async function doScan(channel: '扫码枪' | '手工录入') {
+  const code = scanCode.value.trim()
+  if (!code) return ElMessage.error('扫描/录入码不能为空，请扫描或录入跟踪号后再匹配')
   lastChannel.value = channel
   if (realMode) {
     const warehouseId = sessionContext().warehouseId
@@ -119,7 +168,10 @@ async function doScan(channel: '扫码枪' | '手工录入') {
       return
     }
     try {
-      const r = await scanWmsArrival(getApiClient(), warehouseId, scanCode.value.trim())
+      const r = await scanWmsArrival(getApiClient(), warehouseId, code)
+      // 扫描期间输入已变更：响应对应旧码，丢弃不落 match
+      if (scanCode.value.trim() !== code) return
+      scannedCode.value = code
       match.value = r.found
         ? {
             kind:
@@ -134,7 +186,8 @@ async function doScan(channel: '扫码枪' | '手工录入') {
       return
     }
   } else {
-    match.value = matchArrivalScan(scanCode.value)
+    scannedCode.value = code
+    match.value = matchArrivalScan(code)
   }
   if (match.value.kind === 'none' && match.value.canCreateClaim) {
     ElMessage.warning('未匹配到任何单据：疑似无预报包裹，可创建认领单')
@@ -174,20 +227,37 @@ const {
   onClosed: onClaimClosed,
   beforeClose: claimBeforeClose,
   requestClose: requestCloseClaim,
-} = useDirtyFormDialog(() => (claimDialog.value ? { ...claimForm } : null), {
-  leave: 'wms-arrival-scan-claim-dirty-leave-dialog',
-  close: 'wms-arrival-scan-claim-dirty-close-dialog',
-})
+} = useDirtyFormDialog(
+  () => (claimDialog.value ? { ...claimForm } : null),
+  {
+    leave: 'wms-arrival-scan-claim-dirty-leave-dialog',
+    close: 'wms-arrival-scan-claim-dirty-close-dialog',
+  },
+  // 深挖三十一轮：既有 claimBusy 接入关窗守卫（保存中不关窗）
+  { busy: () => claimBusy.value },
+)
 const todayWarehouse = computed(() => dateInTimeZone(new Date().toISOString(), warehouseTz.value))
 const defaultExpiry = computed(() => claimExpiryFrom(todayWarehouse.value))
 
 function openClaim() {
-  claimForm.trackingNo = scanCode.value.trim()
+  if (!scannedCode.value) return ElMessage.error('请先扫描未命中包裹后再创建认领单')
+  // 跟踪号取已扫描码快照，不取当前输入框（防改输入后串码建单）
+  claimForm.trackingNo = scannedCode.value
   claimDialog.value = true
   markClaimClean()
 }
 
 async function submitClaim() {
+  if (claimBusy.value) return
+  claimBusy.value = true
+  try {
+    await submitClaimInner()
+  } finally {
+    claimBusy.value = false
+  }
+}
+
+async function submitClaimInner() {
   const errors = validateClaimInput(claimForm)
   if (errors.length) return ElMessage.error(errors.join('；'))
   if (realMode) {
@@ -213,9 +283,12 @@ async function submitClaim() {
       markClaimClean()
       claimDialog.value = false
       claimsPage.value = 1
-      await loadDirectories()
-      loadError.value = ''
+      // 深挖三十轮：写成功与刷新分账——成功先报，刷新失败明示不被清错吞
       ElMessage.success('认领单已创建并落服务端')
+      await loadDirectories()
+      if (loadError.value) {
+        loadError.value = `认领单已落服务端、列表刷新失败请手动刷新（${loadError.value}）`
+      }
     } catch (error) {
       loadError.value = `认领单创建失败：${pageErrorText(error)}`
     }
@@ -252,12 +325,12 @@ function landing(c: ClaimRecord) {
   <div>
     <h2 class="page-title">到仓扫描（{{ session.currentWarehouseCode }}）</h2>
     <el-alert
-      v-if="loadError"
+      v-if="loadError || directoryError"
       type="error"
       :closable="false"
       style="margin-bottom: 12px"
       data-testid="wms-arrival-scan-error"
-      :title="loadError"
+      :title="[loadError, directoryError].filter(Boolean).join('；')"
     />
     <el-form inline>
       <el-form-item label="扫描/录入">
@@ -415,9 +488,13 @@ function landing(c: ClaimRecord) {
             v-model="claimForm.imageCount"
             :min="0"
             :max="10"
+            :disabled="realMode"
             data-testid="wms-arrival-scan-claim-image-count-input"
           />
-          <span class="note">最多 10 张</span>
+          <span v-if="realMode" class="note" data-testid="wms-arrival-scan-claim-image-real-note">
+            图片数量未接通服务端（认领载荷不含图片），真实模式不录入
+          </span>
+          <span v-else class="note">最多 10 张</span>
         </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="claimForm.remark" data-testid="wms-arrival-scan-claim-remark-input" />
@@ -429,7 +506,12 @@ function landing(c: ClaimRecord) {
           @click="requestCloseClaim(() => (claimDialog = false))"
           >取消</el-button
         >
-        <el-button type="primary" data-testid="wms-arrival-scan-dialog-confirm" @click="submitClaim"
+        <el-button
+          type="primary"
+          data-testid="wms-arrival-scan-dialog-confirm"
+          :loading="claimBusy"
+          :disabled="claimBusy"
+          @click="submitClaim"
           >创建</el-button
         >
       </template>

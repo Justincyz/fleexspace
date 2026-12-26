@@ -40,14 +40,19 @@ import {
   pageErrorText,
   createDirtyTracker,
 } from '@fleex/shared'
-import { useDirtyDialogClose, useDirtyLeaveGuard } from '@fleex/ui-shell'
+import { useDirtyDialogClose, useDirtyLeaveGuard, useRequestSeq } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 import { useMenuGate } from '../menu-gate'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRealOrdersSeq = useRequestSeq()
+const loadRealCountsSeq = useRequestSeq()
+const loadDetailSeq = useRequestSeq()
+const loadRealProductsSeq = useRequestSeq()
 
 /**
  * 一件代发出库（第 4 波 #24 新建 + #25 列表/详情）：
  * - 新建：渠道下拉、产品选择器（只列有可用库存）、addressType 录入（区分型附加费触发源）、
- *   费用试算区（与实扣同源、无包材行）、超量实时提示（不静默截断）；
+ *   费用试算区（本地试算、未接通服务端试算、无包材行）、超量实时提示（不静默截断）；
  * - 提交：截断确认双值明示 → 校验失败落异常（不锁定）→ D0007 两错误码文案透传；
  * - 详情：状态时间线、费用详情页签、收件信息脱敏、包裹维度。
  *
@@ -135,13 +140,16 @@ function mapListDto(dto: OmsOrderListViewDto): OutboundOrderRecord {
 }
 
 async function loadRealOrders() {
+  const isCurrentLoadRealOrders = loadRealOrdersSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!account.value) return
   try {
     const status = tab.value === 'all' ? undefined : OMS_STATUS_TO_API[tab.value]
     const dtos = await listOmsOutboundOrders(getApiClient(), account.value, status)
+    if (!isCurrentLoadRealOrders()) return
     orders.value = dtos.map(mapListDto)
     listError.value = ''
   } catch (error) {
+    if (!isCurrentLoadRealOrders()) return
     const text = pageErrorText(error)
     listError.value = `出库单列表加载失败：${text}`
   }
@@ -151,12 +159,15 @@ async function loadRealOrders() {
 const countsError = ref('')
 /** 计数全量刷新（建单/提交改变状态分布后调用；失败明示，计数保持上次值） */
 async function loadRealCounts() {
+  const isCurrentLoadRealCounts = loadRealCountsSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!account.value) return
   try {
     const dtos = await listOmsOutboundOrders(getApiClient(), account.value)
+    if (!isCurrentLoadRealCounts()) return
     countOrders.value = dtos.map(mapListDto)
     countsError.value = ''
   } catch (error) {
+    if (!isCurrentLoadRealCounts()) return
     countsError.value = `页签计数加载失败（计数可能不准）：${pageErrorText(error)}`
   }
 }
@@ -195,9 +206,11 @@ function onCurrentChange(row: OutboundOrderRecord | null) {
 
 /** real 模式行级详情：选中即拉详情端点回填明细行/包裹行（account 守卫在服务端） */
 async function loadDetail(row: OutboundOrderRecord) {
+  const isCurrentLoadDetail = loadDetailSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!account.value) return
   try {
     const dto = await getOmsOutboundOrderDetail(getApiClient(), account.value, row.id)
+    if (!isCurrentLoadDetail()) return
     const mapped = omsOutboundDetailToRecord(dto, {
       customerCode: customerCode.value,
       warehouseCode: warehouseCode.value,
@@ -213,9 +226,16 @@ async function loadDetail(row: OutboundOrderRecord) {
     ]
     detailError.value = ''
   } catch (error) {
+    if (!isCurrentLoadDetail()) return
     const text = pageErrorText(error)
     detailError.value = `出库单详情加载失败：${text}`
   }
+}
+
+/** 详情失败重试（深挖二十八轮）：对当前选中单重新拉详情，成功清错误区 */
+function retryDetail() {
+  const row = selected.value
+  if (row) void loadDetail(row)
 }
 
 // --- 提交（含截断确认协议与两错误码透传） --------------------------------------
@@ -388,8 +408,12 @@ useDirtyLeaveGuard(
   'oms-outbound-create-dirty-leave-dialog',
 )
 // 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
-const { beforeClose: outboundCreateBeforeClose, requestClose: requestCloseOutboundCreate } =
-  useDirtyDialogClose(isOutboundCreateDirty, 'oms-outbound-create-dirty-close-dialog')
+const {
+  beforeClose: outboundCreateBeforeClose,
+  saving: outboundCreateSaving,
+  runSaving: runOutboundCreateSaving,
+  requestClose: requestCloseOutboundCreate,
+} = useDirtyDialogClose(isOutboundCreateDirty, 'oms-outbound-create-dirty-close-dialog')
 /** 逐行校验错误（下标与 formLines 对齐，空串 = 该行无误）；提交时定位到行呈现 */
 const lineErrors = ref<string[]>([])
 const selectable = computed(() =>
@@ -437,6 +461,7 @@ function validateCreateLines(): string | null {
 }
 
 async function loadRealProducts() {
+  const isCurrentLoadRealProducts = loadRealProductsSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (apiContext.value.customerId === undefined || apiContext.value.warehouseId === undefined)
     return
   try {
@@ -445,7 +470,9 @@ async function loadRealProducts() {
       apiContext.value.customerId,
       apiContext.value.warehouseId,
     )
+    if (!isCurrentLoadRealProducts()) return
   } catch (error) {
+    if (!isCurrentLoadRealProducts()) return
     const text = pageErrorText(error)
     ElMessage.error(`可选产品加载失败：${text}`)
   }
@@ -466,6 +493,14 @@ const draftTrial = computed(() =>
 const channelsForWarehouse = computed(() =>
   MOCK_CHANNELS.filter((c) => c.enabled && c.warehouseCodes.includes(warehouseCode.value)),
 )
+/**
+ * real 可用渠道判定（深挖二十八轮）：渠道清单恒为本地 mock（仅覆盖
+ * MUSEZIYING 等演示仓），当前仓无可用渠道或所选渠道不在清单内时
+ * 禁用建单提交并明示，不以默认渠道码静默提交服务端。
+ */
+const noUsableChannel = computed(
+  () => realMode && !channelsForWarehouse.value.some((c) => c.code === form.channelCode),
+)
 
 function openCreate() {
   Object.assign(form, {
@@ -473,6 +508,7 @@ function openCreate() {
     channelType: 'WAREHOUSE_LABEL',
     labelFileRef: '',
     recipientName: '',
+    recipientCountry: 'US',
     recipientState: '',
     recipientCity: '',
     recipientAddress: '',
@@ -487,6 +523,9 @@ function openCreate() {
 
 /** real 模式建单：POST /api/oms/outbound-orders（数值 ID 上下文 + account 归属校验在服务端） */
 async function submitCreateReal() {
+  if (noUsableChannel.value) {
+    return ElMessage.error('当前仓无可用物流渠道（渠道清单未接通），无法新建出库单')
+  }
   const lineError = validateCreateLines()
   if (lineError) return ElMessage.error(lineError)
   if (form.channelType === 'UPLOAD_LABEL' && !form.labelFileRef.trim()) {
@@ -536,7 +575,13 @@ async function submitCreateReal() {
   }
 }
 
-function submitCreate() {
+// 深挖三十一轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function submitCreate() {
+  await runOutboundCreateSaving(async () => {
+    await submitCreateInner()
+  })
+}
+function submitCreateInner() {
   if (realMode) return submitCreateReal()
   const lineError = validateCreateLines()
   if (lineError) return ElMessage.error(lineError)
@@ -641,7 +686,11 @@ function submitCreate() {
         class="submit-error"
         data-testid="oms-outbound-detail-error"
         @close="detailError = ''"
-      />
+      >
+        <el-button size="small" data-testid="oms-outbound-detail-retry" @click="retryDetail">
+          重试加载详情
+        </el-button>
+      </el-alert>
       <el-tabs v-model="tab" class="tabs" data-testid="oms-outbound-tabs">
         <el-tab-pane
           v-for="t in TABS"
@@ -793,7 +842,7 @@ function submitCreate() {
         <p class="note">
           试算金额 {{ selected?.trialAmount ? formatMoney(selected.trialAmount) : '-' }}；实扣费用
           {{ selected?.feeAmount ? formatMoney(selected.feeAmount) : '未生成' }}；费用单
-          {{ selected?.feeDocCode ?? '未生成' }}（费用以 OMP 费用单为唯一事实源，试算与实扣同源）
+          {{ selected?.feeDocCode ?? '未生成' }}（费用以 OMP 费用单为唯一事实源，试算为本地估算）
         </p>
         <h4 class="section-title">包裹维度</h4>
         <el-table :data="selected?.parcels ?? []" border data-testid="oms-outbound-parcels-table">
@@ -834,6 +883,14 @@ function submitCreate() {
               />
             </el-select>
           </el-form-item>
+          <el-alert
+            v-if="noUsableChannel"
+            type="warning"
+            :closable="false"
+            style="margin-bottom: 12px"
+            data-testid="oms-outbound-channel-real-note"
+            title="当前仓无可用物流渠道（渠道清单未接通服务端），暂无法新建出库单，请切换仓库或联系运营配置渠道。"
+          />
           <el-form-item label="渠道类型">
             <el-select v-model="form.channelType" data-testid="oms-outbound-channel-type-select">
               <el-option label="仓库面单" value="WAREHOUSE_LABEL" />
@@ -951,7 +1008,11 @@ function submitCreate() {
                 :closable="false"
                 :title="draftTrial.trial.warning"
               />
-              <p class="note">试算与实扣同源；不含包材行（包材费本版不计费，F2 定案）</p>
+              <p v-if="realMode" class="note" data-testid="oms-outbound-trial-real-note">
+                本地试算（未接通服务端试算），仅供参考、不代表实扣；不含包材行（包材费本版不计费，F2
+                定案）
+              </p>
+              <p v-else class="note">本地试算；不含包材行（包材费本版不计费，F2 定案）</p>
             </div>
           </el-form-item>
         </el-form>
@@ -961,7 +1022,12 @@ function submitCreate() {
             @click="requestCloseOutboundCreate(() => (dialogVisible = false))"
             >取消</el-button
           >
-          <el-button type="primary" data-testid="oms-outbound-dialog-confirm" @click="submitCreate"
+          <el-button
+            type="primary"
+            data-testid="oms-outbound-dialog-confirm"
+            :disabled="noUsableChannel || outboundCreateSaving"
+            :loading="outboundCreateSaving"
+            @click="submitCreate"
             >创建（待提交）</el-button
           >
         </template>

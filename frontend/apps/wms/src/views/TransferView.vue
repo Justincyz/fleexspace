@@ -28,8 +28,11 @@ import {
   type TransferOrderRecord,
   pageErrorText,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 import { confirmBox } from '../confirm'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRealSeq = useRequestSeq()
 
 /**
  * WMS 移库（菜单 wms.internal.transfer /internal/transfer；D-49-01 修复
@@ -141,45 +144,70 @@ function sourceLabel(row: AdjustableInventoryRow): string {
 }
 
 async function loadReal() {
+  const isCurrentLoadReal = loadRealSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const warehouseId = currentWarehouseId.value
   if (warehouseId === undefined) {
     pageError.value = '会话上下文缺失：会话装配无当前仓 warehouseId（请重新登录），无法加载移库数据'
     return
   }
   const client = getApiClient()
-  try {
-    let mainError: unknown = null
-    const [customers, products, main] = await Promise.all([
-      listWmsCustomers(client).catch((error: unknown) => {
-        setDirectoryError('customers', `客户目录加载失败：${errorText(error)}`)
-        return null
-      }),
-      listWmsProducts(client, warehouseId).catch((error: unknown) => {
-        setDirectoryError('products', `产品目录加载失败：${errorText(error)}`)
-        return null
-      }),
-      Promise.all([
-        listWmsLocations(client, warehouseId),
-        listWmsLocationStock(client, { warehouseId, page: 0, size: 200 }),
-        listWmsTransfers(client, warehouseId, statusFilter.value || undefined, staleHours.value),
-      ]).catch((error: unknown) => {
-        mainError = error
-        return null
-      }),
-    ])
-    if (customers) {
-      customerDirectory.value = customerCodeDirectory(customers)
-      setDirectoryError('customers', null)
+  // 深挖三十轮：目录/库存行/台账分面，库存行选择器逐页拉全（固定 200 丢 total）
+  const mainErrors: string[] = []
+  const fetchAllStock = async () => {
+    const items: Awaited<ReturnType<typeof listWmsLocationStock>>['items'] = []
+    let total = Number.POSITIVE_INFINITY
+    for (let pageNo = 0; items.length < total; pageNo += 1) {
+      const page = await listWmsLocationStock(client, {
+        warehouseId,
+        page: pageNo,
+        size: 200,
+      })
+      total = page.total
+      items.push(...page.items)
+      if (page.items.length === 0) break
     }
-    if (products) {
-      skuDirectory.value = productSkuDirectory(products)
-      setDirectoryError('products', null)
-    }
-    if (!main) throw mainError
-    const [locations, page, transfers] = main
+    return items
+  }
+  const [customers, products, locations, stockItems, transfers] = await Promise.all([
+    listWmsCustomers(client).catch((error: unknown) => {
+      setDirectoryError('customers', `客户目录加载失败：${errorText(error)}`)
+      return null
+    }),
+    listWmsProducts(client, warehouseId).catch((error: unknown) => {
+      setDirectoryError('products', `产品目录加载失败：${errorText(error)}`)
+      return null
+    }),
+    listWmsLocations(client, warehouseId).catch((error: unknown) => {
+      setDirectoryError('locations', `库位目录加载失败：${errorText(error)}`)
+      return null
+    }),
+    fetchAllStock().catch((error: unknown) => {
+      mainErrors.push(`库存行加载失败：${errorText(error)}`)
+      return null
+    }),
+    listWmsTransfers(client, warehouseId, statusFilter.value || undefined, staleHours.value).catch(
+      (error: unknown) => {
+        mainErrors.push(`移库台账加载失败：${errorText(error)}`)
+        return null
+      },
+    ),
+  ])
+  if (!isCurrentLoadReal()) return
+  if (customers) {
+    customerDirectory.value = customerCodeDirectory(customers)
+    setDirectoryError('customers', null)
+  }
+  if (products) {
+    skuDirectory.value = productSkuDirectory(products)
+    setDirectoryError('products', null)
+  }
+  if (locations) {
     locationEntries.value = locations
-    const locationById = new Map(locations.map((l) => [l.id, l]))
-    realRows.value = page.items.map((dto) =>
+    setDirectoryError('locations', null)
+  }
+  const locationById = new Map(locationEntries.value.map((l) => [l.id, l]))
+  if (stockItems) {
+    realRows.value = stockItems.map((dto) =>
       adjustableRowFromLocationStock(
         locationStockFromDto(dto, {
           customerCodeById: customerDirectory.value,
@@ -188,17 +216,17 @@ async function loadReal() {
         }),
       ),
     )
+  }
+  if (transfers) {
     realOrders.value = (Array.isArray(transfers) ? transfers : []).map((dto) =>
       transferOrderFromDto(dto, {
         customerCodeById: customerDirectory.value,
         skuByProductId: skuDirectory.value,
-        locationCodeById: locationCodeDirectory(locations),
+        locationCodeById: locationCodeDirectory(locationEntries.value),
       }),
     )
-    pageError.value = ''
-  } catch (error) {
-    pageError.value = `移库数据加载失败：${errorText(error)}`
   }
+  pageError.value = mainErrors.length ? `移库数据加载失败：${mainErrors.join('；')}` : ''
 }
 
 onMounted(() => {
@@ -300,6 +328,11 @@ async function completePending() {
 
 async function submitTransfer() {
   if (submitting.value) return
+  // 深挖三十轮：两段式 pending 存在时禁用新建入口，只留重试完成/取消在途单
+  if (pendingOrder.value) {
+    pageError.value = `移库单 #${pendingOrder.value.id} 在途未完成：请先重试完成或取消该单，再新建移库`
+    return
+  }
   pageError.value = ''
   resultText.value = ''
   if (form.fromInventoryId === undefined) {
@@ -431,11 +464,15 @@ async function submitTransfer() {
         <el-button
           type="primary"
           :loading="submitting"
+          :disabled="pendingOrder !== null"
           data-testid="wms-transfer-submit"
           @click="submitTransfer"
         >
           执行移库
         </el-button>
+        <span v-if="pendingOrder" class="note" data-testid="wms-transfer-pending-note">
+          在途移库单 #{{ pendingOrder.id }} 未完成：新建已禁用，请重试完成或取消该单
+        </span>
         <el-button
           v-if="pendingOrder"
           type="warning"
@@ -533,3 +570,10 @@ async function submitTransfer() {
     </el-table>
   </div>
 </template>
+
+<style scoped>
+.note {
+  color: #8492a6;
+  font-size: 13px;
+}
+</style>

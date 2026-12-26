@@ -42,10 +42,19 @@ import {
   type ResponsibilityActor,
   pageErrorText,
   createDirtyTracker,
+  settleFaces,
 } from '@fleex/shared'
-import { useDirtyDialogClose, useDirtyFormDialog, useDirtyLeaveGuard } from '@fleex/ui-shell'
+import {
+  useDirtyDialogClose,
+  useDirtyFormDialog,
+  useDirtyLeaveGuard,
+  useRequestSeq,
+} from '@fleex/ui-shell'
 import { session } from '../session'
 import { useMenuGate } from '../menu-gate'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRealPageSeq = useRequestSeq()
+const loadResponsibilitySeq = useRequestSeq()
 
 /** 高危按钮门扩围（B16④）：删除客户无客户列表节点不呈现 */
 const canHighRisk = useMenuGate('omp.customer.list')
@@ -76,19 +85,35 @@ const realMetaByCode = ref<Map<string, { id: number; warningBalance: number | st
 )
 
 async function loadRealPage() {
+  const isCurrentLoadRealPage = loadRealPageSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   try {
     const page = await pageOmpCustomers(getApiClient(), currentPage.value - 1, pageSize.value)
+    if (!isCurrentLoadRealPage()) return
     // 可用仓库 id → 代码回填（编辑保存按代码寻址；目录失败退 ID: 明示不静默）
+    // 深挖二十八轮：仓库目录失败落错误区明示，不静默 catch
+    let directoryError = ''
     const warehouseCodeById = await listOmpWarehouses(getApiClient())
-      .then((warehouses) => new Map(warehouses.map((w) => [w.id, w.code])))
-      .catch(() => undefined)
+      .then((warehouses) => {
+        // 深挖三十轮：可用仓库选项与列表回填共用服务端目录（不再用 mock 目录）
+        realWarehouseOptions.value = warehouses.map((w) => ({ code: w.code, name: w.name }))
+        warehouseDirectoryError.value = ''
+        return new Map(warehouses.map((w) => [w.id, w.code]))
+      })
+      .catch((error: unknown) => {
+        directoryError = `仓库目录加载失败：${pageErrorText(error)}`
+        realWarehouseOptions.value = []
+        warehouseDirectoryError.value = directoryError
+        return undefined
+      })
+    if (!isCurrentLoadRealPage()) return
     customers.value = page.items.map((dto) => customerFromDto(dto, warehouseCodeById))
     realMetaByCode.value = new Map(
       page.items.map((dto) => [dto.code, { id: dto.id, warningBalance: dto.warningBalance }]),
     )
     serverTotal.value = page.total
-    loadError.value = ''
+    loadError.value = directoryError
   } catch (error) {
+    if (!isCurrentLoadRealPage()) return
     const message = pageErrorText(error)
     loadError.value = `客户列表加载失败：${message}`
     ElMessage.error(loadError.value)
@@ -104,7 +129,14 @@ onMounted(() => {
 watch([currentPage, pageSize], () => {
   if (realMode) void loadRealPage().then(() => loadResponsibility())
 })
-const warehouseOptions = MOCK_WAREHOUSE_RECORDS.map((w) => ({ code: w.code, name: w.name }))
+/** 深挖三十轮：real 可用仓库选项走服务端目录（与列表回填共用）；目录失败禁用保存+明示 */
+const realWarehouseOptions = ref<Array<{ code: string; name: string }>>([])
+const warehouseDirectoryError = ref('')
+const warehouseOptions = computed(() =>
+  realMode
+    ? realWarehouseOptions.value
+    : MOCK_WAREHOUSE_RECORDS.map((w) => ({ code: w.code, name: w.name })),
+)
 
 // --- 负责员工绑定（P0011，契约 OMP v1.0.23） ---------------------------------
 /**
@@ -217,20 +249,30 @@ async function loadBindingPages(): Promise<CustomerResponsibleEmployeeDto[]> {
 }
 
 async function loadResponsibility() {
+  const isCurrentLoadResponsibility = loadResponsibilitySeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   bindingError.value = ''
   try {
     if (realMode) {
-      const [bindingRows, candidates] = await Promise.all([
-        loadBindingPages(),
-        listOmpEmployeeCandidates(getApiClient()),
-      ])
-      bindings.value = bindingRows
-      realEmployees.value = candidates ?? []
-    } else {
-      bindings.value = await loadBindingPages()
+      // 深挖三十一轮：绑定关系/员工候选分面，候选失败绑定照常呈现
+      const {
+        values: [bindingRows, candidates],
+        errors,
+      } = await settleFaces(
+        [loadBindingPages(), listOmpEmployeeCandidates(getApiClient())],
+        [null, null],
+      )
+      if (bindingRows) bindings.value = bindingRows
+      if (candidates) realEmployees.value = candidates
+      if (errors.length) bindingError.value = errors.map((e) => pageErrorText(e)).join('；')
+      bindingsLoaded.value = bindingRows !== null
+      return
     }
+    if (!isCurrentLoadResponsibility()) return
+    bindings.value = await loadBindingPages()
+    if (!isCurrentLoadResponsibility()) return
     bindingsLoaded.value = true
   } catch (error) {
+    if (!isCurrentLoadResponsibility()) return
     bindingError.value = pageErrorText(error)
     bindings.value = []
     bindingsLoaded.value = false
@@ -274,6 +316,8 @@ const {
   markClean: markBindingClean,
   onClosed: onBindingClosed,
   beforeClose: bindingBeforeClose,
+  saving: bindingSaving,
+  runSaving: runBindingSaving,
   requestClose: requestCloseBinding,
 } = useDirtyFormDialog(
   () => (bindingDialog.visible ? { targetId: bindingDialog.targetId } : null),
@@ -332,7 +376,13 @@ function openBindingDialog(row: CustomerRecord) {
   markBindingClean()
 }
 
-async function submitBinding(employeeId: number | null) {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function submitBinding(...args: Parameters<typeof submitBindingInner>) {
+  await runBindingSaving(async () => {
+    await submitBindingInner(...args)
+  })
+}
+async function submitBindingInner(employeeId: number | null) {
   const row = customers.value.find((c) => c.code === bindingDialog.customerCode)
   if (!row) return
   bindingDialog.error = ''
@@ -544,6 +594,8 @@ const {
   markClean: markResetClean,
   onClosed: onResetClosed,
   beforeClose: resetBeforeClose,
+  saving: resetSaving,
+  runSaving: runResetSaving,
   requestClose: requestCloseReset,
 } = useDirtyFormDialog(
   () => (resetDialog.visible ? { newPassword: resetDialog.newPassword } : null),
@@ -562,7 +614,13 @@ function openResetDialog(row: CustomerRecord) {
   markResetClean()
 }
 
-async function submitResetPassword() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function submitResetPassword(...args: Parameters<typeof submitResetPasswordInner>) {
+  await runResetSaving(async () => {
+    await submitResetPasswordInner(...args)
+  })
+}
+async function submitResetPasswordInner() {
   if (!resetDialog.newPassword) {
     resetDialog.error = '新密码不能为空'
     return
@@ -650,8 +708,12 @@ useDirtyLeaveGuard(
   'omp-customer-dirty-leave-dialog',
 )
 // 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
-const { beforeClose: customerBeforeClose, requestClose: requestCloseCustomer } =
-  useDirtyDialogClose(isCustomerDirty, 'omp-customer-dirty-close-dialog')
+const {
+  beforeClose: customerBeforeClose,
+  saving: customerSaving,
+  runSaving: runCustomerSaving,
+  requestClose: requestCloseCustomer,
+} = useDirtyDialogClose(isCustomerDirty, 'omp-customer-dirty-close-dialog')
 
 function openCreate() {
   editingCode.value = null
@@ -714,6 +776,8 @@ const {
   markClean: markBillingClean,
   onClosed: onBillingClosed,
   beforeClose: billingBeforeClose,
+  saving: billingSaving,
+  runSaving: runBillingSaving,
   requestClose: requestCloseBilling,
 } = useDirtyFormDialog(
   () => {
@@ -802,7 +866,13 @@ async function openBilling(row: CustomerRecord) {
   markBillingClean()
 }
 
-async function saveWarningBalance() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function saveWarningBalance(...args: Parameters<typeof saveWarningBalanceInner>) {
+  await runBillingSaving(async () => {
+    await saveWarningBalanceInner(...args)
+  })
+}
+async function saveWarningBalanceInner() {
   const row = billingCustomer.value
   if (!row) return
   billingError.value = ''
@@ -835,7 +905,13 @@ async function saveWarningBalance() {
   }
 }
 
-async function clearWarningBalance() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function clearWarningBalance(...args: Parameters<typeof clearWarningBalanceInner>) {
+  await runBillingSaving(async () => {
+    await clearWarningBalanceInner(...args)
+  })
+}
+async function clearWarningBalanceInner() {
   const row = billingCustomer.value
   if (!row) return
   billingError.value = ''
@@ -858,7 +934,13 @@ async function clearWarningBalance() {
   }
 }
 
-async function saveCreditLimit() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function saveCreditLimit(...args: Parameters<typeof saveCreditLimitInner>) {
+  await runBillingSaving(async () => {
+    await saveCreditLimitInner(...args)
+  })
+}
+async function saveCreditLimitInner() {
   const row = billingCustomer.value
   if (!row) return
   billingError.value = ''
@@ -900,7 +982,16 @@ async function saveCreditLimit() {
   }
 }
 
-async function saveCustomer() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function saveCustomer(...args: Parameters<typeof saveCustomerInner>) {
+  await runCustomerSaving(async () => {
+    await saveCustomerInner(...args)
+  })
+}
+async function saveCustomerInner() {
+  if (realMode && warehouseDirectoryError.value) {
+    return ElMessage.error(`${warehouseDirectoryError.value}，可用仓库无法核对，保存已禁用`)
+  }
   if (!form.name.trim()) return ElMessage.error('客户名称不能为空')
   if (!form.adminAccount.trim()) return ElMessage.error('管理员账号不能为空')
   if (editingCode.value !== null) {
@@ -1291,6 +1382,7 @@ async function saveCustomer() {
             v-model="form.usableWarehouses"
             multiple
             class="full-width"
+            :disabled="realMode && !!warehouseDirectoryError"
             data-testid="omp-customer-warehouses-select"
           >
             <el-option
@@ -1301,6 +1393,15 @@ async function saveCustomer() {
             />
           </el-select>
         </el-form-item>
+        <el-alert
+          v-if="realMode && warehouseDirectoryError"
+          type="error"
+          :closable="false"
+          show-icon
+          style="margin-bottom: 12px"
+          :title="`${warehouseDirectoryError}，可用仓库选项不可用，保存已禁用`"
+          data-testid="omp-customer-warehouse-directory-error"
+        />
         <el-form-item label="产品免审">
           <el-switch
             v-model="form.productReviewExempt"
@@ -1351,7 +1452,12 @@ async function saveCustomer() {
           @click="requestCloseCustomer(() => (dialogVisible = false))"
           >取消</el-button
         >
-        <el-button type="primary" data-testid="omp-customer-dialog-confirm" @click="saveCustomer"
+        <el-button
+          type="primary"
+          :disabled="(realMode && !!warehouseDirectoryError) || customerSaving"
+          data-testid="omp-customer-dialog-confirm"
+          :loading="customerSaving"
+          @click="saveCustomer"
           >保存</el-button
         >
       </template>
@@ -1394,10 +1500,16 @@ async function saveCustomer() {
           <el-button
             type="primary"
             data-testid="omp-customer-billing-warning-save"
+            :loading="billingSaving"
+            :disabled="billingSaving"
             @click="saveWarningBalance"
             >保存预警余额</el-button
           >
-          <el-button data-testid="omp-customer-billing-warning-clear" @click="clearWarningBalance"
+          <el-button
+            data-testid="omp-customer-billing-warning-clear"
+            :loading="billingSaving"
+            :disabled="billingSaving"
+            @click="clearWarningBalance"
             >清除为未配置</el-button
           >
         </el-form-item>
@@ -1445,6 +1557,8 @@ async function saveCustomer() {
           <el-button
             type="primary"
             data-testid="omp-customer-billing-credit-save"
+            :loading="billingSaving"
+            :disabled="billingSaving"
             @click="saveCreditLimit"
             >保存授信行</el-button
           >
@@ -1519,15 +1633,17 @@ async function saveCustomer() {
           v-if="bindingDialog.currentEmployeeId !== null"
           type="danger"
           plain
-          :disabled="!bindingDialog.canMaintain || bindingDialog.selfResponsible"
+          :disabled="!bindingDialog.canMaintain || bindingDialog.selfResponsible || bindingSaving"
           data-testid="omp-customer-binding-unbind"
+          :loading="bindingSaving"
           @click="submitBinding(null)"
           >解绑</el-button
         >
         <el-button
           type="primary"
-          :disabled="!bindingDialog.canMaintain || bindingDialog.targetId === ''"
+          :disabled="!bindingDialog.canMaintain || bindingDialog.targetId === '' || bindingSaving"
           data-testid="omp-customer-binding-dialog-confirm"
+          :loading="bindingSaving"
           @click="submitBinding(bindingDialog.targetId === '' ? null : bindingDialog.targetId)"
           >{{ bindingDialog.currentEmployeeId ? '改绑' : '绑定' }}</el-button
         >
@@ -1577,6 +1693,8 @@ async function saveCustomer() {
         <el-button
           type="primary"
           data-testid="omp-customer-reset-dialog-confirm"
+          :loading="resetSaving"
+          :disabled="resetSaving"
           @click="submitResetPassword"
           >确认重置</el-button
         >

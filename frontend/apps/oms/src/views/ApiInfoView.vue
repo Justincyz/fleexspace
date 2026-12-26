@@ -9,7 +9,10 @@ import {
   type ApiKeyViewRecord,
   pageErrorText,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRealApiKeysSeq = useRequestSeq()
 
 /**
  * API 信息（主数据簇接线包 2026-12-09，契约 OMS v1.0.13，TC-WP02-002）：
@@ -26,15 +29,18 @@ const credentials = ref<ApiKeyViewRecord[]>(realMode ? [] : apiKeyViewsLocal(cus
 const loadError = ref('')
 
 async function loadRealApiKeys() {
+  const isCurrentLoadRealApiKeys = loadRealApiKeysSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (apiContext.value.customerId === undefined) {
     loadError.value = '会话上下文缺失：会话装配无 customerId（请重新登录），无法加载 API 信息'
     return
   }
   try {
     const dtos = await listOmsApiKeys(getApiClient(), apiContext.value.customerId)
+    if (!isCurrentLoadRealApiKeys()) return
     credentials.value = dtos.map((dto) => apiKeyFromDto(dto, { customerCode: customerCode.value }))
     loadError.value = ''
   } catch (error) {
+    if (!isCurrentLoadRealApiKeys()) return
     const text = pageErrorText(error)
     loadError.value = `API 信息加载失败：${text}`
   }

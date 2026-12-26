@@ -1,10 +1,14 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { nextTick } from 'vue'
 import { flushPromises } from '@vue/test-utils'
+import { resetSharedMockBillingState } from '@fleex/shared'
 import AccountAssetsView from '../views/AccountAssetsView.vue'
 import OmsBillsView from '../views/OmsBillsView.vue'
 import OmsRechargeView from '../views/OmsRechargeView.vue'
 import { mountPage, seedSession } from './helpers'
+
+// 同账单例（深挖三十轮）跨用例隔离
+beforeEach(() => resetSharedMockBillingState())
 
 afterEach(() => {
   document.body.innerHTML = ''

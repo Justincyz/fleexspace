@@ -8,6 +8,8 @@ import {
   changeExceptionZip,
   changeOmsOutboundChannel,
   changeOmsOutboundZip,
+  channelFromDto,
+  listOmsLogisticsChannels,
   channelName,
   getApiClient,
   isRealApiMode,
@@ -21,9 +23,11 @@ import {
   type OutboundExceptionRecord,
   type OutboundOrderRecord,
 } from '@fleex/shared'
-import { useDirtyFormDialog } from '@fleex/ui-shell'
+import { useDirtyFormDialog, useRequestSeq } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 import { useMenuGate } from '../menu-gate'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRealExceptionsSeq = useRequestSeq()
 
 /**
  * OMS 异常订单列表（第 4 波 #26 基础版）：
@@ -40,18 +44,23 @@ const customerCode = computed(() => session.result?.profile.customerCode ?? '')
  */
 const realMode = isRealApiMode()
 const orders = ref<OutboundOrderRecord[]>(
-  realMode ? [] : MOCK_OUTBOUND_ORDERS.map((o) => ({ ...o, lines: o.lines.map((l) => ({ ...l })) })),
+  realMode
+    ? []
+    : MOCK_OUTBOUND_ORDERS.map((o) => ({ ...o, lines: o.lines.map((l) => ({ ...l })) })),
 )
 const exceptions = ref<OutboundExceptionRecord[]>(
   realMode ? [] : MOCK_OUTBOUND_EXCEPTIONS.map((e) => ({ ...e })),
 )
 const orderIdByException = ref(new Map<string, number>())
 const loadError = ref('')
+/** 深挖三十四轮：real 渠道目录（启用渠道下发，改渠道重提选项真源） */
+const realChannels = ref<Array<{ code: string; name: string; kind: string }>>([])
 const queue = computed(() =>
   realMode ? exceptions.value : omsExceptionQueue(exceptions.value, customerCode.value),
 )
 
 async function loadRealExceptions() {
+  const isCurrentLoadRealExceptions = loadRealExceptionsSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const customerId = sessionContext().customerId
   if (customerId === undefined) {
     loadError.value = '会话上下文缺失：会话装配无 customerId（请重新登录），无法加载异常队列'
@@ -59,6 +68,7 @@ async function loadRealExceptions() {
   }
   try {
     const dtos = await listOmsOutboundExceptions(getApiClient(), customerId)
+    if (!isCurrentLoadRealExceptions()) return
     orderIdByException.value = new Map(dtos.map((d) => [String(d.id), d.outboundOrderId]))
     exceptions.value = dtos.map((d) => ({
       id: String(d.id),
@@ -72,12 +82,28 @@ async function loadRealExceptions() {
     }))
     loadError.value = ''
   } catch (error) {
+    if (!isCurrentLoadRealExceptions()) return
     loadError.value = `异常队列加载失败：${pageErrorText(error)}`
   }
 }
 
+async function loadRealChannels() {
+  try {
+    const dtos = await listOmsLogisticsChannels(getApiClient())
+    realChannels.value = dtos.map((d) => {
+      const c = channelFromDto(d)
+      return { code: c.code, name: c.name, kind: c.kind }
+    })
+  } catch (error) {
+    loadError.value = `渠道目录加载失败：${pageErrorText(error)}`
+  }
+}
+
 onMounted(() => {
-  if (realMode) void loadRealExceptions()
+  if (realMode) {
+    void loadRealExceptions()
+    void loadRealChannels()
+  }
 })
 
 function realOrderId(exceptionId: string): number | null {
@@ -104,6 +130,8 @@ const {
   markClean: markZipClean,
   onClosed: onZipClosed,
   beforeClose: zipBeforeClose,
+  saving: zipSaving,
+  runSaving: runZipSaving,
   requestClose: requestCloseZip,
 } = useDirtyFormDialog(() => (zipDialog.visible ? { newZip: zipDialog.newZip } : null), {
   leave: 'oms-outbound-exceptions-zip-dirty-leave-dialog',
@@ -115,7 +143,13 @@ function openZip(row: OutboundExceptionRecord) {
   zipDialog.visible = true
   markZipClean()
 }
+// 深挖三十一轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
 async function submitZip() {
+  await runZipSaving(async () => {
+    await submitZipInner()
+  })
+}
+async function submitZipInner() {
   if (realMode) {
     const orderId = realOrderId(zipDialog.exceptionId)
     if (orderId === null) return
@@ -158,6 +192,8 @@ const {
   markClean: markChannelClean,
   onClosed: onChannelClosed,
   beforeClose: channelBeforeClose,
+  saving: channelSaving,
+  runSaving: runChannelSaving,
   requestClose: requestCloseChannel,
 } = useDirtyFormDialog(
   () =>
@@ -174,23 +210,42 @@ const {
   },
 )
 function openChannel(row: OutboundExceptionRecord) {
+  // 深挖三十四轮：real 渠道选项走服务端目录（启用渠道），无目录明示不下发演示码
+  if (realMode && !realChannels.value.length) {
+    ElMessage.error('渠道目录为空或未加载完成，无法改渠道重提，请刷新后重试')
+    return
+  }
   channelDialog.exceptionId = row.id
-  channelDialog.channelCode = 'ch-chenshi-usps'
+  channelDialog.channelCode = realMode ? realChannels.value[0].code : 'ch-chenshi-usps'
   channelDialog.channelType = 'WAREHOUSE_LABEL'
   channelDialog.labelFileRef = ''
   channelDialog.visible = true
   markChannelClean()
 }
+// 深挖三十一轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
 async function submitChannel() {
+  await runChannelSaving(async () => {
+    await submitChannelInner()
+  })
+}
+async function submitChannelInner() {
   if (realMode) {
     const orderId = realOrderId(channelDialog.exceptionId)
     if (orderId === null) return
+    if (!channelDialog.channelCode) return ElMessage.error('请选择物流渠道')
+    if (channelDialog.channelType === 'UPLOAD_LABEL' && !channelDialog.labelFileRef.trim())
+      return ElMessage.error('上传物流面单须填写面单文件')
     try {
-      await changeOmsOutboundChannel(getApiClient(), session.result?.profile.account ?? '', orderId, {
-        channelCode: channelDialog.channelCode,
-        channelType: channelDialog.channelType,
-        labelFileRef: channelDialog.labelFileRef.trim() || undefined,
-      })
+      await changeOmsOutboundChannel(
+        getApiClient(),
+        session.result?.profile.account ?? '',
+        orderId,
+        {
+          channelCode: channelDialog.channelCode,
+          channelType: channelDialog.channelType,
+          labelFileRef: channelDialog.labelFileRef.trim() || undefined,
+        },
+      )
       markChannelClean()
       channelDialog.visible = false
       ElMessage.success('已改渠道重提校验，异常队列已刷新')
@@ -244,8 +299,12 @@ const canAccess = useMenuGate('oms.warehouse-service.outbound')
   <div v-if="!canAccess">
     <h2 class="page-title">异常订单</h2>
     <el-alert
-type="warning" show-icon :closable="false" data-testid="oms-outbound-exceptions-forbidden"
-      title="当前账号角色无「小包出库单」权限：本页不可见（菜单未装配，直链同样收口）。" />
+      type="warning"
+      show-icon
+      :closable="false"
+      data-testid="oms-outbound-exceptions-forbidden"
+      title="当前账号角色无「小包出库单」权限：本页不可见（菜单未装配，直链同样收口）。"
+    />
   </div>
   <div v-else>
     <h2 class="page-title">异常订单</h2>
@@ -253,6 +312,14 @@ type="warning" show-icon :closable="false" data-testid="oms-outbound-exceptions-
       校验失败的出库单落在此（F1：落异常、不锁定，修正后可重提）；分区称重校验 =
       收件邮编超出物流渠道的分区范围，订单不进 WMS、无费用单、不锁库存。
     </p>
+    <el-alert
+      v-if="realMode"
+      type="info"
+      :closable="false"
+      style="margin-bottom: 12px"
+      title="改渠道重提已接通服务端渠道目录：选项为启用渠道下发。"
+      data-testid="oms-outbound-exceptions-channel-real-note"
+    />
     <el-alert
       v-if="loadError"
       type="error"
@@ -267,7 +334,13 @@ type="warning" show-icon :closable="false" data-testid="oms-outbound-exceptions-
       <el-table-column prop="reason" label="异常原因" min-width="280" />
       <el-table-column label="当前渠道" width="190">
         <template #default="{ row }">
-          {{ channelName(orders.find((o) => o.code === row.outboundCode)?.channelCode ?? '') }}
+          <!-- 深挖三十轮：异常 DTO 无渠道字段，real 明示「—」不空白误导 -->
+          <span :data-testid="`oms-outbound-exceptions-row-channel-${row.outboundCode}`">{{
+            realMode
+              ? '—'
+              : channelName(orders.find((o) => o.code === row.outboundCode)?.channelCode ?? '') ||
+                '—'
+          }}</span>
         </template>
       </el-table-column>
       <el-table-column prop="createdAtIso" label="产生时间" width="190" />
@@ -323,6 +396,8 @@ type="warning" show-icon :closable="false" data-testid="oms-outbound-exceptions-
         <el-button
           type="primary"
           data-testid="oms-outbound-exceptions-zip-dialog-confirm"
+          :loading="zipSaving"
+          :disabled="zipSaving"
           @click="submitZip"
           >重提校验</el-button
         >
@@ -344,7 +419,7 @@ type="warning" show-icon :closable="false" data-testid="oms-outbound-exceptions-
             data-testid="oms-outbound-exceptions-channel-select"
           >
             <el-option
-              v-for="c in MOCK_CHANNELS.filter((x) => x.enabled)"
+              v-for="c in realMode ? realChannels : MOCK_CHANNELS.filter((x) => x.enabled)"
               :key="c.code"
               :label="c.name"
               :value="c.code"
@@ -378,6 +453,8 @@ type="warning" show-icon :closable="false" data-testid="oms-outbound-exceptions-
         <el-button
           type="primary"
           data-testid="oms-outbound-exceptions-channel-dialog-confirm"
+          :loading="channelSaving"
+          :disabled="channelSaving"
           @click="submitChannel"
           >重提校验</el-button
         >

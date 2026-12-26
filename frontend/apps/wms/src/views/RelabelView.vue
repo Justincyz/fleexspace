@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { useDirtyFormDialog } from '@fleex/ui-shell'
+import { useDirtyFormDialog, useRequestSeq } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 import {
   completeWmsRelabelWork,
@@ -23,6 +23,8 @@ import {
   type RelabelWorkStatus,
   pageErrorText,
 } from '@fleex/shared'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadSeq = useRequestSeq()
 
 /**
  * 换标服务（换标工作记录落点包 2026-12-10，契约 WMS v1.0.20，后端 §66）：
@@ -109,6 +111,7 @@ function replaceRecord(next: RelabelWorkRecordDto) {
 }
 
 async function load() {
+  const isCurrentLoad = loadSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   pageError.value = ''
   if (!realMode) {
     const wid = currentWarehouseId.value ?? 1
@@ -123,7 +126,9 @@ async function load() {
   }
   try {
     records.value = await listWmsRelabelWorkRecords(getApiClient(), { warehouseId: wid })
+    if (!isCurrentLoad()) return
   } catch (error) {
+    if (!isCurrentLoad()) return
     pageError.value = errorText(error)
   }
 }
@@ -145,11 +150,30 @@ const createForm = reactive({
   newFnskuBarcode: '',
 })
 const createError = ref('')
+/** 深挖三十轮：新建作业 busy 守卫+成功清表单 */
+const createBusy = ref(false)
+function clearCreateForm() {
+  createForm.returnOrderId = undefined
+  createForm.returnLineId = undefined
+  createForm.plannedQty = undefined
+  createForm.newFnsku = ''
+  createForm.newFnskuBarcode = ''
+}
 
 /** mock 建单基底客户/仓库映射（演示单集口径：5PAE001 = 客户 7、仓 MUSEZIYING = 1） */
 const MOCK_CUSTOMER_ID_BY_CODE: Record<string, number> = { '5PAE001': 7, '5PAE002': 8 }
 
 async function submitCreate() {
+  if (createBusy.value) return
+  createBusy.value = true
+  try {
+    await submitCreateInner()
+  } finally {
+    createBusy.value = false
+  }
+}
+
+async function submitCreateInner() {
   createError.value = ''
   if (
     createForm.returnOrderId === undefined ||
@@ -170,6 +194,7 @@ async function submitCreate() {
     try {
       const created = await createWmsRelabelWorkRecord(getApiClient(), payload)
       replaceRecord(created)
+      clearCreateForm()
       ElMessage.success(`换标作业 ${created.docNo} 已建立`)
     } catch (error) {
       createError.value = errorText(error)
@@ -199,6 +224,7 @@ async function submitCreate() {
     return
   }
   replaceRecord(result.record)
+  clearCreateForm()
   ElMessage.success(`换标作业 ${result.record.docNo} 已建立`)
 }
 
@@ -241,6 +267,8 @@ const {
   markClean: markCompleteClean,
   onClosed: onCompleteClosed,
   beforeClose: completeBeforeClose,
+  saving: completeSaving,
+  runSaving: runCompleteSaving,
   requestClose: requestCloseComplete,
 } = useDirtyFormDialog(() => (completeDialog.visible ? { qty: completeDialog.qty } : null), {
   leave: 'wms-relabel-complete-dirty-leave-dialog',
@@ -255,7 +283,13 @@ function openComplete(row: RelabelWorkRecordDto) {
   markCompleteClean()
 }
 
+// 深挖三十一轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
 async function submitComplete() {
+  await runCompleteSaving(async () => {
+    await submitCompleteInner()
+  })
+}
+async function submitCompleteInner() {
   completeError.value = ''
   if (completeDialog.qty === undefined) {
     completeError.value = '实际换标件数必填'
@@ -398,7 +432,13 @@ async function submitComplete() {
         <p v-if="createError" class="error" data-testid="wms-relabel-create-error">
           {{ createError }}
         </p>
-        <el-button type="primary" data-testid="wms-relabel-create-btn" @click="submitCreate">
+        <el-button
+          type="primary"
+          data-testid="wms-relabel-create-btn"
+          :loading="createBusy"
+          :disabled="createBusy"
+          @click="submitCreate"
+        >
           建立作业
         </el-button>
       </el-form>
@@ -434,6 +474,8 @@ async function submitComplete() {
         <el-button
           data-testid="wms-relabel-complete-confirm-btn"
           type="primary"
+          :loading="completeSaving"
+          :disabled="completeSaving"
           @click="submitComplete"
         >
           确认完成

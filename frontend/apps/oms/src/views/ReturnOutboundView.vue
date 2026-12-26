@@ -25,7 +25,14 @@ import {
   type ReturnOrderPageRecord,
   pageErrorText,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadDispositionStatesSeq = useRequestSeq()
+const loadBusinessWarehousesSeq = useRequestSeq()
+const ensureProductDirectorySeq = useRequestSeq()
+const loadListSeq = useRequestSeq()
+const openDetailByRowSeq = useRequestSeq()
 
 /**
  * 退货出库（OMS · FBA 退货）：客户对 **FBA 退件单**向仓库发起出库申请
@@ -102,10 +109,13 @@ const dispositionStates = ref<OmsDispositionStateDto[]>(
 )
 
 async function loadDispositionStates() {
+  const isCurrentLoadDispositionStates = loadDispositionStatesSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   try {
     dispositionStates.value = await listOmsDispositionStates(getApiClient(), 'RETURN_LINE')
+    if (!isCurrentLoadDispositionStates()) return
     setDirectoryError('dispositionStates', null)
   } catch (error) {
+    if (!isCurrentLoadDispositionStates()) return
     setDirectoryError('dispositionStates', `处置状态集目录加载失败：${errText(error)}`)
   }
 }
@@ -138,10 +148,13 @@ const warehouseCodeById = computed(
 const mockWarehouses = computed(() => session.result?.warehouses ?? [])
 
 async function loadBusinessWarehouses() {
+  const isCurrentLoadBusinessWarehouses = loadBusinessWarehousesSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   try {
     businessWarehouses.value = await listOmsBusinessWarehouses(getApiClient())
+    if (!isCurrentLoadBusinessWarehouses()) return
     setDirectoryError('businessWarehouses', null)
   } catch (error) {
+    if (!isCurrentLoadBusinessWarehouses()) return
     setDirectoryError('businessWarehouses', `业务仓库目录加载失败：${errText(error)}`)
   }
 }
@@ -150,16 +163,19 @@ async function loadBusinessWarehouses() {
 const skuByProductId = ref(new Map<number, string>())
 let productDirectoryLoaded = false
 async function ensureProductDirectory() {
+  const isCurrentEnsureProductDirectory = ensureProductDirectorySeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (productDirectoryLoaded) return
   const { customerId } = apiContext.value
   if (customerId === undefined) return
   try {
     const products = await listOmsProducts(getApiClient(), customerId)
+    if (!isCurrentEnsureProductDirectory()) return
     skuByProductId.value = new Map(products.map((p) => [p.id, p.sku]))
     // 深挖十九轮：成功后才置已加载（此前失败永久缓存空目录、SKU 恒 #id）
     productDirectoryLoaded = true
     setDirectoryError('products', null)
   } catch (error) {
+    if (!isCurrentEnsureProductDirectory()) return
     setDirectoryError('products', `产品目录加载失败：${errText(error)}`)
   }
 }
@@ -187,6 +203,7 @@ const actionError = ref('')
 const actionNote = ref('')
 
 async function loadList() {
+  const isCurrentLoadList = loadListSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (realMode) {
     try {
       const pageDto = await listOmsReturnOrders(getApiClient(), account.value, {
@@ -210,10 +227,12 @@ async function loadList() {
       total.value = pageDto.total
       listError.value = ''
     } catch (error) {
+      if (!isCurrentLoadList()) return
       listError.value = `列表回读失败：${errText(error)}`
     }
     return
   }
+  if (!isCurrentLoadList()) return
   const local = pageOmsReturnOrdersLocal(mockOrders.value, {
     customerCode: customerCode.value,
     status: filterStatus.value || undefined,
@@ -311,12 +330,15 @@ function openDetail(record: ReturnOrderPageRecord) {
 }
 
 async function openDetailByRow(row: ReturnOrderPageRecord) {
+  const isCurrentOpenDetailByRow = openDetailByRowSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   detailDrawer.value = true
   detailRecord.value = null
   detailError.value = ''
   try {
     detailRecord.value = await fetchDetailRecord(row.id)
+    if (!isCurrentOpenDetailByRow()) return
   } catch (error) {
+    if (!isCurrentOpenDetailByRow()) return
     detailError.value = `详情回读失败：${errText(error)}`
   }
 }

@@ -12,8 +12,9 @@ import {
   type SourcePlatformRecord,
   type SourceTypeCode,
   pageErrorText,
+  settleFaces,
 } from '@fleex/shared'
-import { useDirtyFormDialog } from '@fleex/ui-shell'
+import { useDirtyFormDialog, useRequestSeq } from '@fleex/ui-shell'
 
 /**
  * 来源平台维护（主数据簇接线包 2026-12-09，契约 OMP v1.0.13，TC-WP01-016 /
@@ -29,6 +30,7 @@ const sources = ref<SourcePlatformRecord[]>(
   realMode ? [] : MOCK_SOURCE_PLATFORMS.map((s) => ({ ...s })),
 )
 const loadError = ref('')
+const loadSeq = useRequestSeq()
 const typeFilter = ref<SourceTypeCode | ''>('')
 
 const filtered = computed(() =>
@@ -38,12 +40,20 @@ const filtered = computed(() =>
 async function loadRealSources() {
   try {
     const client = getApiClient()
-    const [platforms, erps] = await Promise.all([
-      listOmpSourcePlatforms(client, 'PLATFORM'),
-      listOmpSourcePlatforms(client, 'ERP'),
-    ])
-    sources.value = [...platforms, ...erps].map((dto) => sourcePlatformFromDto(dto))
-    loadError.value = ''
+    const isCurrent = loadSeq.begin()
+    // 深挖三十一轮：平台/ERP 两面分面，一面失败另一面照常呈现
+    const {
+      values: [platforms, erps],
+      errors,
+    } = await settleFaces(
+      [listOmpSourcePlatforms(client, 'PLATFORM'), listOmpSourcePlatforms(client, 'ERP')],
+      [null, null],
+    )
+    if (!isCurrent()) return
+    sources.value = [...(platforms ?? []), ...(erps ?? [])].map((dto) => sourcePlatformFromDto(dto))
+    loadError.value = errors.length
+      ? `来源列表加载失败：${errors.map((e) => pageErrorText(e)).join('；')}`
+      : ''
   } catch (error) {
     const text = pageErrorText(error)
     loadError.value = `来源列表加载失败：${text}`
@@ -72,6 +82,8 @@ const {
   markClean: markSourceClean,
   onClosed: onSourceClosed,
   beforeClose: sourceBeforeClose,
+  saving: sourceSaving,
+  runSaving: runSourceSaving,
   requestClose: requestCloseSource,
 } = useDirtyFormDialog(() => (dialogVisible.value ? { ...form } : null), {
   leave: 'omp-source-platforms-dirty-leave-dialog',
@@ -90,7 +102,13 @@ function openCreate() {
   markSourceClean()
 }
 
-async function saveCreate() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function saveCreate(...args: Parameters<typeof saveCreateInner>) {
+  await runSourceSaving(async () => {
+    await saveCreateInner(...args)
+  })
+}
+async function saveCreateInner() {
   if (!form.code.trim()) return ElMessage.error('来源代码不能为空')
   if (!form.name.trim()) return ElMessage.error('来源名称不能为空')
   const input = {
@@ -221,6 +239,8 @@ async function saveCreate() {
         <el-button
           type="primary"
           data-testid="omp-source-platforms-dialog-confirm"
+          :loading="sourceSaving"
+          :disabled="sourceSaving"
           @click="saveCreate"
           >创建</el-button
         >

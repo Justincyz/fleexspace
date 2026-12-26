@@ -13,6 +13,7 @@ const AccountsView = () => import('./views/AccountsView.vue')
 const ApiInfoView = () => import('./views/ApiInfoView.vue')
 const InboundView = () => import('./views/InboundView.vue')
 const ClaimsView = () => import('./views/ClaimsView.vue')
+const TicketsView = () => import('./views/TicketsView.vue')
 const ExceptionParcelsView = () => import('./views/ExceptionParcelsView.vue')
 const OutboundView = () => import('./views/OutboundView.vue')
 const TransshipmentView = () => import('./views/TransshipmentView.vue')
@@ -63,6 +64,7 @@ export const router = createRouter({
         // 第 3 波 · 入库链
         { path: '/service/inbound', name: 'inbound', component: InboundView },
         { path: '/service/claims', name: 'claims', component: ClaimsView },
+        { path: '/service/workorders', name: 'workorders', component: TicketsView },
         // 异常件只读页无独立菜单节点（菜单为规格口径，不新增）：经入库预报页入口进入
         {
           path: '/service/exception-parcels',

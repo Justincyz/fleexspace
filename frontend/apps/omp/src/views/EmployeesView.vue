@@ -49,10 +49,21 @@ import {
   type ResponsibilityVacuumTodoDto,
   pageErrorText,
   createDirtyTracker,
+  settleFaces,
 } from '@fleex/shared'
-import { useDirtyDialogClose, useDirtyFormDialog, useDirtyLeaveGuard } from '@fleex/ui-shell'
+import {
+  useDirtyDialogClose,
+  useDirtyFormDialog,
+  useDirtyLeaveGuard,
+  useRequestSeq,
+} from '@fleex/ui-shell'
 import { confirmBox } from '../confirm'
 import { session } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadFallbackSeq = useRequestSeq()
+const loadTodosSeq = useRequestSeq()
+const loadRealListSeq = useRequestSeq()
+const loadAllRealEmployeesSeq = useRequestSeq()
 
 /**
  * 员工账号 + 员工责任面（P0011，契约 OMP v1.0.23）：上级列/绑定客户数/直属
@@ -118,6 +129,7 @@ const todoStatusFilter = ref('PENDING')
 const todoError = ref('')
 
 async function loadFallback() {
+  const isCurrentLoadFallback = loadFallbackSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   fallbackError.value = ''
   try {
     fallback.value = realMode
@@ -133,8 +145,10 @@ async function loadFallback() {
             name: emp?.name ?? null,
           }
         })()
+    if (!isCurrentLoadFallback()) return
     fallbackSelectId.value = fallback.value.employeeId ?? ''
   } catch (error) {
+    if (!isCurrentLoadFallback()) return
     fallbackError.value = errorText(error)
   }
 }
@@ -167,6 +181,7 @@ async function saveFallback() {
 }
 
 async function loadTodos() {
+  const isCurrentLoadTodos = loadTodosSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   todoError.value = ''
   try {
     if (realMode) {
@@ -181,7 +196,9 @@ async function loadTodos() {
       if (!result.ok || !result.value) throw new Error(`${pageErrorText(result)}`)
       todos.value = result.value
     }
+    if (!isCurrentLoadTodos()) return
   } catch (error) {
+    if (!isCurrentLoadTodos()) return
     todoError.value = errorText(error)
     todos.value = []
   }
@@ -227,6 +244,25 @@ const previewError = ref('')
 const previewTransferTargetId = ref<number | ''>('')
 const previewFallbackId = ref<number | ''>('')
 const disableResult = ref<EmployeeDisableResultDto | null>(null)
+// 深挖三十轮：停用预览脏守卫——转交目标/兜底选择为可编辑输入，
+// 打开 markClean、取消走 requestClose、before-close 拦 X/ESC/遮罩
+const {
+  markClean: markPreviewClean,
+  onClosed: onPreviewClosed,
+  beforeClose: previewBeforeClose,
+  saving: previewSaving,
+  runSaving: runPreviewSaving,
+  requestClose: requestClosePreview,
+} = useDirtyFormDialog(
+  () =>
+    previewVisible.value
+      ? { transferTargetId: previewTransferTargetId.value, fallbackId: previewFallbackId.value }
+      : null,
+  {
+    leave: 'omp-employees-disable-preview-dirty-leave-dialog',
+    close: 'omp-employees-disable-preview-dirty-close-dialog',
+  },
+)
 
 const emergencyVisible = ref(false)
 const emergencyEmployee = ref<EmployeeRef | null>(null)
@@ -234,12 +270,15 @@ const emergencyReason = ref('')
 const emergencyFallbackId = ref<number | ''>('')
 const emergencySecondConfirm = ref(false)
 const emergencyError = ref('')
-// 深挖二十六轮：紧急停用弹窗脏守卫（原因/兜底/二次确认，排除 visible/error；
-// previewVisible 预览弹窗只读展示不接）
+// 深挖二十六轮：紧急停用弹窗脏守卫（原因/兜底/二次确认，排除 visible/error）
+// 深挖三十轮：停用预览弹窗含转交目标/兜底两个可编辑选择（非只读），
+// 同接脏守卫（快照两选择值，见下方 preview 守卫）
 const {
   markClean: markEmergencyClean,
   onClosed: onEmergencyClosed,
   beforeClose: emergencyBeforeClose,
+  saving: emergencySaving,
+  runSaving: runEmergencySaving,
   requestClose: requestCloseEmergency,
 } = useDirtyFormDialog(
   () =>
@@ -315,18 +354,24 @@ const previewNeedsFallback = computed(
     ) ?? false,
 )
 
+// 深挖三十轮：预览请求序号——改选乱序/关开另一员工时旧预览不落入
+let previewLoadSeq = 0
 async function loadPreview() {
   const employee = previewEmployee.value
   if (!employee) return
+  const seq = ++previewLoadSeq
+  const isCurrent = () => seq === previewLoadSeq && previewEmployee.value?.id === employee.id
   previewError.value = ''
   try {
     if (realMode) {
-      preview.value = await getOmpEmployeeDisablePreview(getApiClient(), employee.id, {
+      const result = await getOmpEmployeeDisablePreview(getApiClient(), employee.id, {
         transferTargetEmployeeId:
           previewTransferTargetId.value === '' ? undefined : previewTransferTargetId.value,
         fallbackAdministratorId:
           previewFallbackId.value === '' ? undefined : previewFallbackId.value,
       })
+      if (!isCurrent()) return
+      preview.value = result
     } else {
       const result = previewDisableLocal(mockState, employee.id, actor.value, {
         transferTargetEmployeeId:
@@ -335,9 +380,11 @@ async function loadPreview() {
           previewFallbackId.value === '' ? undefined : previewFallbackId.value,
       })
       if (!result.ok || !result.value) throw new Error(`${pageErrorText(result)}`)
+      if (!isCurrent()) return
       preview.value = result.value
     }
   } catch (error) {
+    if (!isCurrent()) return
     previewError.value = errorText(error)
     preview.value = null
   }
@@ -350,10 +397,17 @@ function openDisablePreview(employee: EmployeeRef) {
   previewTransferTargetId.value = ''
   previewFallbackId.value = ''
   previewVisible.value = true
+  markPreviewClean()
   void loadPreview()
 }
 
-async function confirmDisable() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function confirmDisable(...args: Parameters<typeof confirmDisableInner>) {
+  await runPreviewSaving(async () => {
+    await confirmDisableInner(...args)
+  })
+}
+async function confirmDisableInner() {
   const employee = previewEmployee.value
   if (!employee || !preview.value?.canDisable) return
   previewError.value = ''
@@ -377,6 +431,8 @@ async function confirmDisable() {
       mockVersion.value += 1
       void loadFallback()
     }
+    // 选择已被停用动作消费，结果汇总关闭不再报脏
+    markPreviewClean()
     void loadTodos()
   } catch (error) {
     // 409 拦截原文呈现并重拉预览（确认时服务端复检口径）
@@ -403,9 +459,11 @@ async function goExpandScope() {
     // 才关预览弹窗；取消/加载失败预览保持开、详情与编辑态原样保留
     const switched = await selectRealEmployee(successorId)
     if (!switched) return
+    markPreviewClean()
     previewVisible.value = false
     ElMessage.info('已定位接替人详情，请在下方数据范围区扩范围后重新停用预览')
   } else {
+    markPreviewClean()
     previewVisible.value = false
     const row = mockRows.value.find((r) => r.id === successorId)
     if (row) openEdit(row)
@@ -423,7 +481,13 @@ function openEmergency(employee: EmployeeRef) {
   markEmergencyClean()
 }
 
-async function confirmEmergency() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function confirmEmergency(...args: Parameters<typeof confirmEmergencyInner>) {
+  await runEmergencySaving(async () => {
+    await confirmEmergencyInner(...args)
+  })
+}
+async function confirmEmergencyInner() {
   const employee = emergencyEmployee.value
   if (!employee) return
   emergencyError.value = ''
@@ -465,6 +529,7 @@ async function confirmEmergency() {
     previewEmployee.value = employee
     preview.value = null
     previewVisible.value = true
+    markPreviewClean()
     void loadTodos()
   } catch (error) {
     emergencyError.value = errorText(error)
@@ -635,10 +700,18 @@ useDirtyLeaveGuard(
   'omp-employees-dirty-leave-dialog',
 )
 // 深挖二十四轮：两弹窗关闭路（X/ESC/遮罩/取消）与离开守卫共用各自裸判定
-const { beforeClose: employeeBeforeClose, requestClose: requestCloseEmployee } =
-  useDirtyDialogClose(isEmployeeFormDirty, 'omp-employees-dirty-close-dialog')
-const { beforeClose: realCreateBeforeClose, requestClose: requestCloseRealCreate } =
-  useDirtyDialogClose(isRealCreateDirty, 'omp-employees-real-create-dirty-close-dialog')
+const {
+  beforeClose: employeeBeforeClose,
+  saving: employeeSaving,
+  runSaving: runEmployeeSaving,
+  requestClose: requestCloseEmployee,
+} = useDirtyDialogClose(isEmployeeFormDirty, 'omp-employees-dirty-close-dialog')
+const {
+  beforeClose: realCreateBeforeClose,
+  saving: realCreateSaving,
+  runSaving: runRealCreateSaving,
+  requestClose: requestCloseRealCreate,
+} = useDirtyDialogClose(isRealCreateDirty, 'omp-employees-real-create-dirty-close-dialog')
 
 function openCreate() {
   editingId.value = null
@@ -674,7 +747,13 @@ function openEdit(row: MockEmployeeRow) {
   employeeDirtyTracker.markClean(form)
 }
 
-function saveEmployee() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function saveEmployee(...args: Parameters<typeof saveEmployeeInner>) {
+  await runEmployeeSaving(async () => {
+    await saveEmployeeInner(...args)
+  })
+}
+function saveEmployeeInner() {
   dialogError.value = ''
   if (!form.account.trim()) return ElMessage.error('员工账号不能为空')
   if (!form.roleId) return ElMessage.error('角色不能为空')
@@ -798,6 +877,7 @@ function realFail(error: unknown) {
 }
 
 async function loadRealList() {
+  const isCurrentLoadRealList = loadRealListSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   realError.value = ''
   try {
     const page = await listOmpEmployees(getApiClient(), {
@@ -809,9 +889,11 @@ async function loadRealList() {
       page: realCurrentPage.value - 1,
       size: realPageSize.value,
     })
+    if (!isCurrentLoadRealList()) return
     realRows.value = page.items
     realTotal.value = page.total
   } catch (error) {
+    if (!isCurrentLoadRealList()) return
     realFail(error)
   }
 }
@@ -819,10 +901,13 @@ async function loadRealList() {
 /** 候选集（上级/兜底/转交目标选择器）：候选端点全量下发不截断，失败不阻断主列表
  * 但必须明示（candidatesError）且保留旧名单，不吞成空集 */
 async function loadAllRealEmployees() {
+  const isCurrentLoadAllRealEmployees = loadAllRealEmployeesSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   try {
     allRealEmployees.value = (await listOmpEmployeeCandidates(getApiClient())) ?? []
+    if (!isCurrentLoadAllRealEmployees()) return
     candidatesError.value = ''
   } catch (error) {
+    if (!isCurrentLoadAllRealEmployees()) return
     candidatesError.value = `员工候选名单加载失败：${errorText(error)}`
   }
 }
@@ -1014,7 +1099,13 @@ async function openRealCreate() {
   }
 }
 
-async function submitRealCreate() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function submitRealCreate(...args: Parameters<typeof submitRealCreateInner>) {
+  await runRealCreateSaving(async () => {
+    await submitRealCreateInner(...args)
+  })
+}
+async function submitRealCreateInner() {
   realCreateError.value = ''
   if (!realCreateForm.account.trim() || !realCreateForm.name.trim() || !realCreateForm.password) {
     realCreateError.value = '账号、姓名、初始密码不能为空'
@@ -1049,17 +1140,17 @@ onMounted(async () => {
   void loadFallback()
   void loadTodos()
   if (!realMode) return
-  try {
-    const client = getApiClient()
-    const [warehouses, customers] = await Promise.all([
-      listOmpWarehouses(client),
-      listOmpCustomers(client),
-    ])
+  const client = getApiClient()
+  // 深挖三十一轮：仓库/客户目录分面，一面失败另一面照常+错误明示
+  const {
+    values: [warehouses, customers],
+    errors,
+  } = await settleFaces([listOmpWarehouses(client), listOmpCustomers(client)], [null, null])
+  if (warehouses)
     realWarehouseOptions.value = warehouses.map((w) => ({ id: w.id, code: w.code, name: w.name }))
+  if (customers)
     realCustomerOptions.value = customers.map((c) => ({ id: c.id, code: c.code, name: c.name }))
-  } catch (error) {
-    realFail(error)
-  }
+  if (errors.length) realFail(errors[0])
   void loadRealList()
   void loadAllRealEmployees()
 })
@@ -1483,6 +1574,8 @@ onMounted(async () => {
           <el-button
             type="primary"
             data-testid="omp-employees-real-create-dialog-confirm"
+            :loading="realCreateSaving"
+            :disabled="realCreateSaving"
             @click="submitRealCreate"
             >创建</el-button
           >
@@ -1734,7 +1827,12 @@ onMounted(async () => {
             @click="requestCloseEmployee(() => (dialogVisible = false))"
             >取消</el-button
           >
-          <el-button type="primary" data-testid="omp-employees-dialog-confirm" @click="saveEmployee"
+          <el-button
+            type="primary"
+            data-testid="omp-employees-dialog-confirm"
+            :loading="employeeSaving"
+            :disabled="employeeSaving"
+            @click="saveEmployee"
             >保存</el-button
           >
         </template>
@@ -1812,6 +1910,8 @@ onMounted(async () => {
       :title="`停用预览 · ${previewEmployee?.name ?? ''}（${previewEmployee?.account ?? ''}）`"
       width="760px"
       data-testid="omp-employees-disable-preview-dialog"
+      :before-close="previewBeforeClose"
+      @closed="onPreviewClosed"
     >
       <el-alert
         v-if="previewError"
@@ -1956,14 +2056,15 @@ onMounted(async () => {
         >
         <el-button
           data-testid="omp-employees-disable-preview-cancel"
-          @click="previewVisible = false"
+          @click="requestClosePreview(() => (previewVisible = false))"
           >{{ disableResult ? '关闭' : '取消' }}</el-button
         >
         <el-button
           v-if="!disableResult"
           type="danger"
-          :disabled="!preview?.canDisable"
+          :disabled="!preview?.canDisable || previewSaving"
           data-testid="omp-employees-disable-preview-confirm"
+          :loading="previewSaving"
           @click="confirmDisable"
           >确认停用</el-button
         >
@@ -2035,6 +2136,8 @@ onMounted(async () => {
         <el-button
           type="danger"
           data-testid="omp-employees-emergency-confirm"
+          :loading="emergencySaving"
+          :disabled="emergencySaving"
           @click="confirmEmergency"
           >确认紧急停用</el-button
         >

@@ -151,7 +151,7 @@ function onCommand(command: string) {
           data-testid="omp-shell-menu-error"
           style="margin-bottom: 12px"
         />
-        <router-view />
+        <router-view :key="`${route.path}:${session.contextVersion}`" />
       </el-main>
     </el-container>
   </el-container>

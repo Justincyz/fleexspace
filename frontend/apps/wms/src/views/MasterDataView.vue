@@ -13,7 +13,9 @@ import {
   pageErrorText,
   type LocationDirectoryEntryDto,
   type ProductDirectoryEntryDto,
+  settleFaces,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 
 /** §109 真列表：real 库位/产品目录走服务端，产品尺寸重量目录回读（未维护 null 明示）；库区由库位目录派生 */
@@ -28,24 +30,29 @@ const warehouseCode = computed(() => session.currentWarehouseCode ?? '')
 const loadError = ref('')
 const realLocations = ref<LocationDirectoryEntryDto[]>([])
 const realProducts = ref<ProductDirectoryEntryDto[]>([])
+const loadSeq = useRequestSeq()
 async function loadMasterData() {
   const warehouseId = sessionContext().warehouseId
   if (warehouseId === undefined) {
     loadError.value = '会话上下文缺失：无当前仓 warehouseId，无法加载基础数据'
     return
   }
-  try {
-    const client = getApiClient()
-    const [locations, products] = await Promise.all([
-      listWmsLocations(client, warehouseId),
-      listWmsProducts(client, warehouseId),
-    ])
-    realLocations.value = locations
-    realProducts.value = products
-    loadError.value = ''
-  } catch (error) {
-    loadError.value = `基础数据加载失败：${pageErrorText(error)}`
-  }
+  const isCurrent = loadSeq.begin(() => sessionContext().warehouseId === warehouseId)
+  const client = getApiClient()
+  // 深挖三十一轮：库位/产品两面分面，一面失败另一面照常呈现+错误明示
+  const {
+    values: [locations, products],
+    errors,
+  } = await settleFaces(
+    [listWmsLocations(client, warehouseId), listWmsProducts(client, warehouseId)],
+    [null, null],
+  )
+  if (!isCurrent()) return
+  if (locations) realLocations.value = locations
+  if (products) realProducts.value = products
+  loadError.value = errors.length
+    ? `基础数据加载失败：${errors.map((e) => pageErrorText(e)).join('；')}`
+    : ''
 }
 onMounted(() => {
   if (realMode) void loadMasterData()

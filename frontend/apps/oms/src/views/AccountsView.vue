@@ -31,8 +31,16 @@ import {
   pageErrorText,
   createDirtyTracker,
 } from '@fleex/shared'
-import { useDirtyDialogClose, useDirtyFormDialog, useDirtyLeaveGuard } from '@fleex/ui-shell'
+import {
+  useDirtyDialogClose,
+  useDirtyFormDialog,
+  useDirtyLeaveGuard,
+  useRequestSeq,
+} from '@fleex/ui-shell'
 import { session } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRealAllSeq = useRequestSeq()
+const openRealDetailSeq = useRequestSeq()
 
 const props = defineProps<{ tab?: 'accounts' | 'roles' }>()
 const activeTab = ref(props.tab ?? 'accounts')
@@ -113,12 +121,18 @@ useDirtyLeaveGuard(
   'oms-accounts-dirty-leave-dialog',
 )
 // 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
-const { beforeClose: accountBeforeClose, requestClose: requestCloseAccount } = useDirtyDialogClose(
-  isAccountDialogDirty,
-  'oms-accounts-dirty-close-dialog',
-)
-const { beforeClose: realCreateBeforeClose, requestClose: requestCloseRealCreate } =
-  useDirtyDialogClose(isRealCreateDialogDirty, 'oms-accounts-create-dirty-close-dialog')
+const {
+  beforeClose: accountBeforeClose,
+  saving: accountSaving,
+  runSaving: runAccountSaving,
+  requestClose: requestCloseAccount,
+} = useDirtyDialogClose(isAccountDialogDirty, 'oms-accounts-dirty-close-dialog')
+const {
+  beforeClose: realCreateBeforeClose,
+  saving: realCreateSaving,
+  runSaving: runRealCreateSaving,
+  requestClose: requestCloseRealCreate,
+} = useDirtyDialogClose(isRealCreateDialogDirty, 'oms-accounts-create-dirty-close-dialog')
 
 function openCreate() {
   editingAccount.value = null
@@ -142,7 +156,13 @@ function openEdit(row: SubAccountRecord) {
   accountDirtyTracker.markClean(form)
 }
 
-function saveSubAccount() {
+// 深挖三十一轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function saveSubAccount() {
+  await runAccountSaving(async () => {
+    await saveSubAccountInner()
+  })
+}
+function saveSubAccountInner() {
   if (!form.account.trim()) return ElMessage.error('子账号不能为空')
   if (!form.roleId) return ElMessage.error('角色不能为空（无角色不得建子账号）')
   if (editingAccount.value === null) {
@@ -162,10 +182,14 @@ function saveSubAccount() {
 /** 子账号密码重置在 OMS 系统设置 → 账号管理（§8.3）；验证码发主账号手机 */
 async function resetPassword(row: SubAccountRecord) {
   try {
-    await confirmBox(`确认重置子账号 ${row.account} 的密码？验证码将发送到主账号手机。`, '重置密码', {
-      testId: 'oms-accounts-reset-password-dialog',
-      type: 'warning',
-    })
+    await confirmBox(
+      `确认重置子账号 ${row.account} 的密码？验证码将发送到主账号手机。`,
+      '重置密码',
+      {
+        testId: 'oms-accounts-reset-password-dialog',
+        type: 'warning',
+      },
+    )
   } catch {
     return // 深挖十七轮：取消不重置、无未处理 reject（与 OMP 客户重置同口径）
   }
@@ -239,7 +263,13 @@ function onMockTreeCheck(_node: unknown, state: { checkedKeys: (string | number)
   mockRoleChecked.value = state.checkedKeys.map(String)
 }
 
-function saveMockRole() {
+// 深挖三十一轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function saveMockRole() {
+  await runMockRoleSaving(async () => {
+    await saveMockRoleInner()
+  })
+}
+function saveMockRoleInner() {
   if (!mockRoleForm.name.trim()) return ElMessage.error('角色名称不能为空')
   if (mockRoleEditingId.value === null) {
     roles.value.push({
@@ -313,27 +343,33 @@ function apiFail(error: unknown, target: 'page' | 'dialog'): string {
 }
 
 async function loadRealAll() {
+  const isCurrentLoadRealAll = loadRealAllSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   pageError.value = ''
   forbiddenMessage.value = ''
-  try {
-    const client = getApiClient()
-    const [roleRows, accountRows, tree, warehouses] = await Promise.all([
-      listOmsRoles(client, operatorAccount.value),
-      listOmsAccounts(client, operatorAccount.value),
-      getOmsPermissionTree(client),
-      listOmsBusinessWarehouses(client),
-    ])
-    realRoles.value = roleRows
-    realAccounts.value = accountRows
-    permNodes.value = tree.nodes
-    businessWarehouses.value = warehouses
-  } catch (error) {
-    if (error instanceof ApiError && error.status === 403) {
+  // 深挖三十轮：四面分面——目录（权限树/业务仓库）失败不灭账号/角色列表，
+  // 成功面照常赋值，失败面独立明示（403 仍走 forbidden 区）
+  const client = getApiClient()
+  const errors: string[] = []
+  const collect = (label: string) => (error: unknown) => {
+    if (error instanceof ApiError && error.status === 403 && !forbiddenMessage.value) {
       forbiddenMessage.value = error.message
     } else {
-      apiFail(error, 'page')
+      errors.push(`${label}加载失败：${pageErrorText(error)}`)
     }
+    return null
   }
+  const [roleRows, accountRows, tree, warehouses] = await Promise.all([
+    listOmsRoles(client, operatorAccount.value).catch(collect('角色列表')),
+    listOmsAccounts(client, operatorAccount.value).catch(collect('子账号列表')),
+    getOmsPermissionTree(client).catch(collect('权限树目录')),
+    listOmsBusinessWarehouses(client).catch(collect('业务仓库目录')),
+  ])
+  if (!isCurrentLoadRealAll()) return
+  if (roleRows) realRoles.value = roleRows
+  if (accountRows) realAccounts.value = accountRows
+  if (tree) permNodes.value = tree.nodes
+  if (warehouses) businessWarehouses.value = warehouses
+  if (errors.length) pageError.value = errors.join('；')
 }
 
 onMounted(() => {
@@ -357,7 +393,13 @@ function openRealCreate() {
   realCreateDirtyTracker.markClean(createForm)
 }
 
+// 深挖三十一轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
 async function submitRealCreate() {
+  await runRealCreateSaving(async () => {
+    await submitRealCreateInner()
+  })
+}
+async function submitRealCreateInner() {
   createError.value = ''
   try {
     // 角色未选时不做前端预拦截：如实以 omsRoleId=null 提交，
@@ -385,12 +427,15 @@ const detailRow = ref<OmsAccountDto | null>(null)
 const detailError = ref('')
 
 async function openRealDetail(row: OmsAccountDto) {
+  const isCurrentOpenRealDetail = openRealDetailSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   detailError.value = ''
   detailRow.value = row
   detailVisible.value = true
   try {
     detailRow.value = await getOmsAccount(getApiClient(), operatorAccount.value, row.account)
+    if (!isCurrentOpenRealDetail()) return
   } catch (error) {
+    if (!isCurrentOpenRealDetail()) return
     detailError.value = apiFail(error, 'dialog')
   }
 }
@@ -405,6 +450,8 @@ const {
   markClean: markResetClean,
   onClosed: onResetClosed,
   beforeClose: resetBeforeClose,
+  saving: resetSaving,
+  runSaving: runResetSaving,
   requestClose: requestCloseReset,
 } = useDirtyFormDialog(() => (resetVisible.value ? { newPassword: resetForm.newPassword } : null), {
   leave: 'oms-accounts-reset-dirty-leave-dialog',
@@ -419,7 +466,13 @@ function openRealReset(row: OmsAccountDto) {
   markResetClean()
 }
 
+// 深挖三十一轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
 async function submitRealReset() {
+  await runResetSaving(async () => {
+    await submitRealResetInner()
+  })
+}
+async function submitRealResetInner() {
   resetError.value = ''
   try {
     await resetOmsSubAccountPassword(
@@ -449,6 +502,8 @@ const {
   markClean: markScopeClean,
   onClosed: onScopeClosed,
   beforeClose: scopeBeforeClose,
+  saving: scopeSaving,
+  runSaving: runScopeSaving,
   requestClose: requestCloseScope,
 } = useDirtyFormDialog(
   () =>
@@ -470,7 +525,13 @@ function openRealScope(row: OmsAccountDto) {
   markScopeClean()
 }
 
+// 深挖三十一轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
 async function submitRealScope() {
+  await runScopeSaving(async () => {
+    await submitRealScopeInner()
+  })
+}
+async function submitRealScopeInner() {
   scopeError.value = ''
   try {
     await setOmsSubAccountWarehouseScope(getApiClient(), operatorAccount.value, scopeTarget.value, {
@@ -529,10 +590,18 @@ useDirtyLeaveGuard(
   'oms-roles-dirty-leave-dialog',
 )
 // 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
-const { beforeClose: mockRoleBeforeClose, requestClose: requestCloseMockRole } =
-  useDirtyDialogClose(isMockRoleDialogDirty, 'oms-roles-dirty-close-dialog')
-const { beforeClose: realRoleBeforeClose, requestClose: requestCloseRealRole } =
-  useDirtyDialogClose(isRealRoleDialogDirty, 'oms-roles-real-dirty-close-dialog')
+const {
+  beforeClose: mockRoleBeforeClose,
+  saving: mockRoleSaving,
+  runSaving: runMockRoleSaving,
+  requestClose: requestCloseMockRole,
+} = useDirtyDialogClose(isMockRoleDialogDirty, 'oms-roles-dirty-close-dialog')
+const {
+  beforeClose: realRoleBeforeClose,
+  saving: realRoleSaving,
+  runSaving: runRealRoleSaving,
+  requestClose: requestCloseRealRole,
+} = useDirtyDialogClose(isRealRoleDialogDirty, 'oms-roles-real-dirty-close-dialog')
 
 function openRealRoleCreate() {
   roleEditingId.value = null
@@ -559,7 +628,13 @@ function onCatalogTreeCheck(_node: unknown, state: { checkedKeys: (string | numb
   roleChecked.value = state.checkedKeys.map(String)
 }
 
+// 深挖三十一轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
 async function submitRealRole() {
+  await runRealRoleSaving(async () => {
+    await submitRealRoleInner()
+  })
+}
+async function submitRealRoleInner() {
   roleError.value = ''
   const checkedSorted = [...roleChecked.value].sort()
   try {
@@ -915,7 +990,12 @@ async function submitRealRole() {
           @click="requestCloseAccount(() => (dialogVisible = false))"
           >取消</el-button
         >
-        <el-button type="primary" data-testid="oms-accounts-dialog-confirm" @click="saveSubAccount"
+        <el-button
+          type="primary"
+          data-testid="oms-accounts-dialog-confirm"
+          :loading="accountSaving"
+          :disabled="accountSaving"
+          @click="saveSubAccount"
           >保存</el-button
         >
       </template>
@@ -951,7 +1031,12 @@ async function submitRealRole() {
           @click="requestCloseMockRole(() => (mockRoleDialogVisible = false))"
           >取消</el-button
         >
-        <el-button type="primary" data-testid="oms-roles-dialog-confirm" @click="saveMockRole"
+        <el-button
+          type="primary"
+          data-testid="oms-roles-dialog-confirm"
+          :loading="mockRoleSaving"
+          :disabled="mockRoleSaving"
+          @click="saveMockRole"
           >保存</el-button
         >
       </template>
@@ -1032,6 +1117,8 @@ async function submitRealRole() {
         <el-button
           type="primary"
           data-testid="oms-accounts-create-confirm"
+          :loading="realCreateSaving"
+          :disabled="realCreateSaving"
           @click="submitRealCreate"
           >创建</el-button
         >
@@ -1116,7 +1203,12 @@ async function submitRealRole() {
           @click="requestCloseReset(() => (resetVisible = false))"
           >取消</el-button
         >
-        <el-button type="primary" data-testid="oms-accounts-reset-confirm" @click="submitRealReset"
+        <el-button
+          type="primary"
+          data-testid="oms-accounts-reset-confirm"
+          :loading="resetSaving"
+          :disabled="resetSaving"
+          @click="submitRealReset"
           >重置</el-button
         >
       </template>
@@ -1168,7 +1260,12 @@ async function submitRealRole() {
           @click="requestCloseScope(() => (scopeVisible = false))"
           >取消</el-button
         >
-        <el-button type="primary" data-testid="oms-accounts-scope-confirm" @click="submitRealScope"
+        <el-button
+          type="primary"
+          data-testid="oms-accounts-scope-confirm"
+          :loading="scopeSaving"
+          :disabled="scopeSaving"
+          @click="submitRealScope"
           >保存</el-button
         >
       </template>
@@ -1217,6 +1314,8 @@ async function submitRealRole() {
         <el-button
           type="primary"
           data-testid="oms-roles-real-dialog-confirm"
+          :loading="realRoleSaving"
+          :disabled="realRoleSaving"
           @click="submitRealRole"
           >保存</el-button
         >

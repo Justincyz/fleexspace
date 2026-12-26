@@ -22,7 +22,10 @@ import {
   type ProductDirectoryEntryDto,
   isRealApiMode,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRealSeq = useRequestSeq()
 
 /** §108 接线二：real 销毁走次品弃置面（申请定位次品库存行→审批执行），mock 本地同语义 */
 const realMode = isRealApiMode()
@@ -34,10 +37,17 @@ const realMode = isRealApiMode()
  * 领星「一键销毁无确认无审批无留痕」为实测缺陷，不复刻。
  */
 type DestroyRow = DestroyRecord & { id?: number }
-const requests = ref<DestroyRow[]>(
-  realMode ? [] : MOCK_DESTROY_REQUESTS.map((r) => ({ ...r })),
-)
+const requests = ref<DestroyRow[]>(realMode ? [] : MOCK_DESTROY_REQUESTS.map((r) => ({ ...r })))
 const loadError = ref('')
+/** 深挖三十轮：库位/产品目录失败独立收集，销毁台账照常赋值、旧目录保留 */
+const directoryErrors = ref<Record<string, string>>({})
+const directoryError = computed(() => Object.values(directoryErrors.value).join('；'))
+function setDirectoryError(key: string, message: string | null) {
+  const next = { ...directoryErrors.value }
+  if (message) next[key] = message
+  else delete next[key]
+  directoryErrors.value = next
+}
 const realLocations = ref<LocationDirectoryEntryDto[]>([])
 const realProducts = ref<ProductDirectoryEntryDto[]>([])
 const locationOptions = computed(() =>
@@ -53,26 +63,46 @@ const locationOptions = computed(() =>
 )
 
 async function loadReal() {
+  const isCurrentLoadReal = loadRealSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const warehouseId = sessionContext().warehouseId
   if (warehouseId === undefined) {
     loadError.value = '会话上下文缺失：无当前仓 warehouseId，无法加载销毁申请'
     return
   }
-  try {
-    const client = getApiClient()
-    const [disposals, locations, products] = await Promise.all([
-      listDefectiveDisposals(client, warehouseId),
-      listWmsLocations(client, warehouseId),
-      listWmsProducts(client, warehouseId),
-    ])
+  const client = getApiClient()
+  let mainError: unknown = null
+  const [disposals, locations, products] = await Promise.all([
+    listDefectiveDisposals(client, warehouseId).catch((error: unknown) => {
+      mainError = error
+      return null
+    }),
+    listWmsLocations(client, warehouseId).catch((error: unknown) => {
+      setDirectoryError('locations', `库位目录加载失败：${pageErrorText(error)}`)
+      return null
+    }),
+    listWmsProducts(client, warehouseId).catch((error: unknown) => {
+      setDirectoryError('products', `产品目录加载失败：${pageErrorText(error)}`)
+      return null
+    }),
+  ])
+  if (!isCurrentLoadReal()) return
+  if (locations) {
     realLocations.value = locations
+    setDirectoryError('locations', null)
+  }
+  if (products) {
     realProducts.value = products
-    if (!locations.some((l) => l.code === form.locationCode)) {
-      form.locationCode =
-        locations.find((l) => l.zoneType === 'DEFECTIVE')?.code ?? locations[0]?.code ?? ''
-    }
-    const skuById = productSkuDirectory(products)
-    const locationById = locationCodeDirectory(locations)
+    setDirectoryError('products', null)
+  }
+  if (!realLocations.value.some((l) => l.code === form.locationCode)) {
+    form.locationCode =
+      realLocations.value.find((l) => l.zoneType === 'DEFECTIVE')?.code ??
+      realLocations.value[0]?.code ??
+      ''
+  }
+  if (disposals) {
+    const skuById = productSkuDirectory(realProducts.value)
+    const locationById = locationCodeDirectory(realLocations.value)
     requests.value = disposals.map((d) => ({
       id: d.id,
       code: d.docNo,
@@ -92,8 +122,8 @@ async function loadReal() {
       decidedAtIso: d.executedAt,
     }))
     loadError.value = ''
-  } catch (error) {
-    loadError.value = `销毁申请加载失败：${pageErrorText(error)}`
+  } else if (mainError) {
+    loadError.value = `销毁申请加载失败：${pageErrorText(mainError)}`
   }
 }
 onMounted(() => {
@@ -112,6 +142,13 @@ const form = reactive({
   reason: '',
   secondConfirmed: false,
 })
+/** 深挖二十八轮：提交成功后清 SKU/数量/原因（落点库位保留，防残留表单重复提交） */
+function clearFormAfterSuccess() {
+  form.sku = ''
+  form.qty = 1
+  form.reason = ''
+  form.secondConfirmed = false
+}
 const operator = session.result?.profile.displayName ?? '仓库操作员A'
 const warehouseTz =
   session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode)?.timeZone ?? 'UTC'
@@ -125,18 +162,29 @@ async function submit() {
     const warehouseId = sessionContext().warehouseId
     if (warehouseId === undefined) return ElMessage.error('会话上下文缺失：无当前仓 warehouseId')
     const product = realProducts.value.find((p) => p.sku === form.sku.trim())
-    if (!product) return ElMessage.error(`SKU ${form.sku.trim()} 不在本仓产品目录，无法定位次品库存行`)
+    if (!product)
+      return ElMessage.error(`SKU ${form.sku.trim()} 不在本仓产品目录，无法定位次品库存行`)
     const location = realLocations.value.find((l) => l.code === form.locationCode)
     if (!location) return ElMessage.error(`落点库位 ${form.locationCode} 不在本仓库位目录`)
     try {
       const client = getApiClient()
-      const stock = await listWmsLocationStock(client, {
-        warehouseId,
-        productId: product.id,
-        locationId: location.id,
-        size: 200,
-      })
-      const row = stock.items.find((r) => r.quality === 'DEFECTIVE' && r.qtyAvailable > 0)
+      // 深挖三十轮：逐页查找次品行（固定 200 截断会误判无次品行）
+      let row: Awaited<ReturnType<typeof listWmsLocationStock>>['items'][number] | undefined
+      let seen = 0
+      let total = Number.POSITIVE_INFINITY
+      for (let pageNo = 0; seen < total && !row; pageNo += 1) {
+        const stock = await listWmsLocationStock(client, {
+          warehouseId,
+          productId: product.id,
+          locationId: location.id,
+          page: pageNo,
+          size: 200,
+        })
+        total = stock.total
+        seen += stock.items.length
+        row = stock.items.find((r) => r.quality === 'DEFECTIVE' && r.qtyAvailable > 0)
+        if (stock.items.length === 0) break
+      }
       if (!row) {
         return ElMessage.error(
           `落点 ${form.locationCode} 无 ${form.sku.trim()} 次品可用库存行，销毁申请不落服务端`,
@@ -149,7 +197,7 @@ async function submit() {
         remark: form.reason.trim() || null,
         confirmed: true,
       })
-      form.secondConfirmed = false
+      clearFormAfterSuccess()
       ElMessage.success('销毁申请已提交，进入待审批（未审批不得执行）')
       await loadReal()
     } catch (error) {
@@ -170,7 +218,7 @@ async function submit() {
     requestedAtIso: new Date().toISOString(),
     decidedAtIso: null,
   })
-  form.secondConfirmed = false
+  clearFormAfterSuccess()
   ElMessage.success('销毁申请已提交，进入待审批（未审批不得执行）')
 }
 
@@ -212,12 +260,12 @@ function fmt(iso: string | null): string {
   <div>
     <h2 class="page-title">销毁（{{ session.currentWarehouseCode }}）</h2>
     <el-alert
-      v-if="loadError"
+      v-if="loadError || directoryError"
       type="error"
       :closable="false"
       style="margin-bottom: 12px"
       data-testid="wms-destroy-error"
-      :title="loadError"
+      :title="[loadError, directoryError].filter(Boolean).join('；')"
     />
     <el-alert
       type="warning"

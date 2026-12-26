@@ -26,8 +26,11 @@ import {
   type OmpHomeSummary,
   pageErrorText,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
 import DashboardBoard from '../components/DashboardBoard.vue'
 import { session } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRangeSeq = useRequestSeq()
 
 /**
  * OMP 首页看板（WP-10 盘点 #2/#3/#4，backend/README §81）：四卡真实数 +
@@ -77,6 +80,9 @@ const rangeSummary = computed<HomeRangeSummary | null>(() =>
 )
 
 async function loadRange(initial = false) {
+  const isCurrentLoadRange = loadRangeSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
+  // 深挖二十八轮：forbidden 每次 load 重置，权限恢复后重查不残留横幅
+  forbidden.value = false
   rangeError.value = ''
   try {
     if (realMode) {
@@ -94,10 +100,11 @@ async function loadRange(initial = false) {
         feeCaliber: feeCaliber.value,
       })
     }
+    if (!isCurrentLoadRange()) return
   } catch (error) {
+    if (!isCurrentLoadRange()) return
     if (isForbiddenError(error)) forbidden.value = true
-    rangeError.value =
-      pageErrorText(error)
+    rangeError.value = pageErrorText(error)
   }
 }
 
@@ -145,12 +152,12 @@ const boardFetchValues = () =>
 onMounted(async () => {
   void loadRange(true)
   if (!realMode) return
+  forbidden.value = false
   try {
     realSummary.value = await getOmpHomeSummary(getApiClient())
   } catch (error) {
     if (isForbiddenError(error)) forbidden.value = true
-    summaryError.value =
-      pageErrorText(error)
+    summaryError.value = pageErrorText(error)
   }
 })
 </script>

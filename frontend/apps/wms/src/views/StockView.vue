@@ -62,9 +62,19 @@ import {
   createDirtyTracker,
   pageErrorText,
 } from '@fleex/shared'
-import { useDirtyLeaveGuard } from '@fleex/ui-shell'
+import { useDirtyLeaveGuard, useRequestSeq } from '@fleex/ui-shell'
 import { confirmBox } from '../confirm'
 import { session, sessionContext } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadCustomersSeq = useRequestSeq()
+const loadDirectoriesSeq = useRequestSeq()
+const queryStockSeq = useRequestSeq()
+const queryBoxesSeq = useRequestSeq()
+const queryLocationStockSeq = useRequestSeq()
+const queryFlowsSeq = useRequestSeq()
+const loadAdjustableRowsSeq = useRequestSeq()
+const queryAdjustmentsSeq = useRequestSeq()
+const loadStocktakeListSeq = useRequestSeq()
 
 /**
  * 库存查询（第 3 波 #22 + 库存分质量对齐 + WP-04 新端点接线包 2026-12-08，
@@ -183,8 +193,10 @@ const customerDirectory = computed(
 )
 
 async function loadCustomers() {
+  const isCurrentLoadCustomers = loadCustomersSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   try {
     const customers = await listWmsCustomers(getApiClient())
+    if (!isCurrentLoadCustomers()) return
     customerOptions.value = customers.map((c) => ({ id: c.id, code: c.code, name: c.name }))
     setDirectoryError('customers', null)
     if (stockQuery.customerId === undefined) {
@@ -194,11 +206,13 @@ async function loadCustomers() {
       boxQuery.customerId = customerOptions.value[0]?.id
     }
   } catch (error) {
+    if (!isCurrentLoadCustomers()) return
     setDirectoryError('customers', `客户目录加载失败：${errorText(error)}`)
   }
 }
 
 async function loadDirectories() {
+  const isCurrentLoadDirectories = loadDirectoriesSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const warehouseId = currentWarehouseId.value
   if (warehouseId === undefined) return
   const client = getApiClient()
@@ -212,6 +226,7 @@ async function loadDirectories() {
       return null
     }),
   ])
+  if (!isCurrentLoadDirectories()) return
   if (products) {
     productEntries.value = products
     setDirectoryError('products', null)
@@ -223,6 +238,7 @@ async function loadDirectories() {
 }
 
 async function queryStock() {
+  const isCurrentQueryStock = queryStockSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const warehouseId = warehouseIdOrError((t) => (stockError.value = t))
   if (warehouseId === null) return
   if (stockQuery.customerId === undefined || stockQuery.productId === undefined) {
@@ -235,6 +251,7 @@ async function queryStock() {
       warehouseId,
       productId: stockQuery.productId,
     })
+    if (!isCurrentQueryStock()) return
     const customer = customerOptions.value.find((c) => c.id === stockQuery.customerId)
     realSummaries.value = [
       stockSummaryFromDto(dto, {
@@ -245,6 +262,7 @@ async function queryStock() {
     ]
     stockError.value = ''
   } catch (error) {
+    if (!isCurrentQueryStock()) return
     stockError.value = `库存汇总查询失败：${errorText(error)}`
   }
 }
@@ -258,6 +276,8 @@ const realBoxRows = ref<BoxInventoryRecord[]>([])
 const boxGuide = ref<BoxFrameGuideRecord | null>(null)
 const boxError = ref('')
 const convertCounts = reactive<Record<number, number>>({})
+/** 深挖三十轮：拆箱转产品 busy 守卫（按行）+成功清拆箱数 */
+const convertBusyId = ref<number | null>(null)
 
 /** mock 查询条件：客户（当前仓有箱/有库存的客户）× 产品 SKU；real 模式产品以数值 ID 输入 */
 const mockBoxCustomers = computed(() =>
@@ -307,6 +327,7 @@ function mockGuideForCurrentQuery(): BoxFrameGuideRecord {
 }
 
 async function queryBoxes() {
+  const isCurrentQueryBoxes = queryBoxesSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!realMode) {
     boxGuide.value = mockGuideForCurrentQuery()
     boxError.value = ''
@@ -320,25 +341,26 @@ async function queryBoxes() {
   }
   const query = { customerId: boxQuery.customerId, warehouseId, productId: boxQuery.productId }
   const client = getApiClient()
-  try {
-    let mainError: unknown = null
-    const [main, customers] = await Promise.all([
-      Promise.all([listWmsBoxInventory(client, query), getWmsBoxFrame(client, query)]).catch(
-        (error: unknown) => {
-          mainError = error
-          return null
-        },
-      ),
-      listWmsCustomers(client).catch((error: unknown) => {
-        setDirectoryError('customers', `客户目录加载失败：${errorText(error)}`)
-        return null
-      }),
-    ])
-    if (customers) setDirectoryError('customers', null)
-    // 客户目录失败时沿用已保留的旧目录回填标签，不退化为空
-    const directory = customers ? customerCodeDirectory(customers) : customerDirectory.value
-    if (!main) throw mainError
-    const [dtos, frame] = main
+  // 深挖三十轮：箱库存主面与选箱引导分面——引导失败不灭箱库存行
+  const facetErrors: string[] = []
+  const [dtos, frame, customers] = await Promise.all([
+    listWmsBoxInventory(client, query).catch((error: unknown) => {
+      facetErrors.push(`箱库存查询失败：${errorText(error)}`)
+      return null
+    }),
+    getWmsBoxFrame(client, query).catch((error: unknown) => {
+      facetErrors.push(`选箱引导加载失败：${errorText(error)}`)
+      return null
+    }),
+    listWmsCustomers(client).catch((error: unknown) => {
+      setDirectoryError('customers', `客户目录加载失败：${errorText(error)}`)
+      return null
+    }),
+  ])
+  if (!isCurrentQueryBoxes()) return
+  if (customers) setDirectoryError('customers', null)
+  const directory = customers ? customerCodeDirectory(customers) : customerDirectory.value
+  if (dtos) {
     realBoxRows.value = dtos.map((dto) =>
       boxInventoryFromDto(dto, {
         warehouseCode: session.currentWarehouseCode,
@@ -347,14 +369,22 @@ async function queryBoxes() {
         locationCodeById: locationDirectory.value,
       }),
     )
-    boxGuide.value = boxFrameFromDto(frame, locationDirectory.value)
-    boxError.value = ''
-  } catch (error) {
-    boxError.value = `箱库存查询失败：${errorText(error)}`
   }
+  if (frame) boxGuide.value = boxFrameFromDto(frame, locationDirectory.value)
+  boxError.value = facetErrors.join('；')
 }
 
 async function convertBox(row: BoxInventoryRecord) {
+  if (convertBusyId.value !== null) return
+  convertBusyId.value = row.id
+  try {
+    await convertBoxInner(row)
+  } finally {
+    convertBusyId.value = null
+  }
+}
+
+async function convertBoxInner(row: BoxInventoryRecord) {
   const boxes = convertCounts[row.id] ?? 1
   boxError.value = ''
   if (realMode) {
@@ -369,6 +399,7 @@ async function convertBox(row: BoxInventoryRecord) {
       realBoxRows.value = realBoxRows.value
         .map((r) => (r.id === next.id ? next : r))
         .filter((r) => r.qtyBoxes > 0)
+      delete convertCounts[row.id]
       ElMessage.success(`已拆 ${boxes} 箱转产品库存（+${boxes * row.qtyPerBox} 件）`)
       await queryBoxes()
     } catch (error) {
@@ -384,6 +415,7 @@ async function convertBox(row: BoxInventoryRecord) {
   mockBoxRows.value = mockBoxRows.value.map((r) =>
     r.id === res.row?.id ? (res.row as BoxInventoryRecord) : r,
   )
+  delete convertCounts[row.id]
   ElMessage.success(`已拆 ${boxes} 箱转产品库存（+${res.convertedQty ?? 0} 件，同库位同批次入账）`)
   boxGuide.value = mockGuideForCurrentQuery()
 }
@@ -426,9 +458,18 @@ const locQuery = reactive({
 })
 const realLocationRows = ref<LocationStockRecord[]>([])
 const locTotal = ref(0)
+const locPage = ref(1)
 const locError = ref('')
 
+// D-124-01：模板多语句 @click 的分号会被 prettier（semi:false）删除致 Vue 解析失败，
+// 查询入口一律抽方法，模板只绑单方法名。
+function queryLocationStockFromFirstPage() {
+  locPage.value = 1
+  void queryLocationStock()
+}
+
 async function queryLocationStock() {
+  const isCurrentQueryLocationStock = queryLocationStockSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const warehouseId = warehouseIdOrError((t) => (locError.value = t))
   if (warehouseId === null) return
   try {
@@ -437,9 +478,10 @@ async function queryLocationStock() {
       customerId: locQuery.customerId,
       productId: locQuery.productId,
       locationId: locQuery.locationId,
-      page: 0,
+      page: locPage.value - 1,
       size: 50,
     })
+    if (!isCurrentQueryLocationStock()) return
     realLocationRows.value = page.items.map((dto) =>
       locationStockFromDto(dto, {
         customerCodeById: customerDirectory.value,
@@ -450,6 +492,7 @@ async function queryLocationStock() {
     locTotal.value = page.total
     locError.value = ''
   } catch (error) {
+    if (!isCurrentQueryLocationStock()) return
     locError.value = `库位库存查询失败：${errorText(error)}`
   }
 }
@@ -478,9 +521,16 @@ const flowQuery = reactive({
 })
 const realFlowRows = ref<StockTransactionRecord[]>([])
 const flowTotal = ref(0)
+const flowPage = ref(1)
 const flowError = ref('')
 
+function queryFlowsFromFirstPage() {
+  flowPage.value = 1
+  void queryFlows()
+}
+
 async function queryFlows() {
+  const isCurrentQueryFlows = queryFlowsSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const warehouseId = warehouseIdOrError((t) => (flowError.value = t))
   if (warehouseId === null) return
   try {
@@ -489,9 +539,10 @@ async function queryFlows() {
       productId: flowQuery.productId,
       docNo: flowQuery.docNo.trim() || undefined,
       type: flowQuery.type || undefined,
-      page: 0,
+      page: flowPage.value - 1,
       size: 50,
     })
+    if (!isCurrentQueryFlows()) return
     realFlowRows.value = page.items.map((dto) =>
       stockTransactionFromDto(dto, {
         customerCodeById: customerDirectory.value,
@@ -501,6 +552,7 @@ async function queryFlows() {
     flowTotal.value = page.total
     flowError.value = ''
   } catch (error) {
+    if (!isCurrentQueryFlows()) return
     flowError.value = `库存流水查询失败：${errorText(error)}`
   }
 }
@@ -532,6 +584,7 @@ const adjustQuery = reactive({
   docNo: '',
 })
 const adjustTotal = ref(0)
+const adjustPage = ref(1)
 const adjustListError = ref('')
 
 function adjustRowLabel(row: AdjustableInventoryRow): string {
@@ -540,15 +593,25 @@ function adjustRowLabel(row: AdjustableInventoryRow): string {
 }
 
 async function loadAdjustableRows() {
+  const isCurrentLoadAdjustableRows = loadAdjustableRowsSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const warehouseId = currentWarehouseId.value
   if (warehouseId === undefined) return
   try {
-    const page = await listWmsLocationStock(getApiClient(), {
-      warehouseId,
-      page: 0,
-      size: 200,
-    })
-    realAdjustRows.value = page.items.map((dto) =>
+    // 深挖三十轮：库存行选择器逐页拉全（固定 200 丢 total 会误判无行）
+    const items: Awaited<ReturnType<typeof listWmsLocationStock>>['items'] = []
+    let total = Number.POSITIVE_INFINITY
+    for (let pageNo = 0; items.length < total; pageNo += 1) {
+      const page = await listWmsLocationStock(getApiClient(), {
+        warehouseId,
+        page: pageNo,
+        size: 200,
+      })
+      total = page.total
+      items.push(...page.items)
+      if (page.items.length === 0) break
+    }
+    if (!isCurrentLoadAdjustableRows()) return
+    realAdjustRows.value = items.map((dto) =>
       adjustableRowFromLocationStock(
         locationStockFromDto(dto, {
           customerCodeById: customerDirectory.value,
@@ -559,11 +622,18 @@ async function loadAdjustableRows() {
     )
     setDirectoryError('adjustableRows', null)
   } catch (error) {
+    if (!isCurrentLoadAdjustableRows()) return
     setDirectoryError('adjustableRows', `可调整库存行加载失败：${errorText(error)}`)
   }
 }
 
+function queryAdjustmentsFromFirstPage() {
+  adjustPage.value = 1
+  void queryAdjustments()
+}
+
 async function queryAdjustments() {
+  const isCurrentQueryAdjustments = queryAdjustmentsSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!realMode) {
     adjustListError.value = ''
     return
@@ -575,9 +645,10 @@ async function queryAdjustments() {
       warehouseId,
       productId: adjustQuery.productId,
       docNo: adjustQuery.docNo.trim() || undefined,
-      page: 0,
+      page: adjustPage.value - 1,
       size: 50,
     })
+    if (!isCurrentQueryAdjustments()) return
     realAdjustRecords.value = page.items.map((dto) =>
       stockTransactionFromDto(dto, {
         customerCodeById: customerDirectory.value,
@@ -587,6 +658,7 @@ async function queryAdjustments() {
     adjustTotal.value = page.total
     adjustListError.value = ''
   } catch (error) {
+    if (!isCurrentQueryAdjustments()) return
     adjustListError.value = `调整记录查询失败：${errorText(error)}`
   }
 }
@@ -647,7 +719,10 @@ async function submitAdjustment() {
     },
   )
   if (!res.ok || !res.row || !res.record) {
-    adjustError.value = pageErrorText({ code: res.code ?? 'VALIDATION_FAILED', message: res.message })
+    adjustError.value = pageErrorText({
+      code: res.code ?? 'VALIDATION_FAILED',
+      message: res.message,
+    })
     return
   }
   mockAdjustRows.value = mockAdjustRows.value.map((r) => (r.id === res.row?.id ? res.row : r))
@@ -1037,6 +1112,7 @@ function mockStocktakeWarehouseId(): number {
 }
 
 async function loadStocktakeList() {
+  const isCurrentLoadStocktakeList = loadStocktakeListSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const bounds = stocktakeCreatedBounds()
   const filters = {
     status: stocktakeListQuery.status || undefined,
@@ -1061,6 +1137,7 @@ async function loadStocktakeList() {
   if (warehouseId === null) return
   try {
     const page = await listWmsStocktakes(getApiClient(), { ...filters, warehouseId })
+    if (!isCurrentLoadStocktakeList()) return
     stocktakeListRows.value = page.items.map((dto) =>
       stocktakeSummaryFromDto(dto, {
         customerCodeById: customerDirectory.value,
@@ -1072,6 +1149,7 @@ async function loadStocktakeList() {
     stocktakeListTotal.value = page.total
     stocktakeListError.value = ''
   } catch (error) {
+    if (!isCurrentLoadStocktakeList()) return
     stocktakeListError.value = `盘点单列表查询失败：${errorText(error)}`
   }
 }
@@ -1321,6 +1399,8 @@ onMounted(() => {
               <el-button
                 size="small"
                 type="primary"
+                :loading="convertBusyId === row.id"
+                :disabled="convertBusyId !== null"
                 :data-testid="`wms-stock-boxes-row-convert-${row.id}`"
                 @click="convertBox(row)"
                 >拆箱转产品</el-button
@@ -1388,7 +1468,7 @@ onMounted(() => {
               <el-button
                 type="primary"
                 data-testid="wms-stock-locations-query"
-                @click="queryLocationStock"
+                @click="queryLocationStockFromFirstPage"
                 >查询</el-button
               >
             </el-form-item>
@@ -1426,8 +1506,18 @@ onMounted(() => {
             <el-table-column prop="qtyInTransit" label="在途" width="80" />
           </el-table>
           <p class="note" data-testid="wms-stock-locations-total">
-            共 {{ locTotal }} 行（账本行粒度：客户 × 产品 × 库位 × 批次 × 质量；每页 50 行）。
+            共 {{ locTotal }} 行（账本行粒度：客户 × 产品 × 库位 × 批次 × 质量；每页 50 行，当前第
+            {{ locPage }} 页）。
           </p>
+          <el-pagination
+            v-model:current-page="locPage"
+            :page-size="50"
+            :total="locTotal"
+            layout="total, prev, pager, next"
+            style="margin-top: 12px"
+            data-testid="wms-stock-locations-pagination"
+            @current-change="queryLocationStock"
+          />
         </template>
         <el-table v-else :data="locationStock" border data-testid="wms-stock-locations-table">
           <el-table-column prop="locationCode" label="库位" width="150" />
@@ -1481,7 +1571,10 @@ onMounted(() => {
               </el-select>
             </el-form-item>
             <el-form-item>
-              <el-button type="primary" data-testid="wms-stock-flows-query" @click="queryFlows"
+              <el-button
+                type="primary"
+                data-testid="wms-stock-flows-query"
+                @click="queryFlowsFromFirstPage"
                 >查询</el-button
               >
             </el-form-item>
@@ -1523,8 +1616,17 @@ onMounted(() => {
             </el-table-column>
           </el-table>
           <p class="note" data-testid="wms-stock-flows-total">
-            共 {{ flowTotal }} 条（按发生时刻倒序；每页 50 条）。
+            共 {{ flowTotal }} 条（按发生时刻倒序；每页 50 条，当前第 {{ flowPage }} 页）。
           </p>
+          <el-pagination
+            v-model:current-page="flowPage"
+            :page-size="50"
+            :total="flowTotal"
+            layout="total, prev, pager, next"
+            style="margin-top: 12px"
+            data-testid="wms-stock-flows-pagination"
+            @current-change="queryFlows"
+          />
         </template>
         <el-table v-else :data="MOCK_STOCK_FLOWS" border data-testid="wms-stock-flows-table">
           <el-table-column prop="id" label="流水号" width="100" />
@@ -1626,7 +1728,7 @@ onMounted(() => {
             <el-button
               type="primary"
               data-testid="wms-stock-adjustments-query"
-              @click="queryAdjustments"
+              @click="queryAdjustmentsFromFirstPage"
               >查询调整记录</el-button
             >
           </el-form-item>
@@ -1667,8 +1769,18 @@ onMounted(() => {
         </el-table>
         <p v-if="realMode" class="note" data-testid="wms-stock-adjustments-total">
           共 {{ adjustTotal }} 条（调整记录 = 库存流水 type=ADJUST 子集，按发生时刻倒序；每页 50
-          条）。
+          条，当前第 {{ adjustPage }} 页）。
         </p>
+        <el-pagination
+          v-if="realMode"
+          v-model:current-page="adjustPage"
+          :page-size="50"
+          :total="adjustTotal"
+          layout="total, prev, pager, next"
+          style="margin-top: 12px"
+          data-testid="wms-stock-adjustments-pagination"
+          @current-change="queryAdjustments"
+        />
         <p class="note">
           库存调整即时生效、流水留痕、不收费：调整量不可为 0；无流水的库存行（幽灵行）拒绝调整；
           负调整不得击穿可用量（锁定量不动）。守卫原文在上方错误区呈现。

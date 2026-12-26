@@ -12,7 +12,9 @@ import {
   maintainWmsNewProduct,
   newProductFromDto,
   pageErrorText,
+  settleFaces,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 
 /** §107 接线一：real 待维护列表/维护提交走服务端 */
@@ -24,24 +26,31 @@ const realMode = isRealApiMode()
  */
 const products = ref<ProductRecord[]>(realMode ? [] : MOCK_PRODUCTS.map((p) => ({ ...p })))
 const loadError = ref('')
+const loadSeq = useRequestSeq()
 async function loadPending() {
   const warehouseId = sessionContext().warehouseId
   if (warehouseId === undefined) {
     loadError.value = '会话上下文缺失：无当前仓 warehouseId，无法加载新品'
     return
   }
-  try {
-    const client = getApiClient()
-    const [dtos, customers] = await Promise.all([
-      listWmsPendingNewProducts(client, warehouseId),
-      listWmsCustomers(client),
-    ])
-    const directory = customerCodeDirectory(customers)
+  const isCurrent = loadSeq.begin(() => sessionContext().warehouseId === warehouseId)
+  const client = getApiClient()
+  // 深挖三十一轮：新品主队列/客户目录分面，目录失败主队列照常（代码回落 #id）
+  const {
+    values: [dtos, customers],
+    errors,
+  } = await settleFaces(
+    [listWmsPendingNewProducts(client, warehouseId), listWmsCustomers(client)],
+    [null, null],
+  )
+  if (!isCurrent()) return
+  if (dtos) {
+    const directory = customerCodeDirectory(customers ?? [])
     products.value = dtos.map((dto) => newProductFromDto(dto, { customerCodeById: directory }))
-    loadError.value = ''
-  } catch (error) {
-    loadError.value = `新品列表加载失败：${pageErrorText(error)}`
   }
+  loadError.value = errors.length
+    ? `新品列表加载失败：${errors.map((e) => pageErrorText(e)).join('；')}`
+    : ''
 }
 onMounted(() => {
   if (realMode) void loadPending()

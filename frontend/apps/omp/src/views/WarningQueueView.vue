@@ -33,8 +33,14 @@ import {
   type WarningMessageStatus,
   type WarningQueueRecord,
   pageErrorText,
+  settleFaces,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
 import { session } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadDirectoriesSeq = useRequestSeq()
+const loadMessagesSeq = useRequestSeq()
+const openDetailSeq = useRequestSeq()
 
 /**
  * 预警消息队列（P0009 入规格 §10.3、契约 OMP v1.0.16；前端预警包 2026-12-08）：
@@ -139,27 +145,43 @@ function errorText(error: unknown): string {
 }
 
 async function loadDirectories() {
+  const isCurrentLoadDirectories = loadDirectoriesSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!realMode) return
   const client = getApiClient()
-  const [rules, warehouses, customers, employees] = await Promise.all([
-    listWarningRules(client),
-    listOmpWarehouses(client),
-    listOmpCustomers(client),
-    // 处理人候选走候选专用端点全量下发（盘点 A8，不受列表 size=200 截断）
-    listOmpEmployeeCandidates(client),
-  ])
-  ruleOptions.value = rules.map((r) => ({ id: r.id, name: r.name }))
-  warehouseOptions.value = warehouses.map((w) => ({ id: w.id, code: w.code, name: w.name }))
-  customerOptions.value = customers.map((c) => ({ id: c.id, code: c.code, name: c.name }))
-  handlerOptions.value = employees.map((e) => ({ id: e.id, name: e.name }))
+  // 深挖三十一轮：规则/仓库/客户/处理人四目录分面，单面失败不灭其余
+  const {
+    values: [rules, warehouses, customers, employees],
+    errors,
+  } = await settleFaces(
+    [
+      listWarningRules(client),
+      listOmpWarehouses(client),
+      listOmpCustomers(client),
+      // 处理人候选走候选专用端点全量下发（盘点 A8，不受列表 size=200 截断）
+      listOmpEmployeeCandidates(client),
+    ],
+    [null, null, null, null],
+  )
+  if (!isCurrentLoadDirectories()) return
+  if (rules) ruleOptions.value = rules.map((r) => ({ id: r.id, name: r.name }))
+  if (warehouses)
+    warehouseOptions.value = warehouses.map((w) => ({ id: w.id, code: w.code, name: w.name }))
+  if (customers)
+    customerOptions.value = customers.map((c) => ({ id: c.id, code: c.code, name: c.name }))
+  if (employees) handlerOptions.value = employees.map((e) => ({ id: e.id, name: e.name }))
+  if (errors.length)
+    pageError.value = `目录加载失败：${errors.map((e) => pageErrorText(e)).join('；')}`
 }
 
 async function loadMessages() {
+  const isCurrentLoadMessages = loadMessagesSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!realMode) return
   try {
     const list = await listWarningMessages(getApiClient(), buildFilter())
+    if (!isCurrentLoadMessages()) return
     realRecords.value = list.map(toRecord)
   } catch (error) {
+    if (!isCurrentLoadMessages()) return
     pageError.value = errorText(error)
   }
 }
@@ -205,6 +227,7 @@ const detailError = ref('')
 const detail = ref<WarningQueueRecord | null>(null)
 
 async function openDetail(row: WarningQueueRecord) {
+  const isCurrentOpenDetail = openDetailSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   detailError.value = ''
   detail.value = row
   detailVisible.value = true
@@ -212,9 +235,11 @@ async function openDetail(row: WarningQueueRecord) {
     try {
       detail.value = toRecord(await getWarningMessage(getApiClient(), row.id))
     } catch (error) {
+      if (!isCurrentOpenDetail()) return
       detailError.value = errorText(error)
     }
   }
+  if (!isCurrentOpenDetail()) return
 }
 
 async function setHandled(row: WarningQueueRecord, handled: boolean) {

@@ -17,6 +17,7 @@ import { resetAnnouncementGate } from './dialogGate'
  */
 const store = createSessionStore({
   storageKey: 'fleex-oms-session',
+  authEnd: 'oms',
   onSave: resetAnnouncementGate,
   onClear: resetAnnouncementGate,
   refreshAssembly: async () => {

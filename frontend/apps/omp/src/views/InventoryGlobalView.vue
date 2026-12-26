@@ -15,7 +15,11 @@ import {
   type ProductDirectoryEntryDto,
   pageErrorText,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadProductsSeq = useRequestSeq()
+const loadCustomersSeq = useRequestSeq()
 
 /**
  * 全局库存 · 箱库存（OMP-12.2）/ 退货库存（OMP-12.3）（盘点 A19，
@@ -96,25 +100,32 @@ function setDirectoryError(key: string, message: string | null) {
 }
 
 async function loadProducts() {
+  const isCurrentLoadProducts = loadProductsSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   try {
     productOptions.value = await listOmpProducts(getApiClient(), query.customerId)
+    if (!isCurrentLoadProducts()) return
     setDirectoryError('products', null)
   } catch (e) {
+    if (!isCurrentLoadProducts()) return
     setDirectoryError('products', `产品目录加载失败：${pageErrorText(e)}`)
   }
 }
 
 async function loadCustomers() {
+  const isCurrentLoadCustomers = loadCustomersSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   try {
     const customers = await listOmpCustomers(getApiClient())
+    if (!isCurrentLoadCustomers()) return
     customerOptions.value = customers.map((c) => ({ id: c.id, code: c.code, name: c.name }))
     const current = customerOptions.value.find((c) => c.code === session.currentCustomerCode)
     query.customerId = (current ?? customerOptions.value[0])?.id
     setDirectoryError('customers', null)
   } catch (e) {
+    if (!isCurrentLoadCustomers()) return
     setDirectoryError('customers', `客户目录加载失败：${pageErrorText(e)}`)
   }
   await loadProducts()
+  if (!isCurrentLoadCustomers()) return
 }
 
 async function onCustomerChange() {

@@ -92,7 +92,7 @@ describe('深挖十九轮·OMS 充值', () => {
     byTestId('oms-recharge-currency-select').click()
     await settle()
     ;[...document.body.querySelectorAll<HTMLElement>('.el-select-dropdown__item')]
-      .find((i) => i.textContent?.trim() === 'USD')
+      .find((i) => i.textContent?.trim().startsWith('USD'))
       ?.click()
     await settle()
     setInput('oms-recharge-amount-input', '100.5')

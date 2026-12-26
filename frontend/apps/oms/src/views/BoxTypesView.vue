@@ -18,8 +18,10 @@ import {
   type BoxTypeRecord,
   pageErrorText,
 } from '@fleex/shared'
-import { useDirtyFormDialog } from '@fleex/ui-shell'
+import { useDirtyFormDialog, useRequestSeq } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRealBoxTypesSeq = useRequestSeq()
 
 /**
  * 箱型管理（主数据簇接线包 2026-12-09，契约 OMS v1.0.13，TC-WP02-008）：
@@ -38,15 +40,18 @@ const boxTypes = ref<BoxTypeRecord[]>(realMode ? [] : MOCK_BOX_TYPES.map((b) => 
 const loadError = ref('')
 
 async function loadRealBoxTypes() {
+  const isCurrentLoadRealBoxTypes = loadRealBoxTypesSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (apiContext.value.customerId === undefined) {
     loadError.value = '会话上下文缺失：会话装配无 customerId（请重新登录），无法加载箱型列表'
     return
   }
   try {
     const dtos = await listOmsBoxTypes(getApiClient(), apiContext.value.customerId)
+    if (!isCurrentLoadRealBoxTypes()) return
     boxTypes.value = dtos.map((dto) => boxTypeFromDto(dto, { customerCode: customerCode.value }))
     loadError.value = ''
   } catch (error) {
+    if (!isCurrentLoadRealBoxTypes()) return
     const text = pageErrorText(error)
     loadError.value = `箱型列表加载失败：${text}`
   }
@@ -79,6 +84,8 @@ const {
   markClean: markBoxTypeClean,
   onClosed: onBoxTypeClosed,
   beforeClose: boxTypeBeforeClose,
+  saving: boxTypeSaving,
+  runSaving: runBoxTypeSaving,
   requestClose: requestCloseBoxType,
 } = useDirtyFormDialog(() => (dialogVisible.value ? { ...form } : null), {
   leave: 'oms-box-types-dirty-leave-dialog',
@@ -106,7 +113,13 @@ function openEdit(row: BoxTypeRecord) {
   markBoxTypeClean()
 }
 
+// 深挖三十一轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
 async function saveBoxType() {
+  await runBoxTypeSaving(async () => {
+    await saveBoxTypeInner()
+  })
+}
+async function saveBoxTypeInner() {
   if (!form.barcode.trim()) return ElMessage.error('箱条码不能为空')
   if (!form.name.trim()) return ElMessage.error('箱型名称不能为空')
   const payload: BoxTypeInput = { ...form, barcode: form.barcode.trim(), name: form.name.trim() }
@@ -310,7 +323,12 @@ async function removeBoxType(row: BoxTypeRecord) {
           @click="requestCloseBoxType(() => (dialogVisible = false))"
           >取消</el-button
         >
-        <el-button type="primary" data-testid="oms-box-types-dialog-confirm" @click="saveBoxType"
+        <el-button
+          type="primary"
+          data-testid="oms-box-types-dialog-confirm"
+          :loading="boxTypeSaving"
+          :disabled="boxTypeSaving"
+          @click="saveBoxType"
           >保存</el-button
         >
       </template>

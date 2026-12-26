@@ -114,7 +114,7 @@ describe('OMS 充值 real 模式幂等键（契约 v1.0.36）', () => {
     byTestId('oms-recharge-currency-select').click()
     await settle()
     const usd = [...document.body.querySelectorAll<HTMLElement>('.el-select-dropdown__item')].find(
-      (i) => i.textContent?.trim() === 'USD',
+      (i) => i.textContent?.trim().startsWith('USD'),
     )
     usd?.click()
     await settle()

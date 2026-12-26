@@ -19,6 +19,11 @@ import {
   type PeriodRowDto,
   pageErrorText,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadDirectoriesSeq = useRequestSeq()
+const loadProductsSeq = useRequestSeq()
+const loadAnalysisSeq = useRequestSeq()
 
 /**
  * 库存分析·期间统计（OMP 运营面；统计分析两页接线包 2026-12-10，契约
@@ -96,6 +101,7 @@ function refreshMockProductOptions() {
 }
 
 async function loadDirectories() {
+  const isCurrentLoadDirectories = loadDirectoriesSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!realMode) {
     refreshMockProductOptions()
     return
@@ -110,6 +116,7 @@ async function loadDirectories() {
       return null
     }),
   ])
+  if (!isCurrentLoadDirectories()) return
   if (customers) {
     customerOptions.value = customers.map((c) => ({ id: c.id, label: c.code }))
     customerCodeById.value = customerCodeDirectory(customers)
@@ -121,19 +128,23 @@ async function loadDirectories() {
     setDirectoryError('warehouses', null)
   }
   await loadProducts()
+  if (!isCurrentLoadDirectories()) return
 }
 
 async function loadProducts() {
+  const isCurrentLoadProducts = loadProductsSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!realMode) {
     refreshMockProductOptions()
     return
   }
   try {
     const entries = await listOmpProducts(getApiClient(), filterCustomerId.value)
+    if (!isCurrentLoadProducts()) return
     productOptions.value = entries.map((e) => ({ id: e.id, label: e.sku }))
     productSkuById.value = productSkuDirectory(entries)
     setDirectoryError('products', null)
   } catch (error) {
+    if (!isCurrentLoadProducts()) return
     setDirectoryError('products', `产品目录加载失败：${errorText(error)}`)
   }
 }
@@ -162,6 +173,7 @@ function windowIso(): { from: string; to: string } | null {
 }
 
 async function loadAnalysis() {
+  const isCurrentLoadAnalysis = loadAnalysisSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   pageError.value = ''
   const win = windowIso()
   if (!win) {
@@ -193,7 +205,9 @@ async function loadAnalysis() {
       }
       analysis.value = result.value
     }
+    if (!isCurrentLoadAnalysis()) return
   } catch (error) {
+    if (!isCurrentLoadAnalysis()) return
     pageError.value = errorText(error)
     analysis.value = null
   }

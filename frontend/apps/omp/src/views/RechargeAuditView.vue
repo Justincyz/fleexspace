@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import { confirmBox } from '../confirm'
 import {
   MOCK_CUSTOMER_BALANCES,
   MOCK_RECHARGES,
@@ -8,10 +9,12 @@ import {
   RECHARGE_VOUCHER_SCAN_LABELS,
   RECHARGE_VOUCHER_STATUS_LABELS,
   approveOmpRecharge,
+  cleanupOmpVoucherRetention,
+  cleanupVoucherRetentionLocal,
   approveRecharge,
   correctOmpRecharge,
   correctRecharge,
-  createLocalRechargeVoucherStore,
+  sharedLocalRechargeVoucherStore,
   downloadOmpRechargeVoucher,
   downloadRechargeVoucherLocal,
   formatAttachmentSize,
@@ -26,10 +29,13 @@ import {
   saveBlobAsDownload,
   type RechargeRecord,
   type RechargeVoucherAttachment,
+  type VoucherRetentionCleanupResult,
   pageErrorText,
 } from '@fleex/shared'
-import { useDirtyFormDialog } from '@fleex/ui-shell'
+import { useDirtyFormDialog, useRequestSeq } from '@fleex/ui-shell'
 import { session } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRealPendingSeq = useRequestSeq()
 
 /**
  * 充值审核：待审更正（OCR 误读）→ 通过入账 / 驳回不入账（终态、无流水、
@@ -42,12 +48,15 @@ const recharges = ref<RechargeRecord[]>(realMode ? [] : structuredClone(MOCK_REC
 const listError = ref('')
 
 async function loadRealPending() {
+  const isCurrentLoadRealPending = loadRealPendingSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   try {
     const pendingRows = await listOmpPendingRecharges(getApiClient())
+    if (!isCurrentLoadRealPending()) return
     const processedRows = recharges.value.filter((r) => r.status !== 'PENDING')
     recharges.value = [...pendingRows, ...processedRows]
     listError.value = ''
   } catch (error) {
+    if (!isCurrentLoadRealPending()) return
     listError.value = `待审充值加载失败：${pageErrorText(error)}`
   }
 }
@@ -69,6 +78,8 @@ const {
   markClean: markCorrectClean,
   onClosed: onCorrectClosed,
   beforeClose: correctBeforeClose,
+  saving: correctSaving,
+  runSaving: runCorrectSaving,
   requestClose: requestCloseCorrect,
 } = useDirtyFormDialog(() => (correctVisible.value ? { ...correctForm } : null), {
   leave: 'omp-recharge-audit-correct-dirty-leave-dialog',
@@ -82,7 +93,13 @@ function openCorrect(r: RechargeRecord) {
   correctVisible.value = true
   markCorrectClean()
 }
-async function runCorrect() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function runCorrect(...args: Parameters<typeof runCorrectInner>) {
+  await runCorrectSaving(async () => {
+    await runCorrectInner(...args)
+  })
+}
+async function runCorrectInner() {
   if (!active.value) return
   try {
     const patch = { amount: correctForm.amount, serialNo: correctForm.serialNo || null }
@@ -100,6 +117,20 @@ async function runCorrect() {
 }
 
 async function runApprove(r: RechargeRecord) {
+  // 深挖二十八轮：通过入账二次确认（入账即动余额，防误点）
+  try {
+    await confirmBox(
+      `确认通过充值单 ${r.docNo} 并入账？入账后客户余额立即增加，终态不可撤销。`,
+      '通过入账确认',
+      {
+        type: 'warning',
+        testId: 'omp-recharge-audit-approve-dialog',
+        confirmButtonText: '确认入账',
+      },
+    )
+  } catch {
+    return
+  }
   try {
     if (realMode) {
       replace(await approveOmpRecharge(getApiClient(), r.id))
@@ -129,6 +160,8 @@ const {
   markClean: markRejectClean,
   onClosed: onRejectClosed,
   beforeClose: rejectBeforeClose,
+  saving: rejectSaving,
+  runSaving: runRejectSaving,
   requestClose: requestCloseReject,
 } = useDirtyFormDialog(() => (rejectVisible.value ? { note: rejectNote.value } : null), {
   leave: 'omp-recharge-audit-reject-dirty-leave-dialog',
@@ -140,7 +173,13 @@ function openReject(r: RechargeRecord) {
   rejectVisible.value = true
   markRejectClean()
 }
-async function runReject() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function runReject(...args: Parameters<typeof runRejectInner>) {
+  await runRejectSaving(async () => {
+    await runRejectInner(...args)
+  })
+}
+async function runRejectInner() {
   if (!active.value) return
   try {
     replace(
@@ -157,7 +196,8 @@ async function runReject() {
 }
 
 /** 审核面凭证弹窗：清单 + READY 下载，隔离件呈现状态不可下载 */
-const voucherStore = createLocalRechargeVoucherStore()
+// 深挖二十八轮：同端跨页共享单例仓（离页回页保留；跨端为 mock 限制）
+const voucherStore = sharedLocalRechargeVoucherStore()
 const voucherVisible = ref(false)
 const voucherTarget = ref<RechargeRecord | null>(null)
 const vouchers = ref<RechargeVoucherAttachment[]>([])
@@ -190,6 +230,67 @@ async function runVoucherDownload(att: RechargeVoucherAttachment) {
     voucherError.value = pageErrorText(error)
   }
 }
+
+/**
+ * 凭证保留期手动清理面（backend §153，契约 OMP v1.0.58）：保留天数
+ * 显式填写（不预填隐藏默认，年限待 Justin 定）；先 dry-run 预览候选，
+ * 天数与预览一致才可真清，真清二次确认；待审单凭证永不清。
+ */
+const retentionDaysInput = ref('')
+const retentionPreview = ref<VoucherRetentionCleanupResult | null>(null)
+const retentionPreviewDays = ref<number | null>(null)
+const retentionResult = ref('')
+const retentionBusy = ref(false)
+const retentionCanCleanup = computed(
+  () =>
+    retentionPreview.value !== null &&
+    retentionPreviewDays.value !== null &&
+    Number(retentionDaysInput.value) === retentionPreviewDays.value &&
+    retentionPreview.value.candidates > 0,
+)
+
+async function runRetention(dryRun: boolean) {
+  const days = Number(retentionDaysInput.value)
+  if (!Number.isInteger(days) || days < 1 || days > 36500) {
+    ElMessage.error('凭证保留天数须为 1~36500 的整数（显式给出，不取隐藏默认）')
+    return
+  }
+  if (!dryRun) {
+    try {
+      await confirmBox(
+        `确认真清保留 ${days} 天以外的终态单凭证？候选 ${retentionPreview.value?.candidates ?? 0} 份，文件体删除不可恢复，记录留痕标已清理。`,
+        '凭证保留期真清确认',
+        {
+          type: 'warning',
+          testId: 'omp-recharge-audit-retention-cleanup-dialog',
+          confirmButtonText: '确认真清',
+        },
+      )
+    } catch {
+      return
+    }
+  }
+  retentionBusy.value = true
+  try {
+    const r = realMode
+      ? await cleanupOmpVoucherRetention(getApiClient(), days, dryRun)
+      : cleanupVoucherRetentionLocal(voucherStore, recharges.value, days, dryRun)
+    if (dryRun) {
+      retentionPreview.value = r
+      retentionPreviewDays.value = days
+      retentionResult.value = `预览（dry-run，未删除）：保留 ${r.retentionDays} 天，候选 ${r.candidates} 份`
+    } else {
+      retentionPreview.value = null
+      retentionPreviewDays.value = null
+      retentionResult.value = `真清完成：候选 ${r.candidates} 份，已清理 ${r.removed} 份，释放 ${formatAttachmentSize(r.removedBytes)}，删文件失败 ${r.deleteFailures} 份（归孤儿对账）`
+      ElMessage.success('凭证保留期清理完成')
+    }
+  } catch (e) {
+    ElMessage.error(pageErrorText(e))
+  } finally {
+    retentionBusy.value = false
+  }
+}
 </script>
 
 <template>
@@ -204,6 +305,37 @@ async function runVoucherDownload(att: RechargeVoucherAttachment) {
       :title="listError"
       style="margin-bottom: 12px"
     />
+
+    <el-card shadow="never" style="margin-bottom: 16px" data-testid="omp-recharge-audit-retention">
+      <template #header>凭证保留期手动清理（终态单超期凭证删文件体留痕，待审永不清）</template>
+      <div style="display: flex; gap: 12px; align-items: center; flex-wrap: wrap">
+        <el-input
+          v-model="retentionDaysInput"
+          placeholder="保留天数（显式填写）"
+          style="width: 200px"
+          data-testid="omp-recharge-audit-retention-days"
+        />
+        <el-button
+          :loading="retentionBusy"
+          data-testid="omp-recharge-audit-retention-dry-run"
+          @click="runRetention(true)"
+        >
+          预览候选（dry-run）
+        </el-button>
+        <el-button
+          type="danger"
+          :loading="retentionBusy"
+          :disabled="!retentionCanCleanup"
+          data-testid="omp-recharge-audit-retention-cleanup"
+          @click="runRetention(false)"
+        >
+          真清
+        </el-button>
+        <span v-if="retentionResult" data-testid="omp-recharge-audit-retention-result">
+          {{ retentionResult }}
+        </span>
+      </div>
+    </el-card>
     <h3>待审核</h3>
     <el-table :data="pending" border data-testid="omp-recharge-audit-pending-table">
       <el-table-column prop="docNo" label="充值单号" min-width="140" />
@@ -303,6 +435,8 @@ async function runVoucherDownload(att: RechargeVoucherAttachment) {
         <el-button
           type="primary"
           data-testid="omp-recharge-audit-correct-dialog-confirm"
+          :loading="correctSaving"
+          :disabled="correctSaving"
           @click="runCorrect"
           >保存更正</el-button
         >
@@ -331,6 +465,8 @@ async function runVoucherDownload(att: RechargeVoucherAttachment) {
         <el-button
           type="danger"
           data-testid="omp-recharge-audit-reject-dialog-confirm"
+          :loading="rejectSaving"
+          :disabled="rejectSaving"
           @click="runReject"
           >确认驳回</el-button
         >
@@ -359,14 +495,24 @@ async function runVoucherDownload(att: RechargeVoucherAttachment) {
         </el-table-column>
         <el-table-column label="状态" width="150">
           <template #default="{ row }">
-            <el-tag :type="row.status === 'READY' ? 'success' : 'danger'">
+            <el-tag
+              :type="
+                row.status === 'READY' ? 'success' : row.status === 'REMOVED' ? 'info' : 'danger'
+              "
+            >
               {{
                 RECHARGE_VOUCHER_STATUS_LABELS[
                   row.status as keyof typeof RECHARGE_VOUCHER_STATUS_LABELS
                 ]
               }}
             </el-tag>
-            <span>
+            <span
+              v-if="row.status === 'REMOVED'"
+              data-testid="omp-recharge-audit-voucher-removed-note"
+            >
+              已清理（保留期），文件体已删除不可下载
+            </span>
+            <span v-else>
               {{
                 RECHARGE_VOUCHER_SCAN_LABELS[
                   row.scanStatus as keyof typeof RECHARGE_VOUCHER_SCAN_LABELS

@@ -141,7 +141,7 @@ function onCommand(command: string) {
           data-testid="wms-shell-menu-error"
           style="margin-bottom: 12px"
         />
-        <router-view />
+        <router-view :key="`${route.path}:${session.contextVersion}`" />
       </el-main>
     </el-container>
   </el-container>

@@ -1,28 +1,45 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import {
   claimFromDto,
   claimStatusLabel,
+  GLOBAL_ORDER_STATUS_OPTIONS,
   getApiClient,
+  getOmpGlobalOrder,
+  globalOrderRowFromDto,
   getOmpClaim,
   globalOrderRows,
   isRealApiMode,
   listOmpClaims,
+  listOmpGlobalOrders,
   listOmpCustomers,
   listOmpWarehouses,
   MOCK_CLAIMS,
   MOCK_RETURNS,
+  MOCK_WORK_TICKETS,
+  workTicketCategoryLabel,
+  workTicketStatusLabel,
   queryMockClaims,
   statusLabel,
   type ClaimRecord,
+  type GlobalOrderKind,
   type GlobalOrderRow,
   pageErrorText,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadClaimDirectoriesSeq = useRequestSeq()
+const loadClaimsSeq = useRequestSeq()
+const openClaimDetailSeq = useRequestSeq()
+const loadClaimsPageSeq = useRequestSeq()
+const loadGlobalSeq = useRequestSeq()
+const openGlobalDetailSeq = useRequestSeq()
 
 /**
  * #35 全局订单监管：跨客户只读列表 + 详情时间线列（无任何写操作入口）。
  * 到货通知单/一件代发出库走 shared 全局聚合；退件用种子映射同一行结构；
- * 备货中转出库/工单本期无种子数据，如实空态呈现、不编造。
+ * 深挖三十六轮工单实体立项（backend §156）后工单页签接 kind=TICKET
+ * 真实行（状态/类别/关联单号/标题），空态销项，工作面在工单监管页。
  *
  * 入库认领监管页（盘点 A25，契约 OMP v1.0.38，后端 §95）：此前认领页签
  * 只有 mock 种子映射（OMP 无认领读面，TC-WP10-001 残腿黑盒不可达）。
@@ -45,7 +62,7 @@ const TITLES: Record<typeof props.tab, string> = {
   workorders: '工单',
 }
 
-const rows = computed<GlobalOrderRow[]>(() => {
+const mockRows = computed<GlobalOrderRow[]>(() => {
   const all = globalOrderRows()
   switch (props.tab) {
     case 'arrival':
@@ -61,6 +78,19 @@ const rows = computed<GlobalOrderRow[]>(() => {
         statusLabel: statusLabel('returnOrder', r.status),
         createdAtIso: r.arrivedAtIso ?? '',
       }))
+    case 'workorders':
+      return MOCK_WORK_TICKETS.map((t) => ({
+        kind: 'INBOUND' as const,
+        id: t.id,
+        code: t.docNo,
+        customerCode: t.customerCode,
+        warehouseCode: t.warehouseCode ?? '—',
+        statusLabel: workTicketStatusLabel(t.status),
+        secondaryStatusLabel: workTicketCategoryLabel(t.category),
+        trackingNo: t.relatedDocNo,
+        routingTrace: t.title,
+        createdAtIso: t.createdAt ?? '',
+      }))
     default:
       return []
   }
@@ -68,9 +98,111 @@ const rows = computed<GlobalOrderRow[]>(() => {
 
 const detail = ref<GlobalOrderRow | null>(null)
 const detailVisible = ref(false)
-function openDetail(row: GlobalOrderRow) {
+async function openDetail(row: GlobalOrderRow) {
+  const isCurrent = openGlobalDetailSeq.begin()
   detail.value = row
   detailVisible.value = true
+  const kind = TAB_KIND[props.tab]
+  if (!isRealApiMode() || !kind || row.id === undefined) return
+  try {
+    const dto = await getOmpGlobalOrder(getApiClient(), kind, row.id)
+    if (!isCurrent()) return
+    detail.value = globalOrderRowFromDto(dto)
+    globalError.value = ''
+  } catch (error) {
+    if (!isCurrent()) return
+    globalError.value = `单据详情回读失败：${pageErrorText(error)}`
+  }
+}
+
+// --- 全局订单五页签（深挖三十五轮四页签 + 三十六轮工单，契约 OMP
+// v1.0.60/v1.0.61，backend §155/§156）------------------------------------
+// 到货/一件代发/备货中转/退件/工单 real 走统一监管面（筛选+服务端分页+
+// 详情回读），演示数据不再呈现；mock 本地集合执行同筛选/分页语义。
+const TAB_KIND: Partial<Record<typeof props.tab, GlobalOrderKind>> = {
+  arrival: 'ARRIVAL',
+  outbound: 'OUTBOUND',
+  stocking: 'STOCKING',
+  returns: 'RETURNS',
+  workorders: 'TICKET',
+}
+const globalFilter = reactive({ status: '', customer: '', warehouse: '', keyword: '' })
+const globalPage = ref(1)
+const globalPageSize = ref(10)
+const globalTotal = ref(0)
+const globalRows = ref<GlobalOrderRow[]>([])
+const globalError = ref('')
+const globalStatusOptions = computed(() => {
+  const kind = TAB_KIND[props.tab]
+  if (!kind) return []
+  if (isRealApiMode()) return GLOBAL_ORDER_STATUS_OPTIONS[kind]
+  return [...new Set(mockRows.value.map((r) => r.statusLabel))].map((label) => ({
+    value: label,
+    label,
+  }))
+})
+const rows = computed<GlobalOrderRow[]>(() => {
+  if (isRealApiMode()) return globalRows.value
+  const kw = globalFilter.keyword.trim().toLowerCase()
+  const filtered = mockRows.value.filter(
+    (r) =>
+      (!globalFilter.status || r.statusLabel === globalFilter.status) &&
+      (!globalFilter.customer || r.customerCode === globalFilter.customer) &&
+      (!globalFilter.warehouse || r.warehouseCode === globalFilter.warehouse) &&
+      (!kw || r.code.toLowerCase().includes(kw)),
+  )
+  const start = (globalPage.value - 1) * globalPageSize.value
+  return filtered.slice(start, start + globalPageSize.value)
+})
+const displayTotal = computed(() => {
+  if (isRealApiMode()) return globalTotal.value
+  const kw = globalFilter.keyword.trim().toLowerCase()
+  return mockRows.value.filter(
+    (r) =>
+      (!globalFilter.status || r.statusLabel === globalFilter.status) &&
+      (!globalFilter.customer || r.customerCode === globalFilter.customer) &&
+      (!globalFilter.warehouse || r.warehouseCode === globalFilter.warehouse) &&
+      (!kw || r.code.toLowerCase().includes(kw)),
+  ).length
+})
+
+async function loadGlobal() {
+  const isCurrent = loadGlobalSeq.begin()
+  const kind = TAB_KIND[props.tab]
+  if (!kind || !isRealApiMode()) return
+  try {
+    const pageDto = await listOmpGlobalOrders(getApiClient(), {
+      kind,
+      status: globalFilter.status || undefined,
+      customerId: globalFilter.customer ? Number(globalFilter.customer) : undefined,
+      warehouseId: globalFilter.warehouse ? Number(globalFilter.warehouse) : undefined,
+      keyword: globalFilter.keyword.trim() || undefined,
+      page: globalPage.value - 1,
+      size: globalPageSize.value,
+    })
+    if (!isCurrent()) return
+    globalRows.value = pageDto.items.map(globalOrderRowFromDto)
+    globalTotal.value = pageDto.total
+    globalError.value = ''
+  } catch (error) {
+    if (!isCurrent()) return
+    globalError.value = `全局订单列表回读失败：${pageErrorText(error)}`
+  }
+}
+function queryGlobal() {
+  globalPage.value = 1
+  void loadGlobal()
+}
+function resetGlobalFilter() {
+  globalFilter.status = ''
+  globalFilter.customer = ''
+  globalFilter.warehouse = ''
+  globalFilter.keyword = ''
+  queryGlobal()
+}
+async function loadGlobalPage() {
+  await loadClaimDirectories()
+  await loadGlobal()
 }
 
 // --- 入库认领监管（A25） ------------------------------------------------------
@@ -118,11 +250,15 @@ function errText(error: unknown): string {
 }
 
 async function loadClaimDirectories() {
+  const isCurrentLoadClaimDirectories = loadClaimDirectoriesSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!realMode) {
-    customerOptions.value = [
-      ...new Set(MOCK_CLAIMS.map((c) => c.customerCode).filter(Boolean)),
-    ].map((code) => ({ value: code as string, label: code as string }))
-    warehouseOptions.value = [...new Set(MOCK_CLAIMS.map((c) => c.warehouseCode))].map((code) => ({
+    const codes = isClaims.value
+      ? MOCK_CLAIMS.map((c) => ({ customer: c.customerCode, warehouse: c.warehouseCode }))
+      : mockRows.value.map((r) => ({ customer: r.customerCode, warehouse: r.warehouseCode }))
+    customerOptions.value = [...new Set(codes.map((c) => c.customer).filter(Boolean))].map(
+      (code) => ({ value: code as string, label: code as string }),
+    )
+    warehouseOptions.value = [...new Set(codes.map((c) => c.warehouse))].map((code) => ({
       value: code,
       label: code,
     }))
@@ -138,6 +274,7 @@ async function loadClaimDirectories() {
       return null
     }),
   ])
+  if (!isCurrentLoadClaimDirectories()) return
   if (customers) {
     customerCodeById.value = new Map(customers.map((c) => [c.id, c.code]))
     customerOptions.value = customers.map((c) => ({
@@ -157,6 +294,7 @@ async function loadClaimDirectories() {
 }
 
 async function loadClaims() {
+  const isCurrentLoadClaims = loadClaimsSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!realMode) {
     const pageDto = queryMockClaims(
       MOCK_CLAIMS,
@@ -183,6 +321,7 @@ async function loadClaims() {
       page: claimPage.value - 1,
       size: claimPageSize.value,
     })
+    if (!isCurrentLoadClaims()) return
     claimRows.value = pageDto.items.map((dto) =>
       claimFromDto(dto, {
         customerCodeById: customerCodeById.value,
@@ -192,6 +331,7 @@ async function loadClaims() {
     claimTotal.value = pageDto.total
     claimError.value = ''
   } catch (error) {
+    if (!isCurrentLoadClaims()) return
     claimError.value = `认领单列表回读失败：${errText(error)}`
   }
 }
@@ -210,28 +350,48 @@ function resetClaimFilter() {
 }
 
 async function openClaimDetail(row: ClaimRecord) {
+  const isCurrentOpenClaimDetail = openClaimDetailSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   claimDetail.value = row
   claimDetailVisible.value = true
   if (!realMode || row.id === undefined) return
   try {
     const dto = await getOmpClaim(getApiClient(), row.id)
+    if (!isCurrentOpenClaimDetail()) return
     claimDetail.value = claimFromDto(dto, {
       customerCodeById: customerCodeById.value,
       warehouseCodeById: warehouseCodeById.value,
     })
     claimError.value = ''
   } catch (error) {
+    if (!isCurrentOpenClaimDetail()) return
     claimError.value = `认领单详情回读失败：${errText(error)}`
   }
 }
 
+async function loadClaimsPage() {
+  const isCurrentLoadClaimsPage = loadClaimsPageSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
+  await loadClaimDirectories()
+  if (!isCurrentLoadClaimsPage()) return
+  await loadClaims()
+  if (!isCurrentLoadClaimsPage()) return
+}
 onMounted(() => {
-  if (!isClaims.value) return
-  void (async () => {
-    await loadClaimDirectories()
-    await loadClaims()
-  })()
+  if (isClaims.value) void loadClaimsPage()
+  else void loadGlobalPage()
 })
+// 深挖二十八轮：父级切到认领页签时加载（此前仅 onMounted，切换后空白）
+watch(
+  () => props.tab,
+  (tab) => {
+    globalFilter.status = ''
+    globalFilter.customer = ''
+    globalFilter.warehouse = ''
+    globalFilter.keyword = ''
+    globalPage.value = 1
+    if (tab === 'claims') void loadClaimsPage()
+    else void loadGlobalPage()
+  },
+)
 </script>
 
 <template>
@@ -397,11 +557,126 @@ onMounted(() => {
     </template>
 
     <template v-else>
+      <el-alert
+        v-if="realMode"
+        type="info"
+        :closable="false"
+        style="margin-bottom: 12px"
+        title="本页签已接通真实服务：跨客户只读监管，筛选与分页以服务端为准。"
+        data-testid="omp-global-orders-real-note"
+      />
+      <el-alert
+        v-if="props.tab === 'workorders'"
+        type="info"
+        :closable="false"
+        style="margin-bottom: 12px"
+        title="工单已接通真实服务：本页签只读监管（状态/类别/关联单号/标题），代建/分派/回复/流转在工单监管页。"
+        data-testid="omp-global-orders-workorders-note"
+      />
+      <el-button
+        v-if="props.tab === 'workorders'"
+        type="primary"
+        style="margin-bottom: 12px"
+        data-testid="omp-global-orders-tickets-manage"
+        @click="$router.push('/orders/tickets')"
+      >
+        工单监管（代建/分派/回复）
+      </el-button>
+      <el-form inline class="filter-form">
+        <el-form-item label="状态">
+          <el-select
+            v-model="globalFilter.status"
+            clearable
+            placeholder="全部状态"
+            data-testid="omp-global-orders-filter-status"
+            style="width: 170px"
+          >
+            <el-option
+              v-for="option in globalStatusOptions"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="客户">
+          <el-select
+            v-model="globalFilter.customer"
+            clearable
+            placeholder="全部客户"
+            data-testid="omp-global-orders-filter-customer"
+            style="width: 200px"
+          >
+            <el-option
+              v-for="option in customerOptions"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="仓库">
+          <el-select
+            v-model="globalFilter.warehouse"
+            clearable
+            placeholder="全部仓库"
+            data-testid="omp-global-orders-filter-warehouse"
+            style="width: 200px"
+          >
+            <el-option
+              v-for="option in warehouseOptions"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item :label="props.tab === 'workorders' ? '单号/标题' : '单号/跟踪号'">
+          <el-input
+            v-model="globalFilter.keyword"
+            clearable
+            placeholder="子串搜索"
+            data-testid="omp-global-orders-filter-keyword"
+            style="width: 190px"
+          />
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" data-testid="omp-global-orders-query" @click="queryGlobal"
+            >查询</el-button
+          >
+          <el-button data-testid="omp-global-orders-reset" @click="resetGlobalFilter"
+            >重置</el-button
+          >
+        </el-form-item>
+      </el-form>
+      <el-alert
+        v-if="globalError || directoryError"
+        type="error"
+        :closable="false"
+        :title="[globalError, directoryError].filter(Boolean).join('；')"
+        data-testid="omp-global-orders-error"
+        class="load-error"
+      />
       <el-table :data="rows" border data-testid="omp-global-orders-table">
         <el-table-column prop="code" label="单号" min-width="180" />
+        <el-table-column
+          :label="props.tab === 'workorders' ? '关联单号' : '跟踪号'"
+          min-width="160"
+        >
+          <template #default="{ row }">{{ row.trackingNo || '—' }}</template>
+        </el-table-column>
         <el-table-column prop="customerCode" label="客户" width="130" />
         <el-table-column prop="warehouseCode" label="仓库" width="140" />
-        <el-table-column prop="statusLabel" label="状态" width="130" />
+        <el-table-column label="状态" width="190">
+          <template #default="{ row }">
+            {{ row.statusLabel
+            }}<span v-if="row.secondaryStatusLabel"
+              >（{{ props.tab === 'workorders' ? '类别' : '仓内' }}：{{
+                row.secondaryStatusLabel
+              }}）</span
+            >
+          </template>
+        </el-table-column>
         <el-table-column prop="createdAtIso" label="创建时间" min-width="180" />
         <el-table-column label="操作" width="100">
           <template #default="{ row }">
@@ -414,7 +689,18 @@ onMounted(() => {
           </template>
         </el-table-column>
       </el-table>
-      <el-empty v-if="rows.length === 0" description="暂无数据（本期无种子单据）" />
+      <el-empty v-if="rows.length === 0" description="暂无数据（筛选无命中）" />
+      <el-pagination
+        v-model:current-page="globalPage"
+        v-model:page-size="globalPageSize"
+        :total="displayTotal"
+        :page-sizes="[10, 20, 50]"
+        layout="total, sizes, prev, pager, next"
+        data-testid="omp-global-orders-pagination"
+        class="pagination"
+        @current-change="loadGlobal"
+        @size-change="queryGlobal"
+      />
 
       <el-dialog
         v-model="detailVisible"
@@ -424,13 +710,28 @@ onMounted(() => {
       >
         <template v-if="detail">
           <p>{{ detail.code }} · {{ detail.customerCode }} · {{ detail.warehouseCode }}</p>
+          <p v-if="detail.trackingNo">
+            {{ props.tab === 'workorders' ? '关联单号' : '跟踪号' }}：{{ detail.trackingNo }}
+          </p>
           <p v-if="detail.routingTrace" data-testid="omp-global-orders-routing-trace">
-            选仓留痕：{{ detail.routingCarrier }} zone {{ detail.routingZone }} ·
-            {{ detail.routingTrace }}
+            <template v-if="props.tab === 'workorders'"
+              >工单标题：{{ detail.routingTrace }}</template
+            >
+            <template v-else>
+              选仓留痕：{{ detail.routingCarrier }} zone {{ detail.routingZone }} ·
+              {{ detail.routingTrace }}
+            </template>
           </p>
           <el-timeline>
             <el-timeline-item :timestamp="detail.createdAtIso">创建</el-timeline-item>
-            <el-timeline-item timestamp="当前">当前状态：{{ detail.statusLabel }}</el-timeline-item>
+            <el-timeline-item timestamp="当前">
+              当前状态：{{ detail.statusLabel
+              }}<span v-if="detail.secondaryStatusLabel">
+                （{{ props.tab === 'workorders' ? '类别' : '仓内' }}：{{
+                  detail.secondaryStatusLabel
+                }}）</span
+              >
+            </el-timeline-item>
           </el-timeline>
         </template>
       </el-dialog>

@@ -11,6 +11,7 @@ const ReceivingView = () => import('./views/ReceivingView.vue')
 const NewProductView = () => import('./views/NewProductView.vue')
 const PutawayView = () => import('./views/PutawayView.vue')
 const ReturnsView = () => import('./views/ReturnsView.vue')
+const TicketsView = () => import('./views/TicketsView.vue')
 const RelabelView = () => import('./views/RelabelView.vue')
 const DefectiveDisposalView = () => import('./views/DefectiveDisposalView.vue')
 const TransshipmentView = () => import('./views/TransshipmentView.vue')
@@ -176,6 +177,7 @@ export const router = createRouter({
           name: 'outbound-exceptions',
           component: ExceptionsView,
         },
+        { path: '/workorders', name: 'workorders', component: TicketsView },
         { path: '/:rest(.*)*', name: 'placeholder', component: PlaceholderView },
       ],
     },

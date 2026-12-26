@@ -17,8 +17,12 @@ import {
   wmsQueueRowFromDto,
   type OutboundOrderRecord,
   isRealApiMode,
+  settleFaces,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRealDetailSeq = useRequestSeq()
 
 /** §108 接线二：real 待复核单/详情回读，扫码·验货走服务端，mock 本地同语义 */
 const realMode = isRealApiMode()
@@ -49,8 +53,15 @@ const selectedCode = ref('')
 const selected = computed(() => orders.value.find((o) => o.code === selectedCode.value))
 const scanInput = ref('')
 const loadError = ref('')
+const loadSeq = useRequestSeq()
+/** 深挖二十八轮：扫码/验货 busy 守卫（防扫码枪连发/双击重复计数）；截单态禁用作业 */
+const busy = ref(false)
+const intercepted = computed(
+  () => selected.value !== undefined && selected.value.interceptionStatus !== 'NONE',
+)
 
 async function loadRealDetail(code: string) {
+  const isCurrentLoadRealDetail = loadRealDetailSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const row = orders.value.find((o) => o.code === code)
   if (!row) return
   try {
@@ -60,6 +71,7 @@ async function loadRealDetail(code: string) {
       return
     }
     const detail = await getWmsOutboundOrderDetail(getApiClient(), row.id, warehouseId)
+    if (!isCurrentLoadRealDetail()) return
     const idx = orders.value.findIndex((o) => o.id === row.id)
     if (idx >= 0) {
       orders.value[idx] = wmsOutboundDetailToRow(detail, {
@@ -68,6 +80,7 @@ async function loadRealDetail(code: string) {
       })
     }
   } catch (error) {
+    if (!isCurrentLoadRealDetail()) return
     loadError.value = `订单详情加载失败：${pageErrorText(error)}`
   }
 }
@@ -78,20 +91,28 @@ async function loadReal() {
     loadError.value = '会话上下文缺失：无当前仓 warehouseId，无法加载出库单'
     return
   }
+  const isCurrent = loadSeq.begin(() => sessionContext().warehouseId === warehouseId)
+  const client = getApiClient()
+  // 深挖三十一轮：出库单主队列/客户目录分面，目录失败主队列照常
+  const {
+    values: [rows, customers],
+    errors,
+  } = await settleFaces(
+    [listWmsOutboundOrders(client, warehouseId), listWmsCustomers(client)],
+    [null, null],
+  )
+  if (!isCurrent()) return
   try {
-    const client = getApiClient()
-    const [rows, customers] = await Promise.all([
-      listWmsOutboundOrders(client, warehouseId),
-      listWmsCustomers(client),
-    ])
-    const directory = customerCodeDirectory(customers)
-    orders.value = rows.map((r) =>
+    const directory = customerCodeDirectory(customers ?? [])
+    orders.value = (rows ?? []).map((r) =>
       wmsQueueRowFromDto(r, {
         warehouseCode: session.currentWarehouseCode,
         customerCodeById: directory,
       }),
     )
-    loadError.value = ''
+    loadError.value = errors.length
+      ? `出库单加载失败：${errors.map((e) => pageErrorText(e)).join('；')}`
+      : ''
     if (selectedCode.value) await loadRealDetail(selectedCode.value)
   } catch (error) {
     loadError.value = `出库单加载失败：${pageErrorText(error)}`
@@ -110,55 +131,71 @@ watch(selectedCode, (code) => {
   if (realMode && code) void loadRealDetail(code)
 })
 
-
 function replace(next: OutboundOrderRecord) {
   const idx = orders.value.findIndex((o) => o.code === next.code)
   if (idx >= 0) orders.value[idx] = next
 }
 
 async function doScan(channel: 'scan' | 'manual') {
+  if (busy.value) return
   if (!selected.value) return ElMessage.error('请先选择待复核订单')
-  if (realMode) {
-    try {
-      await reviewScanWmsOutbound(
-        getApiClient(),
-        selected.value.id,
-        scanInput.value.trim(),
-        channel === 'scan' ? 'SCAN' : 'MANUAL',
-      )
-      ElMessage.success(`${channel === 'scan' ? '扫码枪' : '人工录入'}：复核 +1`)
-      scanInput.value = ''
-      await loadRealDetail(selected.value.code)
-    } catch (error) {
-      loadError.value = `复核扫码失败：${pageErrorText(error)}`
-      ElMessage.error(loadError.value)
-    }
-    return
-  }
-  const res = reviewScan(selected.value, scanInput.value.trim())
-  replace(res.order)
+  if (intercepted.value)
+    return ElMessage.error('该订单截单处理中：复核硬拦截，请先在截单处理队列处置')
+  // 扫码提交即清输入（不等响应，防下一件扫码串入本次提交）
+  const code = scanInput.value.trim()
   scanInput.value = ''
-  if (res.ok) ElMessage.success(`${channel === 'scan' ? '扫码枪' : '人工录入'}：${res.message}`)
-  else ElMessage.error(res.message)
+  busy.value = true
+  try {
+    if (realMode) {
+      try {
+        await reviewScanWmsOutbound(
+          getApiClient(),
+          selected.value.id,
+          code,
+          channel === 'scan' ? 'SCAN' : 'MANUAL',
+        )
+        ElMessage.success(`${channel === 'scan' ? '扫码枪' : '人工录入'}：复核 +1`)
+        await loadRealDetail(selected.value.code)
+      } catch (error) {
+        loadError.value = `复核扫码失败：${pageErrorText(error)}`
+        ElMessage.error(loadError.value)
+      }
+      return
+    }
+    const res = reviewScan(selected.value, code)
+    replace(res.order)
+    if (res.ok) ElMessage.success(`${channel === 'scan' ? '扫码枪' : '人工录入'}：${res.message}`)
+    else ElMessage.error(res.message)
+  } finally {
+    busy.value = false
+  }
 }
 
 async function doInspect() {
+  if (busy.value) return
   if (!selected.value) return ElMessage.error('请先选择订单')
-  if (realMode) {
-    try {
-      await inspectWmsOutbound(getApiClient(), selected.value.id)
-      ElMessage.success('验货完成：已转待出库')
-      await loadReal()
-    } catch (error) {
-      loadError.value = `整单验货失败：${pageErrorText(error)}`
-      ElMessage.error(loadError.value)
+  if (intercepted.value)
+    return ElMessage.error('该订单截单处理中：验货硬拦截，请先在截单处理队列处置')
+  busy.value = true
+  try {
+    if (realMode) {
+      try {
+        await inspectWmsOutbound(getApiClient(), selected.value.id)
+        ElMessage.success('验货完成：已转待出库')
+        await loadReal()
+      } catch (error) {
+        loadError.value = `整单验货失败：${pageErrorText(error)}`
+        ElMessage.error(loadError.value)
+      }
+      return
     }
-    return
+    const res = inspectOrder(selected.value)
+    replace(res.order)
+    if (res.ok) ElMessage.success(res.message)
+    else ElMessage.error(res.message)
+  } finally {
+    busy.value = false
   }
-  const res = inspectOrder(selected.value)
-  replace(res.order)
-  if (res.ok) ElMessage.success(res.message)
-  else ElMessage.error(res.message)
 }
 </script>
 
@@ -201,16 +238,27 @@ async function doInspect() {
           style="width: 340px"
           @keyup.enter="doScan('scan')"
         />
-        <el-button type="primary" data-testid="wms-review-scan-submit" @click="doScan('scan')"
+        <el-button
+          type="primary"
+          data-testid="wms-review-scan-submit"
+          :loading="busy"
+          :disabled="busy || intercepted"
+          @click="doScan('scan')"
           >扫码枪通道</el-button
         >
-        <el-button data-testid="wms-review-manual-submit" @click="doScan('manual')"
+        <el-button
+          data-testid="wms-review-manual-submit"
+          :loading="busy"
+          :disabled="busy || intercepted"
+          @click="doScan('manual')"
           >人工录入通道</el-button
         >
         <el-button
           v-if="props.mode === 'order'"
           type="success"
           data-testid="wms-review-inspect"
+          :loading="busy"
+          :disabled="busy || intercepted"
           @click="doInspect"
         >
           验货完成（整单）

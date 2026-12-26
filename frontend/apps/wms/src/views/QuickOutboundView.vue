@@ -15,7 +15,9 @@ import {
   pageErrorText,
   quickCompleteWmsOutbound,
   wmsQueueRowFromDto,
+  settleFaces,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 
 /** §107 接线一：real 候选单/快捷出库走服务端，逐单失败明示不静默跳过 */
@@ -36,23 +38,32 @@ const orders = ref<OutboundOrderRecord[]>(
       })),
 )
 const loadError = ref('')
+const loadSeq = useRequestSeq()
 async function loadOrders() {
   const warehouseId = sessionContext().warehouseId
   if (warehouseId === undefined) {
     loadError.value = '会话上下文缺失：无当前仓 warehouseId，无法加载快捷出库候选单'
     return
   }
+  const isCurrent = loadSeq.begin(() => sessionContext().warehouseId === warehouseId)
+  const client = getApiClient()
+  // 深挖三十一轮：出库单主队列/客户目录分面，目录失败主队列照常
+  const {
+    values: [rows, customers],
+    errors,
+  } = await settleFaces(
+    [listWmsOutboundOrders(client, warehouseId), listWmsCustomers(client)],
+    [null, null],
+  )
+  if (!isCurrent()) return
   try {
-    const client = getApiClient()
-    const [rows, customers] = await Promise.all([
-      listWmsOutboundOrders(client, warehouseId),
-      listWmsCustomers(client),
-    ])
-    const directory = customerCodeDirectory(customers)
-    orders.value = rows.map((r) =>
+    const directory = customerCodeDirectory(customers ?? [])
+    orders.value = (rows ?? []).map((r) =>
       wmsQueueRowFromDto(r, { warehouseCode: warehouseCode.value, customerCodeById: directory }),
     )
-    loadError.value = ''
+    loadError.value = errors.length
+      ? `快捷出库候选单加载失败：${errors.map((e) => pageErrorText(e)).join('；')}`
+      : ''
   } catch (error) {
     loadError.value = `快捷出库候选单加载失败：${pageErrorText(error)}`
   }

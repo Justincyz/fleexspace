@@ -15,7 +15,10 @@ import {
   type AuditLogRecord,
   pageErrorText,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
 import { session } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadSeq = useRequestSeq()
 
 /**
  * 审计日志查询（账号簇前端接线包 2026-12-08，契约 OMP v1.0.12 新增面
@@ -68,6 +71,7 @@ function toIso(value: string): string | undefined {
 }
 
 async function load() {
+  const isCurrentLoad = loadSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   loadError.value = ''
   try {
     if (realMode) {
@@ -116,7 +120,9 @@ async function load() {
       rows.value = result.items
       total.value = result.total
     }
+    if (!isCurrentLoad()) return
   } catch (error) {
+    if (!isCurrentLoad()) return
     const text = pageErrorText(error)
     loadError.value = `审计日志加载失败：${text}`
     ElMessage.error(loadError.value)

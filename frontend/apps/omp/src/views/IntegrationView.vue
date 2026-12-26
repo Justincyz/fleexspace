@@ -40,6 +40,7 @@ import {
   integrationConnectionFromDto,
   integrationCredentialFromDto,
   integrationExceptionFromDto,
+  integrationClaimState,
   integrationLabel,
   integrationMessageFromDto,
   integrationMockState,
@@ -164,9 +165,29 @@ import {
   type PlatformThresholdAction,
   pageErrorText,
   createDirtyTracker,
+  settleFaces,
 } from '@fleex/shared'
-import { useDirtyDialogClose, useDirtyFormDialog, useDirtyLeaveGuard } from '@fleex/ui-shell'
+import {
+  useDirtyDialogClose,
+  useDirtyFormDialog,
+  useDirtyLeaveGuard,
+  useRequestSeq,
+} from '@fleex/ui-shell'
 import { session } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadDirectoriesSeq = useRequestSeq()
+const loadConnectionsSeq = useRequestSeq()
+const loadPairingsSeq = useRequestSeq()
+const loadPoolSeq = useRequestSeq()
+const openPoolDetailSeq = useRequestSeq()
+const loadForecastPoolSeq = useRequestSeq()
+const openForecastDetailSeq = useRequestSeq()
+const loadExceptionsSeq = useRequestSeq()
+const loadMessagesSeq = useRequestSeq()
+const loadPlatformConnectionsSeq = useRequestSeq()
+const loadPlatformHealthSeq = useRequestSeq()
+const loadPlatformRunsSeq = useRequestSeq()
+const loadAllSeq = useRequestSeq()
 
 /**
  * 对接管理（工具 · 接口推送记录 OMP-11.7 既有菜单节点落真页；对接一期，
@@ -196,6 +217,7 @@ function errorText(error: unknown): string {
 
 const activeTab = ref('connections')
 const pageError = ref('')
+const mappingsLoadSeq = useRequestSeq()
 /** 手动刷新/筛选入口收口（深挖十九轮：裸 load 拒绝未捕获、错误不落区） */
 async function manualRefresh(load: () => Promise<void>) {
   pageError.value = ''
@@ -228,14 +250,21 @@ const warehouseLabel = (id: number | null) => {
 }
 
 async function loadDirectories() {
+  const isCurrentLoadDirectories = loadDirectoriesSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!realMode) return
   const client = getApiClient()
-  const [customerList, warehouseList] = await Promise.all([
-    listOmpCustomers(client),
-    listOmpWarehouses(client),
-  ])
-  customers.value = customerList.map((c) => ({ id: c.id, code: c.code, name: c.name }))
-  warehouses.value = warehouseList.map((w) => ({ id: w.id, code: w.code, name: w.name }))
+  // 深挖三十一轮：客户/仓库目录分面，一面失败另一面照常+错误明示
+  const {
+    values: [customerList, warehouseList],
+    errors,
+  } = await settleFaces([listOmpCustomers(client), listOmpWarehouses(client)], [null, null])
+  if (!isCurrentLoadDirectories()) return
+  if (customerList)
+    customers.value = customerList.map((c) => ({ id: c.id, code: c.code, name: c.name }))
+  if (warehouseList)
+    warehouses.value = warehouseList.map((w) => ({ id: w.id, code: w.code, name: w.name }))
+  if (errors.length)
+    pageError.value = `目录加载失败：${errors.map((e) => pageErrorText(e)).join('；')}`
 }
 
 // ---------------------------------------------------------------------------
@@ -253,11 +282,13 @@ const visibleConnections = computed(() =>
 )
 
 async function loadConnections() {
+  const isCurrentLoadConnections = loadConnectionsSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!realMode) {
     connections.value = integrationMockState().connections.map((c) => ({ ...c }))
     return
   }
   const list = await listOmpIntegrationConnections(getApiClient())
+  if (!isCurrentLoadConnections()) return
   connections.value = list.map(integrationConnectionFromDto)
 }
 
@@ -307,10 +338,12 @@ useDirtyLeaveGuard(
   'omp-integration-create-dirty-leave-dialog',
 )
 // 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
-const { beforeClose: createBeforeClose, requestClose: requestCloseCreate } = useDirtyDialogClose(
-  isCreateDirty,
-  'omp-integration-create-dirty-close-dialog',
-)
+const {
+  beforeClose: createBeforeClose,
+  saving: createSaving,
+  runSaving: runCreateSaving,
+  requestClose: requestCloseCreate,
+} = useDirtyDialogClose(isCreateDirty, 'omp-integration-create-dirty-close-dialog')
 
 function openCreateDialog() {
   createError.value = ''
@@ -325,7 +358,13 @@ function openCreateDialog() {
   integrationCreateDirtyTracker.markClean(createSnapshot())
 }
 
-async function submitCreate() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function submitCreate(...args: Parameters<typeof submitCreateInner>) {
+  await runCreateSaving(async () => {
+    await submitCreateInner(...args)
+  })
+}
+async function submitCreateInner() {
   createError.value = ''
   const payload = {
     customerId: createForm.customerId as number,
@@ -443,6 +482,8 @@ const {
   markClean: markSettingsClean,
   onClosed: onSettingsClosed,
   beforeClose: settingsBeforeClose,
+  saving: settingsSaving,
+  runSaving: runSettingsSaving,
   requestClose: requestCloseSettings,
 } = useDirtyFormDialog(
   () =>
@@ -469,7 +510,13 @@ function openSettings(row: IntegrationConnection) {
   markSettingsClean()
 }
 
-async function submitSettings() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function submitSettings(...args: Parameters<typeof submitSettingsInner>) {
+  await runSettingsSaving(async () => {
+    await submitSettingsInner(...args)
+  })
+}
+async function submitSettingsInner() {
   if (!settingsTarget.value) return
   settingsError.value = ''
   const payload = {
@@ -517,12 +564,15 @@ async function openPairings(row: IntegrationConnection) {
 }
 
 async function loadPairings() {
+  const isCurrentLoadPairings = loadPairingsSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!pairingTarget.value) return
   try {
     pairings.value = realMode
       ? await listOmpIntegrationPairings(getApiClient(), pairingTarget.value.id)
       : listIntegrationPairingsLocal(pairingTarget.value.id).map((p) => ({ ...p }))
+    if (!isCurrentLoadPairings()) return
   } catch (error) {
+    if (!isCurrentLoadPairings()) return
     pairingError.value = errorText(error)
   }
 }
@@ -562,13 +612,16 @@ const poolDetailLines = ref<OrderPoolLine[]>([])
 const poolDetailError = ref('')
 
 async function loadPool() {
+  const isCurrentLoadPool = loadPoolSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const status = poolStatusFilter.value || undefined
   poolRows.value = realMode
     ? (await listOmpOrderPool(getApiClient(), status)).map(orderPoolEntryFromDto)
     : listOrderPoolLocal(status).map((e) => ({ ...e }))
+  if (!isCurrentLoadPool()) return
 }
 
 async function openPoolDetail(row: OrderPoolEntry) {
+  const isCurrentOpenPoolDetail = openPoolDetailSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   poolDetailError.value = ''
   poolDetailVisible.value = true
   try {
@@ -581,7 +634,9 @@ async function openPoolDetail(row: OrderPoolEntry) {
       poolDetailEntry.value = { ...detail.entry }
       poolDetailLines.value = detail.lines.map((l) => ({ ...l }))
     }
+    if (!isCurrentOpenPoolDetail()) return
   } catch (error) {
+    if (!isCurrentOpenPoolDetail()) return
     poolDetailError.value = errorText(error)
   }
 }
@@ -613,6 +668,8 @@ const {
   markClean: markPoolRejectClean,
   onClosed: onPoolRejectClosed,
   beforeClose: poolRejectBeforeClose,
+  saving: poolRejectSaving,
+  runSaving: runPoolRejectSaving,
   requestClose: requestClosePoolReject,
 } = useDirtyFormDialog(
   () => (poolRejectDialogVisible.value ? { reason: poolRejectForm.reason } : null),
@@ -630,7 +687,13 @@ function openPoolReject(row: OrderPoolEntry) {
   markPoolRejectClean()
 }
 
-async function submitPoolReject() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function submitPoolReject(...args: Parameters<typeof submitPoolRejectInner>) {
+  await runPoolRejectSaving(async () => {
+    await submitPoolRejectInner(...args)
+  })
+}
+async function submitPoolRejectInner() {
   if (!poolRejectTarget.value) return
   poolRejectError.value = ''
   try {
@@ -670,6 +733,7 @@ const forecastDetailLines = ref<ForecastPoolLine[]>([])
 const forecastDetailError = ref('')
 
 async function loadForecastPool() {
+  const isCurrentLoadForecastPool = loadForecastPoolSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const status = forecastStatusFilter.value || undefined
   const forecastType = forecastTypeFilter.value || undefined
   forecastRows.value = realMode
@@ -677,9 +741,11 @@ async function loadForecastPool() {
         forecastPoolEntryFromDto,
       )
     : listForecastPoolLocal(status, forecastType).map((e) => ({ ...e }))
+  if (!isCurrentLoadForecastPool()) return
 }
 
 async function openForecastDetail(row: ForecastPoolEntry) {
+  const isCurrentOpenForecastDetail = openForecastDetailSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   forecastDetailError.value = ''
   forecastDetailVisible.value = true
   try {
@@ -692,7 +758,9 @@ async function openForecastDetail(row: ForecastPoolEntry) {
       forecastDetailEntry.value = { ...detail.entry }
       forecastDetailLines.value = detail.lines.map((l) => ({ ...l }))
     }
+    if (!isCurrentOpenForecastDetail()) return
   } catch (error) {
+    if (!isCurrentOpenForecastDetail()) return
     forecastDetailError.value = errorText(error)
   }
 }
@@ -724,6 +792,8 @@ const {
   markClean: markForecastRejectClean,
   onClosed: onForecastRejectClosed,
   beforeClose: forecastRejectBeforeClose,
+  saving: forecastRejectSaving,
+  runSaving: runForecastRejectSaving,
   requestClose: requestCloseForecastReject,
 } = useDirtyFormDialog(
   () => (forecastRejectDialogVisible.value ? { reason: forecastRejectForm.reason } : null),
@@ -741,7 +811,13 @@ function openForecastReject(row: ForecastPoolEntry) {
   markForecastRejectClean()
 }
 
-async function submitForecastReject() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function submitForecastReject(...args: Parameters<typeof submitForecastRejectInner>) {
+  await runForecastRejectSaving(async () => {
+    await submitForecastRejectInner(...args)
+  })
+}
+async function submitForecastRejectInner() {
   if (!forecastRejectTarget.value) return
   forecastRejectError.value = ''
   try {
@@ -787,6 +863,8 @@ const {
   markClean: markResolveClean,
   onClosed: onResolveClosed,
   beforeClose: resolveBeforeClose,
+  saving: resolveSaving,
+  runSaving: runResolveSaving,
   requestClose: requestCloseResolve,
 } = useDirtyFormDialog(
   () => (resolveDialogVisible.value ? { resolution: resolveForm.resolution } : null),
@@ -797,10 +875,12 @@ const {
 )
 
 async function loadExceptions() {
+  const isCurrentLoadExceptions = loadExceptionsSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const status = exceptionStatusFilter.value || undefined
   exceptionRows.value = realMode
     ? (await listOmpIntegrationExceptions(getApiClient(), status)).map(integrationExceptionFromDto)
     : listIntegrationExceptionsLocal(status).map((e) => ({ ...e }))
+  if (!isCurrentLoadExceptions()) return
 }
 
 function openResolve(row: IntegrationExceptionRecord) {
@@ -811,7 +891,13 @@ function openResolve(row: IntegrationExceptionRecord) {
   markResolveClean()
 }
 
-async function submitResolve() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function submitResolve(...args: Parameters<typeof submitResolveInner>) {
+  await runResolveSaving(async () => {
+    await submitResolveInner(...args)
+  })
+}
+async function submitResolveInner() {
   if (!resolveTarget.value) return
   resolveError.value = ''
   try {
@@ -844,11 +930,16 @@ async function submitResolve() {
 
 const messageRows = ref<IntegrationMessage[]>([])
 const dispatchResult = ref('')
+// 深挖三十三轮：认领租约过期判定基准（每次加载消息刷新，不做秒级 tick）
+const claimNowMs = ref(Date.now())
 
 async function loadMessages() {
+  const isCurrentLoadMessages = loadMessagesSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
+  claimNowMs.value = Date.now()
   messageRows.value = realMode
     ? (await listOmpIntegrationMessages(getApiClient())).map(integrationMessageFromDto)
     : listIntegrationMessagesLocal().map((m) => ({ ...m }))
+  if (!isCurrentLoadMessages()) return
 }
 
 async function replayMessage(row: IntegrationMessage) {
@@ -917,6 +1008,8 @@ const {
   markClean: markBatchResolveClean,
   onClosed: onBatchResolveClosed,
   beforeClose: batchResolveBeforeClose,
+  saving: batchResolveSaving,
+  runSaving: runBatchResolveSaving,
   requestClose: requestCloseBatchResolve,
 } = useDirtyFormDialog(
   () => (batchResolveDialogVisible.value ? { resolution: batchResolveForm.resolution } : null),
@@ -954,7 +1047,13 @@ function openBatchResolve() {
   markBatchResolveClean()
 }
 
-async function submitBatchResolve() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function submitBatchResolve(...args: Parameters<typeof submitBatchResolveInner>) {
+  await runBatchResolveSaving(async () => {
+    await submitBatchResolveInner(...args)
+  })
+}
+async function submitBatchResolveInner() {
   batchResolveError.value = ''
   try {
     const ids = exceptionSelection.value.map((e) => e.id)
@@ -975,7 +1074,12 @@ async function submitBatchResolve() {
 async function batchReplayMessages() {
   pageError.value = ''
   try {
-    const ids = messageSelection.value.map((m) => m.id)
+    // 深挖三十二轮：SENDING 认领中不重放（防与在途尝试重复调用），勾选含之则排除并明示
+    const ids = messageSelection.value.filter((m) => m.status !== 'SENDING').map((m) => m.id)
+    if (ids.length === 0) {
+      pageError.value = '勾选消息均为发送中（认领中），不可重放'
+      return
+    }
     const result = realMode
       ? await batchReplayOmpIntegrationMessages(getApiClient(), ids)
       : batchReplayIntegrationMessagesLocal(ids)
@@ -1004,10 +1108,13 @@ const visiblePlatformConnections = computed(() =>
 )
 
 async function loadPlatformConnections() {
+  const isCurrentLoadPlatformConnections = loadPlatformConnectionsSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   platformConnections.value = realMode
     ? (await listOmpPlatformConnections(getApiClient())).map(platformConnectionFromDto)
     : listPlatformConnectionsLocal()
+  if (!isCurrentLoadPlatformConnections()) return
   await loadPlatformHealth()
+  if (!isCurrentLoadPlatformConnections()) return
 }
 
 // 平台连接健康（backend §110）：健康态/到期/处置指引逐连接呈现，手动巡检入口
@@ -1018,9 +1125,11 @@ const platformHealthById = computed(
 const platformPatrolResult = ref<PlatformPatrolResult | null>(null)
 
 async function loadPlatformHealth() {
+  const isCurrentLoadPlatformHealth = loadPlatformHealthSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   platformHealth.value = realMode
     ? (await listOmpPlatformHealth(getApiClient())).map(platformConnectionHealthFromDto)
     : listPlatformHealthLocal()
+  if (!isCurrentLoadPlatformHealth()) return
 }
 
 async function patrolPlatformHealth() {
@@ -1074,8 +1183,12 @@ useDirtyLeaveGuard(
   'omp-platform-create-dirty-leave-dialog',
 )
 // 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
-const { beforeClose: platformCreateBeforeClose, requestClose: requestClosePlatformCreate } =
-  useDirtyDialogClose(isPlatformCreateDirty, 'omp-platform-create-dirty-close-dialog')
+const {
+  beforeClose: platformCreateBeforeClose,
+  saving: platformCreateSaving,
+  runSaving: runPlatformCreateSaving,
+  requestClose: requestClosePlatformCreate,
+} = useDirtyDialogClose(isPlatformCreateDirty, 'omp-platform-create-dirty-close-dialog')
 
 function openPlatformCreate() {
   platformCreateError.value = ''
@@ -1091,7 +1204,13 @@ function openPlatformCreate() {
   platformCreateDirtyTracker.markClean(platformCreateSnapshot())
 }
 
-async function submitPlatformCreate() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function submitPlatformCreate(...args: Parameters<typeof submitPlatformCreateInner>) {
+  await runPlatformCreateSaving(async () => {
+    await submitPlatformCreateInner(...args)
+  })
+}
+async function submitPlatformCreateInner() {
   platformCreateError.value = ''
   const payload = {
     customerId: platformCreateForm.customerId as number,
@@ -1147,6 +1266,8 @@ const {
   markClean: markPlatformTokenClean,
   onClosed: onPlatformTokenClosed,
   beforeClose: platformTokenBeforeClose,
+  saving: platformTokenSaving,
+  runSaving: runPlatformTokenSaving,
   requestClose: requestClosePlatformToken,
 } = useDirtyFormDialog(() => (platformTokenVisible.value ? { ...platformTokenForm } : null), {
   leave: 'omp-platform-token-dirty-leave-dialog',
@@ -1162,7 +1283,13 @@ function openPlatformToken(row: PlatformConnection) {
   markPlatformTokenClean()
 }
 
-async function submitPlatformToken() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function submitPlatformToken(...args: Parameters<typeof submitPlatformTokenInner>) {
+  await runPlatformTokenSaving(async () => {
+    await submitPlatformTokenInner(...args)
+  })
+}
+async function submitPlatformTokenInner() {
   if (!platformTokenTarget.value) return
   platformTokenError.value = ''
   const payload = {
@@ -1231,6 +1358,8 @@ const {
   markClean: markPlatformSettingsClean,
   onClosed: onPlatformSettingsClosed,
   beforeClose: platformSettingsBeforeClose,
+  saving: platformSettingsSaving,
+  runSaving: runPlatformSettingsSaving,
   requestClose: requestClosePlatformSettings,
 } = useDirtyFormDialog(() => (platformSettingsVisible.value ? { ...platformSettingsForm } : null), {
   leave: 'omp-platform-settings-dirty-leave-dialog',
@@ -1251,7 +1380,13 @@ function openPlatformSettings(row: PlatformConnection) {
   markPlatformSettingsClean()
 }
 
-async function submitPlatformSettings() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function submitPlatformSettings(...args: Parameters<typeof submitPlatformSettingsInner>) {
+  await runPlatformSettingsSaving(async () => {
+    await submitPlatformSettingsInner(...args)
+  })
+}
+async function submitPlatformSettingsInner() {
   if (!platformSettingsTarget.value) return
   platformSettingsError.value = ''
   const payload = {
@@ -1308,6 +1443,8 @@ const {
   markClean: markPlatformMappingsClean,
   onClosed: onPlatformMappingsClosed,
   beforeClose: platformMappingsBeforeClose,
+  saving: platformMappingsSaving,
+  runSaving: runPlatformMappingsSaving,
   requestClose: requestClosePlatformMappings,
 } = useDirtyFormDialog(
   () => {
@@ -1368,12 +1505,20 @@ async function loadPlatformMappings() {
   const id = platformMappingsTarget.value.id
   if (realMode) {
     const client = getApiClient()
-    const [sku, location] = await Promise.all([
-      listOmpPlatformSkuMappings(client, id),
-      listOmpPlatformLocationMappings(client, id),
-    ])
-    platformSkuMappings.value = sku.map(platformSkuMappingFromDto)
-    platformLocationMappings.value = location.map(platformLocationMappingFromDto)
+    const isCurrent = mappingsLoadSeq.begin(() => platformMappingsTarget.value?.id === id)
+    // 深挖三十一轮：SKU/库位映射分面+序号（关开另一连接旧映射不串入）
+    const {
+      values: [sku, location],
+      errors,
+    } = await settleFaces(
+      [listOmpPlatformSkuMappings(client, id), listOmpPlatformLocationMappings(client, id)],
+      [null, null],
+    )
+    if (!isCurrent()) return
+    if (sku) platformSkuMappings.value = sku.map(platformSkuMappingFromDto)
+    if (location) platformLocationMappings.value = location.map(platformLocationMappingFromDto)
+    if (errors.length)
+      pageError.value = `映射加载失败：${errors.map((e) => pageErrorText(e)).join('；')}`
   } else {
     platformSkuMappings.value = listPlatformSkuMappingsLocal(id)
     platformLocationMappings.value = listPlatformLocationMappingsLocal(id)
@@ -1401,7 +1546,13 @@ async function openPlatformMappings(row: PlatformConnection) {
   }
 }
 
-async function submitPlatformSkuMapping() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function submitPlatformSkuMapping(...args: Parameters<typeof submitPlatformSkuMappingInner>) {
+  await runPlatformMappingsSaving(async () => {
+    await submitPlatformSkuMappingInner(...args)
+  })
+}
+async function submitPlatformSkuMappingInner() {
   if (!platformMappingsTarget.value) return
   platformMappingsError.value = ''
   const payload = {
@@ -1424,7 +1575,15 @@ async function submitPlatformSkuMapping() {
   }
 }
 
-async function submitPlatformLocationMapping() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function submitPlatformLocationMapping(
+  ...args: Parameters<typeof submitPlatformLocationMappingInner>
+) {
+  await runPlatformMappingsSaving(async () => {
+    await submitPlatformLocationMappingInner(...args)
+  })
+}
+async function submitPlatformLocationMappingInner() {
   if (!platformMappingsTarget.value) return
   platformMappingsError.value = ''
   const payload = {
@@ -1455,11 +1614,13 @@ const platformRunsTarget = ref<PlatformConnection | null>(null)
 const platformSyncRuns = ref<PlatformSyncRun[]>([])
 
 async function loadPlatformRuns() {
+  const isCurrentLoadPlatformRuns = loadPlatformRunsSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!platformRunsTarget.value) return
   const id = platformRunsTarget.value.id
   platformSyncRuns.value = realMode
     ? (await listOmpPlatformSyncRuns(getApiClient(), id)).map(platformSyncRunFromDto)
     : listPlatformSyncRunsLocal(id)
+  if (!isCurrentLoadPlatformRuns()) return
 }
 
 async function openPlatformRuns(row: PlatformConnection) {
@@ -1512,6 +1673,8 @@ const {
   markClean: markPlatformConfirmClean,
   onClosed: onPlatformConfirmClosed,
   beforeClose: platformConfirmBeforeClose,
+  saving: platformConfirmSaving,
+  runSaving: runPlatformConfirmSaving,
   requestClose: requestClosePlatformConfirm,
 } = useDirtyFormDialog(() => (platformConfirmVisible.value ? { ...platformConfirmForm } : null), {
   leave: 'omp-platform-confirm-dirty-leave-dialog',
@@ -1530,7 +1693,13 @@ function openPlatformConfirm(row: PlatformConnection) {
   markPlatformConfirmClean()
 }
 
-async function submitPlatformConfirm() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function submitPlatformConfirm(...args: Parameters<typeof submitPlatformConfirmInner>) {
+  await runPlatformConfirmSaving(async () => {
+    await submitPlatformConfirmInner(...args)
+  })
+}
+async function submitPlatformConfirmInner() {
   if (!platformConfirmTarget.value) return
   platformConfirmError.value = ''
   const payload = {
@@ -1555,6 +1724,7 @@ async function submitPlatformConfirm() {
 }
 
 async function loadAll() {
+  const isCurrentLoadAll = loadAllSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   pageError.value = ''
   // 深挖十七轮：各面独立加载、一面失败不拖死其余面（此前目录失败整页空白、
   // Promise.all 首错即弃其余呈现）；失败原文汇总落页内错误区。
@@ -1567,6 +1737,7 @@ async function loadAll() {
     loadMessages(),
     loadPlatformConnections(),
   ])
+  if (!isCurrentLoadAll()) return
   const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected')
   if (failures.length) {
     pageError.value = failures.map((f) => errorText(f.reason)).join('；')
@@ -2284,6 +2455,19 @@ onMounted(loadAll)
             </template>
           </el-table-column>
           <el-table-column prop="attempts" label="尝试次数" width="100" />
+          <el-table-column label="认领（发送中）" min-width="230">
+            <template #default="{ row }">
+              <span :data-testid="`omp-integration-message-claimed-by-${row.id}`">
+                {{
+                  integrationClaimState(row, claimNowMs) === 'NONE'
+                    ? '—'
+                    : integrationClaimState(row, claimNowMs) === 'UNREPORTED'
+                      ? '认领人未下发'
+                      : `${row.claimedBy} · 认领 ${fmtTime(row.claimedAtIso)} · 租约至 ${fmtTime(row.leaseUntilIso)}${integrationClaimState(row, claimNowMs) === 'LEASE_EXPIRED' ? '（租约已过期待回收）' : ''}`
+                }}
+              </span>
+            </template>
+          </el-table-column>
           <el-table-column label="最近错误" min-width="220">
             <template #default="{ row }">{{ row.lastError ?? '—' }}</template>
           </el-table-column>
@@ -2296,7 +2480,9 @@ onMounted(loadAll)
           <el-table-column label="操作" min-width="160" fixed="right">
             <template #default="{ row }">
               <el-button
-                v-if="row.direction === 'OUTBOUND' && row.status !== 'SENT'"
+                v-if="
+                  row.direction === 'OUTBOUND' && row.status !== 'SENT' && row.status !== 'SENDING'
+                "
                 link
                 type="primary"
                 :data-testid="`omp-integration-message-replay-${row.id}`"
@@ -2413,6 +2599,8 @@ onMounted(loadAll)
         <el-button
           type="primary"
           data-testid="omp-integration-create-confirm"
+          :loading="createSaving"
+          :disabled="createSaving"
           @click="submitCreate"
         >
           登记
@@ -2519,6 +2707,8 @@ onMounted(loadAll)
         <el-button
           type="primary"
           data-testid="omp-integration-settings-confirm"
+          :loading="settingsSaving"
+          :disabled="settingsSaving"
           @click="submitSettings"
         >
           保存
@@ -2729,6 +2919,8 @@ onMounted(loadAll)
         <el-button
           type="danger"
           data-testid="omp-integration-pool-reject-confirm"
+          :loading="poolRejectSaving"
+          :disabled="poolRejectSaving"
           @click="submitPoolReject"
         >
           确认拒绝
@@ -2870,6 +3062,8 @@ onMounted(loadAll)
         <el-button
           type="danger"
           data-testid="omp-integration-forecast-reject-confirm"
+          :loading="forecastRejectSaving"
+          :disabled="forecastRejectSaving"
           @click="submitForecastReject"
         >
           确认拒绝
@@ -2911,6 +3105,8 @@ onMounted(loadAll)
         <el-button
           type="primary"
           data-testid="omp-integration-resolve-confirm"
+          :loading="resolveSaving"
+          :disabled="resolveSaving"
           @click="submitResolve"
         >
           确认出清
@@ -2954,6 +3150,8 @@ onMounted(loadAll)
         <el-button
           type="primary"
           data-testid="omp-integration-exception-batch-confirm"
+          :loading="batchResolveSaving"
+          :disabled="batchResolveSaving"
           @click="submitBatchResolve"
         >
           确认批量出清
@@ -3106,6 +3304,8 @@ onMounted(loadAll)
         <el-button
           type="primary"
           data-testid="omp-platform-create-submit"
+          :loading="platformCreateSaving"
+          :disabled="platformCreateSaving"
           @click="submitPlatformCreate"
         >
           登记
@@ -3208,6 +3408,8 @@ onMounted(loadAll)
         <el-button
           type="primary"
           data-testid="omp-platform-token-submit"
+          :loading="platformTokenSaving"
+          :disabled="platformTokenSaving"
           @click="submitPlatformToken"
         >
           校验并接入
@@ -3302,6 +3504,8 @@ onMounted(loadAll)
         <el-button
           type="primary"
           data-testid="omp-platform-settings-submit"
+          :loading="platformSettingsSaving"
+          :disabled="platformSettingsSaving"
           @click="submitPlatformSettings"
         >
           保存
@@ -3366,6 +3570,8 @@ onMounted(loadAll)
         <el-button
           type="primary"
           data-testid="omp-platform-sku-mapping-submit"
+          :loading="platformMappingsSaving"
+          :disabled="platformMappingsSaving"
           @click="submitPlatformSkuMapping"
         >
           保存 SKU 映射
@@ -3414,6 +3620,8 @@ onMounted(loadAll)
         <el-button
           type="primary"
           data-testid="omp-platform-location-mapping-submit"
+          :loading="platformMappingsSaving"
+          :disabled="platformMappingsSaving"
           @click="submitPlatformLocationMapping"
         >
           保存位置映射
@@ -3527,6 +3735,8 @@ onMounted(loadAll)
         <el-button
           type="primary"
           data-testid="omp-platform-confirm-submit"
+          :loading="platformConfirmSaving"
+          :disabled="platformConfirmSaving"
           @click="submitPlatformConfirm"
         >
           确认发货

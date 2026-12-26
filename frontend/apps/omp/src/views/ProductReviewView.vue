@@ -19,7 +19,9 @@ import {
   type ProductRecord,
   pageErrorText,
 } from '@fleex/shared'
-import { useDirtyFormDialog } from '@fleex/ui-shell'
+import { useDirtyFormDialog, useRequestSeq } from '@fleex/ui-shell'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRealPendingSeq = useRequestSeq()
 
 /**
  * 产品审核（主数据簇接线包 2026-12-09，契约 OMP v1.0.13，TC-WP02-004）：
@@ -46,7 +48,12 @@ interface ReviewRow {
 }
 
 const products = ref<ProductRecord[]>(realMode ? [] : MOCK_PRODUCTS.map((p) => ({ ...p })))
-const customerName = (code: string) => MOCK_CUSTOMERS.find((c) => c.code === code)?.name ?? code
+/** 深挖三十轮：real 客户名走客户目录回读映射（目录失败回落 code，不显示演示名）；mock 沿演示目录 */
+const realCustomerNameByCode = ref<Map<string, string>>(new Map())
+const customerName = (code: string) =>
+  realMode
+    ? (realCustomerNameByCode.value.get(code) ?? code)
+    : (MOCK_CUSTOMERS.find((c) => c.code === code)?.name ?? code)
 const exemptCodes = new Set(MOCK_CUSTOMERS.filter((c) => c.productReviewExempt).map((c) => c.code))
 
 /** 待审核队列：仅非免审客户的产品（免审客户产品直接已审核，不入队） */
@@ -59,11 +66,22 @@ const realRows = ref<ReviewRow[]>([])
 const loadError = ref('')
 
 async function loadRealPending() {
+  const isCurrentLoadRealPending = loadRealPendingSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   try {
-    const [entries, customers] = await Promise.all([
+    // 深挖三十轮：产品与客户目录独立加载——目录失败只回落 code+明示，不拖死队列/不显演示名
+    const [productsResult, customersResult] = await Promise.allSettled([
       listOmpProducts(getApiClient()),
       listOmpCustomers(getApiClient()),
     ])
+    if (!isCurrentLoadRealPending()) return
+    if (productsResult.status === 'rejected') throw productsResult.reason
+    const entries = productsResult.value
+    const customers = customersResult.status === 'fulfilled' ? customersResult.value : []
+    realCustomerNameByCode.value = new Map(customers.map((c) => [c.code, c.name]))
+    const directoryError =
+      customersResult.status === 'rejected'
+        ? `客户目录加载失败：${pageErrorText(customersResult.reason)}（客户名回落代码显示）`
+        : ''
     const codeById = customerCodeDirectory(customers)
     const dim = (v: number | string | null) => (v === null ? null : Number(v))
     realRows.value = entries
@@ -83,8 +101,9 @@ async function loadRealPending() {
           record: null,
         }
       })
-    loadError.value = ''
+    loadError.value = directoryError
   } catch (error) {
+    if (!isCurrentLoadRealPending()) return
     const text = pageErrorText(error)
     loadError.value = `待审核队列加载失败：${text}`
   }
@@ -116,6 +135,8 @@ const {
   markClean: markRejectClean,
   onClosed: onRejectClosed,
   beforeClose: rejectBeforeClose,
+  saving: rejectSaving,
+  runSaving: runRejectSaving,
   requestClose: requestCloseReject,
 } = useDirtyFormDialog(() => (rejectDialog.visible ? { reason: rejectDialog.reason } : null), {
   leave: 'omp-product-review-reject-dirty-leave-dialog',
@@ -153,7 +174,13 @@ function openReject(row: ReviewRow) {
 }
 
 /** 驳回必填原因且 OMS 可见（TC-WP02-004）；驳回产品不得被入库单引用 */
-async function confirmReject() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function confirmReject(...args: Parameters<typeof confirmRejectInner>) {
+  await runRejectSaving(async () => {
+    await confirmRejectInner(...args)
+  })
+}
+async function confirmRejectInner() {
   const target = rejectDialog.target
   if (!target) return
   if (!rejectDialog.reason.trim()) return ElMessage.error('驳回必须填写原因')
@@ -302,6 +329,8 @@ async function confirmApprove(row: ReviewRow) {
         <el-button
           type="danger"
           data-testid="omp-product-review-dialog-confirm"
+          :loading="rejectSaving"
+          :disabled="rejectSaving"
           @click="confirmReject"
           >确认驳回</el-button
         >

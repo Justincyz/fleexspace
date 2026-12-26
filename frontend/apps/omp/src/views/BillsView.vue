@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { useDirtyFormDialog } from '@fleex/ui-shell'
+import { useDirtyFormDialog, useRequestSeq } from '@fleex/ui-shell'
 import { confirmBox } from '../confirm'
 import {
   BILL_STATUS_LABELS,
-  MOCK_BILLS,
+  peekMockBillDocNo,
   MOCK_CUSTOMERS,
-  MOCK_FEE_DOCUMENTS,
+  sharedMockBillingState,
   auditBill,
   auditOmpBill,
   billableGenericFeeRecordsLocal,
@@ -40,7 +40,10 @@ import {
   type FeeDocumentRecord,
   type GenericFeeRecord,
   pageErrorText,
+  settleFaces,
 } from '@fleex/shared'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRealCustomersSeq = useRequestSeq()
 
 /**
  * 应收账单：生成（汇集已计费费用单）→ 审核 → OMS 确认 → 核销；废弃回滚；
@@ -70,8 +73,19 @@ function disableFutureDate(date: Date): boolean {
   return date.getTime() > endOfToday.getTime()
 }
 
-const bills = ref<BillRecord[]>(realMode ? [] : structuredClone(MOCK_BILLS))
-const docs = ref<FeeDocumentRecord[]>(realMode ? [] : structuredClone(MOCK_FEE_DOCUMENTS))
+// mock 同账单例（深挖三十轮）：与费用页/成本对账同读一本账，mock 写
+// 回 store；real 模式不回写单例。跨 SPA 不可见为 mock 限制
+const billingState = sharedMockBillingState()
+const bills = ref<BillRecord[]>(realMode ? [] : billingState.bills)
+const docs = ref<FeeDocumentRecord[]>(realMode ? [] : billingState.feeDocuments)
+function setBills(rows: BillRecord[]) {
+  bills.value = rows
+  if (!realMode) billingState.bills = rows
+}
+function setDocs(rows: FeeDocumentRecord[]) {
+  docs.value = rows
+  if (!realMode) billingState.feeDocuments = rows
+}
 const realCustomers = ref<CustomerDto[]>([])
 const pageError = ref('')
 
@@ -83,7 +97,7 @@ function errorText(error: unknown): string {
 const genForm = reactive({
   /** mock = 客户代码；real = 客户数值 ID */
   customerKey: (realMode ? undefined : '5PAE001') as number | string | undefined,
-  docNo: 'BL-20261206-001',
+  docNo: peekMockBillDocNo(billingState),
   generateDate: todayString(),
 })
 const selectedDocs = ref<FeeDocumentRecord[]>([])
@@ -119,38 +133,64 @@ function onSelectionChange(rows: FeeDocumentRecord[]) {
   selectedDocs.value = rows
 }
 
-async function loadReal() {
+// 深挖三十轮：切客户请求序号——旧客户响应迟到不回写（防跨客户出账）
+let loadRealSeq = 0
+async function loadReal(): Promise<'ok' | 'failed' | 'stale'> {
   const customerId = typeof genForm.customerKey === 'number' ? genForm.customerKey : undefined
-  if (customerId === undefined) return
+  if (customerId === undefined) return 'stale'
+  const seq = ++loadRealSeq
+  const isCurrent = () => seq === loadRealSeq && genForm.customerKey === customerId
   const client = getApiClient()
   try {
-    const [billDtos, docDtos, gfDtos] = await Promise.all([
-      listOmpBills(client, customerId),
-      listOmpBillableDocuments(client, customerId),
-      listOmpBillableGenericFeeRecords(client, customerId),
-    ])
-    const directory = customerCodeDirectory(realCustomers.value)
-    bills.value = billDtos.map((dto) => billFromDto(dto, { customerCodeById: directory }))
-    docs.value = docDtos.map((dto) => billableDocumentFromDto(dto, { customerCodeById: directory }))
-    billableGenericFees.value = gfDtos.map((dto) =>
-      genericFeeRecordFromDto(dto, { customerCodeById: directory }),
+    // 深挖三十一轮：账单/可出账费用单/通用费用三面分面，单面失败其余照常
+    const {
+      values: [billDtos, docDtos, gfDtos],
+      errors,
+    } = await settleFaces(
+      [
+        listOmpBills(client, customerId),
+        listOmpBillableDocuments(client, customerId),
+        listOmpBillableGenericFeeRecords(client, customerId),
+      ],
+      [null, null, null],
     )
+    if (!isCurrent()) return 'stale'
+    const directory = customerCodeDirectory(realCustomers.value)
+    if (billDtos)
+      bills.value = billDtos.map((dto) => billFromDto(dto, { customerCodeById: directory }))
+    if (docDtos)
+      docs.value = docDtos.map((dto) =>
+        billableDocumentFromDto(dto, { customerCodeById: directory }),
+      )
+    if (gfDtos)
+      billableGenericFees.value = gfDtos.map((dto) =>
+        genericFeeRecordFromDto(dto, { customerCodeById: directory }),
+      )
     selectedDocs.value = []
     selectedGenericFees.value = []
-    pageError.value = ''
+    pageError.value = errors.length
+      ? `账单数据加载失败：${errors.map((e) => errorText(e)).join('；')}`
+      : ''
+    return errors.length ? 'failed' : 'ok'
   } catch (error) {
+    if (!isCurrent()) return 'stale'
     pageError.value = `账单数据加载失败：${errorText(error)}`
+    return 'failed'
   }
 }
 
 async function loadRealCustomers() {
+  const isCurrentLoadRealCustomers = loadRealCustomersSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   try {
     realCustomers.value = await listOmpCustomers(getApiClient())
+    if (!isCurrentLoadRealCustomers()) return
     if (genForm.customerKey === undefined && realCustomers.value.length > 0) {
       genForm.customerKey = realCustomers.value[0]!.id
     }
     await loadReal()
+    if (!isCurrentLoadRealCustomers()) return
   } catch (error) {
+    if (!isCurrentLoadRealCustomers()) return
     pageError.value = `客户目录加载失败：${errorText(error)}`
   }
 }
@@ -180,7 +220,18 @@ function validateGenerateDate(): boolean {
   return true
 }
 
+// 深挖三十轮：生成账单 busy 防重复提交
+const generateBusy = ref(false)
 async function runGenerate() {
+  if (generateBusy.value) return
+  generateBusy.value = true
+  try {
+    await runGenerateInner()
+  } finally {
+    generateBusy.value = false
+  }
+}
+async function runGenerateInner() {
   pageError.value = ''
   if (!validateGenerateDate()) return
   if (realMode) {
@@ -200,8 +251,14 @@ async function runGenerate() {
         genericFeeRecordIds: selectedGenericFees.value.map((r) => r.id),
         generateDate: genForm.generateDate,
       })
+      // 成功先清勾选再刷新；刷新失败明示已生成，防误判失败重复生成
+      selectedDocs.value = []
+      selectedGenericFees.value = []
       ElMessage.success(`账单 ${dto.docNo} 已生成，所选费用单与通用费用记录已转已出账`)
-      await loadReal()
+      const refreshed = await loadReal()
+      if (refreshed === 'failed') {
+        pageError.value = `账单 ${dto.docNo} 已生成，但刷新失败（${pageError.value}），请勿重复生成，可切换客户或刷新页面核对`
+      }
     } catch (error) {
       pageError.value = `账单生成失败：${errorText(error)}`
     }
@@ -209,15 +266,18 @@ async function runGenerate() {
   }
   try {
     const { bill, documents, genericFeeRecords } = generateBill({
+      state: billingState,
       docNo: genForm.docNo,
       customerCode: String(genForm.customerKey ?? ''),
       documents: selectedDocs.value,
       genericFeeRecords: selectedGenericFees.value,
       createdAtIso: `${genForm.generateDate}T00:00:00.000Z`,
     })
-    bills.value = [bill, ...bills.value]
+    setBills([bill, ...bills.value])
+    // 单号序号已递增：表单预填下一张，第二张不重号
+    genForm.docNo = peekMockBillDocNo(billingState)
     const updated = new Map(documents.map((d) => [d.docNo, d]))
-    docs.value = docs.value.map((d) => updated.get(d.docNo) ?? d)
+    setDocs(docs.value.map((d) => updated.get(d.docNo) ?? d))
     const updatedRecords = new Map(genericFeeRecords.map((r) => [r.id, r]))
     gfState.records = gfState.records.map((r) => updatedRecords.get(r.id) ?? r)
     selectedDocs.value = []
@@ -236,18 +296,24 @@ const {
   markClean: markWriteOffClean,
   onClosed: onWriteOffClosed,
   beforeClose: writeOffBeforeClose,
+  saving: writeOffSaving,
+  runSaving: runWriteOffSaving,
   requestClose: requestCloseWriteOff,
 } = useDirtyFormDialog(() => (writeOffVisible.value ? { amount: writeOffForm.amount } : null), {
   leave: 'omp-bill-writeoff-dirty-leave-dialog',
   close: 'omp-bill-writeoff-dirty-close-dialog',
 })
 const activeBill = ref<BillRecord | null>(null)
+/** 深挖三十轮：核销失败落弹窗内错误区（页级错误被 modal 遮） */
+const writeOffError = ref('')
 
 function replaceBill(next: BillRecord) {
-  bills.value = bills.value.map((b) =>
-    b.id === next.id
-      ? { ...next, feeDocNos: b.feeDocNos, genericFeeDocNos: b.genericFeeDocNos }
-      : b,
+  setBills(
+    bills.value.map((b) =>
+      b.id === next.id
+        ? { ...next, feeDocNos: b.feeDocNos, genericFeeDocNos: b.genericFeeDocNos }
+        : b,
+    ),
   )
 }
 
@@ -275,14 +341,21 @@ async function runAudit(bill: BillRecord) {
 
 function openWriteOff(bill: BillRecord) {
   activeBill.value = bill
+  writeOffError.value = ''
   writeOffForm.amount = ''
   writeOffVisible.value = true
   markWriteOffClean()
 }
-async function runWriteOff() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function runWriteOff(...args: Parameters<typeof runWriteOffInner>) {
+  await runWriteOffSaving(async () => {
+    await runWriteOffInner(...args)
+  })
+}
+async function runWriteOffInner() {
   const bill = activeBill.value
   if (!bill) return
-  pageError.value = ''
+  writeOffError.value = ''
   if (realMode) {
     try {
       const dto = await writeOffOmpBill(getApiClient(), bill.id, writeOffForm.amount || '0')
@@ -293,7 +366,7 @@ async function runWriteOff() {
       writeOffVisible.value = false
       ElMessage.success('核销已记录（核销状态与金额同步 OMS）')
     } catch (error) {
-      pageError.value = `账单核销失败：${errorText(error)}`
+      writeOffError.value = `账单核销失败：${errorText(error)}`
     }
     return
   }
@@ -303,7 +376,7 @@ async function runWriteOff() {
     writeOffVisible.value = false
     ElMessage.success('核销已记录（核销状态与金额同步 OMS）')
   } catch (e) {
-    ElMessage.error(pageErrorText(e))
+    writeOffError.value = `账单核销失败：${pageErrorText(e)}`
   }
 }
 
@@ -341,7 +414,7 @@ async function runDiscard(bill: BillRecord) {
     } = discardBill(bill, contained, containedRecords)
     replaceBill(discarded)
     const updated = new Map(documents.map((d) => [d.docNo, d]))
-    docs.value = docs.value.map((d) => updated.get(d.docNo) ?? d)
+    setDocs(docs.value.map((d) => updated.get(d.docNo) ?? d))
     const rolledBack = new Map(genericFeeRecords.map((r) => [r.id, r]))
     gfState.records = gfState.records.map((r) => rolledBack.get(r.id) ?? r)
     refreshMockBillableGenericFees()
@@ -377,18 +450,27 @@ async function runExport(bill: BillRecord) {
 const detail = ref<BillRecord | null>(null)
 const detailVisible = ref(false)
 const detailGenericFees = ref<GenericFeeRecord[]>([])
+/** 深挖三十轮：详情加载失败落弹窗内错误区；打开先清旧数据防串账单残留 */
+const detailError = ref('')
+let detailLoadSeq = 0
 async function openDetail(bill: BillRecord) {
-  detail.value = bill
+  const seq = ++detailLoadSeq
+  detailError.value = ''
+  detailGenericFees.value = []
+  detail.value = realMode ? { ...bill, feeDocNos: [], genericFeeDocNos: [] } : bill
   detailVisible.value = true
   if (!realMode) {
     detailGenericFees.value = gfState.records.filter((r) => r.billDocNo === bill.docNo)
     return
   }
   try {
+    // 深挖三十一轮评估保留原子：详情费用单/通用费用同账呈现，半面
+    // 呈现会误导核销判断（deep30 测试钉死失败不残留旧面），不分面
     const [docDtos, gfDtos] = await Promise.all([
       listOmpBillDocuments(getApiClient(), bill.id),
       listOmpBillGenericFeeRecords(getApiClient(), bill.id),
     ])
+    if (seq !== detailLoadSeq) return
     const feeDocNos = docDtos.map((d) => d.docNo)
     const directory = customerCodeDirectory(realCustomers.value)
     detailGenericFees.value = gfDtos.map((dto) =>
@@ -400,7 +482,8 @@ async function openDetail(bill: BillRecord) {
       b.id === bill.id ? { ...b, feeDocNos, genericFeeDocNos } : b,
     )
   } catch (error) {
-    pageError.value = `账单内费用单/通用费用记录加载失败：${errorText(error)}`
+    if (seq !== detailLoadSeq) return
+    detailError.value = `账单内费用单/通用费用记录加载失败：${errorText(error)}`
   }
 }
 </script>
@@ -461,7 +544,12 @@ async function openDetail(bill: BillRecord) {
           style="width: 200px"
           data-testid="omp-bill-docno-input"
         />
-        <el-button type="primary" data-testid="omp-bill-generate" @click="runGenerate"
+        <el-button
+          type="primary"
+          :loading="generateBusy"
+          :disabled="generateBusy"
+          data-testid="omp-bill-generate"
+          @click="runGenerate"
           >生成账单</el-button
         >
       </div>
@@ -562,6 +650,15 @@ async function openDetail(bill: BillRecord) {
     </el-table>
 
     <el-dialog v-model="detailVisible" title="账单详情" width="640px" data-testid="omp-bill-dialog">
+      <el-alert
+        v-if="detailError"
+        :title="detailError"
+        type="error"
+        show-icon
+        :closable="false"
+        style="margin-bottom: 12px"
+        data-testid="omp-bill-detail-error"
+      />
       <template v-if="detail">
         <p>
           {{ detail.docNo }} · {{ detail.customerCode }} · {{ BILL_STATUS_LABELS[detail.status] }} ·
@@ -615,6 +712,15 @@ async function openDetail(bill: BillRecord) {
       :before-close="writeOffBeforeClose"
       @closed="onWriteOffClosed"
     >
+      <el-alert
+        v-if="writeOffError"
+        :title="writeOffError"
+        type="error"
+        show-icon
+        :closable="false"
+        style="margin-bottom: 12px"
+        data-testid="omp-bill-writeoff-error"
+      />
       <el-form label-width="90px">
         <el-form-item label="核销金额">
           <el-input
@@ -633,6 +739,8 @@ async function openDetail(bill: BillRecord) {
         <el-button
           type="primary"
           data-testid="omp-bill-writeoff-dialog-confirm"
+          :loading="writeOffSaving"
+          :disabled="writeOffSaving"
           @click="runWriteOff"
           >确认核销</el-button
         >

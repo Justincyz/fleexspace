@@ -53,8 +53,13 @@ import {
   type ProductDirectoryEntryDto,
   pageErrorText,
 } from '@fleex/shared'
-import { useDirtyFormDialog } from '@fleex/ui-shell'
+import { useDirtyFormDialog, useRequestSeq } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadQueueSeq = useRequestSeq()
+const openDetailSeq = useRequestSeq()
+const refreshDetailIfOpenSeq = useRequestSeq()
+const refreshQueueAfterWriteSeq = useRequestSeq()
 
 /**
  * WMS 异常件处理（规格 §10.1 / §3.3 出库组；后端 WMS 异常件包 backend/README §25，
@@ -175,6 +180,7 @@ function showError(prefix: string, error: unknown) {
 }
 
 async function loadQueue() {
+  const isCurrentLoadQueue = loadQueueSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const warehouseId = currentWarehouseId.value
   if (warehouseId === undefined) {
     pageError.value =
@@ -210,6 +216,7 @@ async function loadQueue() {
       return null
     }),
   ])
+  if (!isCurrentLoadQueue()) return
   // 目录成功才替换、失败保留旧目录；错误落区（处置弹窗 / 登记弹窗）
   if (states) {
     dispStates.value = states
@@ -349,6 +356,8 @@ const {
   markClean: markRegisterClean,
   onClosed: onRegisterClosed,
   beforeClose: registerBeforeClose,
+  saving: registerSaving,
+  runSaving: runRegisterSaving,
   requestClose: requestCloseRegister,
 } = useDirtyFormDialog(
   () =>
@@ -390,7 +399,13 @@ function openRegister() {
   markRegisterClean()
 }
 
+// 深挖三十一轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
 async function submitRegister() {
+  await runRegisterSaving(async () => {
+    await submitRegisterInner()
+  })
+}
+async function submitRegisterInner() {
   // 落点库位必填：库位目录失败且未选落点时报根因拦截，不冒充「请选落点」、不发请求
   if (
     realMode &&
@@ -435,7 +450,7 @@ async function submitRegister() {
       markRegisterClean()
       registerDialog.visible = false
       ElMessage.success(`异常件已登记：${created.docNo}（落点必填，登记即入队并留痕）`)
-      await loadQueue()
+      await refreshQueueAfterWrite()
     } catch (error) {
       const text = pageErrorText(error)
       registerDialog.error = `登记失败：${text}`
@@ -481,6 +496,7 @@ const detailParcel = ref<ExceptionParcelRecord | null>(null)
 const detailError = ref('')
 
 async function openDetail(row: ExceptionQueueRow) {
+  const isCurrentOpenDetail = openDetailSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   detailError.value = ''
   detailParcel.value = null
   detailDrawer.visible = true
@@ -496,11 +512,13 @@ async function openDetail(row: ExceptionQueueRow) {
         registeredAtIso: row.registeredAtIso,
       })
     } catch (error) {
+      if (!isCurrentOpenDetail()) return
       const text = pageErrorText(error)
       detailError.value = `异常件详情加载失败：${text}`
     }
     return
   }
+  if (!isCurrentOpenDetail()) return
   detailParcel.value =
     mockParcels.value.find((p) => p.id === row.sourceId) ??
     mockParcels.value.find((p) => p.docNo === row.docNo) ??
@@ -510,9 +528,11 @@ async function openDetail(row: ExceptionQueueRow) {
 
 /** 动作成功后同步详情抽屉（同一件仍打开时刷新留痕） */
 async function refreshDetailIfOpen(row: ExceptionQueueRow) {
+  const isCurrentRefreshDetailIfOpen = refreshDetailIfOpenSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (detailDrawer.visible && detailParcel.value?.docNo === row.docNo) {
     await openDetail(row)
   }
+  if (!isCurrentRefreshDetailIfOpen()) return
 }
 
 // ---------------------------------------------------------------------------
@@ -537,33 +557,50 @@ async function runAction(
     parcel: ExceptionParcelRecord
   },
   failPrefix: string,
-) {
+): Promise<boolean> {
   if (realMode) {
     try {
       await realCall(Number(row.sourceId))
-      pageError.value = ''
-      await loadQueue()
-      await refreshDetailIfOpen(row)
     } catch (error) {
       showError(failPrefix, error)
+      return false
     }
-    return
+    // 深挖三十轮：写成功与刷新分账——成功事实独立返回，刷新失败明示
+    // 「已落服务端、列表刷新失败请手动刷新」，成功提示不依赖 !pageError
+    pageError.value = ''
+    await loadQueue()
+    if (pageError.value) {
+      pageError.value = `动作已落服务端、列表刷新失败请手动刷新（${pageError.value}）`
+    }
+    await refreshDetailIfOpen(row)
+    return true
   }
   const parcel = mockParcelOf(row)
-  if (!parcel) return
+  if (!parcel) return false
   const res = mockCall(parcel)
   if (!res.ok) {
     pageError.value = `${failPrefix}：${res.message}`
-    return
+    return false
   }
   pageError.value = ''
   replaceMockParcel(res.parcel)
   if (detailParcel.value?.id === res.parcel.id) detailParcel.value = res.parcel
   ElMessage.success(res.message)
+  return true
+}
+
+/** 写成功后刷新队列：失败明示已落服务端（登记/处置/销毁申请共用） */
+async function refreshQueueAfterWrite() {
+  const isCurrentRefreshQueueAfterWrite = refreshQueueAfterWriteSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
+  await loadQueue()
+  if (!isCurrentRefreshQueueAfterWrite()) return
+  if (pageError.value) {
+    pageError.value = `已落服务端、列表刷新失败请手动刷新（${pageError.value}）`
+  }
 }
 
 async function doMove(row: ExceptionQueueRow) {
-  await runAction(
+  const done = await runAction(
     row,
     (id) => moveWmsExceptionParcelToAbnormalZone(getApiClient(), id),
     (parcel) =>
@@ -573,11 +610,11 @@ async function doMove(row: ExceptionQueueRow) {
       }),
     '移入异常区失败',
   )
-  if (!pageError.value && realMode) ElMessage.success('已移入异常区（落点转系统虚拟库位）')
+  if (done && realMode) ElMessage.success('已移入异常区（落点转系统虚拟库位）')
 }
 
 async function doConvert(row: ExceptionQueueRow) {
-  await runAction(
+  const done = await runAction(
     row,
     (id) => convertWmsExceptionParcelToClaim(getApiClient(), id),
     (parcel) =>
@@ -588,12 +625,11 @@ async function doConvert(row: ExceptionQueueRow) {
       }),
     '转认领失败',
   )
-  if (!pageError.value && realMode)
-    ElMessage.success('已转认领并关闭（认领单承接，落点承接当前库位）')
+  if (done && realMode) ElMessage.success('已转认领并关闭（认领单承接，落点承接当前库位）')
 }
 
 async function doApproveDestruction(row: ExceptionQueueRow) {
-  await runAction(
+  const done = await runAction(
     row,
     (id) => approveWmsExceptionParcelDestruction(getApiClient(), id),
     (parcel) =>
@@ -603,11 +639,11 @@ async function doApproveDestruction(row: ExceptionQueueRow) {
       }),
     '销毁审批失败',
   )
-  if (!pageError.value && realMode) ElMessage.success('销毁审批通过，异常件已以销毁去向关闭')
+  if (done && realMode) ElMessage.success('销毁审批通过，异常件已以销毁去向关闭')
 }
 
 async function doRejectDestruction(row: ExceptionQueueRow) {
-  await runAction(
+  const done = await runAction(
     row,
     (id) => rejectWmsExceptionParcelDestruction(getApiClient(), id),
     (parcel) =>
@@ -617,7 +653,7 @@ async function doRejectDestruction(row: ExceptionQueueRow) {
       }),
     '销毁驳回失败',
   )
-  if (!pageError.value && realMode) ElMessage.success('销毁申请已驳回，异常件回待处理')
+  if (done && realMode) ElMessage.success('销毁申请已驳回，异常件回待处理')
 }
 
 // ---------------------------------------------------------------------------
@@ -653,6 +689,8 @@ const {
   markClean: markDispositionClean,
   onClosed: onDispositionClosed,
   beforeClose: dispositionBeforeClose,
+  saving: dispositionSaving,
+  runSaving: runDispositionSaving,
   requestClose: requestCloseDisposition,
 } = useDirtyFormDialog(
   () =>
@@ -682,7 +720,13 @@ function openDisposition(row: ExceptionQueueRow) {
   markDispositionClean()
 }
 
+// 深挖三十一轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
 async function submitDisposition() {
+  await runDispositionSaving(async () => {
+    await submitDispositionInner()
+  })
+}
+async function submitDispositionInner() {
   const row = dispositionRow
   if (!row) return
   // 处置状态集加载失败 / 未选去向：弹窗明示拦截，不发处置请求
@@ -713,7 +757,7 @@ async function submitDisposition() {
       dispositionDialog.visible = false
       pageError.value = ''
       ElMessage.success(`已确认处置并关闭（${dispositionLabel(code)}）`)
-      await loadQueue()
+      await refreshQueueAfterWrite()
       await refreshDetailIfOpen(row)
     } catch (error) {
       const text = pageErrorText(error)
@@ -768,6 +812,8 @@ const {
   markClean: markDestructionClean,
   onClosed: onDestructionClosed,
   beforeClose: destructionBeforeClose,
+  saving: destructionSaving,
+  runSaving: runDestructionSaving,
   requestClose: requestCloseDestruction,
 } = useDirtyFormDialog(
   () =>
@@ -789,7 +835,13 @@ function openDestruction(row: ExceptionQueueRow) {
   markDestructionClean()
 }
 
+// 深挖三十一轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
 async function submitDestruction() {
+  await runDestructionSaving(async () => {
+    await submitDestructionInner()
+  })
+}
+async function submitDestructionInner() {
   const row = destructionRow
   if (!row) return
   if (!destructionDialog.confirmed) {
@@ -808,7 +860,7 @@ async function submitDestruction() {
       destructionDialog.visible = false
       pageError.value = ''
       ElMessage.success('销毁申请已提交，进入待审批（DESTRUCTION_PENDING）')
-      await loadQueue()
+      await refreshQueueAfterWrite()
       await refreshDetailIfOpen(row)
     } catch (error) {
       const text = pageErrorText(error)
@@ -1163,6 +1215,8 @@ function gotoDiscrepancy() {
         <el-button
           type="primary"
           data-testid="wms-exceptions-register-confirm"
+          :loading="registerSaving"
+          :disabled="registerSaving"
           @click="submitRegister"
           >登记入队</el-button
         >
@@ -1369,8 +1423,9 @@ function gotoDiscrepancy() {
         >
         <el-button
           type="primary"
-          :disabled="!!dispositionStatesError"
+          :disabled="!!dispositionStatesError || dispositionSaving"
           data-testid="wms-exceptions-disposition-confirm"
+          :loading="dispositionSaving"
           @click="submitDisposition"
           >确认处置并关闭</el-button
         >
@@ -1425,6 +1480,8 @@ function gotoDiscrepancy() {
         <el-button
           type="danger"
           data-testid="wms-exceptions-destruction-confirm"
+          :loading="destructionSaving"
+          :disabled="destructionSaving"
           @click="submitDestruction"
           >提交销毁申请</el-button
         >

@@ -3,6 +3,8 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   createDirtyTracker,
+  currencyOptionsWith,
+  timeZoneOptionsWith,
   createLocationLocal,
   createOmpWarehouse,
   createOmpWarehouseZone,
@@ -28,9 +30,17 @@ import {
   type LocationRecord,
   type WarehouseRecord,
   type ZoneRecord,
+  settleFaces,
 } from '@fleex/shared'
-import { useDirtyDialogClose, useDirtyFormDialog, useDirtyLeaveGuard } from '@fleex/ui-shell'
+import {
+  useDirtyDialogClose,
+  useDirtyFormDialog,
+  useDirtyLeaveGuard,
+  useRequestSeq,
+} from '@fleex/ui-shell'
 import { confirmBox } from '../confirm'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRealWarehousesSeq = useRequestSeq()
 
 /**
  * 仓库管理（深挖九轮·前端 real 接线）：此前 real 模式仍纯 mock——列表呈现
@@ -42,6 +52,12 @@ import { confirmBox } from '../confirm'
 const realMode = isRealApiMode()
 const props = defineProps<{ tab?: 'warehouses' | 'locations' }>()
 const activeTab = ref(props.tab ?? 'warehouses')
+watch(
+  () => props.tab,
+  (tab) => {
+    if (tab) activeTab.value = tab
+  },
+)
 
 type WarehouseRow = WarehouseRecord & { id?: number }
 const warehouses = ref<WarehouseRow[]>(
@@ -50,15 +66,19 @@ const warehouses = ref<WarehouseRow[]>(
 const loadError = ref('')
 
 async function loadRealWarehouses() {
+  const isCurrentLoadRealWarehouses = loadRealWarehousesSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   try {
     const dtos = await listOmpWarehouses(getApiClient())
+    if (!isCurrentLoadRealWarehouses()) return
     warehouses.value = dtos.map(warehouseRecordFromDto)
     if (!warehouses.value.some((w) => w.code === selectedWarehouse.value)) {
       selectedWarehouse.value = warehouses.value[0]?.code ?? ''
     }
     loadError.value = ''
     await loadRealZonesLocations()
+    if (!isCurrentLoadRealWarehouses()) return
   } catch (error) {
+    if (!isCurrentLoadRealWarehouses()) return
     loadError.value = `仓库列表加载失败：${pageErrorText(error)}`
   }
 }
@@ -88,8 +108,12 @@ useDirtyLeaveGuard(
   'omp-warehouse-dirty-leave-dialog',
 )
 // 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
-const { beforeClose: warehouseBeforeClose, requestClose: requestCloseWarehouse } =
-  useDirtyDialogClose(isWarehouseDirty, 'omp-warehouse-dirty-close-dialog')
+const {
+  beforeClose: warehouseBeforeClose,
+  saving: warehouseSaving,
+  runSaving: runWarehouseSaving,
+  requestClose: requestCloseWarehouse,
+} = useDirtyDialogClose(isWarehouseDirty, 'omp-warehouse-dirty-close-dialog')
 
 function openCreate() {
   editingCode.value = null
@@ -113,7 +137,13 @@ function openEdit(row: WarehouseRow) {
   warehouseDirtyTracker.markClean(form)
 }
 
-async function saveWarehouse() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function saveWarehouse(...args: Parameters<typeof saveWarehouseInner>) {
+  await runWarehouseSaving(async () => {
+    await saveWarehouseInner(...args)
+  })
+}
+async function saveWarehouseInner() {
   if (editingCode.value === null) {
     if (!form.code.trim()) return ElMessage.error('仓库编码不能为空')
     if (!form.name.trim()) return ElMessage.error('仓库名称不能为空')
@@ -207,8 +237,10 @@ const locations = computed<LocationRecord[]>(() =>
     : mockLocations.value.filter((l) => l.warehouseCode === selectedWarehouse.value),
 )
 
+const zonesLoadSeq = useRequestSeq()
 async function loadRealZonesLocations() {
   const warehouse = warehouses.value.find((w) => w.code === selectedWarehouse.value)
+  const isCurrent = zonesLoadSeq.begin(() => selectedWarehouse.value === warehouse?.code)
   if (!warehouse?.id) {
     realZones.value = []
     realLocations.value = []
@@ -216,6 +248,7 @@ async function loadRealZonesLocations() {
   }
   try {
     const zoneDtos = await listOmpWarehouseZones(getApiClient(), warehouse.id)
+    if (!isCurrent()) return
     realZones.value = zoneDtos.map((z) => ({
       id: String(z.id),
       warehouseCode: warehouse.code,
@@ -226,17 +259,26 @@ async function loadRealZonesLocations() {
       enabled: z.enabled,
       system: z.systemVirtual,
     }))
-    const perZone = await Promise.all(
+    // 深挖三十一轮：逐库区分面——一区库位失败不灭其余区库位，错误明示
+    const { values: perZone, errors: zoneErrors } = await settleFaces(
       zoneDtos.map(async (z) => ({
         zone: z,
         locations: await listOmpZoneLocations(getApiClient(), z.id),
       })),
+      zoneDtos.map((z) => ({
+        zone: z,
+        locations: [] as Awaited<ReturnType<typeof listOmpZoneLocations>>,
+      })),
     )
-    realLocations.value = perZone.flatMap(({ zone, locations: locs }) =>
-      locs.map((l) => ({
+    if (!isCurrent()) return
+    if (zoneErrors.length) {
+      loadError.value = `库区/库位加载失败：${zoneErrors.map((e) => pageErrorText(e)).join('；')}`
+    }
+    realLocations.value = perZone.flatMap((pz) =>
+      (pz?.locations ?? []).map((l) => ({
         id: String(l.id),
         warehouseCode: warehouse.code,
-        zoneCode: zone.code,
+        zoneCode: pz!.zone.code,
         code: l.code,
         enabled: l.enabled,
         system: l.systemVirtual,
@@ -262,6 +304,8 @@ const {
   markClean: markZoneClean,
   onClosed: onZoneClosed,
   beforeClose: zoneBeforeClose,
+  saving: zoneSaving,
+  runSaving: runZoneSaving,
   requestClose: requestCloseZone,
 } = useDirtyFormDialog(() => (zoneDialogVisible.value ? { ...zoneForm } : null), {
   leave: 'omp-warehouse-zone-dirty-leave-dialog',
@@ -272,6 +316,8 @@ const {
   markClean: markLocationClean,
   onClosed: onLocationClosed,
   beforeClose: locationBeforeClose,
+  saving: locationSaving,
+  runSaving: runLocationSaving,
   requestClose: requestCloseLocation,
 } = useDirtyFormDialog(() => (locationDialogVisible.value ? { ...locationForm } : null), {
   leave: 'omp-warehouse-location-dirty-leave-dialog',
@@ -284,7 +330,13 @@ function openCreateZone() {
   markZoneClean()
 }
 
-async function saveZone() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function saveZone(...args: Parameters<typeof saveZoneInner>) {
+  await runZoneSaving(async () => {
+    await saveZoneInner(...args)
+  })
+}
+async function saveZoneInner() {
   if (!zoneForm.code.trim()) return ElMessage.error('库区编码不能为空')
   if (realMode) {
     const warehouse = warehouses.value.find((w) => w.code === selectedWarehouse.value)
@@ -322,7 +374,13 @@ function openCreateLocation() {
   markLocationClean()
 }
 
-async function saveLocation() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function saveLocation(...args: Parameters<typeof saveLocationInner>) {
+  await runLocationSaving(async () => {
+    await saveLocationInner(...args)
+  })
+}
+async function saveLocationInner() {
   if (!locationForm.zoneCode) return ElMessage.error('请选择所属库区')
   if (!locationForm.code.trim()) return ElMessage.error('库位编码不能为空')
   if (realMode) {
@@ -479,6 +537,14 @@ async function deleteLocation(row: LocationRecord) {
             >新建库位</el-button
           >
         </div>
+        <el-alert
+          v-if="realMode"
+          type="warning"
+          :closable="false"
+          style="margin-bottom: 12px"
+          title="库区/库位启停无服务端端点，real 模式启停开关已禁用，当前状态以服务端回读为准。"
+          data-testid="omp-warehouse-zone-location-real-note"
+        />
         <h3 class="section-title">库区</h3>
         <el-table :data="zones" border data-testid="omp-warehouse-zones-table">
           <el-table-column prop="code" label="库区编码" width="170" />
@@ -493,7 +559,7 @@ async function deleteLocation(row: LocationRecord) {
             <template #default="{ row }">
               <el-switch
                 v-model="row.enabled"
-                :disabled="row.system"
+                :disabled="row.system || realMode"
                 :data-testid="`omp-warehouse-zone-row-enabled-${row.code}`"
               />
             </template>
@@ -524,7 +590,7 @@ async function deleteLocation(row: LocationRecord) {
             <template #default="{ row }">
               <el-switch
                 v-model="row.enabled"
-                :disabled="row.system"
+                :disabled="row.system || realMode"
                 :data-testid="`omp-warehouse-location-row-enabled-${row.code}`"
               />
             </template>
@@ -565,7 +631,11 @@ async function deleteLocation(row: LocationRecord) {
           <el-input v-model="form.name" data-testid="omp-warehouse-name-input" />
         </el-form-item>
         <el-form-item label="类型">
-          <el-select v-model="form.type" data-testid="omp-warehouse-type-select">
+          <el-select
+            v-model="form.type"
+            :disabled="editingCode !== null || realMode"
+            data-testid="omp-warehouse-type-select"
+          >
             <el-option label="自营仓" value="自营仓" />
             <el-option label="代理仓" value="代理仓" />
           </el-select>
@@ -576,24 +646,40 @@ async function deleteLocation(row: LocationRecord) {
             :disabled="editingCode !== null"
             data-testid="omp-warehouse-currency-select"
           >
-            <el-option label="USD" value="USD" />
-            <el-option label="EUR" value="EUR" />
-            <el-option label="CNY" value="CNY" />
+            <el-option
+              v-for="o in currencyOptionsWith(form.currency)"
+              :key="o.value"
+              :label="o.label"
+              :value="o.value"
+            />
           </el-select>
         </el-form-item>
         <el-form-item label="时区">
           <el-select v-model="form.timeZone" data-testid="omp-warehouse-timezone-select">
-            <el-option label="America/Los_Angeles" value="America/Los_Angeles" />
-            <el-option label="America/New_York" value="America/New_York" />
-            <el-option label="Europe/Berlin" value="Europe/Berlin" />
-            <el-option label="Asia/Shanghai" value="Asia/Shanghai" />
+            <el-option
+              v-for="o in timeZoneOptionsWith(form.timeZone)"
+              :key="o.value"
+              :label="o.label"
+              :value="o.value"
+            />
           </el-select>
         </el-form-item>
         <el-form-item label="发货地址">
           <el-input v-model="form.address" data-testid="omp-warehouse-address-input" />
         </el-form-item>
         <el-form-item label="启用">
-          <el-switch v-model="form.enabled" data-testid="omp-warehouse-enabled-switch" />
+          <el-switch
+            v-model="form.enabled"
+            :disabled="realMode && editingCode === null"
+            data-testid="omp-warehouse-enabled-switch"
+          />
+          <span
+            v-if="realMode && editingCode === null"
+            class="note"
+            data-testid="omp-warehouse-enabled-real-note"
+          >
+            新建仓库 enabled 不下发服务端（默认启用），开关已禁用；类型同不下发（一期固定自营仓）。
+          </span>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -602,7 +688,12 @@ async function deleteLocation(row: LocationRecord) {
           @click="requestCloseWarehouse(() => (dialogVisible = false))"
           >取消</el-button
         >
-        <el-button type="primary" data-testid="omp-warehouse-dialog-confirm" @click="saveWarehouse"
+        <el-button
+          type="primary"
+          data-testid="omp-warehouse-dialog-confirm"
+          :loading="warehouseSaving"
+          :disabled="warehouseSaving"
+          @click="saveWarehouse"
           >保存</el-button
         >
       </template>
@@ -633,7 +724,12 @@ async function deleteLocation(row: LocationRecord) {
           @click="requestCloseZone(() => (zoneDialogVisible = false))"
           >取消</el-button
         >
-        <el-button type="primary" data-testid="omp-warehouse-zone-dialog-confirm" @click="saveZone"
+        <el-button
+          type="primary"
+          data-testid="omp-warehouse-zone-dialog-confirm"
+          :loading="zoneSaving"
+          :disabled="zoneSaving"
+          @click="saveZone"
           >保存</el-button
         >
       </template>
@@ -670,6 +766,8 @@ async function deleteLocation(row: LocationRecord) {
         <el-button
           type="primary"
           data-testid="omp-warehouse-location-dialog-confirm"
+          :loading="locationSaving"
+          :disabled="locationSaving"
           @click="saveLocation"
           >保存</el-button
         >

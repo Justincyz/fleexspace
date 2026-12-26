@@ -14,8 +14,11 @@ import {
   pageErrorText,
   type ClaimRecord,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 import { useMenuGate } from '../menu-gate'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRealClaimsSeq = useRequestSeq()
 
 /**
  * 入库认领（OMS 客户视图）：与 WMS 到仓扫描页同源。
@@ -50,6 +53,7 @@ function claimCtx() {
 }
 
 async function loadRealClaims() {
+  const isCurrentLoadRealClaims = loadRealClaimsSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const customerId = sessionContext().customerId
   if (customerId === undefined) {
     loadError.value = '会话上下文缺失：会话装配无 customerId（请重新登录），无法加载认领单'
@@ -57,9 +61,11 @@ async function loadRealClaims() {
   }
   try {
     const dtos = await listOmsClaims(getApiClient(), customerId)
+    if (!isCurrentLoadRealClaims()) return
     claims.value = dtos.map((dto) => claimFromDto(dto, claimCtx()))
     loadError.value = ''
   } catch (error) {
+    if (!isCurrentLoadRealClaims()) return
     loadError.value = `认领单加载失败：${pageErrorText(error)}`
   }
 }

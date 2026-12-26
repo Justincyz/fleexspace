@@ -2,8 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
-  MOCK_WAREHOUSES,
-  createLocalPdaDeviceStore,
+  MOCK_PDA_WAREHOUSES,
+  sharedLocalPdaDeviceStore,
   disableOmpPdaDevice,
   enableOmpPdaDevice,
   encodeQrMatrix,
@@ -18,7 +18,10 @@ import {
   type PdaDeviceRecord,
   type WarehouseDto,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
 import { confirmBox } from '../confirm'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadDevicesSeq = useRequestSeq()
 
 /**
  * OMP PDA 设备管理页（backend §128，契约 OMP v1.0.52）：绑定令牌签发
@@ -28,12 +31,14 @@ import { confirmBox } from '../confirm'
  * PDA 权限节点未登记不臆造、服务端逐接口拦截）；mock 本地引擎同语义。
  */
 const realMode = isRealApiMode()
-const store = createLocalPdaDeviceStore()
+// mock PDA 仓单例（深挖三十轮）：停用/启用/签发登记离页再进不回种子
+const store = sharedLocalPdaDeviceStore()
 const realWarehouses = ref<WarehouseDto[]>([])
 const warehouseOptions = computed(() =>
   realMode
     ? realWarehouses.value.map((w) => ({ id: w.id, label: `${w.code} ${w.name}` }))
-    : Object.values(MOCK_WAREHOUSES).map((w, i) => ({ id: i + 1, label: `${w.code} ${w.name}` })),
+    : // 仓库 id 显式带在种子仓记录上，不靠对象顺序硬编码
+      MOCK_PDA_WAREHOUSES.map((w) => ({ id: w.id, label: `${w.code} ${w.name}` })),
 )
 const warehouseLabel = (id: number) =>
   warehouseOptions.value.find((w) => w.id === id)?.label ?? `仓库 ${id}`
@@ -45,17 +50,22 @@ const total = ref(0)
 const currentPage = ref(1)
 const pageSize = ref(20)
 const error = ref('')
+/** 深挖二十八轮：仓库目录错误独立区，loadDevices 清主错误时不连带清掉 */
+const directoryError = ref('')
 
 async function loadDevices() {
+  const isCurrentLoadDevices = loadDevicesSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   error.value = ''
   const filter = { warehouseId: filterWarehouseId.value, enabled: filterEnabled.value }
   try {
     const page = realMode
       ? await listOmpPdaDevices(getApiClient(), filter, currentPage.value - 1, pageSize.value)
       : listPdaDevicesLocal(store, filter, currentPage.value - 1, pageSize.value)
+    if (!isCurrentLoadDevices()) return
     devices.value = page.items
     total.value = page.total
   } catch (e) {
+    if (!isCurrentLoadDevices()) return
     error.value = `设备列表加载失败：${pageErrorText(e)}`
     devices.value = []
     total.value = 0
@@ -156,7 +166,7 @@ onMounted(async () => {
     try {
       realWarehouses.value = await listOmpWarehouses(getApiClient())
     } catch (e) {
-      error.value = `仓库目录加载失败：${pageErrorText(e)}`
+      directoryError.value = `仓库目录加载失败：${pageErrorText(e)}`
     }
   }
   issueWarehouseId.value = warehouseOptions.value[0]?.id
@@ -174,12 +184,7 @@ onMounted(async () => {
           style="width: 240px"
           data-testid="omp-pda-devices-issue-warehouse-select"
         >
-          <el-option
-            v-for="w in warehouseOptions"
-            :key="w.id"
-            :label="w.label"
-            :value="w.id"
-          />
+          <el-option v-for="w in warehouseOptions" :key="w.id" :label="w.label" :value="w.id" />
         </el-select>
       </el-form-item>
       <el-form-item>
@@ -204,12 +209,7 @@ onMounted(async () => {
           data-testid="omp-pda-devices-warehouse-select"
           @change="applyFilters"
         >
-          <el-option
-            v-for="w in warehouseOptions"
-            :key="w.id"
-            :label="w.label"
-            :value="w.id"
-          />
+          <el-option v-for="w in warehouseOptions" :key="w.id" :label="w.label" :value="w.id" />
         </el-select>
       </el-form-item>
       <el-form-item label="状态">
@@ -229,6 +229,14 @@ onMounted(async () => {
         <el-button data-testid="omp-pda-devices-query" @click="applyFilters">查询</el-button>
       </el-form-item>
     </el-form>
+    <el-alert
+      v-if="directoryError"
+      type="error"
+      :closable="false"
+      style="margin-bottom: 12px"
+      :title="directoryError"
+      data-testid="omp-pda-devices-directory-error"
+    />
     <el-alert
       v-if="error"
       type="error"

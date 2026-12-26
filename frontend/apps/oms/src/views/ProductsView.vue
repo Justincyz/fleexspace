@@ -27,8 +27,15 @@ import {
   createDirtyTracker,
   pageErrorText,
 } from '@fleex/shared'
-import { useDirtyDialogClose, useDirtyFormDialog, useDirtyLeaveGuard } from '@fleex/ui-shell'
+import {
+  useDirtyDialogClose,
+  useDirtyFormDialog,
+  useDirtyLeaveGuard,
+  useRequestSeq,
+} from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRealProductsSeq = useRequestSeq()
 
 /**
  * 产品管理（主数据簇接线包 2026-12-09，契约 OMS v1.0.13 / OMP v1.0.13）：
@@ -53,15 +60,18 @@ const products = ref<ProductRecord[]>(realMode ? [] : MOCK_PRODUCTS.map((p) => (
 const loadError = ref('')
 
 async function loadRealProducts() {
+  const isCurrentLoadRealProducts = loadRealProductsSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (apiContext.value.customerId === undefined) {
     loadError.value = '会话上下文缺失：会话装配无 customerId（请重新登录），无法加载产品列表'
     return
   }
   try {
     const dtos = await listOmsProducts(getApiClient(), apiContext.value.customerId)
+    if (!isCurrentLoadRealProducts()) return
     products.value = dtos.map((dto) => omsProductFromDto(dto, { customerCode: customerCode.value }))
     loadError.value = ''
   } catch (error) {
+    if (!isCurrentLoadRealProducts()) return
     const text = pageErrorText(error)
     loadError.value = `产品列表加载失败：${text}`
   }
@@ -111,10 +121,12 @@ useDirtyLeaveGuard(
   'oms-products-dirty-leave-dialog',
 )
 // 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
-const { beforeClose: productBeforeClose, requestClose: requestCloseProduct } = useDirtyDialogClose(
-  isProductDialogDirty,
-  'oms-products-dirty-close-dialog',
-)
+const {
+  beforeClose: productBeforeClose,
+  saving: productSaving,
+  runSaving: runProductSaving,
+  requestClose: requestCloseProduct,
+} = useDirtyDialogClose(isProductDialogDirty, 'oms-products-dirty-close-dialog')
 
 function openCreate() {
   editingId.value = null
@@ -167,7 +179,13 @@ function formPayload(): OmsProductSavePayload {
   }
 }
 
+// 深挖三十一轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
 async function saveProduct() {
+  await runProductSaving(async () => {
+    await saveProductInner()
+  })
+}
+async function saveProductInner() {
   const errors = validateProduct(form)
   if (errors.length) return ElMessage.error(errors[0])
   if (realMode) {
@@ -309,6 +327,8 @@ const {
   markClean: markComboClean,
   onClosed: onComboClosed,
   beforeClose: comboBeforeClose,
+  saving: comboSaving,
+  runSaving: runComboSaving,
   requestClose: requestCloseCombo,
 } = useDirtyFormDialog(
   () =>
@@ -333,7 +353,13 @@ function openComboCreate() {
   markComboClean()
 }
 
+// 深挖三十一轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
 async function saveCombo() {
+  await runComboSaving(async () => {
+    await saveComboInner()
+  })
+}
+async function saveComboInner() {
   if (!comboForm.sku.trim()) return ElMessage.error('SKU 不能为空')
   if (!comboForm.name.trim()) return ElMessage.error('产品名称不能为空')
   const components = comboForm.components.filter((c) => c.productId && c.qtyPerCombo > 0)
@@ -646,7 +672,12 @@ function statusTagType(status: ProductStatus): 'success' | 'warning' | 'danger' 
           @click="requestCloseProduct(() => (dialogVisible = false))"
           >取消</el-button
         >
-        <el-button type="primary" data-testid="oms-products-dialog-confirm" @click="saveProduct"
+        <el-button
+          type="primary"
+          data-testid="oms-products-dialog-confirm"
+          :loading="productSaving"
+          :disabled="productSaving"
+          @click="saveProduct"
           >保存</el-button
         >
       </template>
@@ -713,7 +744,12 @@ function statusTagType(status: ProductStatus): 'success' | 'warning' | 'danger' 
           @click="requestCloseCombo(() => (comboDialog = false))"
           >取消</el-button
         >
-        <el-button type="primary" data-testid="oms-products-combo-dialog-confirm" @click="saveCombo"
+        <el-button
+          type="primary"
+          data-testid="oms-products-combo-dialog-confirm"
+          :loading="comboSaving"
+          :disabled="comboSaving"
+          @click="saveCombo"
           >创建</el-button
         >
       </template>

@@ -15,6 +15,9 @@ import {
   type WarningMessageRecord,
   pageErrorText,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadSeq = useRequestSeq()
 
 /**
  * 预警消息：余额预警/方案到期等事件的真实落点（领星该列表恒 0 为套餐机器人缺陷，
@@ -60,6 +63,7 @@ function resolveCustomerId(): number | undefined {
 }
 
 async function load() {
+  const isCurrentLoad = loadSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!realMode) {
     const customer = filters.customer.trim()
     warnings.value = structuredClone(MOCK_WARNING_MESSAGES).filter(
@@ -88,6 +92,7 @@ async function load() {
         return null
       }),
     ])
+    if (!isCurrentLoad()) return
     if (customers) {
       customerDirectory.value = customerCodeDirectory(customers)
       setDirectoryError('customers', null)
@@ -95,6 +100,7 @@ async function load() {
     if (!dtos) throw mainError
     warnings.value = dtos.map((dto) => warningEventToRecord(dto, customerDirectory.value))
   } catch (error) {
+    if (!isCurrentLoad()) return
     loadError.value = pageErrorText(error)
     ElMessage.error(loadError.value)
   }

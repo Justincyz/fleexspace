@@ -21,7 +21,10 @@ import {
   type WmsQueueRow,
   pageErrorText,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadListsSeq = useRequestSeq()
 
 /**
  * WMS 一件代发待处理列表（第 4 波 #28）+ 已出库列表（#33，initialTab=shipped）：
@@ -111,6 +114,7 @@ async function onExpandChange(row: WmsQueueRow, expandedRows: WmsQueueRow[]) {
 
 /** real 模式队列 + 已出库双列表回读（挂载与壳层切仓共用；切仓先清行级详情缓存防跨仓串面） */
 async function loadLists() {
+  const isCurrentLoadLists = loadListsSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!realMode) return
   detailRows.value = {}
   detailFailed.value = {}
@@ -124,6 +128,7 @@ async function loadLists() {
     setDirectoryError('customers', `客户目录加载失败：${pageErrorText(error)}`)
     return null
   })
+  if (!isCurrentLoadLists()) return
   if (customers) {
     customerDirectory.value = customerCodeDirectory(customers)
     setDirectoryError('customers', null)
@@ -131,20 +136,24 @@ async function loadLists() {
   const directory = customerDirectory.value
   try {
     const dtos = await listWmsProcessingQueue(client, warehouseId)
+    if (!isCurrentLoadLists()) return
     realRows.value = dtos.map((dto) =>
       wmsQueueRowFromDto(dto, { warehouseCode: warehouseCode.value, customerCodeById: directory }),
     )
   } catch (error) {
+    if (!isCurrentLoadLists()) return
     const text = pageErrorText(error)
     loadError.value = `处理队列加载失败：${text}`
     ElMessage.error(loadError.value)
   }
   try {
     const shippedDtos = await listWmsOutboundOrders(client, warehouseId, WMS_STATUS_TO_API.shipped)
+    if (!isCurrentLoadLists()) return
     realShippedRows.value = shippedDtos.map((dto) =>
       wmsQueueRowFromDto(dto, { warehouseCode: warehouseCode.value, customerCodeById: directory }),
     )
   } catch (error) {
+    if (!isCurrentLoadLists()) return
     const text = pageErrorText(error)
     loadError.value = `已出库列表加载失败：${text}`
     ElMessage.error(loadError.value)
@@ -190,6 +199,35 @@ const counts = computed(() => {
 })
 const filterCustomer = ref('')
 const filterChannel = ref('')
+/**
+ * 深挖三十轮：real 渠道筛选选项由当前行集 distinct 渠道码派生，
+ * 不再呈 mock 渠道码静默筛空表；mock 保持演示渠道集。
+ */
+const channelOptions = computed(() => {
+  if (!realMode) {
+    return [
+      { label: '辰狮 USPS', value: 'ch-chenshi-usps' },
+      { label: '鲸达通 GOFO', value: 'ch-jdt-gofo' },
+      { label: '无需物流服务', value: 'ch-no-service' },
+    ]
+  }
+  const codes = [
+    ...new Set(
+      [...realRows.value, ...realShippedRows.value].map((r) => r.channelCode).filter((c) => c),
+    ),
+  ].sort()
+  return codes.map((code) => ({ label: channelName(code), value: code }))
+})
+watch(channelOptions, (options) => {
+  if (
+    realMode &&
+    filterChannel.value &&
+    options.length > 0 &&
+    !options.some((o) => o.value === filterChannel.value)
+  ) {
+    filterChannel.value = ''
+  }
+})
 const visible = computed<WmsQueueRow[]>(() => {
   if (tab.value === 'shipped') return shippedRows.value
   return activeRows.value.filter(
@@ -254,9 +292,12 @@ function batchManualWave() {
         style="width: 220px"
         data-testid="wms-outbound-pending-channel-select"
       >
-        <el-option label="辰狮 USPS" value="ch-chenshi-usps" />
-        <el-option label="鲸达通 GOFO" value="ch-jdt-gofo" />
-        <el-option label="无需物流服务" value="ch-no-service" />
+        <el-option
+          v-for="opt in channelOptions"
+          :key="opt.value"
+          :label="opt.label"
+          :value="opt.value"
+        />
       </el-select>
       <el-button
         type="primary"

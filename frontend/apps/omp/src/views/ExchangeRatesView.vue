@@ -23,8 +23,11 @@ import {
   type ExchangeRateRecord,
   pageErrorText,
 } from '@fleex/shared'
-import { useDirtyFormDialog } from '@fleex/ui-shell'
+import { useDirtyFormDialog, useRequestSeq } from '@fleex/ui-shell'
 import { session } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRatesSeq = useRequestSeq()
+const loadLogsSeq = useRequestSeq()
 
 /**
  * 汇率管理（系统设置 · TC-WP01-014 汇率腿，契约 OMP v1.0.20；后端 §62）：
@@ -78,14 +81,17 @@ const rows = computed<ExchangeRateRecord[]>(() =>
 )
 
 async function loadRates() {
+  const isCurrentLoadRates = loadRatesSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!realMode) return
   try {
     const list = await listOmpExchangeRates(
       getApiClient(),
       appliedKeyword.value.trim() || undefined,
     )
+    if (!isCurrentLoadRates()) return
     serverRows.value = list.map(dtoToRecord)
   } catch (error) {
+    if (!isCurrentLoadRates()) return
     pageError.value = errorText(error)
   }
 }
@@ -114,6 +120,8 @@ const {
   markClean: markRateClean,
   onClosed: onRateClosed,
   beforeClose: rateBeforeClose,
+  saving: rateSaving,
+  runSaving: runRateSaving,
   requestClose: requestCloseRate,
 } = useDirtyFormDialog(
   () => (dialogVisible.value ? { ...form } : null),
@@ -152,7 +160,13 @@ const mockLogs = ref<AuditLogRecord[]>(
 )
 
 const saving = ref(false)
-async function saveRate() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function saveRate(...args: Parameters<typeof saveRateInner>) {
+  await runRateSaving(async () => {
+    await saveRateInner(...args)
+  })
+}
+async function saveRateInner() {
   if (saving.value) return
   saving.value = true
   dialogError.value = ''
@@ -283,6 +297,7 @@ function dtoToLogRecord(dto: {
 }
 
 async function loadLogs() {
+  const isCurrentLoadLogs = loadLogsSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   logError.value = ''
   try {
     if (realMode) {
@@ -312,7 +327,9 @@ async function loadLogs() {
       logRows.value = result.items
       logTotal.value = result.total
     }
+    if (!isCurrentLoadLogs()) return
   } catch (error) {
+    if (!isCurrentLoadLogs()) return
     logError.value = `操作日志加载失败：${errorText(error)}`
   }
 }
@@ -463,8 +480,8 @@ function resetLogFilters() {
         </el-button>
         <el-button
           type="primary"
-          :loading="saving"
-          :disabled="saving"
+          :loading="saving || rateSaving"
+          :disabled="saving || rateSaving"
           data-testid="omp-exchange-rates-dialog-confirm"
           @click="saveRate"
         >

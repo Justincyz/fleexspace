@@ -36,9 +36,11 @@ import {
   createDirtyTracker,
   pageErrorText,
 } from '@fleex/shared'
-import { useDirtyDialogClose, useDirtyLeaveGuard } from '@fleex/ui-shell'
+import { useDirtyDialogClose, useDirtyLeaveGuard, useRequestSeq } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
 import { confirmBox } from '../confirm'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadSeq = useRequestSeq()
 
 /**
  * 平台订单规则真页（backend §116，契约 OMS v1.0.34，TC-WP10-012）：
@@ -51,7 +53,18 @@ import { confirmBox } from '../confirm'
 const realMode = isRealApiMode()
 const account = computed(() => session.result?.profile.account ?? '')
 const apiContext = computed(() => sessionContext())
-const customerId = computed(() => apiContext.value.customerId ?? 11)
+/**
+ * 客户上下文（深挖二十八轮）：删硬编码回落——real 上下文缺失即禁用
+ * 全部动作并明示（loadError），不以演示客户 id 冒充真实归属发请求；
+ * mock 会话装配自带 customerId，本地引擎同键。
+ */
+const customerId = computed(() => apiContext.value.customerId)
+const contextMissing = computed(() => customerId.value === undefined)
+function requireCustomerId(): number | null {
+  if (customerId.value !== undefined) return customerId.value
+  loadError.value = '会话上下文缺失：会话装配无 customerId（请重新登录），无法操作订单规则'
+  return null
+}
 const warehouses = computed(() => session.result?.warehouses ?? [])
 
 const rules = ref<OrderRule[]>([])
@@ -63,6 +76,7 @@ function errorText(error: unknown): string {
 }
 
 async function load() {
+  const isCurrentLoad = loadSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (realMode) {
     if (apiContext.value.customerId === undefined) {
       loadError.value = '会话上下文缺失：会话装配无 customerId（请重新登录），无法加载订单规则'
@@ -77,11 +91,14 @@ async function load() {
       rules.value = dtos.map(platformOrderRuleFromDto)
       loadError.value = ''
     } catch (error) {
+      if (!isCurrentLoad()) return
       loadError.value = `订单规则加载失败：${errorText(error)}`
     }
     return
   }
-  rules.value = listOrderRulesLocal(customerId.value)
+  if (!isCurrentLoad()) return
+  const cid = requireCustomerId()
+  rules.value = cid === null ? [] : listOrderRulesLocal(cid)
 }
 
 onMounted(() => void load())
@@ -101,6 +118,8 @@ async function refreshFrom(dtos: Parameters<typeof platformOrderRuleFromDto>[0][
 
 // --- 重排 ----------------------------------------------------------------------
 async function move(index: number, delta: number) {
+  const cid = requireCustomerId()
+  if (cid === null) return
   const next = [...rules.value]
   const target = index + delta
   if (target < 0 || target >= next.length) return
@@ -110,12 +129,12 @@ async function move(index: number, delta: number) {
     if (realMode) {
       await refreshFrom(
         await reorderOmsPlatformOrderRules(getApiClient(), account.value, {
-          customerId: customerId.value,
+          customerId: cid,
           ruleIds: ids,
         }),
       )
     } else {
-      rules.value = reorderOrderRulesLocal(customerId.value, ids)
+      rules.value = reorderOrderRulesLocal(cid, ids)
     }
   } catch (error) {
     ElMessage.error(errorText(error))
@@ -124,19 +143,21 @@ async function move(index: number, delta: number) {
 
 // --- 批量启停/删除 + 到期应用 ----------------------------------------------------
 async function batchStatus(enabled: boolean) {
+  const cid = requireCustomerId()
+  if (cid === null) return
   const ids = selected.value.map((r) => r.id)
   if (!ids.length) return
   try {
     if (realMode) {
       await refreshFrom(
         await batchStatusOmsPlatformOrderRules(getApiClient(), account.value, {
-          customerId: customerId.value,
+          customerId: cid,
           ruleIds: ids,
           enabled,
         }),
       )
     } else {
-      rules.value = batchStatusOrderRulesLocal(customerId.value, ids, enabled)
+      rules.value = batchStatusOrderRulesLocal(cid, ids, enabled)
     }
     ElMessage.success(enabled ? '已批量启用' : '已批量禁用')
   } catch (error) {
@@ -145,6 +166,8 @@ async function batchStatus(enabled: boolean) {
 }
 
 async function batchDelete() {
+  const cid = requireCustomerId()
+  if (cid === null) return
   const ids = selected.value.map((r) => r.id)
   if (!ids.length) return
   try {
@@ -158,13 +181,13 @@ async function batchDelete() {
   try {
     if (realMode) {
       await batchDeleteOmsPlatformOrderRules(getApiClient(), account.value, {
-        customerId: customerId.value,
+        customerId: cid,
         ruleIds: ids,
       })
       await load()
     } else {
-      batchDeleteOrderRulesLocal(customerId.value, ids)
-      rules.value = listOrderRulesLocal(customerId.value)
+      batchDeleteOrderRulesLocal(cid, ids)
+      rules.value = listOrderRulesLocal(cid)
     }
     selected.value = []
     ElMessage.success('规则已删除')
@@ -174,9 +197,11 @@ async function batchDelete() {
 }
 
 async function applyDue() {
+  const cid = requireCustomerId()
+  if (cid === null) return
   try {
     if (realMode) {
-      const r = await applyDueOmsPlatformOrderRules(getApiClient(), account.value, customerId.value)
+      const r = await applyDueOmsPlatformOrderRules(getApiClient(), account.value, cid)
       ElMessage.success(
         `到期应用完成：应用 ${r.applied} 单，自动审核尝试 ${r.autoAuditAttempted} 单，跳过 ${r.skipped} 单`,
       )
@@ -191,6 +216,8 @@ async function applyDue() {
 }
 
 async function removeRow(row: OrderRule) {
+  const cid = requireCustomerId()
+  if (cid === null) return
   try {
     await confirmBox(`确认删除规则「${row.name}」？`, '删除规则', {
       testId: 'oms-order-rules-delete-confirm-box',
@@ -201,11 +228,11 @@ async function removeRow(row: OrderRule) {
   }
   try {
     if (realMode) {
-      await deleteOmsPlatformOrderRule(getApiClient(), account.value, customerId.value, row.id)
+      await deleteOmsPlatformOrderRule(getApiClient(), account.value, cid, row.id)
       await load()
     } else {
-      deleteOrderRuleLocal(customerId.value, row.id)
-      rules.value = listOrderRulesLocal(customerId.value)
+      deleteOrderRuleLocal(cid, row.id)
+      rules.value = listOrderRulesLocal(cid)
     }
     ElMessage.success('规则已删除')
   } catch (error) {
@@ -254,12 +281,15 @@ const dirtyTracker = createDirtyTracker(form)
 const isRuleDialogDirty = () => dirtyTracker.isDirty(form)
 useDirtyLeaveGuard(() => dialog.value && isRuleDialogDirty(), 'oms-order-rules-dirty-leave-dialog')
 // 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
-const { beforeClose: ruleBeforeClose, requestClose: requestCloseRule } = useDirtyDialogClose(
-  isRuleDialogDirty,
-  'oms-order-rules-dirty-close-dialog',
-)
+const {
+  beforeClose: ruleBeforeClose,
+  saving: ruleSaving,
+  runSaving: runRuleSaving,
+  requestClose: requestCloseRule,
+} = useDirtyDialogClose(isRuleDialogDirty, 'oms-order-rules-dirty-close-dialog')
 
 function openCreate() {
+  if (requireCustomerId() === null) return
   editingId.value = null
   dialogError.value = ''
   Object.assign(form, {
@@ -280,6 +310,7 @@ function openCreate() {
 }
 
 function openEdit(row: OrderRule) {
+  if (requireCustomerId() === null) return
   editingId.value = row.id
   dialogError.value = ''
   Object.assign(form, {
@@ -321,7 +352,18 @@ function buildInput(): OrderRuleInput {
   }
 }
 
+// 深挖三十一轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
 async function save() {
+  await runRuleSaving(async () => {
+    await saveInner()
+  })
+}
+async function saveInner() {
+  const cid = requireCustomerId()
+  if (cid === null) {
+    dialogError.value = loadError.value
+    return
+  }
   const input = buildInput()
   const error = validateOrderRuleInput(input)
   if (error) {
@@ -332,7 +374,7 @@ async function save() {
   try {
     if (realMode) {
       const payload: PlatformOrderRulePayload = {
-        customerId: customerId.value,
+        customerId: cid,
         name: input.name,
         enabled: input.enabled,
         delayHours: input.delayHours,
@@ -351,11 +393,11 @@ async function save() {
       }
       await load()
     } else if (editingId.value === null) {
-      createOrderRuleLocal(customerId.value, input)
-      rules.value = listOrderRulesLocal(customerId.value)
+      createOrderRuleLocal(cid, input)
+      rules.value = listOrderRulesLocal(cid)
     } else {
-      updateOrderRuleLocal(customerId.value, editingId.value, input)
-      rules.value = listOrderRulesLocal(customerId.value)
+      updateOrderRuleLocal(cid, editingId.value, input)
+      rules.value = listOrderRulesLocal(cid)
     }
     ElMessage.success(editingId.value === null ? '规则已创建' : '规则已保存')
     dialog.value = false
@@ -369,29 +411,38 @@ async function save() {
   <div>
     <h2 class="page-title">平台订单规则</h2>
     <div class="toolbar">
-      <el-button type="primary" data-testid="oms-order-rules-create" @click="openCreate"
+      <el-button
+        type="primary"
+        data-testid="oms-order-rules-create"
+        :disabled="contextMissing"
+        @click="openCreate"
         >新建规则</el-button
       >
       <el-button
         data-testid="oms-order-rules-batch-enable"
-        :disabled="!selected.length"
+        :disabled="contextMissing || !selected.length"
         @click="batchStatus(true)"
         >批量启用</el-button
       >
       <el-button
         data-testid="oms-order-rules-batch-disable"
-        :disabled="!selected.length"
+        :disabled="contextMissing || !selected.length"
         @click="batchStatus(false)"
         >批量禁用</el-button
       >
       <el-button
         type="danger"
         data-testid="oms-order-rules-batch-delete"
-        :disabled="!selected.length"
+        :disabled="contextMissing || !selected.length"
         @click="batchDelete"
         >删除规则</el-button
       >
-      <el-button data-testid="oms-order-rules-apply-due" @click="applyDue">延时到期应用</el-button>
+      <el-button
+        data-testid="oms-order-rules-apply-due"
+        :disabled="contextMissing"
+        @click="applyDue"
+        >延时到期应用</el-button
+      >
       <span class="selected-count" data-testid="oms-order-rules-selected-count"
         >已勾选 {{ selected.length }} 条</span
       >
@@ -419,7 +470,7 @@ async function save() {
           <el-button
             link
             type="primary"
-            :disabled="$index === 0"
+            :disabled="contextMissing || $index === 0"
             :data-testid="`oms-order-rules-row-up-${row.id}`"
             @click="move($index, -1)"
             >上移</el-button
@@ -427,7 +478,7 @@ async function save() {
           <el-button
             link
             type="primary"
-            :disabled="$index === rules.length - 1"
+            :disabled="contextMissing || $index === rules.length - 1"
             :data-testid="`oms-order-rules-row-down-${row.id}`"
             @click="move($index, 1)"
             >下移</el-button
@@ -472,6 +523,7 @@ async function save() {
           <el-button
             link
             type="primary"
+            :disabled="contextMissing"
             :data-testid="`oms-order-rules-row-edit-${row.id}`"
             @click="openEdit(row)"
             >编辑</el-button
@@ -479,6 +531,7 @@ async function save() {
           <el-button
             link
             type="danger"
+            :disabled="contextMissing"
             :data-testid="`oms-order-rules-row-delete-${row.id}`"
             @click="removeRow(row)"
             >删除</el-button
@@ -595,7 +648,12 @@ async function save() {
           @click="requestCloseRule(() => (dialog = false))"
           >取消</el-button
         >
-        <el-button type="primary" data-testid="oms-order-rules-dialog-confirm" @click="save"
+        <el-button
+          type="primary"
+          data-testid="oms-order-rules-dialog-confirm"
+          :disabled="contextMissing || ruleSaving"
+          :loading="ruleSaving"
+          @click="save"
           >保存</el-button
         >
       </template>

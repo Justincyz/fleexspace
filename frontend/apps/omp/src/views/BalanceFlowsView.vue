@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import {
   BALANCE_FLOW_TYPE_LABELS,
+  CURRENCY_OPTIONS,
   MOCK_BALANCE_FLOWS,
   MOCK_CUSTOMERS,
   formatMoney,
@@ -14,6 +15,9 @@ import {
   type BalanceFlowRecord,
   type CustomerDto,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadFlowsSeq = useRequestSeq()
 
 /**
  * OMP 资金流水呈现页（深挖四轮·前端，§91 登记缺口销项）：后端 §120
@@ -37,8 +41,11 @@ const flowsTotal = ref(0)
 const currentPage = ref(1)
 const pageSize = ref(20)
 const flowsError = ref('')
+/** 深挖二十八轮：目录错误独立区，loadFlows 清主错误时不连带清掉 */
+const directoryError = ref('')
 
 async function loadFlows() {
+  const isCurrentLoadFlows = loadFlowsSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   flowsError.value = ''
   const selected = customerOptions.value.find((c) => c.code === selectedCode.value)
   if (!selected) {
@@ -68,7 +75,9 @@ async function loadFlows() {
       flows.value = page.items
       flowsTotal.value = page.total
     }
+    if (!isCurrentLoadFlows()) return
   } catch (error) {
+    if (!isCurrentLoadFlows()) return
     flowsError.value = `资金流水加载失败：${pageErrorText(error)}`
     flows.value = []
     flowsTotal.value = 0
@@ -85,7 +94,7 @@ onMounted(async () => {
     try {
       realCustomers.value = await listOmpCustomers(getApiClient())
     } catch (error) {
-      flowsError.value = `客户目录加载失败：${pageErrorText(error)}`
+      directoryError.value = `客户目录加载失败：${pageErrorText(error)}`
     }
   }
   selectedCode.value = customerOptions.value[0]?.code ?? ''
@@ -104,12 +113,7 @@ onMounted(async () => {
           data-testid="omp-balance-flows-customer-select"
           @change="applyFilters"
         >
-          <el-option
-            v-for="c in customerOptions"
-            :key="c.code"
-            :label="c.label"
-            :value="c.code"
-          />
+          <el-option v-for="c in customerOptions" :key="c.code" :label="c.label" :value="c.code" />
         </el-select>
       </el-form-item>
       <el-form-item label="币种">
@@ -119,11 +123,23 @@ onMounted(async () => {
           data-testid="omp-balance-flows-currency-select"
           @change="applyFilters"
         >
-          <el-option label="USD 美元" value="USD" />
-          <el-option label="EUR 欧元" value="EUR" />
+          <el-option
+            v-for="o in CURRENCY_OPTIONS"
+            :key="o.value"
+            :label="o.label"
+            :value="o.value"
+          />
         </el-select>
       </el-form-item>
     </el-form>
+    <el-alert
+      v-if="directoryError"
+      type="error"
+      :closable="false"
+      style="margin-bottom: 12px"
+      :title="directoryError"
+      data-testid="omp-balance-flows-directory-error"
+    />
     <el-alert
       v-if="flowsError"
       type="error"

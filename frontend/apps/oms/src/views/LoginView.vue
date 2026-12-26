@@ -103,6 +103,7 @@ async function finishRealLogin(account: string) {
 }
 
 async function onSubmit() {
+  if (loading.value) return // 深挖二十八轮：loading 重入拦截，连点/连发不重复请求
   loading.value = true
   errorText.value = ''
   try {
@@ -128,6 +129,7 @@ async function onSubmit() {
 }
 
 async function onChangePasswordSubmit() {
+  if (loading.value) return // 深挖二十八轮：loading 重入拦截，连点/连发不重复请求
   loading.value = true
   errorText.value = ''
   try {
@@ -148,6 +150,7 @@ async function onChangePasswordSubmit() {
 }
 
 async function onVerifySubmit() {
+  if (loading.value) return // 深挖二十八轮：loading 重入拦截
   if (!challenge.value) return
   loading.value = true
   errorText.value = ''

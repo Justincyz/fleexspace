@@ -22,8 +22,10 @@ import {
   pageErrorText,
   createDirtyTracker,
 } from '@fleex/shared'
-import { useDirtyDialogClose, useDirtyLeaveGuard } from '@fleex/ui-shell'
+import { useDirtyDialogClose, useDirtyLeaveGuard, useRequestSeq } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRealStoresSeq = useRequestSeq()
 
 /**
  * 店铺管理（主数据簇接线包 2026-12-09，契约 OMS v1.0.13，TC-WP02-010）：
@@ -44,15 +46,18 @@ const stores = ref<StoreRecord[]>(realMode ? [] : MOCK_STORES.map((s) => ({ ...s
 const loadError = ref('')
 
 async function loadRealStores() {
+  const isCurrentLoadRealStores = loadRealStoresSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (apiContext.value.customerId === undefined) {
     loadError.value = '会话上下文缺失：会话装配无 customerId（请重新登录），无法加载店铺列表'
     return
   }
   try {
     const dtos = await listOmsStores(getApiClient(), apiContext.value.customerId)
+    if (!isCurrentLoadRealStores()) return
     stores.value = dtos.map((dto) => storeFromDto(dto, { customerCode: customerCode.value }))
     loadError.value = ''
   } catch (error) {
+    if (!isCurrentLoadRealStores()) return
     loadError.value = `店铺列表加载失败：${errorText(error)}`
   }
 }
@@ -87,8 +92,12 @@ useDirtyLeaveGuard(
   'oms-stores-create-dirty-leave-dialog',
 )
 // 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
-const { beforeClose: storeCreateBeforeClose, requestClose: requestCloseStoreCreate } =
-  useDirtyDialogClose(isStoreCreateDirty, 'oms-stores-create-dirty-close-dialog')
+const {
+  beforeClose: storeCreateBeforeClose,
+  saving: storeCreateSaving,
+  runSaving: runStoreCreateSaving,
+  requestClose: requestCloseStoreCreate,
+} = useDirtyDialogClose(isStoreCreateDirty, 'oms-stores-create-dirty-close-dialog')
 function openCreate() {
   Object.assign(createForm, {
     sourceCode: '',
@@ -103,7 +112,13 @@ function openCreate() {
   createFormDirtyTracker.markClean(createForm)
 }
 
+// 深挖三十一轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
 async function saveCreate() {
+  await runStoreCreateSaving(async () => {
+    await saveCreateInner()
+  })
+}
+async function saveCreateInner() {
   if (!createForm.sourceCode.trim()) return ElMessage.error('来源代码不能为空')
   if (!createForm.shopCode.trim()) return ElMessage.error('店铺代码不能为空')
   if (!createForm.name.trim()) return ElMessage.error('店铺名称不能为空')
@@ -172,8 +187,12 @@ useDirtyLeaveGuard(
   'oms-stores-edit-dirty-leave-dialog',
 )
 // 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
-const { beforeClose: storeEditBeforeClose, requestClose: requestCloseStoreEdit } =
-  useDirtyDialogClose(isStoreEditDirty, 'oms-stores-edit-dirty-close-dialog')
+const {
+  beforeClose: storeEditBeforeClose,
+  saving: storeEditSaving,
+  runSaving: runStoreEditSaving,
+  requestClose: requestCloseStoreEdit,
+} = useDirtyDialogClose(isStoreEditDirty, 'oms-stores-edit-dirty-close-dialog')
 
 function openEdit(row: StoreRecord) {
   editingId.value = row.id
@@ -191,7 +210,13 @@ function openEdit(row: StoreRecord) {
   editDirtyTracker.markClean(editForm)
 }
 
+// 深挖三十一轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
 async function saveEdit() {
+  await runStoreEditSaving(async () => {
+    await saveEditInner()
+  })
+}
+async function saveEditInner() {
   if (editingId.value === null) return
   if (!editForm.name.trim()) return ElMessage.error('店铺名称不能为空')
   const patch: StoreUpdateInput = {
@@ -369,7 +394,12 @@ async function saveEdit() {
           @click="requestCloseStoreCreate(() => (createDialog = false))"
           >取消</el-button
         >
-        <el-button type="primary" data-testid="oms-stores-create-dialog-confirm" @click="saveCreate"
+        <el-button
+          type="primary"
+          data-testid="oms-stores-create-dialog-confirm"
+          :loading="storeCreateSaving"
+          :disabled="storeCreateSaving"
+          @click="saveCreate"
           >创建</el-button
         >
       </template>
@@ -428,7 +458,12 @@ async function saveEdit() {
           @click="requestCloseStoreEdit(() => (editDialog = false))"
           >取消</el-button
         >
-        <el-button type="primary" data-testid="oms-stores-edit-dialog-confirm" @click="saveEdit"
+        <el-button
+          type="primary"
+          data-testid="oms-stores-edit-dialog-confirm"
+          :loading="storeEditSaving"
+          :disabled="storeEditSaving"
+          @click="saveEdit"
           >保存</el-button
         >
       </template>

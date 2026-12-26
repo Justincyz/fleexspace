@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router'
 import {
   ApiError,
   balanceWarningState,
-  createLocalAnnouncementAttachmentStore,
+  sharedLocalAnnouncementStore,
   downloadOmsAnnouncementAttachment,
   downloadOmsAnnouncementAttachmentLocal,
   balanceWarningStateForRows,
@@ -31,7 +31,6 @@ import {
   listOmsBalanceWarnings,
   listOmsOutboundExceptions,
   mockAnnouncementCustomerId,
-  MOCK_ANNOUNCEMENTS,
   MOCK_CUSTOMERS,
   MOCK_OUTBOUND_EXCEPTIONS,
   omsAnnouncementFromDto,
@@ -48,9 +47,14 @@ import {
   sanitizeAnnouncementHtml,
   pageErrorText,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
 import DashboardBoard from '../components/DashboardBoard.vue'
 import { session, sessionContext } from '../session'
 import { announcementGate } from '../dialogGate'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadDashboardSeq = useRequestSeq()
+const loadRangeSeq = useRequestSeq()
+const loadAnnouncementsSeq = useRequestSeq()
 
 /**
  * OMS 首页仪表盘（第 4 波 #27；D-50-01 修复 real 供数）：
@@ -119,6 +123,7 @@ const warning = computed<BalanceWarningState>(() =>
 const warningDialogVisible = ref(false)
 
 async function loadDashboard() {
+  const isCurrentLoadDashboard = loadDashboardSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!realMode) return
   const account = session.result?.profile.account ?? ''
   const customerId = sessionContext().customerId
@@ -133,14 +138,14 @@ async function loadDashboard() {
     getOmsStockSummary(client, account),
     listOmsOutboundExceptions(client, customerId),
   ])
+  if (!isCurrentLoadDashboard()) return
   if (warnings.status === 'fulfilled') realWarningRows.value = warnings.value
   if (stock.status === 'fulfilled') realStock.value = stock.value
   if (exceptions.status === 'fulfilled') realExceptionCount.value = exceptions.value.length
   const failed = [warnings, stock, exceptions].find((r) => r.status === 'rejected')
   if (failed?.status === 'rejected') {
     const error: unknown = failed.reason
-    dashboardError.value =
-      pageErrorText(error)
+    dashboardError.value = pageErrorText(error)
   }
 }
 
@@ -163,6 +168,7 @@ const rangeSummary = computed<HomeRangeSummary | null>(() =>
 )
 
 async function loadRange(initial = false) {
+  const isCurrentLoadRange = loadRangeSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   rangeError.value = ''
   try {
     if (realMode) {
@@ -186,9 +192,10 @@ async function loadRange(initial = false) {
         feeCaliber: feeCaliber.value,
       })
     }
+    if (!isCurrentLoadRange()) return
   } catch (error) {
-    rangeError.value =
-      pageErrorText(error)
+    if (!isCurrentLoadRange()) return
+    rangeError.value = pageErrorText(error)
   }
 }
 
@@ -208,11 +215,14 @@ function resetRange() {
 const announcements = ref<OmsAnnouncementRecord[]>([])
 const announcementsError = ref('')
 const announcementAttachmentError = ref('')
-const mockAttachmentStore = createLocalAnnouncementAttachmentStore()
+// mock 公告仓单例（深挖三十轮）：与壳层弹窗同仓；跨 SPA 不可见为 mock 限制
+const mockAnnouncementStore = sharedLocalAnnouncementStore()
+const mockAttachmentStore = mockAnnouncementStore.attachments
 const fmtPublished = (iso: string) =>
   iso && warehouse.value ? formatDateTimeInTimeZone(iso, warehouse.value.timeZone) : iso || '—'
 
 async function loadAnnouncements() {
+  const isCurrentLoadAnnouncements = loadAnnouncementsSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   try {
     if (realMode) {
       const account = session.result?.profile.account ?? ''
@@ -221,11 +231,12 @@ async function loadAnnouncements() {
     } else {
       const customerId = mockAnnouncementCustomerId(customerCode.value)
       announcements.value =
-        customerId == null ? [] : listOmsAnnouncementsLocal(MOCK_ANNOUNCEMENTS, customerId)
+        customerId == null ? [] : listOmsAnnouncementsLocal(mockAnnouncementStore.rows, customerId)
     }
+    if (!isCurrentLoadAnnouncements()) return
   } catch (error) {
-    announcementsError.value =
-      pageErrorText(error)
+    if (!isCurrentLoadAnnouncements()) return
+    announcementsError.value = pageErrorText(error)
   }
 }
 
@@ -251,7 +262,7 @@ async function downloadAnnouncementAttachment(
         customerId == null
           ? { ok: false, code: 'NOT_FOUND', message: `公告不存在: ${item.id}` }
           : downloadOmsAnnouncementAttachmentLocal(
-              MOCK_ANNOUNCEMENTS,
+              mockAnnouncementStore.rows,
               mockAttachmentStore,
               customerId,
               item.id,
@@ -262,8 +273,7 @@ async function downloadAnnouncementAttachment(
     }
     saveBlobAsDownload(download)
   } catch (error) {
-    announcementAttachmentError.value =
-      pageErrorText(error)
+    announcementAttachmentError.value = pageErrorText(error)
   }
 }
 

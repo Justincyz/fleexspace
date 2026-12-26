@@ -46,8 +46,13 @@ import {
   type LocationStockRecord,
   pageErrorText,
 } from '@fleex/shared'
-import { useDirtyFormDialog } from '@fleex/ui-shell'
+import { useDirtyFormDialog, useRequestSeq } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadStatesSeq = useRequestSeq()
+const loadDisposalSupportSeq = useRequestSeq()
+const loadDisposalsSeq = useRequestSeq()
+const openDetailSeq = useRequestSeq()
 
 /**
  * 次品处理（库内 · 目录 WMS-4.10；处置簇接线包 2026-12-08，契约 WMS
@@ -120,10 +125,13 @@ const visibleStates = computed(() =>
 )
 
 async function loadStates() {
+  const isCurrentLoadStates = loadStatesSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   try {
     states.value = await listDispositionStates(getApiClient(), stateScopeFilter.value || undefined)
+    if (!isCurrentLoadStates()) return
     statesError.value = ''
   } catch (error) {
+    if (!isCurrentLoadStates()) return
     statesError.value = `处置状态加载失败：${errorText(error)}`
   }
 }
@@ -161,6 +169,8 @@ const {
   markClean: markCreateClean,
   onClosed: onCreateClosed,
   beforeClose: createBeforeClose,
+  saving: createSaving,
+  runSaving: runCreateSaving,
   requestClose: requestCloseCreate,
 } = useDirtyFormDialog(() => (createDialog.value ? { ...createForm } : null), {
   leave: 'wms-disposition-state-create-dirty-leave-dialog',
@@ -189,7 +199,13 @@ function onCreateScopeChange(scope: DispositionScope) {
   if (scope === 'EXCEPTION_PARCEL') createForm.targetPart = 'DEFECTIVE'
 }
 
+// 深挖三十一轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
 async function submitStateCreate() {
+  await runCreateSaving(async () => {
+    await submitStateCreateInner()
+  })
+}
+async function submitStateCreateInner() {
   createError.value = ''
   const payload = {
     code: createForm.code.trim(),
@@ -251,6 +267,8 @@ const {
   markClean: markEditClean,
   onClosed: onEditClosed,
   beforeClose: editBeforeClose,
+  saving: editSaving,
+  runSaving: runEditSaving,
   requestClose: requestCloseEdit,
 } = useDirtyFormDialog(() => (editDialog.value ? { ...editForm } : null), {
   leave: 'wms-disposition-state-edit-dirty-leave-dialog',
@@ -271,7 +289,13 @@ function openStateEdit(row: DispositionStateDto) {
   markEditClean()
 }
 
+// 深挖三十一轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
 async function submitStateEdit() {
+  await runEditSaving(async () => {
+    await submitStateEditInner()
+  })
+}
+async function submitStateEditInner() {
   const target = editTarget.value
   if (!target) return
   editError.value = ''
@@ -389,6 +413,7 @@ function setDirectoryError(key: string, message: string | null) {
 }
 const locationEntries = ref<LocationDirectoryEntryDto[]>([])
 async function loadDisposalSupport() {
+  const isCurrentLoadDisposalSupport = loadDisposalSupportSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const warehouseId = currentWarehouseId.value
   if (warehouseId === undefined) return
   const client = getApiClient()
@@ -407,11 +432,27 @@ async function loadDisposalSupport() {
       setDirectoryError('locations', `库位目录加载失败：${errorText(error)}`)
       return null
     }),
-    listWmsLocationStock(client, { warehouseId, page: 0, size: 200 }).catch((error) => {
+    // 深挖三十轮：库存行选择器逐页拉全（固定 200 丢 total 会误判无次品行）
+    (async () => {
+      const items: Awaited<ReturnType<typeof listWmsLocationStock>>['items'] = []
+      let total = Number.POSITIVE_INFINITY
+      for (let pageNo = 0; items.length < total; pageNo += 1) {
+        const page = await listWmsLocationStock(client, {
+          warehouseId,
+          page: pageNo,
+          size: 200,
+        })
+        total = page.total
+        items.push(...page.items)
+        if (page.items.length === 0) break
+      }
+      return { items, total }
+    })().catch((error) => {
       stockError.value = `次品库存行加载失败（空表不代表无次品）：${errorText(error)}`
       return null
     }),
   ])
+  if (!isCurrentLoadDisposalSupport()) return
   if (page) stockError.value = ''
   if (customers) {
     customerDirectory.value = customerCodeDirectory(customers)
@@ -427,13 +468,16 @@ async function loadDisposalSupport() {
     setDirectoryError('locations', null)
   }
   const locationById = new Map((locations ?? locationEntries.value).map((e) => [e.id, e] as const))
-  realRows.value = (page?.items ?? []).map((dto) =>
-    locationStockFromDto(dto, {
-      customerCodeById: customerDirectory.value,
-      skuByProductId: skuDirectory.value,
-      locationById,
-    }),
-  )
+  // 库存面失败保留旧行（错误已明示），不以空表冒充无次品
+  if (page) {
+    realRows.value = page.items.map((dto) =>
+      locationStockFromDto(dto, {
+        customerCodeById: customerDirectory.value,
+        skuByProductId: skuDirectory.value,
+        locationById,
+      }),
+    )
+  }
 }
 
 function rowLabel(row: LocationStockRecord | AdjustableInventoryRow): string {
@@ -528,6 +572,7 @@ const disposalRecords = computed(() =>
 )
 
 async function loadDisposals() {
+  const isCurrentLoadDisposals = loadDisposalsSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!realMode) {
     // mock 模式状态筛选为本地计算（disposalRecords），查询按钮只清错误区
     queueError.value = ''
@@ -541,6 +586,7 @@ async function loadDisposals() {
       warehouseId,
       queueStatus.value || undefined,
     )
+    if (!isCurrentLoadDisposals()) return
     realDisposals.value = dtos.map((dto) =>
       defectiveDisposalFromDto(dto, {
         customerCodeById: customerDirectory.value,
@@ -550,6 +596,7 @@ async function loadDisposals() {
     )
     queueError.value = ''
   } catch (error) {
+    if (!isCurrentLoadDisposals()) return
     queueError.value = `弃置单列表加载失败：${errorText(error)}`
   }
 }
@@ -559,6 +606,7 @@ const detail = ref<DefectiveDisposalRecord | null>(null)
 const detailError = ref('')
 
 async function openDetail(row: DefectiveDisposalRecord) {
+  const isCurrentOpenDetail = openDetailSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   detailError.value = ''
   detail.value = row
   detailDrawer.value = true
@@ -571,9 +619,11 @@ async function openDetail(row: DefectiveDisposalRecord) {
         locationCodeById: locationDirectory.value,
       })
     } catch (error) {
+      if (!isCurrentOpenDetail()) return
       detailError.value = errorText(error)
     }
   }
+  if (!isCurrentOpenDetail()) return
 }
 
 async function decideDisposal(row: DefectiveDisposalRecord, decision: 'approve' | 'reject') {
@@ -1113,6 +1163,8 @@ watch(
         <el-button
           type="primary"
           data-testid="wms-disposition-state-create-confirm"
+          :loading="createSaving"
+          :disabled="createSaving"
           @click="submitStateCreate"
         >
           新增
@@ -1192,6 +1244,8 @@ watch(
         <el-button
           type="primary"
           data-testid="wms-disposition-state-edit-confirm"
+          :loading="editSaving"
+          :disabled="editSaving"
           @click="submitStateEdit"
         >
           保存

@@ -12,6 +12,16 @@ import {
   MOCK_RETURNS,
   processDefectiveLocal,
   processWmsReturnDefective,
+  closeWmsReturnCounting,
+  countWmsReturn,
+  getWmsReturnOrder,
+  listWmsReturnOrders,
+  listWmsReturnLocationCandidates,
+  processWmsReturnGoodLines,
+  processWmsReturnDefectiveLines,
+  type WmsReturnLocationCandidateDto,
+  registerWmsReturnArrival,
+  returnRecordFromDto,
   requestDestructionGateLocal,
   requestWmsReturnDestruction,
   statusLabel,
@@ -20,7 +30,10 @@ import {
   type ReturnRecord,
   pageErrorText,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadDispositionSupportSeq = useRequestSeq()
 
 /**
  * 退件处理（第 3 波 · 退件链呈现）：收货登记 → 清点（正品/次品分流落点）→ 上架。
@@ -38,21 +51,115 @@ import { session, sessionContext } from '../session'
 const props = defineProps<{ tab?: 'receiving' | 'counting' | 'putaway' | 'defective' }>()
 const activeTab = ref(props.tab ?? 'receiving')
 const returns = ref<ReturnRecord[]>(
-  MOCK_RETURNS.map((r) => ({ ...r, lines: r.lines.map((l) => ({ ...l })) })),
+  isRealApiMode() ? [] : MOCK_RETURNS.map((r) => ({ ...r, lines: r.lines.map((l) => ({ ...l })) })),
 )
+const returnsError = ref('')
+const returnsBusy = ref(false)
 const warehouseTz = computed(
   () =>
     session.result?.warehouses.find((w) => w.code === session.currentWarehouseCode)?.timeZone ??
     'UTC',
 )
 
-function registerReceipt(row: ReturnRecord) {
+async function loadRealReturns() {
+  const warehouseId = currentWarehouseId.value
+  if (warehouseId === undefined) {
+    returnsError.value = '会话上下文缺失：无当前仓库 id，无法加载退件列表'
+    return
+  }
+  try {
+    const page = await listWmsReturnOrders(getApiClient(), { warehouseId, page: 0, size: 50 })
+    const settled = await Promise.allSettled(
+      page.items.map(async (dto) => {
+        const detail = await getWmsReturnOrder(getApiClient(), dto.id)
+        return returnRecordFromDto(detail.order, detail.lines, '', session.currentWarehouseCode)
+      }),
+    )
+    returns.value = settled.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))
+    const failed = settled.find((r) => r.status === 'rejected')
+    returnsError.value =
+      failed?.status === 'rejected' ? `退件详情加载失败：${pageErrorText(failed.reason)}` : ''
+    await loadLineCandidates()
+  } catch (error) {
+    returnsError.value = `退件列表加载失败：${pageErrorText(error)}`
+  }
+}
+
+// --- 正品逐行选位（深挖三十五轮，契约 WMS v1.0.32，backend §155）-------------
+// 每行候选只下发本仓启用非虚拟正品区库位；候选为空如实空选不回落首个/虚拟位；
+// 批量上架整批原子（任一行不合格整批拒绝），不再逐行单发/取目录首个库位。
+const lineCandidates = ref<Record<string, WmsReturnLocationCandidateDto[]>>({})
+const lineLocationSelection = ref<Record<string, number | undefined>>({})
+const lineKey = (orderId: number | undefined, lineId: number | undefined) => `${orderId}:${lineId}`
+const pendingGoodLines = (row: ReturnRecord) =>
+  row.lines.filter((l) => l.id && l.goodQty > 0 && !l.goodProcessed)
+
+async function loadLineCandidates() {
+  const targets = returns.value.filter((r) => r.status === 'counted' && r.id)
+  const settled = await Promise.allSettled(
+    targets.flatMap((row) =>
+      pendingGoodLines(row).map(async (line) => {
+        const res = await listWmsReturnLocationCandidates(
+          getApiClient(),
+          row.id as number,
+          line.id as number,
+          'GOOD',
+        )
+        return { key: lineKey(row.id as number, line.id as number), candidates: res.candidates }
+      }),
+    ),
+  )
+  const next: Record<string, WmsReturnLocationCandidateDto[]> = {}
+  for (const r of settled) if (r.status === 'fulfilled') next[r.value.key] = r.value.candidates
+  lineCandidates.value = next
+  const failed = settled.find((r) => r.status === 'rejected')
+  if (failed?.status === 'rejected')
+    returnsError.value = `逐行可选库位加载失败：${pageErrorText(failed.reason)}`
+}
+
+async function registerReceipt(row: ReturnRecord) {
+  if (realMode) {
+    if (!row.id || returnsBusy.value) return
+    returnsBusy.value = true
+    try {
+      await registerWmsReturnArrival(getApiClient(), row.id)
+      ElMessage.success('退件已登记到仓：到仓状态以登记时点为准（F3）')
+      await loadRealReturns()
+    } catch (error) {
+      returnsError.value = pageErrorText(error)
+    } finally {
+      returnsBusy.value = false
+    }
+    return
+  }
   row.status = 'received'
   row.arrivedAtIso = new Date().toISOString()
   ElMessage.success('退件已登记到仓：到仓状态以登记时点为准（F3）')
 }
 
-function count(row: ReturnRecord) {
+async function count(row: ReturnRecord) {
+  if (realMode) {
+    if (!row.id || returnsBusy.value) return
+    returnsBusy.value = true
+    try {
+      for (const line of row.lines) {
+        if (!line.id) continue
+        await countWmsReturn(getApiClient(), row.id, {
+          lineId: line.id,
+          goodQty: line.goodQty,
+          defectiveQty: line.defectiveQty,
+        })
+      }
+      await closeWmsReturnCounting(getApiClient(), row.id, true)
+      ElMessage.success('清点完成：正品/次品分流落点以服务端清点结果为准')
+      await loadRealReturns()
+    } catch (error) {
+      returnsError.value = pageErrorText(error)
+    } finally {
+      returnsBusy.value = false
+    }
+    return
+  }
   for (const line of row.lines) {
     if (line.goodQty + line.defectiveQty !== line.qty) {
       return ElMessage.error(`${line.sku} 清点数（正品+次品）须等于到仓数`)
@@ -63,7 +170,42 @@ function count(row: ReturnRecord) {
   ElMessage.success('清点完成：正品落 MUSEKW01、次品落 MUSEKW02（异常必有落点）')
 }
 
-function putaway(row: ReturnRecord) {
+async function putaway(row: ReturnRecord) {
+  if (realMode) {
+    if (!row.id || returnsBusy.value) return
+    const lines = pendingGoodLines(row)
+    if (lines.length === 0) {
+      returnsError.value = '无待上架正品行（正品量为 0 或已处置）'
+      return
+    }
+    const unselected = lines.filter(
+      (l) => lineLocationSelection.value[lineKey(row.id as number, l.id as number)] === undefined,
+    )
+    if (unselected.length > 0) {
+      returnsError.value = `请为每行正品选择上架库位（尚有 ${unselected.length} 行未选，候选为空请先维护正品区库位）`
+      return
+    }
+    returnsBusy.value = true
+    try {
+      await processWmsReturnGoodLines(
+        getApiClient(),
+        row.id,
+        lines.map((l) => ({
+          lineId: l.id as number,
+          locationId: lineLocationSelection.value[
+            lineKey(row.id as number, l.id as number)
+          ] as number,
+        })),
+      )
+      ElMessage.success('退件正品已逐行选位上架，次品隔离存放、不可出库')
+      await loadRealReturns()
+    } catch (error) {
+      returnsError.value = pageErrorText(error)
+    } finally {
+      returnsBusy.value = false
+    }
+    return
+  }
   row.status = 'putaway'
   ElMessage.success('退件已上架：正品回可用库存，次品隔离存放、不可出库')
 }
@@ -87,6 +229,9 @@ const defectiveStateOptions = computed(() =>
 )
 const dispError = ref('')
 const dispResult = ref('')
+/** 深挖三十轮：次品处置/销毁申请 busy 守卫+成功清表单 */
+const defectiveBusy = ref(false)
+const destroyBusy = ref(false)
 
 function errorText(error: unknown): string {
   return pageErrorText(error)
@@ -130,13 +275,16 @@ const destroyResult = ref('')
 const currentWarehouseId = computed<number | undefined>(() => sessionContext().warehouseId)
 
 async function loadDispositionSupport() {
+  const isCurrentLoadDispositionSupport = loadDispositionSupportSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const client = getApiClient()
   // 深挖二十二轮：处置状态集与库位目录失败收集后一并落 dispError 区，
   // 刷新失败保留旧目录，不吞成空集
   const errors: string[] = []
   try {
     dispStates.value = await listDispositionStates(client, 'RETURN_LINE')
+    if (!isCurrentLoadDispositionSupport()) return
   } catch (error) {
+    if (!isCurrentLoadDispositionSupport()) return
     errors.push(`处置状态集目录加载失败：${errorText(error)}`)
   }
   const warehouseId = currentWarehouseId.value
@@ -144,13 +292,25 @@ async function loadDispositionSupport() {
     try {
       locationEntries.value = await listWmsLocations(client, warehouseId)
     } catch (error) {
+      if (!isCurrentLoadDispositionSupport()) return
       errors.push(`库位目录加载失败：${errorText(error)}`)
     }
   }
+  if (!isCurrentLoadDispositionSupport()) return
   dispError.value = errors.join('；')
 }
 
 async function submitRealDefective() {
+  if (defectiveBusy.value) return
+  defectiveBusy.value = true
+  try {
+    await submitRealDefectiveInner()
+  } finally {
+    defectiveBusy.value = false
+  }
+}
+
+async function submitRealDefectiveInner() {
   dispError.value = ''
   dispResult.value = ''
   if (realForm.returnOrderId === undefined || realForm.lineId === undefined) {
@@ -178,6 +338,10 @@ async function submitRealDefective() {
       (state?.actionType === 'RETURN_TO_MERCHANT'
         ? '；返修出仓单号与去向见退件行留痕（RPR 单号）'
         : '')
+    // 成功清处置表单（保留退件单/行 ID 供销毁链直达，防残留状态重复处置）
+    realForm.dispositionCode = ''
+    realForm.locationId = undefined
+    realForm.destination = ''
     ElMessage.success('次品部分已处置')
   } catch (error) {
     // DISPOSE 态的 400 在此原文呈现，下方销毁三段链入口同步引导（不吞）
@@ -186,6 +350,16 @@ async function submitRealDefective() {
 }
 
 async function submitRealDestruction() {
+  if (destroyBusy.value) return
+  destroyBusy.value = true
+  try {
+    await submitRealDestructionInner()
+  } finally {
+    destroyBusy.value = false
+  }
+}
+
+async function submitRealDestructionInner() {
   dispError.value = ''
   destroyResult.value = ''
   if (realForm.returnOrderId === undefined || realForm.lineId === undefined) {
@@ -203,6 +377,9 @@ async function submitRealDestruction() {
       confirmed: destroyForm.confirmed,
     })
     destroyResult.value = `销毁申请已提交：审计单 #${audit.id}（${audit.status}，数量 ${audit.qty}），待审批后执行`
+    // 成功清销毁表单（落点/二次确认重置，防残留确认重复申请；结果区保留可见）
+    destroyForm.locationId = undefined
+    destroyForm.confirmed = false
     ElMessage.success('销毁申请已提交，进入待审批')
   } catch (error) {
     dispError.value = errorText(error)
@@ -269,6 +446,11 @@ function submitMockDefective() {
     (res.value.dispositionDocNo
       ? `；返修单号 ${res.value.dispositionDocNo}，去向：${res.value.dispositionDestination}`
       : '')
+  // 成功清处置表单（防残留选择重复处置）
+  mockForm.returnCode = ''
+  mockForm.dispositionCode = ''
+  mockForm.locationCode = 'MUSEKW02'
+  mockForm.destination = ''
   ElMessage.success('次品部分已处置')
 }
 
@@ -286,18 +468,191 @@ function submitMockDestruction() {
     return
   }
   mockDestroyResult.value = `销毁申请已提交：${record.code} 次品 ${record.lines[0]?.defectiveQty ?? 0} 件（落点 ${mockForm.locationCode}），待审批后执行（本地演示）`
+  mockForm.destroyConfirmed = false
   ElMessage.success('销毁申请已提交，进入待审批')
 }
 
+// --- 次品逐行批量处置（深挖三十六轮，契约 WMS v1.0.33，backend §156）---
+// 逐行各选处置状态（配置集动态下发）+ 次品区候选库位（part=DEFECTIVE，
+// 只回次品区启用非虚拟位）+ 去向（状态要求时必填），整批原子提交
+// process-defective-lines：任一行不合格整批拒绝、无半批中间态。mock
+// 本地同语义（全量预检通过才逐行落标记）。单行直达面（上方）不变。
+const batchOrderCode = ref('')
+const batchSelections = reactive<
+  Record<
+    string,
+    {
+      dispositionCode: string
+      locationId: number | undefined
+      locationCode: string
+      destination: string
+    }
+  >
+>({})
+const batchCandidates = ref<Record<string, WmsReturnLocationCandidateDto[]>>({})
+const batchBusy = ref(false)
+const batchResult = ref('')
+const pendingDefectiveLines = (row: ReturnRecord) =>
+  row.lines.filter((l) => l.defectiveQty > 0 && !l.defectiveProcessed)
+const batchOrders = computed(() =>
+  returns.value.filter((r) => r.status === 'counted' && pendingDefectiveLines(r).length > 0),
+)
+const batchOrder = computed(() => returns.value.find((r) => r.code === batchOrderCode.value))
+function batchSelection(row: ReturnRecord, line: ReturnRecord['lines'][number]) {
+  const key = `${row.code}:${line.id ?? line.sku}`
+  if (!batchSelections[key])
+    batchSelections[key] = {
+      dispositionCode: '',
+      locationId: undefined,
+      locationCode: 'MUSEKW02',
+      destination: '',
+    }
+  return batchSelections[key]
+}
+function batchStateOf(code: string) {
+  return defectiveStateOptions.value.find((st) => st.code === code)
+}
+async function loadBatchCandidates() {
+  const row = batchOrder.value
+  if (!realMode || !row?.id) return
+  const settled = await Promise.allSettled(
+    pendingDefectiveLines(row)
+      .filter((line) => line.id)
+      .map(async (line) => {
+        const res = await listWmsReturnLocationCandidates(
+          getApiClient(),
+          row.id as number,
+          line.id as number,
+          'DEFECTIVE',
+        )
+        return { key: lineKey(row.id as number, line.id as number), candidates: res.candidates }
+      }),
+  )
+  const next: Record<string, WmsReturnLocationCandidateDto[]> = {}
+  for (const r of settled) if (r.status === 'fulfilled') next[r.value.key] = r.value.candidates
+  batchCandidates.value = next
+  const failed = settled.find((r) => r.status === 'rejected')
+  if (failed?.status === 'rejected')
+    dispError.value = `次品逐行可选库位加载失败：${pageErrorText(failed.reason)}`
+}
+watch(batchOrderCode, () => {
+  batchResult.value = ''
+  void loadBatchCandidates()
+})
+async function submitBatchDefective() {
+  if (batchBusy.value) return
+  dispError.value = ''
+  batchResult.value = ''
+  const row = batchOrder.value
+  if (!row) {
+    dispError.value = '请选择已清点且含待处置次品行的退件单后批量处置'
+    return
+  }
+  const lines = pendingDefectiveLines(row)
+  // 全量预检（与服务端整批原子同口径）：任一行不合格整批不提交
+  for (const line of lines) {
+    const sel = batchSelection(row, line)
+    const state = batchStateOf(sel.dispositionCode)
+    if (!state) {
+      dispError.value = `${line.sku} 行未选择次品处置状态（整批未提交）`
+      return
+    }
+    if (
+      (state.actionType === 'PUTAWAY_DEFECTIVE' || state.actionType === 'PUTAWAY_POSITIVE') &&
+      (realMode ? sel.locationId === undefined : !sel.locationCode)
+    ) {
+      dispError.value = `${line.sku} 行未选择落点库位（整批未提交）`
+      return
+    }
+    if (state.destinationRequired && !sel.destination.trim()) {
+      dispError.value = `${line.sku} 行处置去向必填（整批未提交）`
+      return
+    }
+  }
+  batchBusy.value = true
+  try {
+    if (realMode) {
+      if (!row.id || lines.some((l) => !l.id)) {
+        dispError.value = '退件单/行 ID 缺失，无法批量处置'
+        return
+      }
+      const order = await processWmsReturnDefectiveLines(
+        getApiClient(),
+        row.id,
+        lines.map((line) => {
+          const sel = batchSelection(row, line)
+          const state = batchStateOf(sel.dispositionCode)
+          return {
+            lineId: line.id as number,
+            dispositionCode: sel.dispositionCode,
+            ...(state &&
+            (state.actionType === 'PUTAWAY_DEFECTIVE' || state.actionType === 'PUTAWAY_POSITIVE')
+              ? { locationId: sel.locationId as number }
+              : {}),
+            ...(state?.destinationRequired ? { destination: sel.destination.trim() } : {}),
+          }
+        }),
+      )
+      batchResult.value = `批量处置完成：退件单 ${order.docNo}（状态 ${order.status}），${lines.length} 行次品整批原子处置`
+      batchOrderCode.value = ''
+      await loadRealReturns()
+    } else {
+      // mock 全量预检后才落标记（整批原子本地同语义）
+      const outcomes = lines.map((line) => {
+        const sel = batchSelection(row, line)
+        const state = batchStateOf(sel.dispositionCode)
+        return processDefectiveLocal(
+          dispStates.value,
+          {
+            dispositionCode: sel.dispositionCode,
+            locationId:
+              state &&
+              (state.actionType === 'PUTAWAY_DEFECTIVE' || state.actionType === 'PUTAWAY_POSITIVE')
+                ? (MOCK_LOCATION_IDS[sel.locationCode] ?? null)
+                : null,
+            destination: state?.destinationRequired ? sel.destination : null,
+          },
+          { repairDocNo: `RPR${String(Date.now()).slice(-8)}` },
+        )
+      })
+      const failed = outcomes.find((o) => !o.ok)
+      if (failed) {
+        dispError.value = `${pageErrorText(failed)}（整批未处置）`
+        return
+      }
+      lines.forEach((line, i) => {
+        const sel = batchSelection(row, line)
+        line.defectiveProcessed = true
+        line.defectiveDispositionCode = sel.dispositionCode
+        line.dispositionDocNo = outcomes[i].value?.dispositionDocNo
+        line.dispositionDestination = outcomes[i].value?.dispositionDestination
+      })
+      batchResult.value = `批量处置完成：${row.code} ${lines.length} 行次品整批原子处置（本地演示）`
+      batchOrderCode.value = ''
+    }
+    ElMessage.success('次品逐行批量处置完成')
+  } catch (error) {
+    dispError.value = errorText(error)
+  } finally {
+    batchBusy.value = false
+  }
+}
+
 onMounted(() => {
-  if (realMode) void loadDispositionSupport()
+  if (realMode) {
+    void loadDispositionSupport()
+    void loadRealReturns()
+  }
 })
 
 /** 壳层切仓 → 以新仓装配 ID 重载库位目录（real；mock 语义不变） */
 watch(
   () => session.currentWarehouseCode,
   () => {
-    if (realMode) void loadDispositionSupport()
+    if (realMode) {
+      void loadDispositionSupport()
+      void loadRealReturns()
+    }
   },
 )
 </script>
@@ -305,6 +660,22 @@ watch(
 <template>
   <div>
     <h2 class="page-title">退件处理（{{ session.currentWarehouseCode }}）</h2>
+    <el-alert
+      v-if="realMode && activeTab !== 'defective'"
+      type="info"
+      :closable="false"
+      style="margin-bottom: 12px"
+      data-testid="wms-returns-real-note"
+      title="收货登记 / 清点 / 上架三页签已接通真实服务：列表按当前仓库下发，正品逐行选位批量上架（整批原子）。"
+    />
+    <el-alert
+      v-if="returnsError"
+      type="error"
+      :closable="false"
+      style="margin-bottom: 12px"
+      :title="returnsError"
+      data-testid="wms-returns-error"
+    />
     <el-tabs v-model="activeTab" data-testid="wms-returns-tabs">
       <el-tab-pane label="收货登记" name="receiving" data-testid="wms-returns-tab-receiving">
         <el-table :data="returns" border data-testid="wms-returns-receiving-table">
@@ -330,6 +701,7 @@ watch(
                 size="small"
                 type="primary"
                 :data-testid="`wms-returns-row-register-${row.code}`"
+                :disabled="returnsBusy"
                 @click="registerReceipt(row)"
               >
                 登记到仓
@@ -377,6 +749,7 @@ watch(
                 size="small"
                 type="primary"
                 :data-testid="`wms-returns-row-count-${row.code}`"
+                :disabled="returnsBusy"
                 @click="count(row)"
               >
                 提交清点
@@ -401,8 +774,35 @@ watch(
               {{ row.lines[0]?.goodQty }} / {{ row.lines[0]?.defectiveQty }}
             </template>
           </el-table-column>
-          <el-table-column label="落点" width="190">
-            <template #default="{ row }">{{ row.lines[0]?.locationCode }}</template>
+          <el-table-column label="正品上架库位（逐行选位）" min-width="260">
+            <template #default="{ row }">
+              <template v-if="realMode && row.status === 'counted'">
+                <div v-for="line in pendingGoodLines(row)" :key="line.id" class="line-location">
+                  <span>{{ line.sku }} ×{{ line.goodQty }}</span>
+                  <el-select
+                    v-model="lineLocationSelection[lineKey(row.id, line.id)]"
+                    placeholder="选择正品区库位"
+                    size="small"
+                    style="width: 190px"
+                    :data-testid="`wms-returns-putaway-line-location-${row.code}-${line.id}`"
+                  >
+                    <el-option
+                      v-for="loc in lineCandidates[lineKey(row.id, line.id)] ?? []"
+                      :key="loc.locationId"
+                      :label="`${loc.code}（${loc.zoneCode}）`"
+                      :value="loc.locationId"
+                    />
+                  </el-select>
+                  <span
+                    v-if="(lineCandidates[lineKey(row.id, line.id)] ?? []).length === 0"
+                    class="note"
+                    >无可选正品区库位</span
+                  >
+                </div>
+                <span v-if="pendingGoodLines(row).length === 0">无待上架正品行</span>
+              </template>
+              <template v-else>{{ row.lines[0]?.locationCode }}</template>
+            </template>
           </el-table-column>
           <el-table-column label="操作" width="110">
             <template #default="{ row }">
@@ -411,6 +811,7 @@ watch(
                 size="small"
                 type="primary"
                 :data-testid="`wms-returns-row-putaway-${row.code}`"
+                :disabled="returnsBusy"
                 @click="putaway(row)"
               >
                 上架
@@ -498,6 +899,8 @@ watch(
               <el-button
                 type="primary"
                 data-testid="wms-returns-defective-submit"
+                :loading="defectiveBusy"
+                :disabled="defectiveBusy"
                 @click="submitRealDefective"
               >
                 提交处置
@@ -541,6 +944,8 @@ watch(
                 <el-button
                   type="primary"
                   data-testid="wms-returns-defective-destroy-submit"
+                  :loading="destroyBusy"
+                  :disabled="destroyBusy"
                   @click="submitRealDestruction"
                 >
                   申请销毁
@@ -552,8 +957,8 @@ watch(
             </p>
           </div>
           <p class="note">
-            处置选项由处置状态配置集动态下发（次品处理页可维护）；WMS 无退件列表端点，本面以 退件单
-            ID + 行 ID 直达（与盘点单 ID 直查同口径）。DISPOSE（弃置）态提交回 400 原文
+            处置选项由处置状态配置集动态下发（次品处理页可维护）；本面以退件单 ID + 行 ID
+            直达（列表见收货登记页签）。DISPOSE（弃置）态提交回 400 原文
             在上方呈现，并以销毁三段链承接——销毁审批在销毁审计链完成。
           </p>
         </template>
@@ -618,6 +1023,8 @@ watch(
               <el-button
                 type="primary"
                 data-testid="wms-returns-defective-submit"
+                :loading="defectiveBusy"
+                :disabled="defectiveBusy"
                 @click="submitMockDefective"
               >
                 提交处置
@@ -646,6 +1053,8 @@ watch(
                 <el-button
                   type="primary"
                   data-testid="wms-returns-defective-destroy-submit"
+                  :loading="destroyBusy"
+                  :disabled="destroyBusy"
                   @click="submitMockDestruction"
                 >
                   申请销毁
@@ -661,6 +1070,128 @@ watch(
             拦截在上方呈现，并以销毁三段链承接。
           </p>
         </template>
+        <div class="batch-panel">
+          <p class="guide-title">次品逐行批量处置（整批原子，任一行不合格整批拒绝）</p>
+          <el-form inline class="filter-form">
+            <el-form-item label="退件单">
+              <el-select
+                v-model="batchOrderCode"
+                data-testid="wms-returns-defective-batch-order-select"
+                placeholder="选择已清点退件单"
+                style="width: 280px"
+              >
+                <el-option
+                  v-for="r in batchOrders"
+                  :key="r.code"
+                  :label="`${r.code}（待处置次品 ${pendingDefectiveLines(r).length} 行）`"
+                  :value="r.code"
+                />
+              </el-select>
+            </el-form-item>
+            <el-form-item>
+              <el-button
+                type="primary"
+                data-testid="wms-returns-defective-batch-submit"
+                :loading="batchBusy"
+                :disabled="batchBusy || !batchOrder"
+                @click="submitBatchDefective"
+              >
+                整批提交处置
+              </el-button>
+            </el-form-item>
+          </el-form>
+          <template v-if="batchOrder">
+            <div
+              v-for="line in pendingDefectiveLines(batchOrder)"
+              :key="line.id ?? line.sku"
+              class="line-location"
+            >
+              <span>{{ line.sku }} 次品 ×{{ line.defectiveQty }}</span>
+              <el-select
+                v-model="batchSelection(batchOrder, line).dispositionCode"
+                placeholder="选择处置状态"
+                size="small"
+                style="width: 240px"
+                :data-testid="`wms-returns-defective-line-state-${batchOrder.code}-${line.id ?? line.sku}`"
+              >
+                <el-option
+                  v-for="st in defectiveStateOptions"
+                  :key="st.code"
+                  :label="`${st.name}（${st.code} · ${DISPOSITION_ACTION_TYPE_LABELS[st.actionType]}）`"
+                  :value="st.code"
+                />
+              </el-select>
+              <el-select
+                v-if="
+                  batchStateOf(batchSelection(batchOrder, line).dispositionCode) &&
+                  (batchStateOf(batchSelection(batchOrder, line).dispositionCode)?.actionType ===
+                    'PUTAWAY_DEFECTIVE' ||
+                    batchStateOf(batchSelection(batchOrder, line).dispositionCode)?.actionType ===
+                      'PUTAWAY_POSITIVE')
+                "
+                v-model="batchSelection(batchOrder, line).locationId"
+                placeholder="选择次品区库位"
+                size="small"
+                style="width: 200px"
+                :data-testid="`wms-returns-defective-line-location-${batchOrder.code}-${line.id ?? line.sku}`"
+              >
+                <template v-if="realMode">
+                  <el-option
+                    v-for="loc in batchCandidates[lineKey(batchOrder.id, line.id)] ?? []"
+                    :key="loc.locationId"
+                    :label="`${loc.code}（${loc.zoneCode}）`"
+                    :value="loc.locationId"
+                  />
+                </template>
+              </el-select>
+              <el-select
+                v-if="
+                  !realMode &&
+                  batchStateOf(batchSelection(batchOrder, line).dispositionCode) &&
+                  (batchStateOf(batchSelection(batchOrder, line).dispositionCode)?.actionType ===
+                    'PUTAWAY_DEFECTIVE' ||
+                    batchStateOf(batchSelection(batchOrder, line).dispositionCode)?.actionType ===
+                      'PUTAWAY_POSITIVE')
+                "
+                v-model="batchSelection(batchOrder, line).locationCode"
+                size="small"
+                style="width: 200px"
+                :data-testid="`wms-returns-defective-line-location-code-${batchOrder.code}-${line.id ?? line.sku}`"
+              >
+                <el-option label="MUSEKW02（次品区）" value="MUSEKW02" />
+                <el-option label="MUSEKW01（正品区）" value="MUSEKW01" />
+              </el-select>
+              <span
+                v-if="
+                  realMode &&
+                  batchStateOf(batchSelection(batchOrder, line).dispositionCode)?.actionType ===
+                    'PUTAWAY_DEFECTIVE' &&
+                  (batchCandidates[lineKey(batchOrder.id, line.id)] ?? []).length === 0
+                "
+                class="note"
+                >无可选次品区库位</span
+              >
+              <el-input
+                v-if="
+                  batchStateOf(batchSelection(batchOrder, line).dispositionCode)
+                    ?.destinationRequired
+                "
+                v-model="batchSelection(batchOrder, line).destination"
+                placeholder="处置去向（必填）"
+                size="small"
+                style="width: 200px"
+                :data-testid="`wms-returns-defective-line-destination-${batchOrder.code}-${line.id ?? line.sku}`"
+              />
+            </div>
+          </template>
+          <p
+            v-if="batchResult"
+            class="result-panel"
+            data-testid="wms-returns-defective-batch-result"
+          >
+            {{ batchResult }}
+          </p>
+        </div>
       </el-tab-pane>
     </el-tabs>
   </div>
@@ -689,12 +1220,25 @@ watch(
   padding: 10px 14px;
   margin-bottom: 12px;
 }
+.batch-panel {
+  border: 1px solid #dcdfe6;
+  border-left: 4px solid #409eff;
+  background: #f5f7fa;
+  padding: 10px 14px;
+  margin: 12px 0;
+}
 .destroy-panel {
   border: 1px solid #dcdfe6;
   border-left: 4px solid #e6a23c;
   background: #fdf6ec;
   padding: 10px 14px;
   margin: 12px 0;
+}
+.line-location {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0;
 }
 .guide-title {
   margin: 0 0 8px;

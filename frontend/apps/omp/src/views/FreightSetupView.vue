@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { confirmBox } from '../confirm'
 import {
@@ -29,6 +29,14 @@ import {
   templateBandsFromDto,
   updateOmpSurcharge,
   zoneRowFromDto,
+  appendOmpFuelRateRow,
+  bandImportPayloadFromRows,
+  createOmpFuelRateTable,
+  importOmpTemplateBands,
+  saveOmpFreightTemplate,
+  saveOmpZoneScheme,
+  volumetricModeFromDto,
+  volumetricModeToDto,
   pageErrorText,
   createDirtyTracker,
   validateZoneScheme,
@@ -63,11 +71,19 @@ const realMode = isRealApiMode()
 const realFreights = ref<OmpFreightDto[]>([])
 const realFreightId = ref<number | undefined>(undefined)
 const realError = ref('')
+/** 深挖三十四轮：real 模板/分区/燃油表保存所需本体字段（页面记录未携带部分） */
+const realTemplateMeta = ref(
+  new Map<string, { method: string; zoneSchemeId: number | null; weightCarry: boolean }>(),
+)
+const realSchemeCountry = ref(new Map<string, string>())
+const realFuelSource = ref(new Map<string, string>())
+const freightEditBusy = ref(false)
 
-async function loadRealSurcharges() {
+/** 深挖三十轮：附加费加载返回错误文案（调用方决定落页级/分面汇总，不再互相清错） */
+async function loadRealSurcharges(): Promise<string> {
   if (realFreightId.value === undefined) {
     surcharges.value = []
-    return
+    return ''
   }
   try {
     const rows = await listOmpFreightSurcharges(getApiClient(), realFreightId.value)
@@ -85,10 +101,14 @@ async function loadRealSurcharges() {
       minBillingWeight:
         r.surcharge.minBillingWeight === null ? null : Number(r.surcharge.minBillingWeight),
     }))
-    realError.value = ''
+    return ''
   } catch (error) {
-    realError.value = `附加费加载失败：${pageErrorText(error)}`
+    return `附加费加载失败：${pageErrorText(error)}`
   }
+}
+
+async function onRealFreightChange() {
+  realError.value = await loadRealSurcharges()
 }
 
 onMounted(async () => {
@@ -99,15 +119,14 @@ onMounted(async () => {
   templates.value = []
   selectedTemplateId.value = ''
   surcharges.value = []
-  try {
-    const client = getApiClient()
-    const [fuelTables, zoneSchemes, freightTemplates] = await Promise.all([
-      listOmpFuelRateTables(client),
-      listOmpZoneSchemes(client),
-      listOmpFreightTemplates(client),
-    ])
-    fuelRules.value = await Promise.all(
-      fuelTables.map(async (t) => ({
+  const client = getApiClient()
+  // 深挖三十轮：三面（燃油/分区/模板）+ 附加费面独立加载（allSettled 分面落数据），
+  // 一面失败只明示该面，不再 Promise.all 拖死其余面；面内子行亦逐项 allSettled。
+  const errors: string[] = []
+  const loadFuel = async () => {
+    const tables = await listOmpFuelRateTables(client)
+    const settled = await Promise.allSettled(
+      tables.map(async (t) => ({
         id: String(t.id),
         name: t.name,
         source: '外挂费率' as const,
@@ -115,7 +134,15 @@ onMounted(async () => {
         segments: fuelSegmentsFromRows(await listOmpFuelRateRows(client, t.id)),
       })),
     )
-    schemes.value = await Promise.all(
+    fuelRules.value = settled.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))
+    realFuelSource.value = new Map(tables.map((t) => [String(t.id), t.sourceCode ?? '']))
+    const failed = settled.find((r) => r.status === 'rejected')
+    if (failed?.status === 'rejected')
+      errors.push(`燃油费率段加载失败：${pageErrorText(failed.reason)}`)
+  }
+  const loadZones = async () => {
+    const zoneSchemes = await listOmpZoneSchemes(client)
+    const settled = await Promise.allSettled(
       zoneSchemes.map(async (scheme) => ({
         id: String(scheme.id),
         name: scheme.name,
@@ -124,8 +151,16 @@ onMounted(async () => {
         ),
       })),
     )
+    schemes.value = settled.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))
+    realSchemeCountry.value = new Map(zoneSchemes.map((z) => [String(z.id), z.country ?? '']))
     selectedSchemeId.value = schemes.value[0]?.id ?? ''
-    templates.value = await Promise.all(
+    const failed = settled.find((r) => r.status === 'rejected')
+    if (failed?.status === 'rejected')
+      errors.push(`分区行加载失败：${pageErrorText(failed.reason)}`)
+  }
+  const loadTemplates = async () => {
+    const freightTemplates = await listOmpFreightTemplates(client)
+    const settled = await Promise.allSettled(
       freightTemplates.map(async (t) => ({
         id: String(t.id),
         name: t.name,
@@ -133,17 +168,55 @@ onMounted(async () => {
         divisor: t.divisor,
         bands: templateBandsFromDto(await getOmpFreightTemplateBands(client, t.id)),
         updatedAt: '',
+        volumetricTriggerMode: volumetricModeFromDto(t.volumetricTriggerMode),
+        volumetricVolumeThreshold:
+          t.volumetricVolumeThreshold == null ? null : Number(t.volumetricVolumeThreshold),
+        volumetricMultipleThreshold:
+          t.volumetricMultipleThreshold == null ? null : Number(t.volumetricMultipleThreshold),
+        volumetricActualThreshold:
+          t.volumetricActualThreshold == null ? null : Number(t.volumetricActualThreshold),
+        carryStep: t.carryStep == null ? null : Number(t.carryStep),
+        minBillingWeight: t.minBillingWeight == null ? null : Number(t.minBillingWeight),
       })),
     )
+    templates.value = settled.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))
+    realTemplateMeta.value = new Map(
+      freightTemplates.map((t) => [
+        String(t.id),
+        { method: t.method, zoneSchemeId: t.zoneSchemeId, weightCarry: t.weightCarry ?? false },
+      ]),
+    )
     selectedTemplateId.value = templates.value[0]?.id ?? ''
+    const failed = settled.find((r) => r.status === 'rejected')
+    if (failed?.status === 'rejected')
+      errors.push(`模板段表加载失败：${pageErrorText(failed.reason)}`)
+  }
+  const loadFreights = async () => {
     realFreights.value = await listOmpFreights(client)
     realFreightId.value = realFreights.value[0]?.id
-    await loadRealSurcharges()
-  } catch (error) {
-    realError.value = `运费设置加载失败：${pageErrorText(error)}`
+    const surchargeError = await loadRealSurcharges()
+    if (surchargeError) errors.push(surchargeError)
   }
+  const faces: Array<[string, () => Promise<void>]> = [
+    ['燃油表', loadFuel],
+    ['分区方案', loadZones],
+    ['运费模板', loadTemplates],
+    ['物流费/附加费', loadFreights],
+  ]
+  const settled = await Promise.allSettled(faces.map(([, load]) => load()))
+  settled.forEach((result, i) => {
+    if (result.status === 'rejected')
+      errors.push(`${faces[i]![0]}加载失败：${pageErrorText(result.reason)}`)
+  })
+  realError.value = errors.join('；')
 })
 const activeTab = ref(props.tab ?? 'fuel')
+watch(
+  () => props.tab,
+  (tab) => {
+    if (tab) activeTab.value = tab
+  },
+)
 
 // --- 燃油规则 -----------------------------------------------------------------
 const fuelRules = ref<FuelRule[]>(
@@ -198,6 +271,8 @@ const {
   markClean: markListClean,
   onClosed: onListClosed,
   beforeClose: listBeforeClose,
+  saving: listSaving,
+  runSaving: runListSaving,
   requestClose: requestCloseList,
 } = useDirtyFormDialog(() => (listDialog.value ? { text: listText.value } : null), {
   leave: 'omp-freight-setup-zone-list-dirty-leave-dialog',
@@ -212,7 +287,13 @@ function openListImport(row: ZoneRow) {
   markListClean()
 }
 
-function applyListImport() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function applyListImport(...args: Parameters<typeof applyListImportInner>) {
+  await runListSaving(async () => {
+    await applyListImportInner(...args)
+  })
+}
+function applyListImportInner() {
   if (!listTarget.value) return
   // 整体替换：导入内容即该行的完整清单（逗号/分号/换行分隔，去重）
   listTarget.value.listValues = parseZoneListImport(listText.value)
@@ -238,6 +319,8 @@ const surchargeForm = ref<OmpSurchargeForm | null>(null)
 /** real 编辑原挂载物流费（保存不迁挂，backend §136） */
 const surchargeFreightId = ref(0)
 const surchargeSaving = ref(false)
+/** 深挖三十轮：附加费回读/保存失败落弹窗内错误区（页级 realError 被 modal 遮） */
+const surchargeDialogError = ref('')
 /** mock 编辑表单（SurchargeDef 深拷贝，保存时整体回写目标行） */
 const mockForm = ref<SurchargeDef | null>(null)
 const mockStateRates = ref<Array<{ province: string; ratePct?: number }>>([])
@@ -255,12 +338,17 @@ useDirtyLeaveGuard(
   'omp-freight-setup-surcharge-dirty-leave-dialog',
 )
 // 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定，保存中不关
-const { beforeClose: surchargeBeforeClose, requestClose: requestCloseSurcharge } =
-  useDirtyDialogClose(isSurchargeDirty, 'omp-freight-setup-surcharge-dirty-close-dialog', {
-    busy: () => surchargeSaving.value,
-  })
+const {
+  beforeClose: surchargeBeforeClose,
+  saving: surchargeDialogSaving,
+  runSaving: runSurchargeSaving,
+  requestClose: requestCloseSurcharge,
+} = useDirtyDialogClose(isSurchargeDirty, 'omp-freight-setup-surcharge-dirty-close-dialog', {
+  busy: () => surchargeSaving.value,
+})
 async function openSurchargeEdit(row: SurchargeDef) {
   const token = ++surchargeOpenToken
+  surchargeDialogError.value = ''
   surchargeTarget.value = row
   surchargeForm.value = null
   mockForm.value = {
@@ -285,11 +373,17 @@ async function openSurchargeEdit(row: SurchargeDef) {
     surchargeDirtyTracker.markClean(surchargeForm.value)
   } catch (error) {
     if (token !== surchargeOpenToken) return
-    realError.value = `附加费回读失败：${pageErrorText(error)}`
+    surchargeDialogError.value = `附加费回读失败：${pageErrorText(error)}`
   }
 }
 
-async function saveSurcharge() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function saveSurcharge(...args: Parameters<typeof saveSurchargeInner>) {
+  await runSurchargeSaving(async () => {
+    await saveSurchargeInner(...args)
+  })
+}
+async function saveSurchargeInner() {
   if (!surchargeTarget.value) return
   if (realMode) {
     const form = surchargeForm.value
@@ -305,9 +399,9 @@ async function saveSurcharge() {
       surchargeDirtyTracker.markClean(surchargeForm.value)
       surchargeDialog.value = false
       ElMessage.success('附加费已保存')
-      await loadRealSurcharges()
+      realError.value = await loadRealSurcharges()
     } catch (error) {
-      realError.value = `附加费保存失败：${pageErrorText(error)}`
+      surchargeDialogError.value = `附加费保存失败：${pageErrorText(error)}`
     } finally {
       surchargeSaving.value = false
     }
@@ -350,6 +444,8 @@ const {
   markClean: markImportClean,
   onClosed: onImportClosed,
   beforeClose: importBeforeClose,
+  saving: importSaving,
+  runSaving: runImportSaving,
   requestClose: requestCloseImport,
 } = useDirtyFormDialog(
   () =>
@@ -386,7 +482,13 @@ function onImportFileChange(event: Event) {
   importErrors.value = []
 }
 
-async function runImport() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function runImport(...args: Parameters<typeof runImportInner>) {
+  await runImportSaving(async () => {
+    await runImportInner(...args)
+  })
+}
+async function runImportInner() {
   const template = selectedTemplate.value
   if (!template) return
   // 正式 xlsx 文件解析（盘点 A16）：选了文件走文件解析（矩阵式/长表式，
@@ -421,11 +523,142 @@ async function runImport() {
   } catch {
     return // 取消：不覆盖段表、不关弹窗（confirm 取消路 reject 须吞掉，模式同 PricingView）
   }
+  if (realMode) {
+    try {
+      await importOmpTemplateBands(
+        getApiClient(),
+        Number(template.id),
+        bandImportPayloadFromRows(rows, template.unit),
+      )
+    } catch (error) {
+      importErrors.value = [{ row: 0, message: pageErrorText(error) }]
+      ElMessage.error('导入失败：服务端拒绝，段表未变更')
+      return
+    }
+  }
   template.bands = rows
   template.updatedAt = new Date().toISOString().slice(0, 10)
   markImportClean()
   importDialog.value = false
   ElMessage.success(`已导入 ${rows.length} 行段表`)
+}
+// 深挖三十四轮：分区方案整表保存（real 走保存端点，mock 本地编辑即生效明示）
+async function saveZoneScheme() {
+  const scheme = selectedScheme.value
+  if (!scheme || freightEditBusy.value) return
+  if (!realMode) return ElMessage.success('分区方案已保存（本地演示）')
+  freightEditBusy.value = true
+  try {
+    await saveOmpZoneScheme(getApiClient(), {
+      schemeId: Number(scheme.id),
+      name: scheme.name,
+      country: realSchemeCountry.value.get(scheme.id) || scheme.rows[0]?.country || null,
+      rows: scheme.rows.map((r) => ({
+        zoneCode: r.zone,
+        zipFrom: r.zipFrom,
+        zipTo: r.zipTo,
+        matchType:
+          rowMatchType(r) === '前缀' ? 'PREFIX' : rowMatchType(r) === '清单' ? 'LIST' : 'RANGE',
+        listValues: r.listValues,
+      })),
+    })
+    ElMessage.success('分区方案已保存')
+  } catch (error) {
+    realError.value = `分区方案保存失败：${pageErrorText(error)}`
+  } finally {
+    freightEditBusy.value = false
+  }
+}
+// 深挖三十四轮：模板计费重管线保存（real 本体保存端点，携带方法/分区/进位原值）
+async function saveTemplatePipeline() {
+  const template = selectedTemplate.value
+  if (!template || freightEditBusy.value) return
+  if (!realMode) return ElMessage.success('模板计费重管线已保存（本地演示）')
+  const meta = realTemplateMeta.value.get(template.id)
+  freightEditBusy.value = true
+  try {
+    await saveOmpFreightTemplate(getApiClient(), {
+      templateId: Number(template.id),
+      name: template.name,
+      method: meta?.method,
+      unitSystem: template.unit === 'lb' ? 'LB' : 'KG',
+      divisor: template.divisor,
+      weightCarry: meta?.weightCarry ?? false,
+      zoneSchemeId: meta?.zoneSchemeId ?? null,
+      volumetricTriggerMode: volumetricModeToDto(template.volumetricTriggerMode),
+      volumetricVolumeThreshold: template.volumetricVolumeThreshold ?? null,
+      volumetricMultipleThreshold: template.volumetricMultipleThreshold ?? null,
+      volumetricActualThreshold: template.volumetricActualThreshold ?? null,
+      carryStep: template.carryStep ?? null,
+      minBillingWeight: template.minBillingWeight ?? null,
+    })
+    ElMessage.success('模板计费重管线已保存')
+  } catch (error) {
+    realError.value = `模板保存失败：${pageErrorText(error)}`
+  } finally {
+    freightEditBusy.value = false
+  }
+}
+// 深挖三十四轮：燃油表新建/费率段追加（real 端点；mock 本地追加）
+const fuelForm = ref({
+  sourceCode: '',
+  name: '',
+  tableId: '',
+  periodFrom: '',
+  periodTo: '',
+  ratePct: 0,
+})
+async function createFuelTable() {
+  if (!fuelForm.value.sourceCode.trim() || !fuelForm.value.name.trim())
+    return ElMessage.error('燃油表来源编码与名称不能为空')
+  if (!realMode) {
+    fuelRules.value.push({
+      id: `fuel-${Date.now()}`,
+      name: fuelForm.value.name.trim(),
+      source: '外挂费率',
+      base: '仅运费',
+      segments: [],
+    })
+    return ElMessage.success('燃油表已创建（本地演示）')
+  }
+  try {
+    const dto = await createOmpFuelRateTable(getApiClient(), {
+      sourceCode: fuelForm.value.sourceCode.trim(),
+      name: fuelForm.value.name.trim(),
+    })
+    fuelRules.value.push({
+      id: String(dto.id),
+      name: dto.name,
+      source: '外挂费率',
+      base: '仅运费',
+      segments: [],
+    })
+    ElMessage.success('燃油表已创建')
+  } catch (error) {
+    realError.value = `燃油表创建失败：${pageErrorText(error)}`
+  }
+}
+async function appendFuelSegment() {
+  const rule = fuelRules.value.find((r) => r.id === fuelForm.value.tableId)
+  if (!rule || !fuelForm.value.periodFrom) return ElMessage.error('请选择燃油表并填写生效起始日')
+  if (realMode) {
+    try {
+      await appendOmpFuelRateRow(getApiClient(), Number(rule.id), {
+        periodFrom: fuelForm.value.periodFrom,
+        periodTo: fuelForm.value.periodTo || null,
+        ratePct: fuelForm.value.ratePct,
+      })
+    } catch (error) {
+      realError.value = `燃油费率段追加失败：${pageErrorText(error)}`
+      return
+    }
+  }
+  rule.segments.push({
+    from: fuelForm.value.periodFrom,
+    to: fuelForm.value.periodTo,
+    rate: fuelForm.value.ratePct,
+  })
+  ElMessage.success('燃油费率段已追加')
 }
 </script>
 
@@ -438,7 +671,7 @@ async function runImport() {
       :closable="false"
       style="margin-bottom: 12px"
       data-testid="omp-freight-setup-real-note"
-      title="真实数据：燃油表/分区方案（含分区行）/运费模板列表与附加费均来自服务端；模板段表与燃油费率段均回读呈现。"
+      title="回读真实：燃油表/分区方案（含分区行）/运费模板列表与附加费均来自服务端回读；分区方案、运费模板（含段表导入、计费重管线）与附加费编辑保存均走服务端。"
     />
     <el-alert
       v-if="realError"
@@ -461,6 +694,59 @@ async function runImport() {
             <template #default="{ row }">{{ row.discount ?? '—' }}</template>
           </el-table-column>
         </el-table>
+        <el-form inline label-width="90px">
+          <el-form-item label="来源编码">
+            <el-input
+              v-model="fuelForm.sourceCode"
+              data-testid="omp-freight-setup-fuel-source-input"
+            />
+          </el-form-item>
+          <el-form-item label="燃油表名">
+            <el-input v-model="fuelForm.name" data-testid="omp-freight-setup-fuel-name-input" />
+          </el-form-item>
+          <el-form-item>
+            <el-button
+              type="primary"
+              data-testid="omp-freight-setup-fuel-create"
+              @click="createFuelTable"
+            >
+              新建燃油表
+            </el-button>
+          </el-form-item>
+        </el-form>
+        <el-form inline label-width="90px">
+          <el-form-item label="燃油表">
+            <el-select v-model="fuelForm.tableId" data-testid="omp-freight-setup-fuel-table-select">
+              <el-option v-for="r in fuelRules" :key="r.id" :label="r.name" :value="r.id" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="生效起">
+            <el-input
+              v-model="fuelForm.periodFrom"
+              placeholder="YYYY-MM-DD"
+              data-testid="omp-freight-setup-fuel-from-input"
+            />
+          </el-form-item>
+          <el-form-item label="生效止">
+            <el-input
+              v-model="fuelForm.periodTo"
+              placeholder="YYYY-MM-DD"
+              data-testid="omp-freight-setup-fuel-to-input"
+            />
+          </el-form-item>
+          <el-form-item label="费率%">
+            <el-input-number
+              v-model="fuelForm.ratePct"
+              :min="0"
+              data-testid="omp-freight-setup-fuel-rate-input"
+            />
+          </el-form-item>
+          <el-form-item>
+            <el-button data-testid="omp-freight-setup-fuel-append" @click="appendFuelSegment">
+              追加费率段
+            </el-button>
+          </el-form-item>
+        </el-form>
         <p class="note">
           外挂费率：实际费率 = 费率表当期值 × 折扣系数；费率表只追加新周期、不改历史行（规格
           §7.5）。
@@ -479,6 +765,13 @@ async function runImport() {
           </el-select>
           <el-button type="primary" data-testid="omp-freight-setup-zone-row-add" @click="addZoneRow"
             >添加分区行</el-button
+          >
+          <el-button
+            :loading="freightEditBusy"
+            :disabled="freightEditBusy"
+            data-testid="omp-freight-setup-zone-save"
+            @click="saveZoneScheme"
+            >保存分区方案</el-button
           >
         </div>
         <el-alert
@@ -600,7 +893,7 @@ async function runImport() {
             v-model="realFreightId"
             class="scheme-select"
             data-testid="omp-freight-setup-freight-select"
-            @change="loadRealSurcharges"
+            @change="onRealFreightChange"
           >
             <el-option
               v-for="f in realFreights"
@@ -700,6 +993,14 @@ async function runImport() {
             @update:model-value="applyTemplatePipeline"
           />
         </el-form>
+        <el-button
+          type="primary"
+          :loading="freightEditBusy"
+          :disabled="freightEditBusy"
+          data-testid="omp-freight-setup-template-pipeline-save"
+          @click="saveTemplatePipeline"
+          >保存模板管线</el-button
+        >
       </el-tab-pane>
     </el-tabs>
 
@@ -729,7 +1030,9 @@ async function runImport() {
         >
         <el-button
           type="primary"
+          :disabled="listSaving"
           data-testid="omp-freight-setup-zone-list-dialog-confirm"
+          :loading="listSaving"
           @click="applyListImport"
           >整体替换</el-button
         >
@@ -743,6 +1046,15 @@ async function runImport() {
       data-testid="omp-freight-setup-surcharge-dialog"
       :before-close="surchargeBeforeClose"
     >
+      <el-alert
+        v-if="surchargeDialogError"
+        type="error"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 12px"
+        :title="surchargeDialogError"
+        data-testid="omp-freight-setup-surcharge-dialog-error"
+      />
       <el-form v-if="realMode && surchargeForm" label-width="130px">
         <el-form-item label="名称">
           <el-input
@@ -1139,8 +1451,9 @@ async function runImport() {
         >
         <el-button
           type="primary"
-          :loading="surchargeSaving"
+          :loading="surchargeSaving || surchargeDialogSaving"
           data-testid="omp-freight-setup-surcharge-dialog-confirm"
+          :disabled="surchargeSaving || surchargeDialogSaving"
           @click="saveSurcharge"
           >保存</el-button
         >
@@ -1194,7 +1507,12 @@ async function runImport() {
           @click="requestCloseImport(() => (importDialog = false))"
           >取消</el-button
         >
-        <el-button type="primary" data-testid="omp-freight-setup-dialog-confirm" @click="runImport"
+        <el-button
+          type="primary"
+          :disabled="importSaving"
+          data-testid="omp-freight-setup-dialog-confirm"
+          :loading="importSaving"
+          @click="runImport"
           >校验并导入</el-button
         >
       </template>

@@ -36,6 +36,8 @@ const demoAccounts = [
 ]
 
 async function onSubmit() {
+  // 深挖二十八轮：loading 期间重入拦截（按钮双击/回车+表单提交双触发只发一次）
+  if (loading.value) return
   loading.value = true
   errorText.value = ''
   try {
@@ -119,6 +121,7 @@ async function onSubmit() {
         <el-button
           type="primary"
           :loading="loading"
+          :disabled="loading"
           class="submit"
           data-testid="wms-login-submit"
           @click="onSubmit"

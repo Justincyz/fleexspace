@@ -16,7 +16,10 @@ import {
   type AsyncTaskRecord,
   isRealApiMode,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
 import { session } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRealSeq = useRequestSeq()
 
 /** §108 接线二：real 任务列表回读，下载经详情 fileContent 落盘，mock 本地同语义 */
 const realMode = isRealApiMode()
@@ -44,11 +47,14 @@ const tasks = ref<AsyncTaskRecord[]>(realMode ? [] : structuredClone(MOCK_TASKS)
 const loadError = ref('')
 
 async function loadReal() {
+  const isCurrentLoadReal = loadRealSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   try {
     const dtos = await listOmpTasks(getApiClient())
+    if (!isCurrentLoadReal()) return
     tasks.value = dtos.map((d) => asyncTaskFromDto(d))
     loadError.value = ''
   } catch (error) {
+    if (!isCurrentLoadReal()) return
     loadError.value = `任务列表加载失败：${pageErrorText(error)}`
   }
 }

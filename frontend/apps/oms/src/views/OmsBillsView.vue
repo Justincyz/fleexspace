@@ -5,21 +5,28 @@ import { confirmBox } from '../confirm'
 import {
   BILL_STATUS_LABELS,
   GENERIC_FEE_STATUS_LABELS,
-  MOCK_BILLS,
+  sharedMockBillingState,
+  billFromDto,
   billWriteOffState,
   confirmBill,
+  confirmOmsBill,
   formatMoney,
   genericFeeRecordFromDto,
   getApiClient,
   getMockGenericFeeState,
   isRealApiMode,
+  listOmsBills,
   listOmsGenericFeeRecords,
   omsVisibleBills,
   type BillRecord,
   type GenericFeeRecord,
   pageErrorText,
 } from '@fleex/shared'
-import { session } from '../session'
+import { useRequestSeq } from '@fleex/ui-shell'
+import { session, sessionContext } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadGenericFeesSeq = useRequestSeq()
+const loadBillsSeq = useRequestSeq()
 
 /**
  * OMS 账单：仅 OMP 审核后可见（未对账/已废弃过滤）；确认不可逆；
@@ -39,6 +46,7 @@ const genericFees = ref<GenericFeeRecord[]>([])
 const genericFeeError = ref('')
 
 async function loadGenericFees() {
+  const isCurrentLoadGenericFees = loadGenericFeesSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   genericFeeError.value = ''
   if (!realMode) {
     genericFees.value = getMockGenericFeeState().records.filter(
@@ -48,21 +56,68 @@ async function loadGenericFees() {
   }
   try {
     const dtos = await listOmsGenericFeeRecords(getApiClient(), account.value)
+    if (!isCurrentLoadGenericFees()) return
     genericFees.value = dtos.map((dto) =>
       genericFeeRecordFromDto(dto, {
         customerCodeById: new Map([[dto.customerId, customerCode.value]]),
       }),
     )
   } catch (e) {
+    if (!isCurrentLoadGenericFees()) return
     genericFees.value = []
     genericFeeError.value = pageErrorText(e)
   }
 }
 
-onMounted(() => void loadGenericFees())
-const bills = ref<BillRecord[]>(structuredClone(MOCK_BILLS))
+/**
+ * 账单本体（深挖二十八轮接线）：real 走 GET /api/oms/billing/bills
+ * （customerId 必填、仅审核后可见、核销同步），确认走 POST
+ * /bills/{id}/confirm?account=（不可逆、他客户 404）；real 失败落
+ * 错误区且不呈 mock 账单。mock 沿本地种子与本地确认。汇集通用费用
+ * 单号由通用费用区同源回填（账单实体本身不带汇集单号）。
+ */
+// mock 同账单例（深挖三十轮）：确认写回后账户卡同仓可见；跨 SPA 不可见为 mock 限制
+const billingState = sharedMockBillingState()
+const bills = ref<BillRecord[]>(realMode ? [] : billingState.bills)
+const billError = ref('')
+
+async function loadBills() {
+  const isCurrentLoadBills = loadBillsSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
+  if (!realMode) return
+  const customerId = sessionContext().customerId
+  if (customerId === undefined) {
+    bills.value = []
+    billError.value = '会话上下文缺失：会话装配无 customerId（请重新登录），无法加载账单'
+    return
+  }
+  try {
+    const dtos = await listOmsBills(getApiClient(), customerId)
+    if (!isCurrentLoadBills()) return
+    bills.value = dtos.map((dto) =>
+      billFromDto(dto, { customerCodeById: new Map([[dto.customerId, customerCode.value]]) }),
+    )
+    billError.value = ''
+  } catch (e) {
+    if (!isCurrentLoadBills()) return
+    bills.value = []
+    billError.value = `账单加载失败：${pageErrorText(e)}`
+  }
+}
+
+onMounted(() => {
+  void loadBills()
+  void loadGenericFees()
+})
 const visible = computed(() =>
-  omsVisibleBills(bills.value).filter((b) => b.customerCode === customerCode.value),
+  omsVisibleBills(bills.value)
+    .filter((b) => b.customerCode === customerCode.value)
+    .map((b) => ({
+      ...b,
+      genericFeeDocNos:
+        b.genericFeeDocNos.length > 0
+          ? b.genericFeeDocNos
+          : genericFees.value.filter((r) => r.billDocNo === b.docNo).map((r) => r.docNo),
+    })),
 )
 
 async function runConfirm(bill: BillRecord) {
@@ -75,10 +130,23 @@ async function runConfirm(bill: BillRecord) {
     return
   }
   try {
-    const next = confirmBill(bill)
-    bills.value = bills.value.map((b) => (b.docNo === next.docNo ? next : b))
+    if (realMode) {
+      const dto = await confirmOmsBill(getApiClient(), account.value, bill.id)
+      const next = billFromDto(dto, {
+        customerCodeById: new Map([[dto.customerId, customerCode.value]]),
+        feeDocNos: bill.feeDocNos,
+        genericFeeDocNos: bill.genericFeeDocNos,
+      })
+      bills.value = bills.value.map((b) => (b.id === next.id ? next : b))
+      billError.value = ''
+    } else {
+      const next = confirmBill(bill)
+      bills.value = bills.value.map((b) => (b.docNo === next.docNo ? next : b))
+      billingState.bills = bills.value
+    }
     ElMessage.success('账单已确认（已对账）')
   } catch (e) {
+    billError.value = `账单确认失败：${pageErrorText(e)}`
     ElMessage.error(pageErrorText(e))
   }
 }
@@ -87,6 +155,14 @@ async function runConfirm(bill: BillRecord) {
 <template>
   <div>
     <h2>账单</h2>
+    <el-alert
+      v-if="billError"
+      type="error"
+      :closable="false"
+      :title="billError"
+      data-testid="oms-bill-error"
+      class="load-error"
+    />
     <el-table :data="visible" border data-testid="oms-bill-table">
       <el-table-column prop="docNo" label="账单号" min-width="170" />
       <el-table-column label="账期" min-width="180">

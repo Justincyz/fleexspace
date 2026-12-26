@@ -10,7 +10,9 @@ import {
   type DashboardValues,
   pageErrorText,
 } from '@fleex/shared'
-import { useDirtyDialogClose, useDirtyLeaveGuard } from '@fleex/ui-shell'
+import { useDirtyDialogClose, useDirtyLeaveGuard, useRequestSeq } from '@fleex/ui-shell'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadSeq = useRequestSeq()
 
 /**
  * B5 看板自定义勾选 UI（D0017 / P0017 规格 §9.2，backend/README §91）：
@@ -40,6 +42,8 @@ const error = ref('')
 const customizeOpen = ref(false)
 const draft = ref<DashboardConfigItem[]>([])
 const saving = ref(false)
+/** 深挖三十轮：目录/配置加载成功才允许自定义，防空目录保存覆盖服务端配置（移植 OMP 守卫） */
+const loaded = ref(false)
 
 // 深挖二十二轮：自定义勾选脏守卫——基线为 openCustomize 展开归一后的
 // draft（全字段补行/sortOrder 重编/params 默认合并），归一本身不算修改；
@@ -68,22 +72,36 @@ function errorText(e: unknown): string {
 }
 
 async function load() {
+  const isCurrentLoad = loadSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   error.value = ''
-  try {
-    const [catalog, cfg, vals] = await Promise.all([
-      props.fetchFields(),
-      props.fetchConfig(),
-      props.fetchValues(),
-    ])
-    fields.value = catalog.fields
-    config.value = cfg
-    values.value = vals
-  } catch (e) {
-    error.value = errorText(e)
-  }
+  loaded.value = false
+  // 深挖三十轮：三路分面赋值——values 失败不拖死 fields/config，
+  // fields/config 任一失败则 loaded 不立（自定义禁用，防空保存覆盖）
+  const errors: string[] = []
+  const [catalog, cfg, vals] = await Promise.all([
+    props.fetchFields().catch((e: unknown) => {
+      errors.push(`字段目录加载失败：${errorText(e)}`)
+      return null
+    }),
+    props.fetchConfig().catch((e: unknown) => {
+      errors.push(`看板配置加载失败：${errorText(e)}`)
+      return null
+    }),
+    props.fetchValues().catch((e: unknown) => {
+      errors.push(`看板取值加载失败：${errorText(e)}`)
+      return null
+    }),
+  ])
+  if (!isCurrentLoad()) return
+  if (catalog) fields.value = catalog.fields
+  if (cfg) config.value = cfg
+  if (vals) values.value = vals
+  loaded.value = catalog !== null && cfg !== null
+  error.value = errors.join('；')
 }
 
 function openCustomize() {
+  if (!loaded.value) return
   // 草稿 = 目录全字段 × 当前配置（未在配置内的字段补隐藏行，可勾选加入）
   const saved = new Map((config.value?.items ?? []).map((i) => [i.key, i]))
   draft.value = fields.value
@@ -127,13 +145,22 @@ function moveDraft(index: number, delta: number) {
 }
 
 async function saveCustomize() {
+  if (!loaded.value || !config.value || !fields.value.length) {
+    error.value = '看板尚未加载成功，已拦截保存（防空目录覆盖自定义配置）'
+    return
+  }
   saving.value = true
   error.value = ''
   try {
     config.value = await props.saveConfig(draft.value.map((r, i) => ({ ...r, sortOrder: i })))
     customizeDirtyTracker.markClean(draft.value)
     customizeOpen.value = false
-    values.value = await props.fetchValues()
+    // 深挖三十轮：保存已落服务端后取值回读失败单独明示，不冒充保存失败
+    try {
+      values.value = await props.fetchValues()
+    } catch (e) {
+      error.value = `看板配置已保存、取值刷新失败请手动刷新：${errorText(e)}`
+    }
   } catch (e) {
     error.value = errorText(e)
   } finally {
@@ -159,6 +186,7 @@ watch(
         <el-button
           size="small"
           type="primary"
+          :disabled="!loaded"
           :data-testid="`${prefix}-dashboard-customize-open`"
           @click="openCustomize"
         >

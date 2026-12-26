@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { confirmBox } from '../confirm'
 import {
@@ -45,6 +45,26 @@ import {
   saveRentTableLocal,
   setOmpPreCharge,
   syncFreightFromTemplate,
+  approveOmpPricingPlan,
+  attachOmpPlanFeeItem,
+  attachOmpPlanFreight,
+  createOmpPricingPlan,
+  detachOmpPlanFeeItem,
+  detachOmpPlanFreight,
+  discardOmpPricingPlan,
+  freightFromDto,
+  getOmpFreightSyncStatus,
+  listOmpFreights,
+  listOmpPlanFeeItems,
+  listOmpPlanFreights,
+  listOmpLogisticsChannels,
+  listOmpWarehouses,
+  pricingPlanFromDto,
+  syncOmpFreightFromTemplate,
+  updateOmpFreight,
+  updateOmpPlanValidity,
+  updateOmpPricingPlan,
+  volumetricModeToDto,
   validateFeeItem,
   type BillingSettingsRecord,
   type BillingWeightParams,
@@ -60,22 +80,85 @@ import {
   pageErrorText,
   createDirtyTracker,
 } from '@fleex/shared'
-import { useDirtyDialogClose, useDirtyFormDialog, useDirtyLeaveGuard } from '@fleex/ui-shell'
+import {
+  useDirtyDialogClose,
+  useDirtyFormDialog,
+  useDirtyLeaveGuard,
+  useRequestSeq,
+} from '@fleex/ui-shell'
 import BillingWeightPipelineForm from '../components/BillingWeightPipelineForm.vue'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRealFeeItemsSeq = useRequestSeq()
+const queryRentTableSeq = useRequestSeq()
+const loadBillingSettingsSeq = useRequestSeq()
 
 const props = defineProps<{ tab?: 'freight' | 'fees' | 'plans' | 'rent' | 'settings' }>()
 const activeTab = ref(props.tab ?? 'plans')
-const today = '2026-12-06'
+// 深挖二十八轮：页签 props 同步（父级切 tab 时跟随）
+watch(
+  () => props.tab,
+  (tab) => {
+    if (tab) activeTab.value = tab
+  },
+)
+/** 真实今日（本地日期，防 UTC 跨日偏移） */
+const today = (() => {
+  const now = new Date()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+})()
 
 // --- 物流费（快照同步） ---------------------------------------------------------
-const freights = ref(MOCK_FREIGHTS.map((f) => ({ ...f, bands: f.bands.map((b) => ({ ...b })) })))
+const freights = ref(
+  isRealApiMode()
+    ? []
+    : MOCK_FREIGHTS.map((f) => ({ ...f, bands: f.bands.map((b) => ({ ...b })) })),
+)
+const pricingError = ref('')
+const realSyncStatus = ref(new Map<string, string>())
 const templateOf = (id: string) => MOCK_FREIGHT_TEMPLATES.find((t) => t.id === id)
 const syncStatusOf = (f: (typeof freights.value)[number]) => {
+  if (isRealApiMode()) return realSyncStatus.value.get(f.id) ?? '已同步'
   const t = templateOf(f.templateId)
   return t ? freightSyncStatus(f, t) : '已同步'
 }
+async function loadRealFreights() {
+  try {
+    const dtos = await listOmpFreights(getApiClient())
+    freights.value = dtos.map(freightFromDto)
+    const settled = await Promise.allSettled(
+      dtos.map(
+        async (d) => [String(d.id), await getOmpFreightSyncStatus(getApiClient(), d.id)] as const,
+      ),
+    )
+    realSyncStatus.value = new Map(
+      settled.flatMap((r) =>
+        r.status === 'fulfilled'
+          ? [
+              [
+                r.value[0],
+                r.value[1].status === 'OUT_OF_SYNC' ? '模板已变更未同步' : '已同步',
+              ] as const,
+            ]
+          : [],
+      ),
+    )
+  } catch (error) {
+    pricingError.value = `物流费列表加载失败：${pageErrorText(error)}`
+  }
+}
 
-function syncFreight(row: (typeof freights.value)[number]) {
+async function syncFreight(row: (typeof freights.value)[number]) {
+  if (realMode) {
+    try {
+      await syncOmpFreightFromTemplate(getApiClient(), Number(row.id))
+      ElMessage.success(`「${row.name}」已同步模板段表`)
+      await loadRealFreights()
+    } catch (error) {
+      pricingError.value = pageErrorText(error)
+    }
+    return
+  }
   const t = templateOf(row.templateId)
   if (!t) return
   Object.assign(row, syncFreightFromTemplate(row, t))
@@ -93,6 +176,8 @@ const {
   markClean: markFreightClean,
   onClosed: onFreightClosed,
   beforeClose: freightBeforeClose,
+  saving: freightSaving,
+  runSaving: runFreightSaving,
   requestClose: requestCloseFreight,
 } = useDirtyFormDialog(
   () =>
@@ -126,8 +211,37 @@ function openFreightEdit(row: Freight) {
   markFreightClean()
 }
 
-function saveFreightPipeline() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function saveFreightPipeline(...args: Parameters<typeof saveFreightPipelineInner>) {
+  await runFreightSaving(async () => {
+    await saveFreightPipelineInner(...args)
+  })
+}
+async function saveFreightPipelineInner() {
   if (!freightTarget.value) return
+  if (realMode) {
+    try {
+      const dto = await updateOmpFreight(getApiClient(), Number(freightTarget.value.id), {
+        volumetricTriggerMode: volumetricModeToDto(freightPipelineForm.volumetricTriggerMode),
+        volumetricVolumeThreshold: freightPipelineForm.volumetricVolumeThreshold ?? null,
+        volumetricMultipleThreshold: freightPipelineForm.volumetricMultipleThreshold ?? null,
+        volumetricActualThreshold: freightPipelineForm.volumetricActualThreshold ?? null,
+        carryStep: freightPipelineForm.carryStep ?? null,
+        minBillingWeight: freightPipelineForm.minBillingWeight ?? null,
+        clearThresholds:
+          freightPipelineForm.volumetricVolumeThreshold == null &&
+          freightPipelineForm.volumetricMultipleThreshold == null &&
+          freightPipelineForm.volumetricActualThreshold == null,
+      })
+      Object.assign(freightTarget.value, freightFromDto(dto))
+      markFreightClean()
+      freightDialog.value = false
+      ElMessage.success(`「${freightTarget.value.name}」计费重管线参数已保存`)
+    } catch (error) {
+      pricingError.value = pageErrorText(error)
+    }
+    return
+  }
   Object.assign(freightTarget.value, { ...freightPipelineForm })
   markFreightClean()
   freightDialog.value = false
@@ -169,11 +283,14 @@ const feeItems = ref<FeeItem[]>(
 const feeLoadError = ref('')
 
 async function loadRealFeeItems() {
+  const isCurrentLoadRealFeeItems = loadRealFeeItemsSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   try {
     const dtos = await listOmpFeeItems(getApiClient())
+    if (!isCurrentLoadRealFeeItems()) return
     feeItems.value = dtos.map((dto) => feeItemFromDto(dto))
     feeLoadError.value = ''
   } catch (error) {
+    if (!isCurrentLoadRealFeeItems()) return
     const text = pageErrorText(error)
     feeLoadError.value = `费用项列表加载失败：${text}`
   }
@@ -223,10 +340,12 @@ function feeSnapshot() {
 const isFeeDirty = () => feeDirtyTracker.isDirty(feeSnapshot())
 useDirtyLeaveGuard(() => feeDialog.value && isFeeDirty(), 'omp-pricing-fee-dirty-leave-dialog')
 // 深挖二十四轮：费用项弹窗关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
-const { beforeClose: feeBeforeClose, requestClose: requestCloseFee } = useDirtyDialogClose(
-  isFeeDirty,
-  'omp-pricing-fee-dirty-close-dialog',
-)
+const {
+  beforeClose: feeBeforeClose,
+  saving: feeSaving,
+  runSaving: runFeeSaving,
+  requestClose: requestCloseFee,
+} = useDirtyDialogClose(isFeeDirty, 'omp-pricing-fee-dirty-close-dialog')
 
 function openFeeCreate() {
   editingFeeId.value = null
@@ -304,7 +423,13 @@ function onFeeBillingVariableChange() {
   refreshFeeWarnings()
 }
 
-async function saveFeeItem() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function saveFeeItem(...args: Parameters<typeof saveFeeItemInner>) {
+  await runFeeSaving(async () => {
+    await saveFeeItemInner(...args)
+  })
+}
+async function saveFeeItemInner() {
   feeForm.applicableChannels = feeAllChannels.value ? ALL_CHANNELS : [...feeChannelList.value]
   // 计费动作标识归一：空白即空置（null），与契约 FeeItemSave 可空口径一致；
   // DISPOSITION_QTY 下空置由 validateFeeItem 按后端原文拦截（防静默 0 量）
@@ -394,12 +519,14 @@ const feeScopeText = (item: FeeItem) =>
 
 // --- 总报价方案 ---------------------------------------------------------------
 const plans = ref<PricingPlan[]>(
-  MOCK_PRICING_PLANS.map((p) => ({
-    ...p,
-    feeItemIds: [...p.feeItemIds],
-    freightIds: [...p.freightIds],
-    adjustments: p.adjustments.map((a) => ({ ...a })),
-  })),
+  isRealApiMode()
+    ? []
+    : MOCK_PRICING_PLANS.map((p) => ({
+        ...p,
+        feeItemIds: [...p.feeItemIds],
+        freightIds: [...p.freightIds],
+        adjustments: p.adjustments.map((a) => ({ ...a })),
+      })),
 )
 const typeFilter = ref<'全部' | '应收' | '应付'>('全部')
 const filteredPlans = computed(() =>
@@ -427,26 +554,59 @@ const planForm = reactive<PricingPlan>({
   adjustments: [],
 })
 
-const eligibleCustomers = computed(() =>
-  editingPlanId.value !== null
-    ? MOCK_CUSTOMERS.map((c) => c.code)
+const realWarehouseOptions = ref<Array<{ code: string; name: string; id: number }>>([])
+const realChannelOptions = ref<Array<{ code: string; name: string }>>([])
+const eligibleCustomers = computed(() => {
+  const codes = isRealApiMode()
+    ? [...realCustomerIdByCode.value.keys()]
+    : MOCK_CUSTOMERS.map((c) => c.code)
+  return editingPlanId.value !== null
+    ? codes
     : customersEligibleForNewPlan(
         plans.value,
-        MOCK_CUSTOMERS.map((c) => c.code),
+        codes,
         planForm.warehouseCode,
         planForm.validFrom,
         planForm.validTo,
+      )
+})
+async function loadRealPlans() {
+  try {
+    const [customers, warehouses, dtos, channels] = await Promise.all([
+      listOmpCustomers(getApiClient()),
+      listOmpWarehouses(getApiClient()),
+      listOmpPricingPlans(getApiClient()),
+      listOmpLogisticsChannels(getApiClient()).catch(() => []),
+    ])
+    realCustomerIdByCode.value = new Map(customers.map((c) => [c.code, c.id]))
+    realWarehouseOptions.value = warehouses.map((w) => ({ code: w.code, name: w.name, id: w.id }))
+    realChannelOptions.value = channels.map((c) => ({ code: c.code, name: c.name }))
+    const customerCode = new Map(customers.map((c) => [c.id, c.code]))
+    const warehouseCode = new Map(warehouses.map((w) => [w.id, w.code]))
+    realPlans.value = dtos
+    plans.value = dtos.map((d) =>
+      pricingPlanFromDto(
+        d,
+        customerCode.get(d.customerId) ?? `#${d.customerId}`,
+        warehouseCode.get(d.warehouseId) ?? `#${d.warehouseId}`,
       ),
-)
+    )
+    if (!rentPlanKey.value && dtos.length) rentPlanKey.value = String(dtos[0].id)
+  } catch (error) {
+    pricingError.value = `方案列表加载失败：${pageErrorText(error)}`
+  }
+}
 
 const planDirtyTracker = createDirtyTracker(planForm)
 const isPlanDirty = () => planDirtyTracker.isDirty(planForm)
 useDirtyLeaveGuard(() => planDialog.value && isPlanDirty(), 'omp-pricing-plan-dirty-leave-dialog')
 // 深挖二十四轮：计价方案弹窗关闭路与离开守卫共用裸判定
-const { beforeClose: planBeforeClose, requestClose: requestClosePlan } = useDirtyDialogClose(
-  isPlanDirty,
-  'omp-pricing-plan-dirty-close-dialog',
-)
+const {
+  beforeClose: planBeforeClose,
+  saving: planSaving,
+  runSaving: runPlanSaving,
+  requestClose: requestClosePlan,
+} = useDirtyDialogClose(isPlanDirty, 'omp-pricing-plan-dirty-close-dialog')
 
 function openPlanCreate() {
   editingPlanId.value = null
@@ -470,7 +630,7 @@ function openPlanCreate() {
   planDirtyTracker.markClean(planForm)
 }
 
-function openPlanEdit(row: PricingPlan) {
+async function openPlanEdit(row: PricingPlan) {
   editingPlanId.value = row.id
   Object.assign(planForm, {
     ...row,
@@ -478,6 +638,24 @@ function openPlanEdit(row: PricingPlan) {
     freightIds: [...row.freightIds],
     adjustments: row.adjustments.map((a) => ({ ...a })),
   })
+  if (realMode) {
+    try {
+      const [feeMounts, freightMounts] = await Promise.all([
+        listOmpPlanFeeItems(getApiClient(), Number(row.id)),
+        listOmpPlanFreights(getApiClient(), Number(row.id)).catch(() => []),
+      ])
+      planForm.feeItemIds = feeMounts.map((m) => String(m.feeItemId))
+      planForm.adjustments = feeMounts.map((m) => ({
+        feeItemId: String(m.feeItemId),
+        type:
+          m.adjustmentType === 'SUBTRACT' ? '减' : m.adjustmentType === 'MULTIPLY' ? '乘' : '加',
+        value: m.adjustmentValue == null ? 0 : Number(m.adjustmentValue),
+      }))
+      planForm.freightIds = freightMounts.map((m) => String(m.freightId))
+    } catch (error) {
+      pricingError.value = `方案挂载回读失败：${pageErrorText(error)}`
+    }
+  }
   // 深挖十九轮：渲染期 adjustmentFor 会给已勾费用项补默认调整行，
   // 须在 markClean 前预填，否则打开即假脏（离开误拦）
   for (const fid of planForm.feeItemIds) adjustmentFor(fid)
@@ -499,7 +677,13 @@ function feeBasePrice(feeItemId: string): number {
   return item?.tiers[0]?.price ?? 0
 }
 
-async function savePlan() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function savePlan(...args: Parameters<typeof savePlanInner>) {
+  await runPlanSaving(async () => {
+    await savePlanInner(...args)
+  })
+}
+async function savePlanInner() {
   if (!planForm.name.trim()) return ElMessage.error('方案名称不能为空')
   if (!planForm.customerCode) return ElMessage.error('请选择客户')
   if (planForm.validFrom > planForm.validTo) return ElMessage.error('有效期起止颠倒')
@@ -538,6 +722,84 @@ async function savePlan() {
       return // 取消二次确认：停留在编辑弹窗，不保存（勿让 confirm 的 reject 变成未处理异常）
     }
   }
+  if (realMode) {
+    try {
+      let planId: number
+      if (editingPlanId.value === null) {
+        const customerId = realCustomerIdByCode.value.get(planForm.customerCode)
+        const warehouse = realWarehouseOptions.value.find((w) => w.code === planForm.warehouseCode)
+        if (!customerId || !warehouse)
+          return ElMessage.error('客户/仓库目录未加载完成，请刷新后重试')
+        if (!planForm.code.trim()) return ElMessage.error('方案编号不能为空')
+        const dto = await createOmpPricingPlan(getApiClient(), {
+          code: planForm.code.trim(),
+          name: planForm.name.trim(),
+          type: planForm.type === '应付' ? 'PAYABLE' : 'RECEIVABLE',
+          customerId,
+          warehouseId: warehouse.id,
+          currency: planForm.currency,
+          validFrom: planForm.validFrom,
+          validTo: planForm.validTo,
+          fuelPct: planForm.fuelPercent,
+        })
+        planId = dto.id
+      } else {
+        planId = Number(editingPlanId.value)
+        await updateOmpPricingPlan(getApiClient(), planId, {
+          name: planForm.name.trim(),
+          fuelPct: planForm.fuelPercent,
+          clearFuelPct: planForm.fuelPercent === null,
+        })
+        if (
+          editingOriginal &&
+          (planForm.validFrom !== editingOriginal.validFrom ||
+            planForm.validTo !== editingOriginal.validTo)
+        ) {
+          await updateOmpPlanValidity(getApiClient(), planId, {
+            validFrom: planForm.validFrom,
+            validTo: planForm.validTo,
+            confirmed: true,
+          })
+        }
+      }
+      // 挂载差量同步：费用项（含调整）与物流费增删走挂载端点
+      const [feeMounts, freightMounts] = await Promise.all([
+        listOmpPlanFeeItems(getApiClient(), planId),
+        listOmpPlanFreights(getApiClient(), planId).catch(() => []),
+      ])
+      const mountedFeeIds = new Set(feeMounts.map((m) => String(m.feeItemId)))
+      for (const fid of planForm.feeItemIds) {
+        const adj = planForm.adjustments.find((a) => a.feeItemId === fid)
+        await attachOmpPlanFeeItem(getApiClient(), planId, {
+          feeItemId: Number(fid),
+          adjustmentType: adj?.type === '减' ? 'SUBTRACT' : adj?.type === '乘' ? 'MULTIPLY' : 'ADD',
+          adjustmentValue: adj?.value ?? 0,
+          adjustmentInput: adj?.type === '乘' ? 'PERCENT' : 'LITERAL',
+          confirmed: true,
+        })
+      }
+      for (const fid of mountedFeeIds) {
+        if (!planForm.feeItemIds.includes(fid))
+          await detachOmpPlanFeeItem(getApiClient(), planId, Number(fid))
+      }
+      const mountedFreightIds = new Set(freightMounts.map((m) => String(m.freightId)))
+      for (const fid of planForm.freightIds) {
+        if (!mountedFreightIds.has(fid))
+          await attachOmpPlanFreight(getApiClient(), planId, Number(fid))
+      }
+      for (const fid of mountedFreightIds) {
+        if (!planForm.freightIds.includes(fid))
+          await detachOmpPlanFreight(getApiClient(), planId, Number(fid))
+      }
+      planDirtyTracker.markClean(planForm)
+      planDialog.value = false
+      ElMessage.success(editingPlanId.value === null ? '方案已创建（草稿）' : '方案已保存')
+      await loadRealPlans()
+    } catch (error) {
+      pricingError.value = pageErrorText(error)
+    }
+    return
+  }
   const snapshot: PricingPlan = {
     ...planForm,
     feeItemIds: [...planForm.feeItemIds],
@@ -558,7 +820,18 @@ async function savePlan() {
   planDialog.value = false
 }
 
-function advancePlan(row: PricingPlan, to: PricingPlan['status']) {
+async function advancePlan(row: PricingPlan, to: PricingPlan['status']) {
+  if (realMode) {
+    // 后端无「提交审核」中间态：草稿直接审核（DRAFT→APPROVED）
+    try {
+      await approveOmpPricingPlan(getApiClient(), Number(row.id))
+      ElMessage.success(`方案「${row.name}」已审核通过`)
+      await loadRealPlans()
+    } catch (error) {
+      pricingError.value = pageErrorText(error)
+    }
+    return
+  }
   row.status = to
   ElMessage.success(`方案「${row.name}」已${to === '已审核' ? '审核通过' : '提交审核'}`)
 }
@@ -572,6 +845,16 @@ async function discardPlan(row: PricingPlan) {
     )
   } catch {
     return // 取消废弃：状态不变（勿让 confirm 的 reject 变成未处理异常）
+  }
+  if (realMode) {
+    try {
+      await discardOmpPricingPlan(getApiClient(), Number(row.id))
+      ElMessage.success('方案已废弃')
+      await loadRealPlans()
+    } catch (error) {
+      pricingError.value = pageErrorText(error)
+    }
+    return
   }
   row.status = '已废弃'
   ElMessage.success('方案已废弃')
@@ -678,6 +961,7 @@ function resetRentEditor(owner: { planKey: string; inventoryType: RentInventoryT
  * 保存内部回查走 doQueryRentTable 绕过确认。
  */
 async function queryRentTable() {
+  const isCurrentQueryRentTable = queryRentTableSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (rentBusy.value) return
   if (!rentPlanKey.value) {
     rentError.value = '请先选择方案'
@@ -692,10 +976,13 @@ async function queryRentTable() {
           testId: 'omp-pricing-rent-switch-dirty-dialog',
         })
       } catch {
+        if (!isCurrentQueryRentTable()) return
         return // 取消：保留未保存编辑，不查询
       }
     }
+    if (!isCurrentQueryRentTable()) return
     await doQueryRentTable()
+    if (!isCurrentQueryRentTable()) return
   } finally {
     rentBusy.value = false
   }
@@ -840,19 +1127,24 @@ const settingsForm = reactive<BillingSettingsRecord>({
   preChargeCustomerCodes: [],
 })
 const settingsError = ref('')
+/** 深挖二十八轮：计费设置回读成功才允许保存，防空名单绕过防护全量写回 */
+const settingsLoaded = ref(false)
 const realCustomerIdByCode = ref<Map<string, number>>(new Map())
 const settingsCustomerOptions = computed(() =>
   realMode ? [...realCustomerIdByCode.value.keys()] : MOCK_CUSTOMERS.map((c) => c.code),
 )
 
 async function loadBillingSettings() {
+  const isCurrentLoadBillingSettings = loadBillingSettingsSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!realMode) {
     Object.assign(settingsForm, {
       preChargeEnabled: MOCK_BILLING_SETTINGS.preChargeEnabled,
       preChargeCustomerCodes: [...MOCK_BILLING_SETTINGS.preChargeCustomerCodes],
     })
+    settingsLoaded.value = true
     return
   }
+  settingsLoaded.value = false
   try {
     // 深挖十九轮：客户目录失败不再吞成空表——否则保存时名单代码全
     // 映射不到 id 被静默清空并报成功（数据销毁）；失败落设置错误区
@@ -860,15 +1152,22 @@ async function loadBillingSettings() {
       getOmpBillingSettings(getApiClient()),
       listOmpCustomers(getApiClient()),
     ])
+    if (!isCurrentLoadBillingSettings()) return
     realCustomerIdByCode.value = new Map(customers.map((c) => [c.code, c.id]))
     Object.assign(settingsForm, billingSettingsFromDto(dto, customerCodeDirectory(customers)))
+    settingsLoaded.value = true
   } catch (error) {
+    if (!isCurrentLoadBillingSettings()) return
     const text = pageErrorText(error)
     settingsError.value = `计费设置加载失败：${text}`
   }
 }
 
 async function saveBillingSettings() {
+  if (!settingsLoaded.value) {
+    settingsError.value = '计费设置尚未加载成功，保存已禁用（防空名单覆盖前置计费名单）'
+    return
+  }
   settingsError.value = ''
   try {
     if (realMode) {
@@ -900,16 +1199,8 @@ onMounted(() => {
   void loadBillingSettings()
   if (realMode) {
     void loadRealFeeItems()
-    void (async () => {
-      try {
-        realPlans.value = await listOmpPricingPlans(getApiClient())
-        if (!rentPlanKey.value && realPlans.value.length) {
-          rentPlanKey.value = String(realPlans.value[0].id)
-        }
-      } catch {
-        // 方案列表加载失败不阻塞其余页签；仓租表查询时以 rentError 呈现
-      }
-    })()
+    void loadRealPlans()
+    void loadRealFreights()
   } else if (!rentPlanKey.value && plans.value.length) {
     rentPlanKey.value = plans.value[0].id
   }
@@ -919,8 +1210,24 @@ onMounted(() => {
 <template>
   <div>
     <h2 class="page-title">报价设置</h2>
+    <el-alert
+      v-if="pricingError"
+      type="error"
+      :closable="false"
+      style="margin-bottom: 12px"
+      :title="pricingError"
+      data-testid="omp-pricing-error"
+    />
     <el-tabs v-model="activeTab" data-testid="omp-pricing-tabs">
       <el-tab-pane label="总报价方案" name="plans" data-testid="omp-pricing-tab-plans">
+        <el-alert
+          v-if="realMode"
+          type="info"
+          :closable="false"
+          style="margin-bottom: 12px"
+          title="总报价方案已接通服务端：新建/编辑/审核/废弃与费用项、物流费挂载走服务端（草稿直接审核，无提交审核中间态）。"
+          data-testid="omp-pricing-plans-real-note"
+        />
         <div class="toolbar">
           <el-radio-group v-model="typeFilter" data-testid="omp-pricing-type-filter">
             <el-radio-button value="全部">全部</el-radio-button>
@@ -1024,6 +1331,7 @@ onMounted(() => {
             <template #default="{ row }">
               <el-switch
                 v-model="row.enabled"
+                :disabled="realMode"
                 :data-testid="`omp-pricing-fee-row-enabled-${row.id}`"
               />
             </template>
@@ -1040,12 +1348,23 @@ onMounted(() => {
             </template>
           </el-table-column>
         </el-table>
+        <p v-if="realMode" class="note" data-testid="omp-pricing-fee-enabled-real-note">
+          费用项启停无服务端端点，real 模式开关已禁用，当前状态以服务端回读为准。
+        </p>
         <p class="note">
           增值服务费项不绑方案、全方案默认适用，在费用单「手动调整」时勾选计费（规格 §7.2）。
         </p>
       </el-tab-pane>
 
       <el-tab-pane label="物流费" name="freight" data-testid="omp-pricing-tab-freight">
+        <el-alert
+          v-if="realMode"
+          type="info"
+          :closable="false"
+          style="margin-bottom: 12px"
+          title="物流费已接通服务端：编辑配置/一键同步/计费重管线保存走服务端，同步状态以服务端判定为准。"
+          data-testid="omp-pricing-freight-real-note"
+        />
         <el-table :data="freights" border data-testid="omp-pricing-freight-table">
           <el-table-column prop="name" label="物流费名称" min-width="220" />
           <el-table-column label="渠道" min-width="170">
@@ -1287,6 +1606,7 @@ onMounted(() => {
           <el-form-item>
             <el-button
               type="primary"
+              :disabled="!settingsLoaded"
               data-testid="omp-pricing-settings-save"
               @click="saveBillingSettings"
               >保存计费设置</el-button
@@ -1327,7 +1647,9 @@ onMounted(() => {
         >
         <el-button
           type="primary"
+          :disabled="freightSaving"
           data-testid="omp-pricing-freight-dialog-confirm"
+          :loading="freightSaving"
           @click="saveFreightPipeline"
           >保存</el-button
         >
@@ -1580,8 +1902,16 @@ onMounted(() => {
             style="width: 100%"
             @change="refreshFeeWarnings"
           >
-            <el-option v-for="c in MOCK_CHANNELS" :key="c.code" :label="c.name" :value="c.code" />
+            <el-option
+              v-for="c in realMode ? realChannelOptions : MOCK_CHANNELS"
+              :key="c.code"
+              :label="c.name"
+              :value="c.code"
+            />
           </el-select>
+          <span v-if="realMode" class="note" data-testid="omp-pricing-fee-channels-real-note">
+            适用渠道选项来自服务端渠道目录；全部渠道为显式口径，空选不等于全部。
+          </span>
         </el-form-item>
       </el-form>
       <el-alert
@@ -1598,7 +1928,12 @@ onMounted(() => {
           @click="requestCloseFee(() => (feeDialog = false))"
           >取消</el-button
         >
-        <el-button type="primary" data-testid="omp-pricing-fee-dialog-confirm" @click="saveFeeItem"
+        <el-button
+          type="primary"
+          data-testid="omp-pricing-fee-dialog-confirm"
+          :loading="feeSaving"
+          :disabled="feeSaving"
+          @click="saveFeeItem"
           >保存</el-button
         >
       </template>
@@ -1613,6 +1948,13 @@ onMounted(() => {
       width="680px"
     >
       <el-form :model="planForm" label-width="100px">
+        <el-form-item label="方案编号">
+          <el-input
+            v-model="planForm.code"
+            :disabled="editingPlanId !== null"
+            data-testid="omp-pricing-plan-code-input"
+          />
+        </el-form-item>
         <el-form-item label="方案名称">
           <el-input v-model="planForm.name" data-testid="omp-pricing-plan-name-input" />
         </el-form-item>
@@ -1637,7 +1979,7 @@ onMounted(() => {
             data-testid="omp-pricing-plan-warehouse-select"
           >
             <el-option
-              v-for="w in MOCK_WAREHOUSE_RECORDS"
+              v-for="w in realMode ? realWarehouseOptions : MOCK_WAREHOUSE_RECORDS"
               :key="w.code"
               :label="`${w.name}（${w.code}）`"
               :value="w.code"
@@ -1728,7 +2070,12 @@ onMounted(() => {
           @click="requestClosePlan(() => (planDialog = false))"
           >取消</el-button
         >
-        <el-button type="primary" data-testid="omp-pricing-plan-dialog-confirm" @click="savePlan"
+        <el-button
+          type="primary"
+          :disabled="planSaving"
+          data-testid="omp-pricing-plan-dialog-confirm"
+          :loading="planSaving"
+          @click="savePlan"
           >保存</el-button
         >
       </template>

@@ -22,10 +22,13 @@ import {
   createDirtyTracker,
   pageErrorText,
 } from '@fleex/shared'
-import { useDirtyDialogClose, useDirtyLeaveGuard } from '@fleex/ui-shell'
+import { useDirtyDialogClose, useDirtyLeaveGuard, useRequestSeq } from '@fleex/ui-shell'
 import { confirmBox } from '../confirm'
 import { session, sessionContext } from '../session'
 import { useMenuGate } from '../menu-gate'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadOrdersSeq = useRequestSeq()
+const openDetailSeq = useRequestSeq()
 
 /**
  * 转运单（OMS 客户视图；转运页面接线包 2026-12-08，契约 OMS v1.0.8，
@@ -114,6 +117,7 @@ const orders = computed(() =>
 )
 
 async function loadOrders() {
+  const isCurrentLoadOrders = loadOrdersSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!account.value) return
   try {
     const dtos = await listOmsTransshipmentOrders(
@@ -121,6 +125,7 @@ async function loadOrders() {
       account.value,
       statusFilter.value || undefined,
     )
+    if (!isCurrentLoadOrders()) return
     realOrders.value = dtos.map((dto) =>
       transshipmentOrderFromDto(dto, {
         customerCode: customerCode.value,
@@ -129,6 +134,7 @@ async function loadOrders() {
     )
     pageError.value = ''
   } catch (error) {
+    if (!isCurrentLoadOrders()) return
     const text = pageErrorText(error)
     pageError.value = `转运单列表加载失败：${text}`
   }
@@ -159,6 +165,7 @@ const detailBoxes = computed(() =>
 )
 
 async function openDetail(row: TransshipmentOrderRecord) {
+  const isCurrentOpenDetail = openDetailSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   detailError.value = ''
   detailOrder.value = null
   detailDrawer.visible = true
@@ -170,11 +177,13 @@ async function openDetail(row: TransshipmentOrderRecord) {
         warehouseCode: session.currentWarehouseCode,
       })
     } catch (error) {
+      if (!isCurrentOpenDetail()) return
       const text = pageErrorText(error)
       detailError.value = `转运单详情加载失败：${text}`
     }
     return
   }
+  if (!isCurrentOpenDetail()) return
   detailOrder.value = mockOrders.value.find((o) => o.id === row.id) ?? row
 }
 
@@ -216,10 +225,12 @@ useDirtyLeaveGuard(
   'oms-transshipment-create-dirty-leave-dialog',
 )
 // 关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定；保存成功程序化关窗不走此路
-const { beforeClose: createBeforeClose, requestClose: requestCloseCreate } = useDirtyDialogClose(
-  isCreateDirty,
-  'oms-transshipment-create-dirty-close-dialog',
-)
+const {
+  beforeClose: createBeforeClose,
+  saving: createSaving,
+  runSaving: runCreateSaving,
+  requestClose: requestCloseCreate,
+} = useDirtyDialogClose(isCreateDirty, 'oms-transshipment-create-dirty-close-dialog')
 // 切仓确认取消时 model-value 未变、el-select 标签已被点选清掉：bump key 强制回滚呈现
 const warehouseSelectKey = ref(0)
 
@@ -333,20 +344,39 @@ function removeLine(index: number) {
   createDialog.lines.splice(index, 1)
 }
 
-function parseWeights(text: string): number[] {
-  return text
-    .split(/[，,\s]+/)
-    .map((part) => Number(part))
-    .filter((n) => Number.isFinite(n) && n > 0)
+/**
+ * 逐箱重量解析（深挖二十八轮）：非法 token（非数字/非正数）逐项收集
+ * 报错拦截，不静默丢弃——丢一箱即少收一箱。空 token（分隔符残留）忽略。
+ */
+function parseWeights(text: string): { weights: number[]; invalid: string[] } {
+  const weights: number[] = []
+  const invalid: string[] = []
+  for (const part of text.split(/[，,\s]+/)) {
+    if (part === '') continue
+    const n = Number(part)
+    if (Number.isFinite(n) && n > 0) weights.push(n)
+    else invalid.push(part)
+  }
+  return { weights, invalid }
 }
 
+// 深挖三十一轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
 async function submitCreate() {
+  await runCreateSaving(async () => {
+    await submitCreateInner()
+  })
+}
+async function submitCreateInner() {
   createDialog.error = ''
   // 行级编辑校验（目的地/附件两守卫不在此预拦截，交后端/本地规则原文呈现）
   const lines: { productId: number; sku: string; boxWeightsKg: number[] }[] = []
-  for (const line of createDialog.lines) {
+  for (const [lineIdx, line] of createDialog.lines.entries()) {
     const option = productOptions.value.find((p) => p.productId === line.productId)
-    const boxWeightsKg = parseWeights(line.weightsText)
+    const { weights: boxWeightsKg, invalid } = parseWeights(line.weightsText)
+    if (invalid.length > 0) {
+      createDialog.error = `第 ${lineIdx + 1} 行逐箱重量含非法值：${invalid.join('、')}（须为大于 0 的数字，单位 kg，请修正后重试）`
+      return
+    }
     if (!option || boxWeightsKg.length === 0) {
       createDialog.error = '每行须选择产品并填写至少一箱重量（逐箱重量以逗号分隔，单位 kg）'
       return
@@ -417,8 +447,12 @@ async function submitCreate() {
   <div v-if="!canCreate">
     <h2 class="page-title">转运</h2>
     <el-alert
-type="warning" show-icon :closable="false" data-testid="oms-transshipment-forbidden"
-      title="当前账号角色无「转运单」权限：本页不可见（菜单未装配，直链同样收口，D0019 B16③）。" />
+      type="warning"
+      show-icon
+      :closable="false"
+      data-testid="oms-transshipment-forbidden"
+      title="当前账号角色无「转运单」权限：本页不可见（菜单未装配，直链同样收口，D0019 B16③）。"
+    />
   </div>
   <div v-else>
     <h2 class="page-title">转运</h2>
@@ -697,6 +731,8 @@ type="warning" show-icon :closable="false" data-testid="oms-transshipment-forbid
         <el-button
           type="primary"
           data-testid="oms-transshipment-create-confirm"
+          :loading="createSaving"
+          :disabled="createSaving"
           @click="submitCreate"
           >创建转运单</el-button
         >

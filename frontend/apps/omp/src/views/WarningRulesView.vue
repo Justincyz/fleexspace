@@ -31,8 +31,10 @@ import {
   type WarningTestPushResultDto,
   pageErrorText,
 } from '@fleex/shared'
-import { useDirtyFormDialog } from '@fleex/ui-shell'
+import { useDirtyFormDialog, useRequestSeq } from '@fleex/ui-shell'
 import { session } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRulesSeq = useRequestSeq()
 
 /**
  * 预警设置（P0009 入规格 §10.3、契约 OMP v1.0.16；前端预警包 2026-12-08）：
@@ -80,10 +82,13 @@ function errorText(error: unknown): string {
 }
 
 async function loadRules() {
+  const isCurrentLoadRules = loadRulesSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!realMode) return
   try {
     rules.value = await listWarningRules(getApiClient())
+    if (!isCurrentLoadRules()) return
   } catch (error) {
+    if (!isCurrentLoadRules()) return
     pageError.value = errorText(error)
   }
 }
@@ -129,6 +134,8 @@ const {
   markClean: markRuleClean,
   onClosed: onRuleClosed,
   beforeClose: ruleBeforeClose,
+  saving: ruleSaving,
+  runSaving: runRuleSaving,
   requestClose: requestCloseRule,
 } = useDirtyFormDialog(
   () =>
@@ -182,7 +189,13 @@ function buildConditions(): WarningConditionSpecDto[] {
 }
 
 const saving = ref(false)
-async function saveRule() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function saveRule(...args: Parameters<typeof saveRuleInner>) {
+  await runRuleSaving(async () => {
+    await saveRuleInner(...args)
+  })
+}
+async function saveRuleInner() {
   if (saving.value) return
   saving.value = true
   dialogError.value = ''
@@ -534,8 +547,8 @@ function targetCellText(row: WarningRuleViewDto): string {
         </el-button>
         <el-button
           type="primary"
-          :loading="saving"
-          :disabled="saving"
+          :loading="saving || ruleSaving"
+          :disabled="saving || ruleSaving"
           data-testid="omp-warning-rules-dialog-confirm"
           @click="saveRule"
         >

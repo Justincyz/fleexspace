@@ -29,8 +29,10 @@ import {
   returnToStockFromDto,
   wmsQueueRowFromDto,
 } from '@fleex/shared'
-import { useDirtyFormDialog } from '@fleex/ui-shell'
+import { useDirtyFormDialog, useRequestSeq } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadQueueSeq = useRequestSeq()
 
 /** §107 接线一：real 截单队列/确认/拒绝/回库单走服务端；
  * backend §142 截单单新终态 CANCELLED（异常处置收口）经已处置表呈现，
@@ -58,6 +60,15 @@ const returns = ref<ReturnToStockRecord[]>(
   realMode ? [] : MOCK_RETURN_TO_STOCK.map((r) => ({ ...r })),
 )
 const loadError = ref('')
+/** 深挖三十轮：客户/库位目录失败独立收集，主队列照常赋值、旧目录保留 */
+const directoryErrors = ref<Record<string, string>>({})
+const directoryError = computed(() => Object.values(directoryErrors.value).join('；'))
+function setDirectoryError(key: string, message: string | null) {
+  const next = { ...directoryErrors.value }
+  if (message) next[key] = message
+  else delete next[key]
+  directoryErrors.value = next
+}
 const disabledCodes = ref<Set<string>>(new Set())
 const locationDirectory = ref<Map<number, string>>(new Map())
 const customerDirectoryRef = ref<Map<number, string>>(new Map())
@@ -65,23 +76,44 @@ const outboundCodeByIdRef = ref<Map<number, string>>(new Map())
 /** 本会话确认/拒绝回读的终态单（队列面只回待处理，终态靠回读留痕呈现） */
 const sessionDisposed = ref<InterceptionRequestRecord[]>([])
 async function loadQueue() {
+  const isCurrentLoadQueue = loadQueueSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const warehouseId = sessionContext().warehouseId
   if (warehouseId === undefined) {
     loadError.value = '会话上下文缺失：无当前仓 warehouseId，无法加载截单队列'
     return
   }
-  try {
-    const client = getApiClient()
-    const [queue, outboundRows, customers, locations] = await Promise.all([
-      listWmsInterceptionQueue(client, warehouseId),
-      listWmsOutboundOrders(client, warehouseId),
-      listWmsCustomers(client),
-      listWmsLocations(client, warehouseId),
-    ])
-    const customerDirectory = customerCodeDirectory(customers)
-    customerDirectoryRef.value = customerDirectory
-    const outboundCodeById = new Map(outboundRows.map((r) => [r.order.id, r.order.docNo]))
-    outboundCodeByIdRef.value = outboundCodeById
+  const client = getApiClient()
+  const mainErrors: string[] = []
+  const [queue, outboundRows, customers, locations] = await Promise.all([
+    listWmsInterceptionQueue(client, warehouseId).catch((error: unknown) => {
+      mainErrors.push(`截单队列加载失败：${pageErrorText(error)}`)
+      return null
+    }),
+    listWmsOutboundOrders(client, warehouseId).catch((error: unknown) => {
+      mainErrors.push(`出库单加载失败：${pageErrorText(error)}`)
+      return null
+    }),
+    listWmsCustomers(client).catch((error: unknown) => {
+      setDirectoryError('customers', `客户目录加载失败：${pageErrorText(error)}`)
+      return null
+    }),
+    listWmsLocations(client, warehouseId).catch((error: unknown) => {
+      setDirectoryError('locations', `库位目录加载失败：${pageErrorText(error)}`)
+      return null
+    }),
+  ])
+  if (!isCurrentLoadQueue()) return
+  if (customers) {
+    customerDirectoryRef.value = customerCodeDirectory(customers)
+    setDirectoryError('customers', null)
+  }
+  if (locations) {
+    locationDirectory.value = locationCodeDirectory(locations)
+    setDirectoryError('locations', null)
+  }
+  const customerDirectory = customerDirectoryRef.value
+  if (outboundRows) {
+    outboundCodeByIdRef.value = new Map(outboundRows.map((r) => [r.order.id, r.order.docNo]))
     orders.value = outboundRows.map((r) =>
       wmsQueueRowFromDto(r, {
         warehouseCode: session.currentWarehouseCode,
@@ -91,18 +123,17 @@ async function loadQueue() {
     disabledCodes.value = new Set(
       outboundRows.filter((r) => r.customerDisabled).map((r) => r.order.docNo),
     )
-    locationDirectory.value = locationCodeDirectory(locations)
+  }
+  if (queue) {
     requests.value = queue.map((dto) =>
       interceptionFromDto(dto, {
-        outboundCodeById,
+        outboundCodeById: outboundCodeByIdRef.value,
         customerCodeById: customerDirectory,
         warehouseCode: session.currentWarehouseCode,
       }),
     )
-    loadError.value = ''
-  } catch (error) {
-    loadError.value = `截单队列加载失败：${pageErrorText(error)}`
   }
+  loadError.value = mainErrors.join('；')
 }
 onMounted(() => {
   if (realMode) void loadQueue()
@@ -162,10 +193,24 @@ function replaceRequest(next: InterceptionRequestRecord) {
 
 async function doConfirm(req: InterceptionRequestRecord) {
   if (realMode) {
+    let dto
     try {
-      const dto = await confirmWmsInterception(getApiClient(), Number(req.id))
-      rememberDisposed(dto)
-      if (dto.returnToStockDocNo) {
+      dto = await confirmWmsInterception(getApiClient(), Number(req.id))
+    } catch (error) {
+      loadError.value = `截单确认失败：${pageErrorText(error)}`
+      return
+    }
+    // 深挖三十轮：确认成功先记终态+报成功；回库单回读/队列刷新失败单独明示，
+    // 不误报「截单确认失败」
+    rememberDisposed(dto)
+    ElMessage.success(
+      dto.completionMode === 'DIRECT_CANCEL'
+        ? '截单确认完成：直接取消（无回库单）'
+        : '截单确认完成：回库单已落服务端',
+    )
+    let rtsError = ''
+    if (dto.returnToStockDocNo) {
+      try {
         const rts = await getWmsReturnToStock(getApiClient(), Number(req.id))
         returns.value.unshift(
           returnToStockFromDto(rts, {
@@ -173,15 +218,15 @@ async function doConfirm(req: InterceptionRequestRecord) {
             locationCodeById: locationDirectory.value,
           }),
         )
+      } catch (error) {
+        rtsError = `截单已确认、回库单回读失败请刷新：${pageErrorText(error)}`
       }
-      await loadQueue()
-      ElMessage.success(
-        dto.completionMode === 'DIRECT_CANCEL'
-          ? '截单确认完成：直接取消（无回库单）'
-          : '截单确认完成：回库单已落服务端',
-      )
-    } catch (error) {
-      loadError.value = `截单确认失败：${pageErrorText(error)}`
+    }
+    await loadQueue()
+    if (rtsError) {
+      loadError.value = loadError.value ? `${rtsError}；${loadError.value}` : rtsError
+    } else if (loadError.value) {
+      loadError.value = `截单已确认、队列刷新失败请手动刷新（${loadError.value}）`
     }
     return
   }
@@ -204,6 +249,8 @@ const {
   markClean: markRejectClean,
   onClosed: onRejectClosed,
   beforeClose: rejectBeforeClose,
+  saving: rejectSaving,
+  runSaving: runRejectSaving,
   requestClose: requestCloseReject,
 } = useDirtyFormDialog(() => (rejectDialog.visible ? { reason: rejectDialog.reason } : null), {
   leave: 'wms-interception-reject-dirty-leave-dialog',
@@ -215,7 +262,13 @@ function openReject(req: InterceptionRequestRecord) {
   rejectDialog.visible = true
   markRejectClean()
 }
+// 深挖三十一轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
 async function submitReject() {
+  await runRejectSaving(async () => {
+    await submitRejectInner()
+  })
+}
+async function submitRejectInner() {
   const req = requests.value.find((r) => r.id === rejectDialog.requestId)
   if (realMode) {
     if (!req) return
@@ -229,8 +282,11 @@ async function submitReject() {
       rememberDisposed(dto)
       markRejectClean()
       rejectDialog.visible = false
-      await loadQueue()
       ElMessage.success('截单已拒绝并落服务端')
+      await loadQueue()
+      if (loadError.value) {
+        loadError.value = `截单已拒绝、队列刷新失败请手动刷新（${loadError.value}）`
+      }
     } catch (error) {
       loadError.value = `截单拒绝失败：${pageErrorText(error)}`
     }
@@ -252,12 +308,12 @@ async function submitReject() {
   <div>
     <h2 class="page-title">截单处理队列</h2>
     <el-alert
-      v-if="loadError"
+      v-if="loadError || directoryError"
       type="error"
       :closable="false"
       style="margin-bottom: 12px"
       data-testid="wms-interception-error"
-      :title="loadError"
+      :title="[loadError, directoryError].filter(Boolean).join('；')"
     />
     <p class="note">
       OMS 发起、WMS 处置，FIFO 顺序呈现；确认截单即生成回库上架单（回架库位 = 原锁定库位、
@@ -352,6 +408,8 @@ async function submitReject() {
         <el-button
           type="primary"
           data-testid="wms-interception-dialog-confirm"
+          :loading="rejectSaving"
+          :disabled="rejectSaving"
           @click="submitReject"
           >提交拒绝</el-button
         >

@@ -4,12 +4,14 @@ import { ElMessage } from 'element-plus'
 import { confirmBox } from '../confirm'
 import {
   ADJUSTMENT_WARNING,
+  CURRENCY_OPTIONS,
   FEE_DOCUMENT_STATUS_LABELS,
   GENERIC_FEE_RELATED_DOC_TYPE_LABELS,
   GENERIC_FEE_STATUS_LABELS,
   MOCK_CUSTOMERS,
-  MOCK_FEE_DOCUMENTS,
+  sharedMockBillingState,
   MOCK_FEE_ITEMS,
+  adjustOmpFeeDocument,
   applyFeeDocumentAdjustment,
   canAdjustFeeDocument,
   canCreateGenericFeeActor,
@@ -20,18 +22,23 @@ import {
   createOmpGenericFeeRecord,
   customerCodeDirectory,
   feeDocumentCostTotal,
+  feeDocumentFromDto,
   feeDocumentReceivableTotal,
   formatMoney,
   genericFeeRecordFromDto,
+  getOmpFeeDocument,
   getApiClient,
   getMockGenericFeeState,
   isRealApiMode,
   listGenericFeeRecordsLocal,
   listOmpCustomers,
+  listOmpFeeDocuments,
+  listOmpFeeItems,
   listOmpGenericFeeRecords,
   profitOf,
   profitRateOf,
   recalculateFeeDocument,
+  recalculateOmpFeeDocument,
   voidGenericFeeRecordLocal,
   voidOmpGenericFeeRecord,
   type CustomerDto,
@@ -42,18 +49,23 @@ import {
   type ResponsibilityActor,
   pageErrorText,
 } from '@fleex/shared'
-import { useDirtyFormDialog } from '@fleex/ui-shell'
+import { useDirtyFormDialog, useRequestSeq } from '@fleex/ui-shell'
 import { session } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadGenericFeesSeq = useRequestSeq()
+const loadGenericFeeCustomersSeq = useRequestSeq()
 
 /** #34 业务费用列表 + 费用单详情（费用详情/成本详情双页签、手动调整入口、重新计费） */
-const docs = ref<FeeDocumentRecord[]>(structuredClone(MOCK_FEE_DOCUMENTS))
-const customerFilter = ref('')
+// mock 同账单例（深挖三十轮）：调整写回后账单页/成本对账同仓可见
+const billingState = sharedMockBillingState()
+const docs = ref<FeeDocumentRecord[]>(isRealApiMode() ? [] : billingState.feeDocuments)
+const customerFilter = ref<number | string>('')
 const statusFilter = ref('')
 
 const filtered = computed(() =>
   docs.value.filter(
     (d) =>
-      (!customerFilter.value || d.customerCode === customerFilter.value) &&
+      (realMode || !customerFilter.value || d.customerCode === customerFilter.value) &&
       (!statusFilter.value || d.status === statusFilter.value),
   ),
 )
@@ -61,9 +73,22 @@ const filtered = computed(() =>
 const detail = ref<FeeDocumentRecord | null>(null)
 const detailVisible = ref(false)
 const detailTab = ref('receivable')
-function openDetail(doc: FeeDocumentRecord) {
-  detail.value = doc
+async function openDetail(doc: FeeDocumentRecord) {
   detailTab.value = 'receivable'
+  if (realMode) {
+    try {
+      const dto = await getOmpFeeDocument(getApiClient(), doc.id)
+      detail.value = feeDocumentFromDto(dto, {
+        customerCode: doc.customerCode,
+        warehouseCode: doc.warehouseCode,
+      })
+    } catch (e) {
+      ElMessage.error(`费用单详情加载失败：${pageErrorText(e)}`)
+      return
+    }
+  } else {
+    detail.value = doc
+  }
   detailVisible.value = true
 }
 
@@ -80,12 +105,19 @@ const {
   markClean: markAdjustClean,
   onClosed: onAdjustClosed,
   beforeClose: adjustBeforeClose,
+  saving: adjustSaving,
+  runSaving: runAdjustSaving,
   requestClose: requestCloseAdjust,
 } = useDirtyFormDialog(() => (adjustVisible.value ? { ...adjustForm } : null), {
   leave: 'omp-fee-documents-adjust-dirty-leave-dialog',
   close: 'omp-fee-documents-adjust-dirty-close-dialog',
 })
-const valueAddedItems = MOCK_FEE_ITEMS.filter((f) => f.category === '增值服务' && f.enabled)
+const valueAddedItems = ref<Array<{ id: string; name: string }>>(
+  MOCK_FEE_ITEMS.filter((f) => f.category === '增值服务' && f.enabled).map((f) => ({
+    id: f.id,
+    name: f.name,
+  })),
+)
 
 function openAdjust(doc: FeeDocumentRecord) {
   if (!canAdjustFeeDocument(doc)) return ElMessage.error('仅已计费费用单可手动调整')
@@ -98,9 +130,18 @@ function openAdjust(doc: FeeDocumentRecord) {
   markAdjustClean()
 }
 
-async function submitAdjust() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function submitAdjust(...args: Parameters<typeof submitAdjustInner>) {
+  await runAdjustSaving(async () => {
+    await submitAdjustInner(...args)
+  })
+}
+async function submitAdjustInner() {
   const doc = detail.value
   if (!doc) return
+  if (adjustForm.amount.trim() && !Number.isFinite(Number(adjustForm.amount))) {
+    return ElMessage.error('调整金额须为有限数字')
+  }
   try {
     await confirmBox(ADJUSTMENT_WARNING, '手动调整确认', {
       testId: 'omp-fee-documents-adjust-dialog',
@@ -110,6 +151,32 @@ async function submitAdjust() {
     return // 取消即中止，不落调整
   }
   try {
+    if (realMode) {
+      // backend §153 前整面接线：金额由调用方按次给出（勾选增值服务
+      // 时单次金额 × 件数，行名取费用项名；人工行名称+金额）
+      const item = valueAddedItems.value.find((f) => f.id === adjustForm.feeItemId)
+      const amount = Number(adjustForm.amount)
+      if (!adjustForm.amount.trim() || !Number.isFinite(amount)) {
+        return ElMessage.error('调整金额须填写有限数字（勾选增值服务时为单次金额）')
+      }
+      const name = item ? item.name : adjustForm.name.trim()
+      if (!name) return ElMessage.error('人工调整行须填写名称')
+      const result = await adjustOmpFeeDocument(getApiClient(), doc.id, {
+        feeItemId: item ? Number(item.id) : null,
+        name,
+        amount: item ? amount * adjustForm.qty : amount,
+      })
+      const next = feeDocumentFromDto(result.document, {
+        customerCode: doc.customerCode,
+        warehouseCode: doc.warehouseCode,
+      })
+      docs.value = docs.value.map((d) => (d.docNo === next.docNo ? next : d))
+      detail.value = next
+      markAdjustClean()
+      adjustVisible.value = false
+      ElMessage.success(`已调整：${result.warning ?? ADJUSTMENT_WARNING}`)
+      return
+    }
     const next = applyFeeDocumentAdjustment(doc, {
       feeItemId: adjustForm.feeItemId || undefined,
       qty: adjustForm.qty,
@@ -117,6 +184,7 @@ async function submitAdjust() {
       amount: adjustForm.amount || undefined,
     })
     docs.value = docs.value.map((d) => (d.docNo === next.docNo ? next : d))
+    billingState.feeDocuments = docs.value
     detail.value = next
     markAdjustClean()
     adjustVisible.value = false
@@ -176,6 +244,7 @@ function gfErrorText(error: unknown): string {
 }
 
 async function loadGenericFees() {
+  const isCurrentLoadGenericFees = loadGenericFeesSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!canViewGenericFee.value) {
     gfRecords.value = []
     return
@@ -196,10 +265,12 @@ async function loadGenericFees() {
         .map((dto) => genericFeeRecordFromDto(dto, { customerCodeById: directory }))
         .filter((r) => !gfCurrencyFilter.value || r.currency === gfCurrencyFilter.value)
     } catch (error) {
+      if (!isCurrentLoadGenericFees()) return
       gfError.value = `通用费用记录加载失败：${gfErrorText(error)}`
     }
     return
   }
+  if (!isCurrentLoadGenericFees()) return
   gfRecords.value = listGenericFeeRecordsLocal(gfState, {
     customerCode: String(gfCustomerKey.value ?? ''),
     status: gfStatusFilter.value,
@@ -208,20 +279,76 @@ async function loadGenericFees() {
 }
 
 async function loadGenericFeeCustomers() {
+  const isCurrentLoadGenericFeeCustomers = loadGenericFeeCustomersSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   try {
     gfRealCustomers.value = await listOmpCustomers(getApiClient())
+    if (!isCurrentLoadGenericFeeCustomers()) return
     if (gfCustomerKey.value === undefined && gfRealCustomers.value.length > 0) {
       gfCustomerKey.value = gfRealCustomers.value[0]!.id
     }
     await loadGenericFees()
+    if (!isCurrentLoadGenericFeeCustomers()) return
   } catch (error) {
+    if (!isCurrentLoadGenericFeeCustomers()) return
     gfError.value = `客户目录加载失败：${gfErrorText(error)}`
   }
 }
 
+/**
+ * 费用单本体 real 整面接线（深挖三十三轮，销 §119 锁藏登记）：
+ * 列表按客户（契约 customerId 必填）、详情/调整/重新计费走端点；
+ * 增值服务勾选目录走 fee-items（VALUE_ADDED 启用项）。
+ */
+const feeDocsError = ref('')
+const loadFeeDocumentsSeq = useRequestSeq()
+async function loadFeeDocuments() {
+  if (!realMode) return
+  const customerId = typeof customerFilter.value === 'number' ? customerFilter.value : undefined
+  if (customerId === undefined) {
+    docs.value = []
+    return
+  }
+  const isCurrent = loadFeeDocumentsSeq.begin()
+  try {
+    const dtos = await listOmpFeeDocuments(getApiClient(), customerId)
+    if (!isCurrent()) return
+    const customer = gfRealCustomers.value.find((c) => c.id === customerId)
+    docs.value = dtos.map((dto) =>
+      feeDocumentFromDto(dto, {
+        customerCode: customer?.code ?? String(customerId),
+        warehouseCode: dto.warehouseId ? `#${dto.warehouseId}` : '',
+      }),
+    )
+    feeDocsError.value = ''
+  } catch (error) {
+    if (!isCurrent()) return
+    feeDocsError.value = `费用单加载失败：${pageErrorText(error)}`
+  }
+}
+
+async function loadValueAddedItems() {
+  if (!realMode) return
+  try {
+    const items = await listOmpFeeItems(getApiClient())
+    valueAddedItems.value = items
+      .filter((f) => f.category === 'VALUE_ADDED' && f.enabled)
+      .map((f) => ({ id: String(f.id), name: f.name }))
+  } catch {
+    // 目录失败不灭调整面：勾选为空，人工行仍可用；错误由调整提交原文兜底
+    valueAddedItems.value = []
+  }
+}
+
 onMounted(() => {
-  if (realMode) void loadGenericFeeCustomers()
-  else void loadGenericFees()
+  if (realMode) {
+    void loadGenericFeeCustomers().then(() => {
+      if (customerFilter.value === '' && gfRealCustomers.value.length > 0) {
+        customerFilter.value = gfRealCustomers.value[0]!.id
+      }
+      void loadFeeDocuments()
+    })
+    void loadValueAddedItems()
+  } else void loadGenericFees()
 })
 
 // 创建补入费用
@@ -240,6 +367,8 @@ const {
   markClean: markGfCreateClean,
   onClosed: onGfCreateClosed,
   beforeClose: gfCreateBeforeClose,
+  saving: gfCreateSaving,
+  runSaving: runGfCreateSaving,
   requestClose: requestCloseGfCreate,
 } = useDirtyFormDialog(() => (gfCreateVisible.value ? { ...gfCreateForm } : null), {
   leave: 'omp-generic-fee-create-dirty-leave-dialog',
@@ -258,15 +387,26 @@ function openGenericFeeCreate() {
   markGfCreateClean()
 }
 
-async function submitGenericFeeCreate() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function submitGenericFeeCreate(...args: Parameters<typeof submitGenericFeeCreateInner>) {
+  await runGfCreateSaving(async () => {
+    await submitGenericFeeCreateInner(...args)
+  })
+}
+async function submitGenericFeeCreateInner() {
   gfError.value = ''
   // 关联单据类型与单号同有同无（前端先行校验，服务端原文兜底）
   if (Boolean(gfCreateForm.relatedDocType) !== Boolean(gfCreateForm.relatedDocNo.trim())) {
     gfError.value = '关联单据类型与单号须同时填写或同时留空'
     return
   }
-  if (!gfCreateForm.amount.trim() || Number(gfCreateForm.amount) === 0) {
-    gfError.value = '金额不能为零（可负冲减）'
+  // 深挖二十八轮：NaN/Infinity 拦截（Number.isFinite），防非有限金额下发
+  if (
+    !gfCreateForm.amount.trim() ||
+    !Number.isFinite(Number(gfCreateForm.amount)) ||
+    Number(gfCreateForm.amount) === 0
+  ) {
+    gfError.value = '金额须为非零有限数字（可负冲减）'
     return
   }
   if (realMode) {
@@ -337,6 +477,8 @@ const {
   markClean: markGfVoidClean,
   onClosed: onGfVoidClosed,
   beforeClose: gfVoidBeforeClose,
+  saving: gfVoidSaving,
+  runSaving: runGfVoidSaving,
   requestClose: requestCloseGfVoid,
 } = useDirtyFormDialog(() => (gfVoidVisible.value ? { reason: gfVoidReason.value } : null), {
   leave: 'omp-generic-fee-void-dirty-leave-dialog',
@@ -350,7 +492,13 @@ function openGenericFeeVoid(record: GenericFeeRecord) {
   markGfVoidClean()
 }
 
-async function submitGenericFeeVoid() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function submitGenericFeeVoid(...args: Parameters<typeof submitGenericFeeVoidInner>) {
+  await runGfVoidSaving(async () => {
+    await submitGenericFeeVoidInner(...args)
+  })
+}
+async function submitGenericFeeVoidInner() {
   const target = gfVoidTarget.value
   if (!target) return
   gfError.value = ''
@@ -384,7 +532,31 @@ async function submitGenericFeeVoid() {
 }
 
 // ---- 重新计费（经任务中心异步执行，失败原因原文透传） ----
-function runRecalculate(doc: FeeDocumentRecord) {
+const recalculating = ref(false)
+async function runRecalculate(doc: FeeDocumentRecord) {
+  if (realMode) {
+    if (!canRecalculateFeeDocument(doc)) {
+      return ElMessage.error(doc.adjusted ? ADJUSTMENT_WARNING : '已出账/仓租费用单不可重新计费')
+    }
+    if (recalculating.value) return
+    recalculating.value = true
+    try {
+      const task = await recalculateOmpFeeDocument(getApiClient(), doc.id)
+      if (task.status === 'FAILED') {
+        ElMessage.error(
+          `重新计费失败：${task.failureReason ?? ''}（任务 #${task.id} 已落任务中心）`,
+        )
+      } else {
+        ElMessage.success(`重新计费任务 #${task.id} 已完成（任务中心可查）`)
+        await loadFeeDocuments()
+      }
+    } catch (e) {
+      ElMessage.error(pageErrorText(e))
+    } finally {
+      recalculating.value = false
+    }
+    return
+  }
   if (!canRecalculateFeeDocument(doc)) {
     return ElMessage.error(doc.adjusted ? ADJUSTMENT_WARNING : '已出账/仓租费用单不可重新计费')
   }
@@ -400,6 +572,23 @@ function runRecalculate(doc: FeeDocumentRecord) {
 <template>
   <div>
     <h2>业务费用</h2>
+    <el-alert
+      v-if="realMode && customerFilter === ''"
+      type="info"
+      :closable="false"
+      style="margin-bottom: 12px"
+      title="费用单已接通真实数据：请选择客户加载该客户费用单（契约按客户查询）。"
+      data-testid="omp-fee-documents-real-note"
+    />
+    <el-alert
+      v-if="feeDocsError"
+      type="error"
+      show-icon
+      :closable="false"
+      style="margin-bottom: 12px"
+      :title="feeDocsError"
+      data-testid="omp-fee-documents-error"
+    />
     <div style="display: flex; gap: 12px; margin-bottom: 12px">
       <el-select
         v-model="customerFilter"
@@ -407,12 +596,15 @@ function runRecalculate(doc: FeeDocumentRecord) {
         clearable
         style="width: 200px"
         data-testid="omp-fee-documents-customer-select"
+        @change="loadFeeDocuments"
       >
         <el-option
-          v-for="c in MOCK_CUSTOMERS"
-          :key="c.code"
+          v-for="c in realMode ? gfRealCustomers : MOCK_CUSTOMERS"
+          :key="
+            String(realMode ? (c as CustomerDto).id : (c as (typeof MOCK_CUSTOMERS)[number]).code)
+          "
           :label="`${c.code} ${c.name}`"
-          :value="c.code"
+          :value="realMode ? (c as CustomerDto).id : (c as (typeof MOCK_CUSTOMERS)[number]).code"
         />
       </el-select>
       <el-select
@@ -476,6 +668,7 @@ function runRecalculate(doc: FeeDocumentRecord) {
           </el-button>
           <el-button
             size="small"
+            :disabled="recalculating"
             :data-testid="`omp-fee-documents-row-recalculate-${row.docNo}`"
             @click="runRecalculate(row)"
             >重新计费</el-button
@@ -541,10 +734,10 @@ function runRecalculate(doc: FeeDocumentRecord) {
             @change="loadGenericFees"
           >
             <el-option
-              v-for="code in ['USD', 'EUR', 'CNY', 'GBP']"
-              :key="code"
-              :label="code"
-              :value="code"
+              v-for="o in CURRENCY_OPTIONS"
+              :key="o.value"
+              :label="o.label"
+              :value="o.value"
             />
           </el-select>
           <el-button
@@ -711,6 +904,8 @@ function runRecalculate(doc: FeeDocumentRecord) {
         <el-button
           type="primary"
           data-testid="omp-generic-fee-create-dialog-confirm"
+          :loading="gfCreateSaving"
+          :disabled="gfCreateSaving"
           @click="submitGenericFeeCreate"
           >确认记账</el-button
         >
@@ -780,6 +975,8 @@ function runRecalculate(doc: FeeDocumentRecord) {
         <el-button
           type="danger"
           data-testid="omp-generic-fee-void-dialog-confirm"
+          :loading="gfVoidSaving"
+          :disabled="gfVoidSaving"
           @click="submitGenericFeeVoid"
           >确认作废</el-button
         >
@@ -910,6 +1107,8 @@ function runRecalculate(doc: FeeDocumentRecord) {
         <el-button
           type="primary"
           data-testid="omp-fee-documents-adjust-dialog-confirm"
+          :loading="adjustSaving"
+          :disabled="adjustSaving"
           @click="submitAdjust"
           >确认调整</el-button
         >

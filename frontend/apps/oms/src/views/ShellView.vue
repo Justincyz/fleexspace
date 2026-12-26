@@ -6,7 +6,8 @@ import {
   ackOmsAnnouncement,
   ackOmsAnnouncementLocal,
   ApiError,
-  createLocalAnnouncementAttachmentStore,
+  announcementAckedIdsForAccount,
+  sharedLocalAnnouncementStore,
   downloadOmsAnnouncementAttachment,
   downloadOmsAnnouncementAttachmentLocal,
   formatAttachmentSize,
@@ -15,7 +16,6 @@ import {
   listOmsAnnouncementPopupPending,
   listOmsAnnouncementPopupPendingLocal,
   mockAnnouncementCustomerId,
-  MOCK_ANNOUNCEMENTS,
   omsAnnouncementFromDto,
   logoutFromServer,
   saveBlobAsDownload,
@@ -27,8 +27,11 @@ import {
   subscribePageRequests,
   pageErrorText,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
 import { clearSession, session, updateContext } from '../session'
 import { releaseAnnouncementGate, resetAnnouncementGate } from '../dialogGate'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadPopupPendingSeq = useRequestSeq()
 
 const router = useRouter()
 // 五态深挖·加载态（§89）：请求在途计数驱动全局加载条，real 模式请求未回时明示加载中
@@ -70,10 +73,14 @@ const popupPending = ref<OmsAnnouncementRecord[]>([])
 const popupVisible = ref(false)
 const popupError = ref('')
 const popupAttachmentError = ref('')
-const mockAttachmentStore = createLocalAnnouncementAttachmentStore()
-const mockAckedIds = ref<Set<number>>(new Set())
+// mock 公告仓单例（深挖三十轮）：与首页公告区同仓，ack 按账号存
+// ackedByAccount（子账号不互相代偿）；跨 SPA 不可见为 mock 限制
+const mockAnnouncementStore = sharedLocalAnnouncementStore()
+const mockAttachmentStore = mockAnnouncementStore.attachments
+const mockAccount = () => session.result?.profile.account ?? ''
 
 async function loadPopupPending() {
+  const isCurrentLoadPopupPending = loadPopupPendingSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   popupError.value = ''
   try {
     if (announcementRealMode) {
@@ -85,13 +92,18 @@ async function loadPopupPending() {
       popupPending.value =
         customerId == null
           ? []
-          : listOmsAnnouncementPopupPendingLocal(MOCK_ANNOUNCEMENTS, customerId, mockAckedIds.value)
+          : listOmsAnnouncementPopupPendingLocal(
+              mockAnnouncementStore.rows,
+              customerId,
+              announcementAckedIdsForAccount(mockAnnouncementStore, mockAccount()),
+            )
     }
+    if (!isCurrentLoadPopupPending()) return
     if (popupPending.value.length) popupVisible.value = true
     else releaseAnnouncementGate()
   } catch (error) {
-    popupError.value =
-      pageErrorText(error)
+    if (!isCurrentLoadPopupPending()) return
+    popupError.value = pageErrorText(error)
     popupVisible.value = true
   }
 }
@@ -107,12 +119,17 @@ async function ackAnnouncement(item: OmsAnnouncementRecord) {
       const result =
         customerId == null
           ? { ok: false, code: 'NOT_FOUND', message: `公告不存在: ${item.id}` }
-          : ackOmsAnnouncementLocal(MOCK_ANNOUNCEMENTS, customerId, mockAckedIds.value, item.id)
+          : ackOmsAnnouncementLocal(
+              mockAnnouncementStore.rows,
+              customerId,
+              announcementAckedIdsForAccount(mockAnnouncementStore, mockAccount()),
+              item.id,
+            )
       if (!result.ok || !result.value) {
         popupError.value = `${pageErrorText(result)}`
         return
       }
-      mockAckedIds.value = result.value.ackedIds
+      mockAnnouncementStore.ackedByAccount.set(mockAccount(), result.value.ackedIds)
     }
     popupPending.value = popupPending.value.filter((row) => row.id !== item.id)
     if (!popupPending.value.length) {
@@ -120,8 +137,7 @@ async function ackAnnouncement(item: OmsAnnouncementRecord) {
       ElMessage.success('公告已全部确认')
     }
   } catch (error) {
-    popupError.value =
-      pageErrorText(error)
+    popupError.value = pageErrorText(error)
   }
 }
 
@@ -147,7 +163,7 @@ async function downloadPopupAttachment(
         customerId == null
           ? { ok: false, code: 'NOT_FOUND', message: `公告不存在: ${item.id}` }
           : downloadOmsAnnouncementAttachmentLocal(
-              MOCK_ANNOUNCEMENTS,
+              mockAnnouncementStore.rows,
               mockAttachmentStore,
               customerId,
               item.id,
@@ -158,8 +174,7 @@ async function downloadPopupAttachment(
     }
     saveBlobAsDownload(download)
   } catch (error) {
-    popupAttachmentError.value =
-      pageErrorText(error)
+    popupAttachmentError.value = pageErrorText(error)
   }
 }
 
@@ -272,7 +287,7 @@ function onCommand(command: string) {
           data-testid="oms-shell-menu-error"
           style="margin-bottom: 12px"
         />
-        <router-view />
+        <router-view :key="`${route.path}:${session.contextVersion}`" />
       </el-main>
     </el-container>
   </el-container>

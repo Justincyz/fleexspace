@@ -12,7 +12,11 @@ import {
   type RelabelWorkRecordDto,
   pageErrorText,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
 import { session } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadSeq = useRequestSeq()
+const openDetailSeq = useRequestSeq()
 
 /**
  * 换标服务（OMS 只读可见面；换标工作记录落点包 2026-12-10，契约 OMS
@@ -39,13 +43,16 @@ function errorText(error: unknown): string {
 }
 
 async function load() {
+  const isCurrentLoad = loadSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!realMode) {
     records.value = listOmsRelabelWorkRecordsLocal(records.value, mockCustomerId.value)
     return
   }
   try {
     records.value = await listOmsRelabelWorkRecords(getApiClient(), account.value)
+    if (!isCurrentLoad()) return
   } catch (error) {
+    if (!isCurrentLoad()) return
     pageError.value = errorText(error)
   }
 }
@@ -53,16 +60,19 @@ async function load() {
 onMounted(load)
 
 async function openDetail(row: RelabelWorkRecordDto) {
+  const isCurrentOpenDetail = openDetailSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   detailError.value = ''
   detail.value = null
   if (realMode) {
     try {
       detail.value = await getOmsRelabelWorkRecord(getApiClient(), account.value, row.id)
     } catch (error) {
+      if (!isCurrentOpenDetail()) return
       detailError.value = errorText(error)
     }
     return
   }
+  if (!isCurrentOpenDetail()) return
   const found = getOmsRelabelWorkRecordLocal(records.value, mockCustomerId.value, row.id)
   if (!found) detailError.value = `[NOT_FOUND] 换标作业记录不存在: ${row.id}`
   else detail.value = found

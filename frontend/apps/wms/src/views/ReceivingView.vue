@@ -31,7 +31,11 @@ import {
   type InboundOrderRecord,
   pageErrorText,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadOrdersSeq = useRequestSeq()
+const loadDetailSeq = useRequestSeq()
 
 /**
  * 收货页（第 3 波 #19）：按入库单收货，实收/预报预填。
@@ -106,6 +110,7 @@ function inboundStatusText(status: string): string {
 
 const loadError = ref('')
 async function loadOrders() {
+  const isCurrentLoadOrders = loadOrdersSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const warehouseId = currentWarehouseId.value
   if (warehouseId === undefined) {
     loadError.value =
@@ -126,6 +131,7 @@ async function loadOrders() {
     listWmsProducts(client, warehouseId),
     getWmsInboundSettings(client, warehouseId),
   ])
+  if (!isCurrentLoadOrders()) return
   const errors: string[] = []
   if (customersResult.status === 'fulfilled') {
     customerDirectory.value = customerCodeDirectory(customersResult.value)
@@ -273,6 +279,7 @@ function pick(code: string) {
 /** real 模式详情加载失败明示区（404 NOT_FOUND 等错误码 + 后端文案原文） */
 const detailError = ref('')
 async function loadDetail(code: string) {
+  const isCurrentLoadDetail = loadDetailSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const warehouseId = currentWarehouseId.value
   const id = idByCode.value.get(code)
   if (warehouseId === undefined || id === undefined) {
@@ -284,6 +291,7 @@ async function loadDetail(code: string) {
   }
   try {
     const detail = await getWmsInboundOrderDetail(getApiClient(), id, warehouseId)
+    if (!isCurrentLoadDetail()) return
     // 竞态校验：切换单据后过期的详情响应整单丢弃，不覆盖当前选中单
     if (selectedCode.value !== code) return
     const idx = orders.value.findIndex((o) => o.code === code)
@@ -304,6 +312,7 @@ async function loadDetail(code: string) {
     detailError.value = ''
     detailLoadedCode.value = code
   } catch (error) {
+    if (!isCurrentLoadDetail()) return
     if (selectedCode.value !== code) return
     detailLoadedCode.value = null
     detailError.value = `入库单详情加载失败：${pageErrorText(error)}`

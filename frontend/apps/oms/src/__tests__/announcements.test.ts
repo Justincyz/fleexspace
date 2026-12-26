@@ -4,7 +4,12 @@ import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 import { elementPlusOptions } from '../element-plus'
 import { createMemoryHistory, createRouter } from 'vue-router'
-import { configureApi, MOCK_CUSTOMERS, resetApiConfig } from '@fleex/shared'
+import {
+  configureApi,
+  MOCK_CUSTOMERS,
+  resetApiConfig,
+  resetSharedLocalAnnouncementStore,
+} from '@fleex/shared'
 import HomeView from '../views/HomeView.vue'
 import ShellView from '../views/ShellView.vue'
 import { mountPage, seedSession } from './helpers'
@@ -74,6 +79,7 @@ async function mountShell() {
 
 describe('OMS 首页公告区 · mock 模式', () => {
   beforeEach(() => {
+    resetSharedLocalAnnouncementStore()
     seedSession({ account: 'musetest', customerCode: '5PAE001' })
   })
 
@@ -103,6 +109,7 @@ describe('OMS 首页公告区 · mock 模式', () => {
 
 describe('OMS 登录弹窗 · mock 模式', () => {
   beforeEach(() => {
+    resetSharedLocalAnnouncementStore()
     seedSession({ account: 'musetest', customerCode: '5PAE001' })
   })
 

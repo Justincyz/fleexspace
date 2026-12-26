@@ -26,8 +26,12 @@ import {
   type WmsHomeSummary,
   pageErrorText,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
 import DashboardBoard from '../components/DashboardBoard.vue'
 import { session, sessionContext } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRangeSeq = useRequestSeq()
+const loadSummarySeq = useRequestSeq()
 
 /**
  * WMS 首页 · 本仓作业概览（WP-10 盘点 #2/#3/#5，backend/README §81）：
@@ -57,8 +61,14 @@ const currentWarehouseId = computed<number | undefined>(() => sessionContext().w
 
 const realSummary = ref<WmsHomeSummary | null>(null)
 const summaryError = ref('')
-/** 首页数据面无权限（B16② 403）：整页明示无权限，不以供数错误呈现 */
-const forbidden = ref(false)
+/**
+ * 首页数据面无权限（B16② 403）：整页明示无权限，不以供数错误呈现。
+ * 深挖二十八轮：汇总/区间两面分别记账——切仓双清、各自成功清各自，
+ * 一面成功不掩盖另一面 403，旧仓 403 不带到新仓。
+ */
+const summaryForbidden = ref(false)
+const rangeForbidden = ref(false)
+const forbidden = computed(() => summaryForbidden.value || rangeForbidden.value)
 const summary = computed<WmsHomeSummary | null>(() =>
   realMode ? realSummary.value : wmsHomeSummaryLocal(session.currentWarehouseCode),
 )
@@ -81,6 +91,7 @@ const rangeSummary = computed<HomeRangeSummary | null>(() =>
 )
 
 async function loadRange(initial = false) {
+  const isCurrentLoadRange = loadRangeSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   rangeError.value = ''
   try {
     if (realMode) {
@@ -97,6 +108,7 @@ async function loadRange(initial = false) {
           : { from: rangeValue.value[0], to: rangeValue.value[1], feeCaliber: feeCaliber.value },
       )
       rangeValue.value = [realRange.value.from, realRange.value.to]
+      rangeForbidden.value = false
     } else {
       mockRange.value = wmsHomeRangeLocal(session.currentWarehouseCode, {
         from: rangeValue.value[0],
@@ -104,10 +116,11 @@ async function loadRange(initial = false) {
         feeCaliber: feeCaliber.value,
       })
     }
+    if (!isCurrentLoadRange()) return
   } catch (error) {
-    if (isForbiddenError(error)) forbidden.value = true
-    rangeError.value =
-      pageErrorText(error)
+    if (!isCurrentLoadRange()) return
+    rangeForbidden.value = isForbiddenError(error)
+    rangeError.value = pageErrorText(error)
   }
 }
 
@@ -121,6 +134,7 @@ function resetRange() {
 }
 
 async function loadSummary() {
+  const isCurrentLoadSummary = loadSummarySeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!realMode) return
   const warehouseId = currentWarehouseId.value
   if (warehouseId === undefined) {
@@ -129,11 +143,13 @@ async function loadSummary() {
   }
   try {
     realSummary.value = await getWmsHomeSummary(getApiClient(), warehouseId)
+    if (!isCurrentLoadSummary()) return
     summaryError.value = ''
+    summaryForbidden.value = false
   } catch (error) {
-    if (isForbiddenError(error)) forbidden.value = true
-    summaryError.value =
-      pageErrorText(error)
+    if (!isCurrentLoadSummary()) return
+    summaryForbidden.value = isForbiddenError(error)
+    summaryError.value = pageErrorText(error)
   }
 }
 
@@ -174,6 +190,10 @@ watch(
   () => {
     realSummary.value = null
     realRange.value = null
+    summaryForbidden.value = false
+    rangeForbidden.value = false
+    summaryError.value = ''
+    rangeError.value = ''
     void loadSummary()
     void loadRange()
   },
