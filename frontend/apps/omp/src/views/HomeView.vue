@@ -356,57 +356,40 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.page-title {
-  margin: 0 0 16px;
-  font-size: 20px;
+/* ui/redesign: 首页看板按 Kite 稿层级换肤（字段/文案/testid 不动，见 styles/tokens.css） */
+.page-title { margin: 0 0 6px; font-size: 36px; font-weight: 800; color: var(--fs-navy-950); letter-spacing: .2px; }
+.warning { margin-bottom: 14px; border-radius: var(--fs-radius-card); }
+.scope-note { color: var(--fs-text-secondary); font-size: 13.5px; margin: 0 0 18px; }
+.stat-row { margin-bottom: 16px; }
+:deep(.el-card) {
+  border: 1px solid rgb(255 255 255 / 75%);
+  border-radius: var(--fs-radius-card);
+  background: rgb(255 255 255 / 62%);
+  backdrop-filter: blur(var(--fs-glass-blur));
+  box-shadow: var(--fs-glass-shadow);
+  color: var(--fs-navy-950);
 }
-.warning {
-  margin-bottom: 12px;
+:deep(.el-card__header) { border-bottom: none; padding: 18px 20px 4px; font-size: 17px; font-weight: 700; }
+:deep(.el-card__body) { padding: 18px 20px; }
+.stat-card { height: 100%; }
+.stat-label { color: var(--fs-text-secondary); font-size: 14px; font-weight: 700; }
+.stat-value { font-size: 34px; font-weight: 800; margin: 8px 0 4px; color: var(--fs-navy-950); }
+[data-testid='omp-home-pending-review-card'] .stat-value { color: #b45309; }
+.muted { color: var(--fs-text-secondary); font-size: 13px; line-height: 1.65; }
+.range-controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 16px; }
+.range-controls :deep(.el-input__wrapper),
+.range-controls :deep(.el-select__wrapper) {
+  border-radius: 99px; background: rgb(255 255 255 / 85%);
+  box-shadow: 0 0 0 1px #b9c9da inset;
 }
-.scope-note {
-  color: #8492a6;
-  font-size: 13px;
-  margin: 0 0 12px;
+.fee-caliber-select { width: 180px; }
+.range-values { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; font-size: 15px; }
+.range-values > p, .range-values > div {
+  margin: 0; padding: 16px; border-radius: 18px;
+  background: rgb(255 255 255 / 66%); border: 1px solid rgb(255 255 255 / 80%);
 }
-.stat-row {
-  margin-bottom: 16px;
-}
-.stat-label {
-  color: #8492a6;
-  font-size: 13px;
-}
-.stat-value {
-  font-size: 28px;
-  font-weight: 600;
-  margin: 6px 0 4px;
-}
-.muted {
-  color: #8492a6;
-  font-size: 13px;
-}
-.range-controls {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  align-items: center;
-  margin-bottom: 12px;
-}
-.fee-caliber-select {
-  width: 180px;
-}
-.range-values {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
-  font-size: 15px;
-}
-.range-fee-title {
-  font-weight: 600;
-}
-.todo-list {
-  margin: 0;
-  padding-left: 18px;
-  font-size: 13px;
-  line-height: 1.9;
-}
+.range-values > div { background: rgb(220 232 245 / 58%); }
+.range-values > div p { margin: 6px 0 0; font-weight: 700; }
+.range-fee-title { font-weight: 700; color: var(--fs-text-secondary); font-size: 14px; }
+.todo-list { margin: 0; padding-left: 18px; font-size: 14px; line-height: 2; }
 </style>
