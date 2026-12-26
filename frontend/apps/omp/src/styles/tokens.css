@@ -1,0 +1,107 @@
+/* 飞思博物流管理系统 Design Tokens — OMP 首页换肤首批（ui/redesign）
+   依据：Kite「OMP 管理后台 · 首页看板（按前端字段）」+ 设计语言.md
+   （Justin 2026-12-11 逐项确认）。本批只在 OMP 入口引入，
+   OMS / WMS 不受影响；三端共用时再上移 ui-shell 并补 exports。 */
+
+:root {
+  /* 主题色：海军蓝单色阶梯，管骨架/导航/按钮/选中，不随数据变 */
+  --fs-navy-950: #021024;
+  --fs-navy-900: #052659;
+  --fs-navy-600: #41698f; /* 中蓝定版，白字 5.77:1 过 AA */
+  --fs-navy-300: #7da0ca;
+  --fs-navy-100: #c1e8ff;
+
+  /* 状态色三档分开：预警（快出事）/ 警告（已异常）/ 危险（不可逆） */
+  --fs-success: #1e7a4c;
+  --fs-early-warning-bg: #fef0c7;   /* 预警用状态标签色 */
+  --fs-early-warning-text: #7a4a02;
+  --fs-warning: #f97316;            /* 警告橙黄，白字（Justin 定版，2.80:1） */
+  --fs-warning-text: #ffffff;
+  --fs-danger: #b42318;
+  --fs-info: #175cd3;
+  --fs-tag-warning-bg: var(--fs-early-warning-bg);
+  --fs-tag-warning-text: var(--fs-early-warning-text);
+
+  /* 背景与毛玻璃：克制高级灰平底，玻璃靠半透白 + 白边 + 柔影 */
+  --fs-bg: #eef1f4;
+  --fs-glass-bg: rgb(255 255 255 / 62%);
+  --fs-glass-blur: 20px;
+  --fs-glass-border: rgb(255 255 255 / 75%);
+  --fs-glass-shadow: 0 12px 36px rgb(2 16 36 / 9%);
+
+  /* 文字：深色面白/冰蓝，浅色面深蓝/蓝灰 */
+  --fs-text-on-dark: #ffffff;
+  --fs-text-on-light: var(--fs-navy-950);
+  --fs-text-secondary: #33506e;
+
+  /* 侧栏 B 版：中蓝渐变 + 菜单字 16.5px，选中冰蓝深字 */
+  --fs-sidebar-gradient: linear-gradient(180deg, var(--fs-navy-600), var(--fs-navy-900));
+  --fs-sidebar-menu-font-size: 16.5px;
+
+  /* 圆角 / 间距 / 字号 */
+  --fs-radius-card: 24px;
+  --fs-radius-control: 99px;
+  --fs-space-page: 26px;
+  --fs-font-title: 36px;
+  --fs-font-body: 14.5px;
+  --fs-font-aux: 12.5px;
+
+  /* 按钮三态：默认中蓝实心白字 / 悬停冰蓝玻璃 / 按下透明玻璃描边 */
+  --fs-btn-primary: #41698f;
+  --fs-btn-primary-text: #ffffff;
+  --fs-btn-hover-bg: rgb(193 232 255 / 55%);
+  --fs-btn-hover-border: #7da0ca;
+  --fs-btn-hover-text: #052659;
+  --fs-btn-pressed-bg: rgb(255 255 255 / 25%);
+  --fs-btn-pressed-border: #41698f;
+  --fs-btn-pressed-text: #41698f;
+
+  /* 数据色：只管图表分类系列，不承担状态语义；低饱和 16 色固定顺序，
+     前 7 色优先。注：多色对高级灰底对比 <3:1，大面积填充+直接标签可用，
+     细线/小标记待加深版（Justin 未定，本批首页无图表未实际使用）。 */
+  --fs-data-1: #5b84ac;  --fs-data-2: #d98a5b;  --fs-data-3: #6fa287;
+  --fs-data-4: #8b7fc7;  --fs-data-5: #c98aa6;  --fs-data-6: #6fa8b5;
+  --fs-data-7: #c9b458;  --fs-data-8: #b46a63;  --fs-data-9: #93aecb;
+  --fs-data-10: #8fc7be; --fs-data-11: #a68b5b; --fs-data-12: #7a8794;
+  --fs-data-13: #5f6fa8; --fs-data-14: #b57a8c; --fs-data-15: #8a9a5b;
+  --fs-data-16: #c4a484;
+
+  /* Element Plus 覆盖：组件默认长成飞思博样子（仅 OMP 应用内生效） */
+  --el-color-primary: var(--fs-navy-600);
+  --el-color-success: var(--fs-success);
+  --el-color-warning: var(--fs-warning);
+  --el-color-danger: var(--fs-danger);
+  --el-color-info: var(--fs-info);
+  --el-bg-color-page: var(--fs-bg);
+  --el-text-color-primary: var(--fs-text-on-light);
+  --el-text-color-regular: #1d3550;
+  --el-text-color-secondary: var(--fs-text-secondary);
+  --el-border-color: #cfdce9;
+  --el-border-radius-base: 12px;
+  --el-font-size-base: var(--fs-font-body);
+}
+
+/* 按钮三态（胶囊）。只挂 Element Plus 既有类，不改模板。 */
+.el-button {
+  border-radius: var(--fs-radius-control);
+  font-weight: 600;
+}
+.el-button--primary {
+  --el-button-bg-color: var(--fs-btn-primary);
+  --el-button-border-color: var(--fs-btn-primary);
+  --el-button-text-color: var(--fs-btn-primary-text);
+  --el-button-hover-bg-color: var(--fs-btn-hover-bg);
+  --el-button-hover-border-color: var(--fs-btn-hover-border);
+  --el-button-hover-text-color: var(--fs-btn-hover-text);
+  --el-button-active-bg-color: var(--fs-btn-pressed-bg);
+  --el-button-active-border-color: var(--fs-btn-pressed-border);
+  --el-button-active-text-color: var(--fs-btn-pressed-text);
+}
+.el-button:not(.el-button--primary):not(.is-text):not(.is-link) {
+  --el-button-bg-color: rgb(255 255 255 / 72%);
+  --el-button-border-color: #b9c9da;
+  --el-button-text-color: var(--fs-navy-900);
+  --el-button-hover-bg-color: var(--fs-btn-hover-bg);
+  --el-button-hover-border-color: var(--fs-btn-hover-border);
+  --el-button-hover-text-color: var(--fs-btn-hover-text);
+}
