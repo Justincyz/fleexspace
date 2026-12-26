@@ -1,4 +1,4 @@
-import { onBeforeUnmount, onMounted } from 'vue'
+import { onBeforeUnmount, onMounted, ref, type Ref } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import {
   createDirtyTracker,
@@ -65,11 +65,29 @@ export function useDirtyDialogClose(
 ): {
   beforeClose: DirtyDialogBeforeClose
   requestClose: (close: () => void) => Promise<boolean>
+  saving: Ref<boolean>
+  runSaving: (save: () => Promise<void>) => Promise<boolean>
 } {
   const confirm = options.confirm ?? confirmBox
   let pending = false
+  // 深挖三十一轮：saving busy 内置（销 §121「编辑弹窗 saving busy
+  // 全量 opt-in」登记）——保存走 runSaving 即自动防重入 + saving
+  // 期间关窗守卫 busy 不关（与 options.busy 或判，兼容既有外部
+  // saving 面）；按钮绑 :loading="saving" :disabled="saving"。
+  const saving = ref(false)
+  const isBusy = () => saving.value || (options.busy?.() ?? false)
+  async function runSaving(save: () => Promise<void>): Promise<boolean> {
+    if (saving.value) return false
+    saving.value = true
+    try {
+      await save()
+      return true
+    } finally {
+      saving.value = false
+    }
+  }
   async function confirmDiscard(): Promise<boolean> {
-    if (options.busy?.()) return false
+    if (isBusy()) return false
     if (!isDirty()) return true
     if (pending) return false
     pending = true
@@ -86,7 +104,7 @@ export function useDirtyDialogClose(
     }
   }
   const beforeClose: DirtyDialogBeforeClose = (done) => {
-    if (options.busy?.()) {
+    if (isBusy()) {
       done(true)
       return
     }
@@ -102,7 +120,7 @@ export function useDirtyDialogClose(
     close()
     return true
   }
-  return { beforeClose, requestClose }
+  return { beforeClose, requestClose, saving, runSaving }
 }
 
 /**
@@ -123,11 +141,17 @@ export function useDirtyFormDialog<T>(
   onClosed: () => void
   beforeClose: DirtyDialogBeforeClose
   requestClose: (close: () => void) => Promise<boolean>
+  saving: Ref<boolean>
+  runSaving: (save: () => Promise<void>) => Promise<boolean>
 } {
   const tracker = createDirtyTracker(snapshot())
   const isDirty = () => tracker.isDirty(snapshot())
   useDirtyLeaveGuard(isDirty, testIds.leave, options.confirm)
-  const { beforeClose, requestClose } = useDirtyDialogClose(isDirty, testIds.close, options)
+  const { beforeClose, requestClose, saving, runSaving } = useDirtyDialogClose(
+    isDirty,
+    testIds.close,
+    options,
+  )
   const markClean = () => tracker.markClean(snapshot())
-  return { isDirty, markClean, onClosed: markClean, beforeClose, requestClose }
+  return { isDirty, markClean, onClosed: markClean, beforeClose, requestClose, saving, runSaving }
 }

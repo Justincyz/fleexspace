@@ -451,6 +451,15 @@ export async function validateAnnouncementAttachmentFile(
   const checkedName = checkAnnouncementAttachmentFileName(file.name)
   if (!checkedName.ok || !checkedName.value)
     return announcementFail(checkedName.code, checkedName.message)
+  // 深挖二十八轮：读前以声明大小预检——此前全量读入内存后才判 10MB，
+  // 选 2GB 文件先卡死/OOM 才报错；实际字节校验保留防伪报大小。
+  if (file.size > ANNOUNCEMENT_ATTACHMENT_MAX_BYTES) {
+    return announcementFail(
+      'VALIDATION_FAILED',
+      `附件大小超过上限 10MB: ${checkedName.value.fileName}`,
+    )
+  }
+  if (file.size <= 0) return announcementFail('VALIDATION_FAILED', '附件文件为空')
   const bytes = await readAnnouncementAttachmentFileBytes(file)
   return validateAnnouncementAttachmentBytes(checkedName.value, bytes)
 }
@@ -1228,6 +1237,62 @@ export function sanitizeAnnouncementHtml(html: string): string {
 }
 
 // ---------------------------------------------------------------------------
+// mock 公告仓单例（深挖三十轮，仿 §119 充值凭证仓范式）：行/附件体/
+// nextId/ack/容量巡检时刻同仓——OMP 公告页写回后同端 OMS 首页/壳层
+// 弹窗读同一仓，不再各页克隆种子互不可见。注意三端是三个独立 SPA，
+// 模块单例跨不了端：OMP 新建公告在 OMS 仍不可见（mock 限制，real
+// 口径不受影响）。ack 按账号存 ackedByAccount（子账号不互相代偿，
+// 同后端账号维度落痕）。reset 供测试隔离与演示重置（回种子态）。
+// ---------------------------------------------------------------------------
+
+export interface LocalAnnouncementStore {
+  rows: AnnouncementRecord[]
+  attachments: LocalAnnouncementAttachmentStore
+  nextId: number
+  /** 账号 → 本账号已确认公告 ID 集（主/子账号各自一份，互不代偿） */
+  ackedByAccount: Map<string, Set<number>>
+  /** 容量巡检上次告警时刻（24h 去重，离页再进不丢） */
+  capacityLastAlertAtIso: string | null
+}
+
+export function createLocalAnnouncementStore(
+  rows: AnnouncementRecord[] = MOCK_ANNOUNCEMENTS,
+): LocalAnnouncementStore {
+  const cloned = rows.map(cloneAnnouncementRecord)
+  return {
+    rows: cloned,
+    attachments: createLocalAnnouncementAttachmentStore(cloned),
+    nextId: Math.max(0, ...cloned.map((r) => r.id)) + 1,
+    ackedByAccount: new Map(),
+    capacityLastAlertAtIso: null,
+  }
+}
+
+let sharedAnnouncementStore: LocalAnnouncementStore | null = null
+
+export function sharedLocalAnnouncementStore(): LocalAnnouncementStore {
+  sharedAnnouncementStore ??= createLocalAnnouncementStore()
+  return sharedAnnouncementStore
+}
+
+export function resetSharedLocalAnnouncementStore(): void {
+  sharedAnnouncementStore = null
+}
+
+/** 本账号已确认集（无则建空集入仓，后续 ack 写回同一集语义） */
+export function announcementAckedIdsForAccount(
+  store: LocalAnnouncementStore,
+  account: string,
+): Set<number> {
+  let acked = store.ackedByAccount.get(account)
+  if (!acked) {
+    acked = new Set()
+    store.ackedByAccount.set(account, acked)
+  }
+  return acked
+}
+
+// ---------------------------------------------------------------------------
 // 附件卷租户容量水位（backend §114，契约 OMP v1.0.47，D0014 容量口径；
 // 深挖二十六轮对齐 backend §148）：公告附件与充值凭证共用同一存储卷，
 // 已用 = 两类 READY + QUARANTINED sizeBytes 合计（REMOVED 文件体已删、
@@ -1324,6 +1389,15 @@ export function attachmentCapacityLocal(
     level: capacityLevel(used, limit, warn),
     uploadBlocked: used >= limit,
   }
+}
+
+/**
+ * mock 公告附件已用字节（深挖三十轮改读公告仓单例行现算）：供 OMS
+ * 凭证上传容量共池守卫传入 announcementBytes。同端公告页增删附件
+ * 后即时反映；跨 SPA 不可见为 mock 限制（见公告仓单例注释）。
+ */
+export function mockAnnouncementAttachmentBytes(): number {
+  return attachmentCapacityLocal(sharedLocalAnnouncementStore().rows).announcementBytes ?? 0
 }
 
 /** mock 巡检：达水位落告警，24h 内已有告警去重不重复落（同后端 audit 去重） */

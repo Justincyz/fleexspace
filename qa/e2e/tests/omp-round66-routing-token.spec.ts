@@ -86,6 +86,11 @@ test.describe('第 66 轮 · 选仓配置面与 token 录入面', () => {
     // 弹窗不关闭、行仍待授权、token 原文不出现在页面文本。
     await expect(page.getByTestId('omp-platform-token-dialog')).toBeVisible();
     await page.getByTestId('omp-platform-token-cancel').click();
+    // §118 P1 脏守卫：已填 token 取消弹关闭确认，确认后关闭。
+    await expect(page.getByTestId('omp-platform-token-dirty-close-dialog')).toBeVisible();
+    await page
+      .getByTestId('omp-platform-token-dirty-close-dialog-confirm')
+      .evaluate((el) => (el as HTMLElement).click());
     await expect(page.getByTestId('omp-platform-token-dialog')).toBeHidden();
     await expect(row).toContainText('待授权');
     await expect(page.locator('body')).not.toContainText(fakeToken);

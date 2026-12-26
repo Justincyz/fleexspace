@@ -119,9 +119,13 @@ async function extractEntry(bytes: Uint8Array, entry: ZipEntry): Promise<Uint8Ar
 }
 
 function decodeXmlEntities(text: string): string {
+  // 深挖二十八轮：越界码点（&#x110000;）此前抛 RangeError 英文原文；
+  // 非法实体原样保留，交上层校验明示。
+  const codePoint = (n: number, raw: string) =>
+    Number.isInteger(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : raw
   return text
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec: string) => String.fromCodePoint(Number(dec)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (raw, hex: string) => codePoint(parseInt(hex, 16), raw))
+    .replace(/&#(\d+);/g, (raw, dec: string) => codePoint(Number(dec), raw))
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
@@ -157,12 +161,18 @@ function columnIndex(ref: string): number | null {
   return index - 1
 }
 
-function parseSheet(xml: string, sharedStrings: string[]): SheetRow[] {
+// 深挖二十八轮：列引用上限（Excel XFD=16384 列）——r="ZZZZZZ1" 此前
+// 列号约 3.2 亿，填 null 循环挂死标签页；超限整文件明示拒绝。
+const MAX_SHEET_COLUMN = 16383
+const MAX_SHEET_ROWS = 100000
+
+function parseSheet(xml: string, sharedStrings: string[]): SheetRow[] | null {
   const rows: SheetRow[] = []
   const rowRe = /<row\b([^>]*)>([\s\S]*?)<\/row>|<row\b([^>]*)\/>/g
   let rowMatch: RegExpExecArray | null
   let fallbackRowNo = 0
   while ((rowMatch = rowRe.exec(xml)) !== null) {
+    if (rows.length >= MAX_SHEET_ROWS) return null
     fallbackRowNo += 1
     const rowAttrs = rowMatch[1] ?? rowMatch[3] ?? ''
     const rowNo = Number(attr(rowAttrs, 'r')) || fallbackRowNo
@@ -176,6 +186,7 @@ function parseSheet(xml: string, sharedStrings: string[]): SheetRow[] {
       const cellBody = cellMatch[2] ?? ''
       const ref = attr(cellAttrs, 'r')
       const column = (ref ? columnIndex(ref) : null) ?? nextColumn
+      if (column > MAX_SHEET_COLUMN) return null
       nextColumn = column + 1
       const type = attr(cellAttrs, 't')
       let value: CellValue = null
@@ -312,7 +323,9 @@ export async function parseBandXlsx(
       while ((siMatch = siRe.exec(sharedXml)) !== null) sharedStrings.push(textOf(siMatch[1]))
     }
 
-    const sheetRows = parseSheet(sheetXmlText, sharedStrings).filter((r) => !isBlankRow(r))
+    const parsedSheet = parseSheet(sheetXmlText, sharedStrings)
+    if (parsedSheet === null) return fail('xlsx 工作表行列超出上限（列 ≤ XFD、行 ≤ 100000），拒绝导入')
+    const sheetRows = parsedSheet.filter((r) => !isBlankRow(r))
     if (!sheetRows.length)
       return { rows: [], errors: [{ row: 1, message: '段表为空：工作表无数据行' }], sheetName }
 

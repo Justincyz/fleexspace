@@ -95,6 +95,11 @@ test.describe('第 102 轮 · 深挖十一轮 OMP 库区/库位写面', () => {
     await expect(page.locator('.el-message--error')).toContainText('已存在');
     await expect(page.getByTestId('omp-warehouse-zone-dialog')).toBeVisible();
     await page.getByTestId('omp-warehouse-zone-dialog-cancel').click();
+    // §118 P1 脏守卫：已填编码取消弹关闭确认，确认后关闭。
+    await expect(page.getByTestId('omp-warehouse-zone-dirty-close-dialog')).toBeVisible();
+    await page
+      .getByTestId('omp-warehouse-zone-dirty-close-dialog-confirm')
+      .evaluate((el) => (el as HTMLElement).click());
     await expect(page.getByTestId('omp-warehouse-zone-dialog')).toBeHidden();
 
     // 新建库位落表（所属新库区）

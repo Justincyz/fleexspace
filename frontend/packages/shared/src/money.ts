@@ -19,7 +19,13 @@ function parseDecimalToMicro(raw: string): bigint {
   const sign = match[1] === '-' ? -1n : 1n
   const intPart = match[2] ?? ''
   const fracPart = match[3] ?? ''
-  const exp = match[4] ? BigInt(match[4]) : 0n
+  // 深挖二十八轮：指数/总位数设界——1e100000 此前生成十万位 bigint，
+  // 更大量级可挂死标签页；金额面（调整/核销/充值）均可达此解析。
+  const expNum = match[4] ? Number(match[4]) : 0
+  if (!Number.isFinite(expNum) || Math.abs(expNum) > 30 || intPart.length + fracPart.length > 40) {
+    throw new Error(`无法解析金额: ${raw}`)
+  }
+  const exp = BigInt(expNum)
 
   // digits 为去掉小数点后的全部数字串，小数位数 = fracPart.length - exp
   const digits = (intPart + fracPart).replace(/^0+(?=\d)/, '')

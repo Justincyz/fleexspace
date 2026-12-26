@@ -35,6 +35,8 @@ import { volumetricWeightKg, volumetricWeightLb } from './units'
 // ---------------------------------------------------------------------------
 
 export interface LogisticsCarrier {
+  /** 服务端实体 id（real 回读；mock 种子无） */
+  id?: number
   code: string
   name: string
   /** 自定义物流商为仓方自建；系统物流商为平台预置 */
@@ -45,6 +47,8 @@ export interface LogisticsCarrier {
 export type ChannelKind = '物流商渠道' | '上传物流面单' | '无需物流服务'
 
 export interface LogisticsChannel {
+  /** 服务端实体 id（real 回读；mock 种子无） */
+  id?: number
   code: string
   name: string
   carrierCode: string
@@ -543,6 +547,20 @@ export function validateBandRows(rows: BandRow[]): BandImportError[] {
   const seen = new Map<string, number>()
   rows.forEach((row, idx) => {
     const line = idx + 1
+    // 深挖二十八轮：负重量/负价/Infinity/NaN 此前零错误通过（Infinity
+    // 序列化变 null 落模板）；文本与 xlsx 两条导入路共用本校验一处收口。
+    if (!Number.isFinite(row.endWeight) || row.endWeight <= 0) {
+      errors.push({
+        row: line,
+        message: `分区 ${row.zone} 结束重量 ${row.endWeight} 须为正数，须修正后整文件重导`,
+      })
+    }
+    if (!Number.isFinite(row.price) || row.price < 0) {
+      errors.push({
+        row: line,
+        message: `分区 ${row.zone} 价格 ${row.price} 须为非负数，须修正后整文件重导`,
+      })
+    }
     if (decimalPlaces(row.endWeight) > 3) {
       errors.push({
         row: line,

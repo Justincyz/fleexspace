@@ -1,9 +1,8 @@
 import {
-  MOCK_BILLS,
   MOCK_CUSTOMER_BALANCES,
-  MOCK_FEE_DOCUMENTS,
   MOCK_WARNING_MESSAGES,
   feeDocumentReceivableTotal,
+  sharedMockBillingState,
 } from './billing'
 import { getMockGenericFeeState } from './generic-fee'
 import {
@@ -1050,7 +1049,7 @@ export function dashboardValuesLocal(
   }
   const feeRows = (statuses: string[], genericStatuses: string[], settled = false) => {
     const rows: Array<{ currency: string; amount: string }> = []
-    for (const doc of MOCK_FEE_DOCUMENTS) {
+    for (const doc of sharedMockBillingState().feeDocuments) {
       if (!inScope(doc.customerCode, doc.warehouseCode)) continue
       if (doc.businessDate < range.from || doc.businessDate > range.to) continue
       if (!statuses.includes(doc.status)) continue
@@ -1233,7 +1232,7 @@ export function dashboardValuesLocal(
     fee_settled_by_currency: feeRows(['POSTED'], ['BILLED'], true),
     fee_unbilled_by_currency: feeRows(['UNBILLED'], []),
     bill_unwritten_off_by_currency: byCurrency(
-      MOCK_BILLS.filter(
+      sharedMockBillingState().bills.filter(
         (b) =>
           (end !== 'OMS' || !query.customerCode || b.customerCode === query.customerCode) &&
           b.status !== 'DISCARDED',

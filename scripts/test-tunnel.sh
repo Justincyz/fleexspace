@@ -36,12 +36,24 @@ mkdir -p "$ENV_HOME"/{logs,pid,www-tunnel}
 alive() { [ -f "$ENV_HOME/pid/$1.pid" ] && kill -0 "$(cat "$ENV_HOME/pid/$1.pid")" 2>/dev/null; }
 
 prepare() {
+  # 登录定位注入（2026-12-25 AUTH_FAILED 修复）：测试环境租户非默认 1，
+  # 前端构建必须带 VITE_TENANT_ID=seed.env TENANT_ID，否则登录打错租户；
+  # OMS 浏览器随机 deviceId 未信任会走 SMS 二次验证（种子假号收不到），
+  # 构建注入种子已信任 OMS_DEVICE_ID 为 VITE_DEVICE_ID（仅测试构建，
+  # 正式构建禁止）。两值均从 seed.env 读，不写死进仓。
+  local seed_env="$ENV_HOME/seed.env" tenant_id device_id
+  [ -s "$seed_env" ] || { echo "[tunnel] seed.env 缺失：$seed_env（先跑 test-env.sh deploy/start）" >&2; exit 1; }
+  tenant_id="$(sed -n 's/^TENANT_ID=//p' "$seed_env" | head -1)"
+  device_id="$(sed -n 's/^OMS_DEVICE_ID=//p' "$seed_env" | head -1)"
+  [ -n "$tenant_id" ] || { echo "[tunnel] seed.env 无 TENANT_ID" >&2; exit 1; }
+  [ -n "$device_id" ] || { echo "[tunnel] seed.env 无 OMS_DEVICE_ID" >&2; exit 1; }
   cd "$REPO_ROOT/frontend"
   [ -x node_modules/.bin/tsc ] || npm ci --no-audit --no-fund
   npm run build:shared && npm run build:ui-shell
   for end in omp oms wms; do
-    echo "[tunnel] build $end (base=/$end/, relative API)"
+    echo "[tunnel] build $end (base=/$end/, relative API, tenant=$tenant_id)"
     (cd "apps/$end" && VITE_API_MODE=real VITE_API_BASE='' \
+      VITE_TENANT_ID="$tenant_id" VITE_DEVICE_ID="$device_id" \
       npx vite build --base="/$end/" --outDir "$ENV_HOME/www-tunnel/$end" --emptyOutDir)
   done
   echo "[tunnel] prepare done → $ENV_HOME/www-tunnel"

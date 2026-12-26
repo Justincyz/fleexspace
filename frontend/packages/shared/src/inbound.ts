@@ -659,11 +659,15 @@ export function validateClaimInput(input: { trackingNo: string; imageCount: numb
 // ---------------------------------------------------------------------------
 
 export interface ReturnLine {
+  /** 服务端行 id（real 回读；mock 种子无） */
+  id?: number
   sku: string
   qty: number
   goodQty: number
   defectiveQty: number
   locationCode: string
+  /** 正品部分是否已上架处置（real 回读；逐行选位只列未处置正品行） */
+  goodProcessed?: boolean
   /** 次品部分是否已处置（D0010；mock 本地处置留痕，real 模式以服务端单据为准） */
   defectiveProcessed?: boolean
   /** 次品处置状态代码（处置状态集 code，数据化后不再写死枚举） */
@@ -675,6 +679,8 @@ export interface ReturnLine {
 }
 
 export interface ReturnRecord {
+  /** 服务端单 id（real 回读；mock 种子无） */
+  id?: number
   code: string
   trackingNo: string
   customerCode: string

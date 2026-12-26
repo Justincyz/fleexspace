@@ -24,6 +24,8 @@
  *
  * 模式开关：VITE_API_MODE = mock（默认）| real；VITE_API_BASE 为后端基地址；
  * VITE_TENANT_ID 为租户定位（平台单运营方，D0009 定位；默认 1；real 模式仅登录请求用）；
+ * VITE_DEVICE_ID 为构建期固定设备标识覆盖（仅测试环境构建注入种子已信任设备，
+ * 默认不设、行为不变；正式构建禁止注入，见 getDeviceId）；
  * 数值 ID 上下文（customerId / warehouseId）取会话装配真源（A23，见 session-context.ts），
  * 不再有构建期 VITE_CUSTOMER_ID / VITE_WAREHOUSE_ID 静态注入。
  * 单测默认 mock 模式：未显式 configureApi 的页面行为与 Mock 种子完全一致。
@@ -54,19 +56,21 @@ import type {
   BillingSettingsRecord,
   FeeDocumentRecord,
   FeeDocumentStatus,
+  GlobalOrderRow,
+  VoucherRetentionCleanupResult,
   WarningMessageRecord,
 } from './billing'
-import type {
-  PdaBindTokenResult,
-  PdaDeviceFilter,
-  PdaDevicePage,
-  PdaDeviceRecord,
-} from './pda'
+import { assertVoucherRetentionDays } from './billing'
+import type { PdaBindTokenResult, PdaDeviceFilter, PdaDevicePage, PdaDeviceRecord } from './pda'
 import { feeItemLadderFromRules } from './pricing'
 import { beginPageRequest, endPageRequest } from './page-state'
 import type {
   BandRow,
   FeeItem,
+  Freight,
+  LogisticsCarrier,
+  LogisticsChannel,
+  PricingPlan,
   FeeItemRule,
   FuelRateSegment,
   RentInventoryType,
@@ -75,6 +79,7 @@ import type {
   ZoneRow,
 } from './pricing'
 import type { DefectiveDisposalRecord } from './disposition'
+import type { ReturnLine, ReturnRecord } from './inbound'
 import type {
   AnnouncementAttachment,
   AnnouncementAttachmentDownload,
@@ -204,12 +209,15 @@ export interface ApiConfig {
   mode: ApiMode
   baseUrl: string
   tenantId: string
+  /** 构建期固定设备标识覆盖（VITE_DEVICE_ID，仅测试构建注入；默认空） */
+  deviceId: string
 }
 
 interface ViteEnvShape {
   VITE_API_MODE?: string
   VITE_API_BASE?: string
   VITE_TENANT_ID?: string
+  VITE_DEVICE_ID?: string
 }
 
 function readViteEnv(): ViteEnvShape {
@@ -233,6 +241,7 @@ export function resolveApiConfig(): ApiConfig {
     mode: env.VITE_API_MODE === 'real' ? 'real' : 'mock',
     baseUrl: env.VITE_API_BASE ?? '',
     tenantId: env.VITE_TENANT_ID ?? '1',
+    deviceId: env.VITE_DEVICE_ID?.trim() ?? '',
   }
   if (!configOverride) return defaults
   return { ...defaults, ...configOverride }
@@ -288,6 +297,22 @@ export interface AuthTokenState {
 }
 
 const AUTH_TOKEN_STORAGE_KEY = 'fleex-auth-token'
+// 深挖二十八轮：令牌按端分键——三端生产同源单入口（/omp/ /oms/ /wms/），
+// 共用一键时 OMS 登录覆盖 OMP 令牌，回 OMP 呈假登录态带错端令牌吃 401。
+// 各端装配时 configureAuthEnd 声明本端；旧共用键仅当 end 与本端一致时
+// 迁移读入（升级不丢会话），异端旧键不读不清（归属端自清）。
+let configuredAuthEnd: AuthEnd | null = null
+
+export function configureAuthEnd(end: AuthEnd): void {
+  if (configuredAuthEnd === end) return
+  configuredAuthEnd = end
+  authTokenMemory = null
+  authTokenRestored = false
+}
+
+function authTokenStorageKey(end: AuthEnd | null): string {
+  return end ? `${AUTH_TOKEN_STORAGE_KEY}-${end}` : AUTH_TOKEN_STORAGE_KEY
+}
 const SESSION_INVALID_NOTICE_KEY = 'fleex-session-invalid-notice'
 
 /**
@@ -300,21 +325,35 @@ let authTokenRestored = false
 
 function readStoredAuthToken(): AuthTokenState | null {
   try {
-    const raw = sessionStorage.getItem(AUTH_TOKEN_STORAGE_KEY)
-    if (!raw) return null
-    const parsed = JSON.parse(raw) as AuthTokenState
-    if (!parsed || typeof parsed.token !== 'string' || parsed.token === '') return null
-    return parsed
+    const parse = (raw: string | null): AuthTokenState | null => {
+      if (!raw) return null
+      const parsed = JSON.parse(raw) as AuthTokenState
+      if (!parsed || typeof parsed.token !== 'string' || parsed.token === '') return null
+      return parsed
+    }
+    const own = parse(sessionStorage.getItem(authTokenStorageKey(configuredAuthEnd)))
+    if (own && (!configuredAuthEnd || own.end === configuredAuthEnd)) return own
+    const legacy = parse(sessionStorage.getItem(AUTH_TOKEN_STORAGE_KEY))
+    if (legacy && (!configuredAuthEnd || legacy.end === configuredAuthEnd)) return legacy
+    return null
   } catch {
     return null
   }
 }
 
+/**
+ * 会话代际（深挖三十轮）：每次登录落令牌/登出清令牌递增。合并键带
+ * 代际+令牌指纹——同账号登出重登后，旧会话在途请求不被新会话的
+ * 同形请求合并（旧结果归旧会话，合并会把旧响应喂给新会话）。
+ */
+let authSessionGeneration = 0
+
 export function setAuthToken(state: AuthTokenState): void {
+  authSessionGeneration += 1
   authTokenMemory = state
   authTokenRestored = true
   try {
-    sessionStorage.setItem(AUTH_TOKEN_STORAGE_KEY, JSON.stringify(state))
+    sessionStorage.setItem(authTokenStorageKey(state.end), JSON.stringify(state))
   } catch {
     // 存储不可用时退化为内存持有（当前页生命周期内有效）
   }
@@ -329,10 +368,24 @@ export function getAuthToken(): AuthTokenState | null {
 }
 
 export function clearAuthToken(): void {
+  authSessionGeneration += 1
+  const memoryEnd = authTokenMemory?.end ?? null
   authTokenMemory = null
   authTokenRestored = true
   try {
-    sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY)
+    sessionStorage.removeItem(authTokenStorageKey(configuredAuthEnd))
+    // 内存令牌所属端键一并清（401 处置时 configured 与令牌端可能不一致）
+    if (memoryEnd && memoryEnd !== configuredAuthEnd) {
+      sessionStorage.removeItem(authTokenStorageKey(memoryEnd))
+    }
+    // 旧共用键仅清本端归属的，避免清掉另一端尚未迁移的会话
+    const legacyRaw = sessionStorage.getItem(AUTH_TOKEN_STORAGE_KEY)
+    if (legacyRaw) {
+      const legacy = JSON.parse(legacyRaw) as AuthTokenState
+      if (!configuredAuthEnd || legacy?.end === configuredAuthEnd) {
+        sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY)
+      }
+    }
   } catch {
     // 忽略：内存已清
   }
@@ -418,6 +471,11 @@ export interface ApiClientOptions {
   baseUrl?: string
   tenantId?: string
   fetchFn?: FetchFn
+  /** 深挖二十八轮：请求超时（默认 30s）——无超时时 fetch 挂死使在途
+   * 合并表条目永不清、相同变更永久合并到死 promise、加载条永不归零。 */
+  requestTimeoutMs?: number
+  /** 上传超时（默认 120s，大文件档） */
+  uploadTimeoutMs?: number
 }
 
 /**
@@ -438,16 +496,43 @@ const inFlightMutations = new Map<string, Promise<unknown>>()
  * 同名同大小同类型的不同内容在途会被误合并，落定即清在途、随后
  * 可再传）。
  */
-const inFlightUploads = new Map<string, Promise<unknown>>()
+interface InFlightUpload {
+  promise: Promise<unknown>
+  /** 合并后到调用的进度监听（深挖三十轮：双路 onProgress 都收到） */
+  progressListeners: Set<(progress: AnnouncementAttachmentUploadProgress) => void>
+  lastProgress: AnnouncementAttachmentUploadProgress | null
+}
+
+const inFlightUploads = new Map<string, InFlightUpload>()
+
+/** 令牌指纹（cyrb53，非密码学）：合并键只带指纹不带令牌明文 */
+function tokenFingerprint(token: string): string {
+  let h1 = 0xdeadbeef
+  let h2 = 0x41c6ce57
+  for (let i = 0; i < token.length; i += 1) {
+    const ch = token.charCodeAt(i)
+    h1 = Math.imul(h1 ^ ch, 2654435761)
+    h2 = Math.imul(h2 ^ ch, 1597334677)
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  return `${(h2 >>> 0).toString(16)}${(h1 >>> 0).toString(16)}`
+}
+
+/** 合并键身份段：端+账号+会话代际+令牌指纹（无令牌时仅代际） */
+function authMergeKeyPart(): string {
+  const auth = getAuthToken()
+  return auth
+    ? `${auth.end}:${auth.account}:g${authSessionGeneration}:${tokenFingerprint(auth.token)}`
+    : `anon:g${authSessionGeneration}`
+}
 
 function formDataFingerprint(formData: FormData): string {
   const parts: string[] = []
   formData.forEach((value, key) => {
     if (typeof value === 'object' && value !== null && 'size' in value) {
       const file = value as File
-      parts.push(
-        `file:${key}:${file.name ?? ''}:${file.size}:${file.type ?? ''}`,
-      )
+      parts.push(`file:${key}:${file.name ?? ''}:${file.size}:${file.type ?? ''}`)
     } else {
       parts.push(`field:${key}:${String(value)}`)
     }
@@ -462,6 +547,52 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
   const realMode = config.mode === 'real'
   // fetch 在调用时点解析（测试以 stubGlobal 注入、浏览器用原生 fetch），不在构造时捕获
   const fetchFn: FetchFn = options.fetchFn ?? ((input, init) => globalThis.fetch(input, init))
+  const requestTimeoutMs = options.requestTimeoutMs ?? 30000
+  const uploadTimeoutMs = options.uploadTimeoutMs ?? 120000
+
+  /**
+   * 请求截止覆盖 body 读取（深挖三十轮）：同一 AbortController 截止
+   * fetch 与 response.text()/blob()/json()——此前 fetch 返回即清
+   * 定时器，body 挂死（慢滴/半开连接）使请求永不落定、在途合并表
+   * 条目永不清。read 回调在截止内执行；截止到点 abort 真连接并以
+   * AbortError 落定（body 读取不接 signal 的实现靠 race 同样落定）。
+   */
+  async function fetchAndRead<T>(
+    url: string,
+    init: RequestInit,
+    timeoutMs: number,
+    read: (response: Response) => Promise<T>,
+  ): Promise<T> {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    let onAbort: (() => void) | null = null
+    const aborted = new Promise<never>((_resolve, reject) => {
+      onAbort = () => reject(new DOMException('The operation was aborted', 'AbortError'))
+      controller.signal.addEventListener('abort', onAbort, { once: true })
+    })
+    try {
+      return await Promise.race([
+        (async () => read(await fetchFn(url, { ...init, signal: controller.signal })))(),
+        aborted,
+      ])
+    } finally {
+      clearTimeout(timer)
+      if (onAbort) controller.signal.removeEventListener('abort', onAbort)
+    }
+  }
+
+  function networkError(cause: unknown, mutation: boolean): ApiError {
+    const timedOut = cause instanceof Error && cause.name === 'AbortError'
+    const base = timedOut
+      ? '网络请求失败：请求超时'
+      : `网络请求失败：${cause instanceof Error ? cause.message : String(cause)}`
+    // 变更请求响应丢失时服务端可能已落账：明示结果未知，防盲目重试重复落单
+    return new ApiError(
+      'NETWORK_ERROR',
+      mutation ? `${base}（结果未知，请先刷新核对再重试）` : base,
+      0,
+    )
+  }
 
   function prepareRequest(
     path: string,
@@ -524,6 +655,8 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     if (!envelope || status < 200 || status >= 300 || envelope.code !== '0') {
       return throwEnvelopeError(status, envelope, isAuthPath)
     }
+    // 深挖二十八轮：成功信封缺 data 字段此前回 undefined，调用方远处崩
+    if (!('data' in envelope)) return throwEnvelopeError(status, null, isAuthPath)
     return envelope.data as T
   }
 
@@ -535,12 +668,11 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     extraHeaders?: Record<string, string>,
   ): Promise<T> {
     if (method !== 'GET') {
-      const auth = getAuthToken()
       const key = [
         method,
         buildUrl(baseUrl, path, query),
         tenantId,
-        auth ? `${auth.end}:${auth.account}` : '',
+        authMergeKeyPart(),
         JSON.stringify(body ?? null),
         // 幂等键等自定义头参与合并键：同键双击合并、异键不合并
         JSON.stringify(extraHeaders ?? null),
@@ -577,21 +709,22 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     const prepared = prepareRequest(path, query)
     const headers = { ...prepared.headers, ...(extraHeaders ?? {}) }
     if (method === 'POST' || method === 'PUT') headers['Content-Type'] = 'application/json'
-    let response: Response
+    let result: { status: number; text: string }
     try {
-      response = await fetchFn(prepared.url, {
-        method,
-        headers,
-        ...(method === 'POST' || method === 'PUT' ? { body: JSON.stringify(body ?? {}) } : {}),
-      })
-    } catch (cause) {
-      throw new ApiError(
-        'NETWORK_ERROR',
-        `网络请求失败：${cause instanceof Error ? cause.message : String(cause)}`,
-        0,
+      result = await fetchAndRead(
+        prepared.url,
+        {
+          method,
+          headers,
+          ...(method === 'POST' || method === 'PUT' ? { body: JSON.stringify(body ?? {}) } : {}),
+        },
+        requestTimeoutMs,
+        async (response) => ({ status: response.status, text: await response.text() }),
       )
+    } catch (cause) {
+      throw networkError(cause, method !== 'GET')
     }
-    return parseEnvelope<T>(response.status, await response.text(), prepared.isAuthPath)
+    return parseEnvelope<T>(result.status, result.text, prepared.isAuthPath)
   }
 
   async function upload<T>(
@@ -599,24 +732,43 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     formData: FormData,
     uploadOptions: ApiUploadOptions = {},
   ): Promise<T> {
-    const auth = getAuthToken()
     const key = [
       buildUrl(baseUrl, path, uploadOptions.query),
       tenantId,
-      auth ? `${auth.end}:${auth.account}` : '',
+      authMergeKeyPart(),
       formDataFingerprint(formData),
     ].join('\n')
     const inFlight = inFlightUploads.get(key)
-    if (inFlight) return inFlight as Promise<T>
-    const promise = (async (): Promise<T> => {
+    if (inFlight) {
+      // 合并后到调用：进度监听并入同一在途上传（深挖三十轮），
+      // 先补发最近一次进度，后续进度双路同收
+      if (uploadOptions.onProgress) {
+        inFlight.progressListeners.add(uploadOptions.onProgress)
+        if (inFlight.lastProgress) uploadOptions.onProgress(inFlight.lastProgress)
+      }
+      return inFlight.promise as Promise<T>
+    }
+    const entry: InFlightUpload = {
+      promise: Promise.resolve(),
+      progressListeners: new Set(uploadOptions.onProgress ? [uploadOptions.onProgress] : []),
+      lastProgress: null,
+    }
+    const emitProgress = (progress: AnnouncementAttachmentUploadProgress) => {
+      entry.lastProgress = progress
+      for (const listener of entry.progressListeners) listener(progress)
+    }
+    entry.promise = (async (): Promise<T> => {
       try {
-        return await uploadInner<T>(path, formData, uploadOptions)
+        return await uploadInner<T>(path, formData, {
+          ...uploadOptions,
+          onProgress: emitProgress,
+        })
       } finally {
         inFlightUploads.delete(key)
       }
     })()
-    inFlightUploads.set(key, promise)
-    return promise
+    inFlightUploads.set(key, entry)
+    return entry.promise as Promise<T>
   }
 
   async function uploadInner<T>(
@@ -659,28 +811,49 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
             reject(error)
           }
         }
+        xhr.timeout = uploadTimeoutMs
+        xhr.ontimeout = () =>
+          reject(
+            new ApiError(
+              'NETWORK_ERROR',
+              '网络请求失败：附件上传超时（结果未知，请先刷新核对再重试）',
+              0,
+            ),
+          )
+        // 变更类口径对齐（深挖三十轮）：连接中断/取消时服务端可能已
+        // 落账，同超时明示结果未知，防盲目重试重复上传
         xhr.onerror = () =>
-          reject(new ApiError('NETWORK_ERROR', '网络请求失败：附件上传连接中断', 0))
-        xhr.onabort = () => reject(new ApiError('NETWORK_ERROR', '网络请求失败：附件上传已取消', 0))
+          reject(
+            new ApiError(
+              'NETWORK_ERROR',
+              '网络请求失败：附件上传连接中断（结果未知，请先刷新核对再重试）',
+              0,
+            ),
+          )
+        xhr.onabort = () =>
+          reject(
+            new ApiError(
+              'NETWORK_ERROR',
+              '网络请求失败：附件上传已取消（结果未知，请先刷新核对再重试）',
+              0,
+            ),
+          )
         xhr.send(formData)
       })
     }
 
-    let response: Response
+    let result: { status: number; text: string }
     try {
-      response = await fetchFn(prepared.url, {
-        method: 'POST',
-        headers: prepared.headers,
-        body: formData,
-      })
-    } catch (cause) {
-      throw new ApiError(
-        'NETWORK_ERROR',
-        `网络请求失败：${cause instanceof Error ? cause.message : String(cause)}`,
-        0,
+      result = await fetchAndRead(
+        prepared.url,
+        { method: 'POST', headers: prepared.headers, body: formData },
+        uploadTimeoutMs,
+        async (response) => ({ status: response.status, text: await response.text() }),
       )
+    } catch (cause) {
+      throw networkError(cause, true)
     }
-    const data = parseEnvelope<T>(response.status, await response.text(), prepared.isAuthPath)
+    const data = parseEnvelope<T>(result.status, result.text, prepared.isAuthPath)
     uploadOptions.onProgress?.({ loaded: fileSize, total: fileSize, percent: 100 })
     return data
   }
@@ -690,31 +863,43 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     query?: Record<string, QueryValue>,
   ): Promise<AnnouncementAttachmentDownload> {
     const prepared = prepareRequest(path, query)
-    let response: Response
+    // 下载 blob 与错误信封 json 同纳入请求截止（深挖三十轮）
+    type DownloadRead =
+      | { kind: 'error'; status: number; envelope: ApiResponseEnvelope<unknown> | null }
+      | { kind: 'ok'; blob: Blob; contentType: string | null; disposition: string | null }
+    let read: DownloadRead
     try {
-      response = await fetchFn(prepared.url, { method: 'GET', headers: prepared.headers })
+      read = await fetchAndRead(
+        prepared.url,
+        { method: 'GET', headers: prepared.headers },
+        requestTimeoutMs,
+        async (response): Promise<DownloadRead> => {
+          if (!response.ok) {
+            return {
+              kind: 'error',
+              status: response.status,
+              envelope: await readErrorEnvelope(response),
+            }
+          }
+          return {
+            kind: 'ok',
+            blob: await response.blob(),
+            contentType: response.headers.get('content-type'),
+            disposition: response.headers.get('content-disposition'),
+          }
+        },
+      )
     } catch (cause) {
-      throw new ApiError(
-        'NETWORK_ERROR',
-        `网络请求失败：${cause instanceof Error ? cause.message : String(cause)}`,
-        0,
-      )
+      throw networkError(cause, false)
     }
-    if (!response.ok) {
-      return throwEnvelopeError(
-        response.status,
-        await readErrorEnvelope(response),
-        prepared.isAuthPath,
-      )
+    if (read.kind === 'error') {
+      return throwEnvelopeError(read.status, read.envelope, prepared.isAuthPath)
     }
-    const blob = await response.blob()
-    const contentType =
-      response.headers.get('content-type') || blob.type || 'application/octet-stream'
     return {
-      fileName: fileNameFromContentDisposition(response.headers.get('content-disposition')),
-      contentType,
-      sizeBytes: blob.size,
-      blob,
+      fileName: fileNameFromContentDisposition(read.disposition),
+      contentType: read.contentType || read.blob.type || 'application/octet-stream',
+      sizeBytes: read.blob.size,
+      blob: read.blob,
     }
   }
 
@@ -723,7 +908,9 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
   ): Promise<ApiResponseEnvelope<unknown> | null> {
     try {
       return (await response.json()) as ApiResponseEnvelope<unknown>
-    } catch {
+    } catch (cause) {
+      // 截止 abort 不吞成空信封：超时须按超时落定（深挖三十轮）
+      if (cause instanceof Error && cause.name === 'AbortError') throw cause
       return null
     }
   }
@@ -832,8 +1019,13 @@ let deviceIdMemory: string | null = null
  * 存 sessionStorage（键 fleex-device-id），同一标签页会话内（含刷新）稳定，关页即弃；
  * 新会话生成新标识、按未信任设备走二次验证，与服务端「设备信任」口径相符。
  * 员工端登录链无设备维度，不使用本标识。
+ * 构建期覆盖：VITE_DEVICE_ID 非空时恒返回该固定值（不落存储）——仅供测试环境
+ * 构建注入种子已信任设备，使浏览器演示登录不被 SMS 二次验证挡住（种子手机号
+ * 为假号）；默认不设、行为不变，正式构建禁止注入。
  */
 export function getDeviceId(): string {
+  const fixed = resolveApiConfig().deviceId
+  if (fixed) return fixed
   if (deviceIdMemory) return deviceIdMemory
   try {
     const stored = sessionStorage.getItem(DEVICE_ID_STORAGE_KEY)
@@ -1520,20 +1712,18 @@ interface BalanceFlowPageDto {
 
 function balanceFlowPageFromDto(dto: BalanceFlowPageDto): BalanceFlowPage {
   return {
-    items: (dto.items ?? []).map(
-      (row): BalanceFlowRecord => ({
-        id: row.id,
-        customerCode: '',
-        currency: row.currency,
-        type: row.type as BalanceFlowType,
-        amount: moneyString(row.amount),
-        balanceAfter: moneyString(row.balanceAfter),
-        refType: row.refType ?? '',
-        refDocNo: row.refDocNo ?? '',
-        note: row.note ?? '',
-        createdAtIso: row.createdAt ?? '',
-      }),
-    ),
+    items: (dto.items ?? []).map((row): BalanceFlowRecord => ({
+      id: row.id,
+      customerCode: '',
+      currency: row.currency,
+      type: row.type as BalanceFlowType,
+      amount: moneyString(row.amount),
+      balanceAfter: moneyString(row.balanceAfter),
+      refType: row.refType ?? '',
+      refDocNo: row.refDocNo ?? '',
+      note: row.note ?? '',
+      createdAtIso: row.createdAt ?? '',
+    })),
     total: dto.total ?? 0,
     page: dto.page ?? 0,
     size: dto.size ?? 50,
@@ -1674,9 +1864,7 @@ export interface RechargeVoucherDto {
   downloadable: boolean
 }
 
-export function rechargeVoucherFromDto(
-  dto: RechargeVoucherDto,
-): RechargeVoucherAttachment {
+export function rechargeVoucherFromDto(dto: RechargeVoucherDto): RechargeVoucherAttachment {
   return {
     id: dto.id,
     rechargeOrderId: dto.rechargeOrderId,
@@ -1686,7 +1874,8 @@ export function rechargeVoucherFromDto(
     sizeBytes: dto.sizeBytes,
     status: dto.status as RechargeVoucherAttachment['status'],
     scanStatus: dto.scanStatus as RechargeVoucherAttachment['scanStatus'],
-    downloadable: dto.downloadable === true,
+    // 深挖三十二轮：仅 READY 可下载，REMOVED/QUARANTINED 即使 DTO 误报 true 也不放行
+    downloadable: dto.status === 'READY' && dto.downloadable === true,
   }
 }
 
@@ -1735,9 +1924,7 @@ export function downloadOmsRechargeVoucher(
 }
 
 /** OMP 待审充值列表（GET /api/omp/recharges/pending） */
-export async function listOmpPendingRecharges(
-  client: ApiClient,
-): Promise<RechargeRecord[]> {
+export async function listOmpPendingRecharges(client: ApiClient): Promise<RechargeRecord[]> {
   const rows = await client.get<RechargeOrderDto[]>('/api/omp/recharges/pending')
   return (rows ?? []).map(rechargeRecordFromDto)
 }
@@ -1756,10 +1943,7 @@ export async function correctOmpRecharge(
 }
 
 /** OMP 审核通过入账（走余额账本唯一入口） */
-export async function approveOmpRecharge(
-  client: ApiClient,
-  id: number,
-): Promise<RechargeRecord> {
+export async function approveOmpRecharge(client: ApiClient, id: number): Promise<RechargeRecord> {
   const dto = await client.post<RechargeOrderDto>(`/api/omp/recharges/${id}/approve`, {})
   return rechargeRecordFromDto(dto)
 }
@@ -1792,6 +1976,23 @@ export function downloadOmpRechargeVoucher(
   attachmentId: number,
 ): Promise<AnnouncementAttachmentDownload> {
   return client.download(`/api/omp/recharges/${rechargeId}/voucher/${attachmentId}/download`)
+}
+
+/**
+ * OMP 凭证保留期手动清理（backend §153，契约 OMP v1.0.58）：租户隔离、
+ * retentionDays 显式 1~36500（前端先拦同口径）、dryRun 显式传参
+ * （页面先预览后真清，不靠后端省略默认）、调用落审计。
+ */
+export async function cleanupOmpVoucherRetention(
+  client: ApiClient,
+  retentionDays: number,
+  dryRun: boolean,
+): Promise<VoucherRetentionCleanupResult> {
+  assertVoucherRetentionDays(retentionDays)
+  return client.post<VoucherRetentionCleanupResult>(
+    '/api/omp/recharges/voucher-retention/cleanup',
+    { retentionDays, dryRun },
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -1848,10 +2049,17 @@ export async function listOmpPdaDevices(
   page: number,
   size: number,
 ): Promise<PdaDevicePage> {
-  const dto = await client.get<{ items: PdaDeviceDto[]; total: number; page: number; size: number }>(
-    '/api/omp/pda/devices',
-    { warehouseId: filter.warehouseId, enabled: filter.enabled, page, size },
-  )
+  const dto = await client.get<{
+    items: PdaDeviceDto[]
+    total: number
+    page: number
+    size: number
+  }>('/api/omp/pda/devices', {
+    warehouseId: filter.warehouseId,
+    enabled: filter.enabled,
+    page,
+    size,
+  })
   return {
     items: (dto?.items ?? []).map(pdaDeviceFromDto),
     total: dto?.total ?? 0,
@@ -1861,18 +2069,12 @@ export async function listOmpPdaDevices(
 }
 
 /** 停用设备（停用即全扫码端点 403，他租户 id 404 原文透传） */
-export async function disableOmpPdaDevice(
-  client: ApiClient,
-  id: number,
-): Promise<PdaDeviceRecord> {
+export async function disableOmpPdaDevice(client: ApiClient, id: number): Promise<PdaDeviceRecord> {
   return pdaDeviceFromDto(await client.post<PdaDeviceDto>(`/api/omp/pda/devices/${id}/disable`, {}))
 }
 
 /** 启用设备（他租户 id 404 原文透传） */
-export async function enableOmpPdaDevice(
-  client: ApiClient,
-  id: number,
-): Promise<PdaDeviceRecord> {
+export async function enableOmpPdaDevice(client: ApiClient, id: number): Promise<PdaDeviceRecord> {
   return pdaDeviceFromDto(await client.post<PdaDeviceDto>(`/api/omp/pda/devices/${id}/enable`, {}))
 }
 
@@ -2685,10 +2887,7 @@ export function receiveWmsInboundOrder(
  * finish-receiving，**无业务 body**（客户端边界统一 '{}'，既有口径）；仅
  * RECEIVING，生成差异/上架单并转 RECEIVED。
  */
-export function finishWmsInboundReceiving(
-  client: ApiClient,
-  id: number,
-): Promise<InboundOrderDto> {
+export function finishWmsInboundReceiving(client: ApiClient, id: number): Promise<InboundOrderDto> {
   return client.post<InboundOrderDto>(`/api/wms/inbound-orders/${id}/finish-receiving`)
 }
 
@@ -4301,6 +4500,22 @@ export function generateOmpBill(
 /** 账单列表（OMP 口径含未审核；customerId 必填） */
 export function listOmpBills(client: ApiClient, customerId: number): Promise<BillDto[]> {
   return client.get<BillDto[]>('/api/omp/bills', { customerId })
+}
+
+/**
+ * OMS 账单列表（深挖二十八轮接线，契约 OMS GET /api/oms/billing/bills）：
+ * 仅 OMP 审核后可见、核销状态同步显示；customerId 必填，响应 Bill 实体行。
+ */
+export function listOmsBills(client: ApiClient, customerId: number): Promise<BillDto[]> {
+  return client.get<BillDto[]>('/api/oms/billing/bills', { customerId })
+}
+
+/**
+ * OMS 确认账单（契约 OMS POST /api/oms/billing/bills/{id}/confirm）：
+ * 不可逆；account 查询参数定归属，他客户 id 服务端回 404。
+ */
+export function confirmOmsBill(client: ApiClient, account: string, id: number): Promise<BillDto> {
+  return client.post<BillDto>(`/api/oms/billing/bills/${id}/confirm`, {}, { account })
 }
 
 /** 账单内费用单（详情回读汇集单号） */
@@ -8061,6 +8276,10 @@ export interface IntegrationMessageDto {
   ownerAccount: string | null
   sentAt: string | null
   createdAt: string
+  /** backend §152 认领字段（DTO 下发后透传，未下发缺省 null） */
+  claimedBy?: string | null
+  claimedAt?: string | null
+  leaseUntil?: string | null
 }
 
 export function integrationConnectionFromDto(dto: IntegrationConnectionDto): IntegrationConnection {
@@ -8194,6 +8413,9 @@ export function integrationMessageFromDto(dto: IntegrationMessageDto): Integrati
     ownerAccount: dto.ownerAccount,
     sentAtIso: dto.sentAt,
     createdAtIso: dto.createdAt,
+    claimedBy: dto.claimedBy ?? null,
+    claimedAtIso: dto.claimedAt ?? null,
+    leaseUntilIso: dto.leaseUntil ?? null,
   }
 }
 
@@ -8992,6 +9214,45 @@ export function listOmpFeeDocuments(
   return client.get<OmpFeeDocumentDto[]>('/api/omp/fee-documents', { customerId })
 }
 
+/** 费用单详情（含费用行与成本行双面；深挖三十三轮整面接线） */
+export function getOmpFeeDocument(client: ApiClient, id: number): Promise<OmpFeeDocumentDto> {
+  return client.get<OmpFeeDocumentDto>(`/api/omp/fee-documents/${id}`)
+}
+
+/** 手动调整结果（后端 AdjustmentResult：调整后单据 + 不可重算警告原文） */
+export interface OmpFeeDocumentAdjustmentResult {
+  document: OmpFeeDocumentDto
+  warning: string | null
+}
+
+/** 手动调整（增值服务勾选 feeItemId 或人工行 name+amount；调整后不可重新计费） */
+export function adjustOmpFeeDocument(
+  client: ApiClient,
+  id: number,
+  body: { feeItemId: number | null; name: string; amount: number },
+): Promise<OmpFeeDocumentAdjustmentResult> {
+  return client.post<OmpFeeDocumentAdjustmentResult>(
+    `/api/omp/fee-documents/${id}/adjustments`,
+    body,
+  )
+}
+
+/** 重新计费任务回执（后端 AsyncTask：失败 failureReason 原文透传） */
+export interface OmpRecalculateTaskDto {
+  id: number
+  type: string
+  status: string
+  failureReason: string | null
+}
+
+/** 重新计费（经任务中心异步执行器，响应为最终任务记录） */
+export function recalculateOmpFeeDocument(
+  client: ApiClient,
+  id: number,
+): Promise<OmpRecalculateTaskDto> {
+  return client.post<OmpRecalculateTaskDto>(`/api/omp/fee-documents/${id}/recalculate`)
+}
+
 /**
  * 费用单 DTO → 前端记录防御映射：双面行逐字保留（应收/成本合计走
  * billing.ts 同源求和）；未计成本 costStatus 原样保留，利润口径
@@ -9077,8 +9338,18 @@ export interface OmpFreightDto {
   channelCode: string
   method: string
   unitSystem: string
+  divisor?: number
+  weightCarry?: boolean
   sourceTemplateId: number | null
   sourceZoneSchemeId: number | null
+  volumetricTriggerMode?: string | null
+  volumetricVolumeThreshold?: number | string | null
+  volumetricMultipleThreshold?: number | string | null
+  volumetricActualThreshold?: number | string | null
+  carryStep?: number | string | null
+  minBillingWeight?: number | string | null
+  overageUnitPrice?: number | string | null
+  overageMaxWeight?: number | string | null
 }
 
 export function listOmpFreights(client: ApiClient): Promise<OmpFreightDto[]> {
@@ -9138,12 +9409,16 @@ export function changeOmsOutboundChannel(
   id: number,
   input: { channelCode: string; channelType: string; labelFileRef?: string },
 ): Promise<unknown> {
-  return client.post<unknown>(`/api/oms/outbound-orders/${id}/change-channel`, {}, {
-    account,
-    channelCode: input.channelCode,
-    channelType: input.channelType,
-    labelFileRef: input.labelFileRef,
-  })
+  return client.post<unknown>(
+    `/api/oms/outbound-orders/${id}/change-channel`,
+    {},
+    {
+      account,
+      channelCode: input.channelCode,
+      channelType: input.channelType,
+      labelFileRef: input.labelFileRef,
+    },
+  )
 }
 
 /**
@@ -9156,10 +9431,14 @@ export function requestOmsInterception(
   id: number,
   reason?: string,
 ): Promise<unknown> {
-  return client.post<unknown>(`/api/oms/outbound-orders/${id}/request-interception`, {}, {
-    account,
-    reason,
-  })
+  return client.post<unknown>(
+    `/api/oms/outbound-orders/${id}/request-interception`,
+    {},
+    {
+      account,
+      reason,
+    },
+  )
 }
 
 /** OMS 取消出库单（契约 OMS POST /outbound-orders/{id}/cancel，account 定归属） */
@@ -9233,8 +9512,7 @@ export function listOmpZoneSchemeRows(
 
 /** 分区行 DTO → 编辑器行（国家取方案口径；清单 matchValues 逗号拆分） */
 export function zoneRowFromDto(dto: OmpZoneRowDto, country: string): ZoneRow {
-  const matchType =
-    dto.matchType === 'PREFIX' ? '前缀' : dto.matchType === 'LIST' ? '清单' : '区间'
+  const matchType = dto.matchType === 'PREFIX' ? '前缀' : dto.matchType === 'LIST' ? '清单' : '区间'
   const row: ZoneRow = {
     zone: dto.zoneCode,
     country,
@@ -9258,12 +9536,19 @@ export interface OmpFreightTemplateDto {
   method: string
   unitSystem: string
   divisor: number
+  weightCarry?: boolean
   zoneSchemeId: number | null
+  volumetricTriggerMode?: string | null
+  volumetricVolumeThreshold?: number | string | null
+  volumetricMultipleThreshold?: number | string | null
+  volumetricActualThreshold?: number | string | null
+  carryStep?: number | string | null
+  minBillingWeight?: number | string | null
+  overageUnitPrice?: number | string | null
+  overageMaxWeight?: number | string | null
 }
 
-export function listOmpFreightTemplates(
-  client: ApiClient,
-): Promise<OmpFreightTemplateDto[]> {
+export function listOmpFreightTemplates(client: ApiClient): Promise<OmpFreightTemplateDto[]> {
   return client.get<OmpFreightTemplateDto[]>('/api/omp/freight/templates')
 }
 
@@ -9953,10 +10238,7 @@ export function completeWmsPicking(client: ApiClient, waveId: number): Promise<W
 }
 
 /** 波次内标记异常：订单移出波次回待处理（移除异常口径） */
-export function markWmsWaveAbnormal(
-  client: ApiClient,
-  orderId: number,
-): Promise<OutboundOrderDto> {
+export function markWmsWaveAbnormal(client: ApiClient, orderId: number): Promise<OutboundOrderDto> {
   return client.post<OutboundOrderDto>('/api/wms/waves/mark-abnormal', undefined, { orderId })
 }
 
@@ -10145,4 +10427,1127 @@ export function asyncTaskFromDto(dto: AsyncTaskDto): AsyncTaskRecord {
     fileContent: dto.fileContent,
     createdAtIso: dto.createdAt ?? '',
   }
+}
+
+/**
+ * 深挖三十四轮（frontend §125 余面 + backend §154，契约 OMP v1.0.59 /
+ * OMS v1.0.41 / WMS v1.0.31）：物流商/渠道、定价两页签、运费编辑、
+ * OMS 渠道目录、WMS 退件读面五面 real 接线 wrapper 与 DTO 映射。
+ * 枚举中文呈现与页面既有 Record 形状对齐，服务端枚举原文只在本层转换。
+ */
+
+// --- 物流商 / 物流渠道 -------------------------------------------------------
+export interface LogisticsCarrierDto {
+  id: number
+  code: string
+  name: string
+  kind: string
+  enabled: boolean
+}
+export interface LogisticsChannelDto {
+  id: number
+  code: string
+  name: string
+  carrierCode: string | null
+  kind: string
+  warehouseCodes: string[]
+  freightId: number | null
+  enabled: boolean
+}
+export function carrierFromDto(dto: LogisticsCarrierDto): LogisticsCarrier {
+  return {
+    id: dto.id,
+    code: dto.code,
+    name: dto.name,
+    kind: dto.kind === 'SYSTEM' ? '系统物流商' : '自定义物流商',
+    enabled: dto.enabled,
+  }
+}
+export function channelFromDto(dto: LogisticsChannelDto): LogisticsChannel {
+  return {
+    id: dto.id,
+    code: dto.code,
+    name: dto.name,
+    carrierCode: dto.carrierCode ?? '',
+    kind:
+      dto.kind === 'UPLOAD_LABEL'
+        ? '上传物流面单'
+        : dto.kind === 'NO_LOGISTICS'
+          ? '无需物流服务'
+          : '物流商渠道',
+    warehouseCodes: [...(dto.warehouseCodes ?? [])],
+    freightId: dto.freightId === null || dto.freightId === undefined ? null : String(dto.freightId),
+    enabled: dto.enabled,
+  }
+}
+export const carrierKindToDto = (kind: LogisticsCarrier['kind']) =>
+  kind === '系统物流商' ? 'SYSTEM' : 'CUSTOM'
+export const channelKindToDto = (kind: LogisticsChannel['kind']) =>
+  kind === '上传物流面单' ? 'UPLOAD_LABEL' : kind === '无需物流服务' ? 'NO_LOGISTICS' : 'CARRIER'
+
+export function listOmpLogisticsCarriers(client: ApiClient): Promise<LogisticsCarrierDto[]> {
+  return client.get<LogisticsCarrierDto[]>('/api/omp/logistics/carriers')
+}
+export function createOmpLogisticsCarrier(
+  client: ApiClient,
+  payload: { code: string; name: string; kind: string; enabled: boolean },
+): Promise<LogisticsCarrierDto> {
+  return client.post<LogisticsCarrierDto>('/api/omp/logistics/carriers', payload)
+}
+export function updateOmpLogisticsCarrier(
+  client: ApiClient,
+  id: number,
+  payload: { name?: string; kind?: string; enabled?: boolean },
+): Promise<LogisticsCarrierDto> {
+  return client.post<LogisticsCarrierDto>(`/api/omp/logistics/carriers/${id}`, payload)
+}
+export function listOmpLogisticsChannels(client: ApiClient): Promise<LogisticsChannelDto[]> {
+  return client.get<LogisticsChannelDto[]>('/api/omp/logistics/channels')
+}
+export interface LogisticsChannelSavePayload {
+  code?: string
+  name?: string
+  carrierCode?: string | null
+  kind?: string
+  warehouseCodes?: string[]
+  freightId?: number | null
+  clearFreight?: boolean
+  enabled?: boolean
+}
+export function createOmpLogisticsChannel(
+  client: ApiClient,
+  payload: LogisticsChannelSavePayload & { code: string; name: string },
+): Promise<LogisticsChannelDto> {
+  return client.post<LogisticsChannelDto>('/api/omp/logistics/channels', payload)
+}
+export function updateOmpLogisticsChannel(
+  client: ApiClient,
+  id: number,
+  payload: LogisticsChannelSavePayload,
+): Promise<LogisticsChannelDto> {
+  return client.post<LogisticsChannelDto>(`/api/omp/logistics/channels/${id}`, payload)
+}
+/** OMS 渠道目录（只下发启用渠道，可按仓库编码收窄） */
+export function listOmsLogisticsChannels(
+  client: ApiClient,
+  warehouseCode?: string,
+): Promise<LogisticsChannelDto[]> {
+  return client.get<LogisticsChannelDto[]>('/api/oms/logistics/channels', { warehouseCode })
+}
+
+// --- 总报价方案本体 / 挂载 ----------------------------------------------------
+export interface PricingPlanCreatePayload {
+  code: string
+  name: string
+  type: string
+  customerId: number
+  warehouseId: number
+  currency: string
+  validFrom: string
+  validTo: string
+  fuelPct: number | null
+}
+export function createOmpPricingPlan(
+  client: ApiClient,
+  payload: PricingPlanCreatePayload,
+): Promise<PricingPlanDto> {
+  return client.post<PricingPlanDto>('/api/omp/pricing-plans', payload)
+}
+export function updateOmpPricingPlan(
+  client: ApiClient,
+  id: number,
+  payload: { name?: string; fuelPct?: number | null; clearFuelPct?: boolean },
+): Promise<PricingPlanDto> {
+  return client.post<PricingPlanDto>(`/api/omp/pricing-plans/${id}`, payload)
+}
+export interface PlanFeeItemDto {
+  id: number
+  planId: number
+  feeItemId: number
+  adjustmentType: string
+  adjustmentValue: number | string | null
+  adjustmentInput: string
+}
+export function listOmpPlanFeeItems(client: ApiClient, id: number): Promise<PlanFeeItemDto[]> {
+  return client.get<PlanFeeItemDto[]>(`/api/omp/pricing-plans/${id}/fee-items`)
+}
+export function attachOmpPlanFeeItem(
+  client: ApiClient,
+  id: number,
+  payload: {
+    feeItemId: number
+    adjustmentType: string
+    adjustmentValue: number | null
+    adjustmentInput: string
+    confirmed: boolean
+  },
+): Promise<PlanFeeItemDto> {
+  return client.post<PlanFeeItemDto>(`/api/omp/pricing-plans/${id}/fee-items`, payload)
+}
+export function detachOmpPlanFeeItem(
+  client: ApiClient,
+  id: number,
+  feeItemId: number,
+): Promise<PlanFeeItemDto> {
+  return client.del<PlanFeeItemDto>(`/api/omp/pricing-plans/${id}/fee-items/${feeItemId}`)
+}
+export interface PlanFreightDto {
+  id: number
+  planId: number
+  freightId: number
+}
+export function listOmpPlanFreights(client: ApiClient, id: number): Promise<PlanFreightDto[]> {
+  return client.get<PlanFreightDto[]>(`/api/omp/pricing-plans/${id}/freights`)
+}
+export function attachOmpPlanFreight(
+  client: ApiClient,
+  id: number,
+  freightId: number,
+): Promise<PlanFreightDto> {
+  return client.post<PlanFreightDto>(`/api/omp/pricing-plans/${id}/freights`, { freightId })
+}
+export function detachOmpPlanFreight(
+  client: ApiClient,
+  id: number,
+  freightId: number,
+): Promise<PlanFreightDto> {
+  return client.del<PlanFreightDto>(`/api/omp/pricing-plans/${id}/freights/${freightId}`)
+}
+export function updateOmpPlanValidity(
+  client: ApiClient,
+  id: number,
+  payload: { validFrom: string; validTo: string; confirmed: boolean },
+): Promise<PricingPlanDto> {
+  return client.post<PricingPlanDto>(`/api/omp/pricing-plans/${id}/validity`, payload)
+}
+export function approveOmpPricingPlan(client: ApiClient, id: number): Promise<PricingPlanDto> {
+  return client.post<PricingPlanDto>(`/api/omp/pricing-plans/${id}/approve`, {})
+}
+export function discardOmpPricingPlan(client: ApiClient, id: number): Promise<PricingPlanDto> {
+  return client.post<PricingPlanDto>(
+    `/api/omp/pricing-plans/${id}/discard`,
+    {},
+    { confirmed: true },
+  )
+}
+/** 方案 DTO → 页面记录（客户/仓库编码由目录映射，未知回 id 明示不伪造） */
+export function pricingPlanFromDto(
+  dto: PricingPlanDto,
+  customerCode: string,
+  warehouseCode: string,
+): PricingPlan {
+  return {
+    id: String(dto.id),
+    code: dto.code,
+    name: dto.name,
+    type: dto.type === 'PAYABLE' ? '应付' : '应收',
+    customerCode,
+    warehouseCode,
+    validFrom: String(dto.validFrom).slice(0, 10),
+    validTo: String(dto.validTo).slice(0, 10),
+    status:
+      dto.status === 'APPROVED'
+        ? '已审核'
+        : dto.status === 'DISCARDED' || dto.status === 'EXPIRED'
+          ? '已废弃'
+          : '草稿',
+    currency: dto.currency,
+    feeItemIds: [],
+    freightIds: [],
+    fuelPercent: dto.fuelPct === null || dto.fuelPct === undefined ? null : Number(dto.fuelPct),
+    adjustments: [],
+  }
+}
+
+// --- 运费编辑（分区/模板/段表/燃油/物流费本体） --------------------------------
+const numOrNull = (v: number | string | null | undefined) =>
+  v === null || v === undefined ? null : Number(v)
+export const volumetricModeFromDto = (mode: string | null | undefined) =>
+  mode === 'VOLUME_THRESHOLD'
+    ? ('体积阈值' as const)
+    : mode === 'MULTIPLE_THRESHOLD'
+      ? ('倍数阈值' as const)
+      : mode === 'ACTUAL_WEIGHT_THRESHOLD'
+        ? ('实重阈值' as const)
+        : ('总是' as const)
+export const volumetricModeToDto = (mode: string | null | undefined) =>
+  mode === '体积阈值'
+    ? 'VOLUME_THRESHOLD'
+    : mode === '倍数阈值'
+      ? 'MULTIPLE_THRESHOLD'
+      : mode === '实重阈值'
+        ? 'ACTUAL_WEIGHT_THRESHOLD'
+        : 'ALWAYS'
+
+export interface ZoneSchemeSavePayload {
+  schemeId?: number | null
+  name: string
+  country?: string | null
+  rows: Array<{
+    zoneCode: string
+    zipFrom: string | null
+    zipTo: string | null
+    matchType: string
+    listValues?: string[]
+  }>
+}
+export function saveOmpZoneScheme(
+  client: ApiClient,
+  payload: ZoneSchemeSavePayload,
+): Promise<unknown> {
+  return client.post<unknown>('/api/omp/freight/zone-schemes', payload)
+}
+export interface FreightTemplateSavePayload {
+  templateId?: number | null
+  name: string
+  method?: string
+  unitSystem?: string
+  divisor?: number
+  weightCarry?: boolean
+  zoneSchemeId?: number | null
+  overageUnitPrice?: number | null
+  overageMaxWeight?: number | null
+  volumetricTriggerMode?: string | null
+  volumetricVolumeThreshold?: number | null
+  volumetricMultipleThreshold?: number | null
+  volumetricActualThreshold?: number | null
+  carryStep?: number | null
+  minBillingWeight?: number | null
+}
+export function saveOmpFreightTemplate(
+  client: ApiClient,
+  payload: FreightTemplateSavePayload,
+): Promise<OmpFreightTemplateDto> {
+  return client.post<OmpFreightTemplateDto>('/api/omp/freight/templates', payload)
+}
+export interface BandImportPayload {
+  targetUnit: string
+  overwriteConfirmed: boolean
+  rows: Array<{ rowNo: number; endWeight: number; priceByZone: Record<string, number> }>
+}
+/** 段表行（分区×结束重量）→ 导入载荷（同结束重量合并 priceByZone，重量升序） */
+export function bandImportPayloadFromRows(rows: BandRow[], unit: 'kg' | 'lb'): BandImportPayload {
+  const byWeight = new Map<number, Record<string, number>>()
+  for (const row of rows) {
+    const priceByZone = byWeight.get(row.endWeight) ?? {}
+    priceByZone[row.zone] = row.price
+    byWeight.set(row.endWeight, priceByZone)
+  }
+  return {
+    targetUnit: unit === 'lb' ? 'LB' : 'KG',
+    overwriteConfirmed: true,
+    rows: [...byWeight.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([endWeight, priceByZone], i) => ({ rowNo: i + 1, endWeight, priceByZone })),
+  }
+}
+export function importOmpTemplateBands(
+  client: ApiClient,
+  templateId: number,
+  payload: BandImportPayload,
+): Promise<unknown> {
+  return client.post<unknown>(`/api/omp/freight/templates/${templateId}/bands/import`, payload)
+}
+export function createOmpFuelRateTable(
+  client: ApiClient,
+  payload: { sourceCode: string; name: string },
+): Promise<OmpFuelRateTableDto> {
+  return client.post<OmpFuelRateTableDto>('/api/omp/freight/fuel-rate-tables', payload)
+}
+export function appendOmpFuelRateRow(
+  client: ApiClient,
+  tableId: number,
+  payload: { periodFrom: string; periodTo: string | null; ratePct: number },
+): Promise<OmpFuelRateRowDto> {
+  return client.post<OmpFuelRateRowDto>(
+    `/api/omp/freight/fuel-rate-tables/${tableId}/rows`,
+    payload,
+  )
+}
+export interface FreightUpdatePayload {
+  name?: string
+  channelCode?: string
+  method?: string
+  unitSystem?: string
+  divisor?: number
+  weightCarry?: boolean
+  overageUnitPrice?: number | null
+  overageMaxWeight?: number | null
+  volumetricTriggerMode?: string | null
+  volumetricVolumeThreshold?: number | null
+  volumetricMultipleThreshold?: number | null
+  volumetricActualThreshold?: number | null
+  carryStep?: number | null
+  minBillingWeight?: number | null
+  clearThresholds?: boolean
+}
+export function updateOmpFreight(
+  client: ApiClient,
+  id: number,
+  payload: FreightUpdatePayload,
+): Promise<OmpFreightDto> {
+  return client.post<OmpFreightDto>(`/api/omp/freight/freights/${id}`, payload)
+}
+export function syncOmpFreightFromTemplate(client: ApiClient, id: number): Promise<unknown> {
+  return client.post<unknown>(`/api/omp/freight/freights/${id}/sync-from-template`, {})
+}
+export interface FreightSyncStatusDto {
+  status: string
+  summary: string
+}
+export function getOmpFreightSyncStatus(
+  client: ApiClient,
+  id: number,
+): Promise<FreightSyncStatusDto> {
+  return client.get<FreightSyncStatusDto>(`/api/omp/freight/freights/${id}/sync-status`)
+}
+/** 物流费 DTO → 页面记录（段表/分区参数走子面，列表行不携带置空） */
+export function freightFromDto(dto: OmpFreightDto): Freight {
+  return {
+    id: String(dto.id),
+    name: dto.name,
+    channelCode: dto.channelCode,
+    method:
+      dto.method === 'FORMULA' ? '公式型' : dto.method === 'FIRST_CONTINUED' ? '首续重' : '段总价',
+    unit: dto.unitSystem === 'LB' ? 'lb' : 'kg',
+    divisor: dto.divisor ?? (dto.unitSystem === 'LB' ? 166 : 5000),
+    carry: dto.weightCarry ?? false,
+    zoneSchemeId: dto.sourceZoneSchemeId ? String(dto.sourceZoneSchemeId) : '',
+    templateId: dto.sourceTemplateId ? String(dto.sourceTemplateId) : '',
+    bands: [],
+    overagePerUnit: numOrNull(dto.overageUnitPrice),
+    zoneParams: [],
+    fuelRuleId: null,
+    surchargeIds: [],
+    templateSyncedAt: '',
+    enabled: true,
+    volumetricTriggerMode: volumetricModeFromDto(dto.volumetricTriggerMode),
+    volumetricVolumeThreshold: numOrNull(dto.volumetricVolumeThreshold),
+    volumetricMultipleThreshold: numOrNull(dto.volumetricMultipleThreshold),
+    volumetricActualThreshold: numOrNull(dto.volumetricActualThreshold),
+    carryStep: numOrNull(dto.carryStep),
+    minBillingWeight: numOrNull(dto.minBillingWeight),
+  }
+}
+
+// --- WMS 退件读面 / 动作 -------------------------------------------------------
+export interface WmsReturnOrderDto {
+  id: number
+  docNo: string
+  trackingNo: string | null
+  customerId: number
+  warehouseId: number
+  status: string
+  arrivalStatus: string
+  createdAt?: string | null
+  updatedAt?: string | null
+}
+export interface WmsReturnLineDto {
+  id: number
+  productId: number
+  forecastQty: number
+  countedGoodQty: number
+  countedDefectiveQty: number
+  goodProcessed: boolean
+  defectiveProcessed: boolean
+  defectiveDispositionCode?: string | null
+  dispositionDocNo?: string | null
+  dispositionDestination?: string | null
+}
+export interface WmsReturnOrderPageDto {
+  items: WmsReturnOrderDto[]
+  total: number
+  page: number
+  size: number
+}
+export function listWmsReturnOrders(
+  client: ApiClient,
+  query: { warehouseId: number; status?: string; keyword?: string; page?: number; size?: number },
+): Promise<WmsReturnOrderPageDto> {
+  return client.get<WmsReturnOrderPageDto>('/api/wms/return-orders', query)
+}
+export function getWmsReturnOrder(
+  client: ApiClient,
+  id: number,
+): Promise<{ order: WmsReturnOrderDto; lines: WmsReturnLineDto[] }> {
+  return client.get<{ order: WmsReturnOrderDto; lines: WmsReturnLineDto[] }>(
+    `/api/wms/return-orders/${id}`,
+  )
+}
+export function registerWmsReturnArrival(
+  client: ApiClient,
+  id: number,
+): Promise<WmsReturnOrderDto> {
+  return client.post<WmsReturnOrderDto>(`/api/wms/return-orders/${id}/register-arrival`, {})
+}
+export function countWmsReturn(
+  client: ApiClient,
+  id: number,
+  payload: { lineId: number; goodQty: number; defectiveQty: number },
+): Promise<WmsReturnOrderDto> {
+  return client.post<WmsReturnOrderDto>(`/api/wms/return-orders/${id}/count`, payload)
+}
+export function closeWmsReturnCounting(
+  client: ApiClient,
+  id: number,
+  confirm: boolean,
+): Promise<WmsReturnOrderDto> {
+  return client.post<WmsReturnOrderDto>(
+    `/api/wms/return-orders/${id}/close-counting`,
+    {},
+    { confirm },
+  )
+}
+export function processWmsReturnGood(
+  client: ApiClient,
+  id: number,
+  payload: { lineId: number; locationId: number },
+): Promise<WmsReturnOrderDto> {
+  return client.post<WmsReturnOrderDto>(`/api/wms/return-orders/${id}/process-good`, payload)
+}
+/** 退件 DTO → 页面记录（状态映射：FORECAST预报/RECEIVED+COUNTING已收货/COUNTED已清点/PROCESSED已处置） */
+export function returnRecordFromDto(
+  dto: WmsReturnOrderDto,
+  lines: WmsReturnLineDto[] = [],
+  customerCode = '',
+  warehouseCode = '',
+): ReturnRecord {
+  const mappedLines: ReturnLine[] = lines.map((l) => ({
+    id: l.id,
+    sku: `#${l.productId}`,
+    qty: l.forecastQty,
+    goodQty: l.countedGoodQty,
+    defectiveQty: l.countedDefectiveQty,
+    locationCode: '',
+    goodProcessed: l.goodProcessed,
+    defectiveProcessed: l.defectiveProcessed,
+    defectiveDispositionCode: l.defectiveDispositionCode ?? null,
+    dispositionDocNo: l.dispositionDocNo ?? null,
+    dispositionDestination: l.dispositionDestination ?? null,
+  }))
+  return {
+    id: dto.id,
+    code: dto.docNo,
+    trackingNo: dto.trackingNo ?? '',
+    customerCode,
+    warehouseCode,
+    status:
+      dto.status === 'PROCESSED'
+        ? 'disposed'
+        : dto.status === 'COUNTED'
+          ? 'counted'
+          : dto.status === 'RECEIVED' || dto.status === 'COUNTING'
+            ? 'received'
+            : 'forecast',
+    lines: mappedLines.length
+      ? mappedLines
+      : [{ sku: '—', qty: 0, goodQty: 0, defectiveQty: 0, locationCode: '' }],
+    arrivedAtIso: dto.arrivalStatus === 'ARRIVED' ? (dto.updatedAt ?? dto.createdAt ?? null) : null,
+  }
+}
+
+// --- OMP 全局订单非认领监管（深挖三十五轮，契约 OMP v1.0.60，backend §155）---
+// 到货/一件代发/备货中转/退件四类统一行形租户维度分页 + 详情，只读监管；
+// 认领页签专面（A25）不变。深挖三十六轮工单实体立项后 kind=TICKET 接入
+// （status=工单状态、secondaryStatus=类别、trackingNo=关联单号、
+// routingTrace=标题，backend §156），工单页签空态销项。
+export type GlobalOrderKind = 'ARRIVAL' | 'OUTBOUND' | 'STOCKING' | 'RETURNS' | 'TICKET'
+export interface OmpGlobalOrderDto {
+  kind: GlobalOrderKind
+  id: number
+  docNo: string
+  customerId: number
+  customerCode: string | null
+  warehouseId: number
+  warehouseCode: string | null
+  status: string
+  secondaryStatus: string | null
+  trackingNo: string | null
+  routingCarrier: string | null
+  routingZone: number | null
+  routingTrace: string | null
+  createdAt?: string | null
+  updatedAt?: string | null
+}
+export interface OmpGlobalOrderListQuery {
+  kind: GlobalOrderKind
+  /** 该类状态枚举名，非法服务端 400 明示 */
+  status?: string
+  customerId?: number
+  warehouseId?: number
+  /** 单号子串（到货/退件含跟踪号） */
+  keyword?: string
+  page?: number
+  size?: number
+}
+export function listOmpGlobalOrders(
+  client: ApiClient,
+  query: OmpGlobalOrderListQuery,
+): Promise<PageDto<OmpGlobalOrderDto>> {
+  return client.get<PageDto<OmpGlobalOrderDto>>('/api/omp/global-orders', { ...query })
+}
+export function getOmpGlobalOrder(
+  client: ApiClient,
+  kind: GlobalOrderKind,
+  id: number,
+): Promise<OmpGlobalOrderDto> {
+  return client.get<OmpGlobalOrderDto>(`/api/omp/global-orders/${kind}/${id}`)
+}
+
+/** 各类状态枚举 → 中文标签（与后端枚举逐字对齐；未知值原文呈现不伪造） */
+export const GLOBAL_ORDER_STATUS_OPTIONS: Record<
+  GlobalOrderKind,
+  Array<{ value: string; label: string }>
+> = {
+  ARRIVAL: [
+    { value: 'DRAFT', label: '草稿' },
+    { value: 'PENDING_REVIEW', label: '待审核' },
+    { value: 'REJECTED', label: '已驳回' },
+    { value: 'SUBMITTED', label: '已提交（待入库）' },
+    { value: 'RECEIVING', label: '收货中' },
+    { value: 'RECEIVED', label: '已收货' },
+    { value: 'PUTAWAY_IN_PROGRESS', label: '上架中' },
+    { value: 'COMPLETED', label: '已完成' },
+    { value: 'CANCELLING', label: '取消中' },
+    { value: 'CANCELLED', label: '已取消' },
+  ],
+  OUTBOUND: [
+    { value: 'DRAFT', label: '草稿' },
+    { value: 'PENDING_SUBMIT', label: '待提交' },
+    { value: 'WAREHOUSE_PROCESSING', label: '仓库处理中' },
+    { value: 'SHIPPED', label: '已出库' },
+    { value: 'ABNORMAL', label: '异常' },
+    { value: 'CANCELLED', label: '已取消' },
+  ],
+  STOCKING: [
+    { value: 'DRAFT', label: '草稿' },
+    { value: 'PENDING_RECEIPT', label: '待收货' },
+    { value: 'PARTIALLY_RECEIVED', label: '部分收货' },
+    { value: 'RECEIVED', label: '已收齐' },
+    { value: 'PARTIALLY_SHIPPED', label: '部分转运' },
+    { value: 'SHIPPED', label: '已出库' },
+  ],
+  RETURNS: [
+    { value: 'FORECAST', label: '预报' },
+    { value: 'RECEIVED', label: '已收货' },
+    { value: 'COUNTING', label: '清点中' },
+    { value: 'COUNTED', label: '已清点' },
+    { value: 'PROCESSED', label: '已处置' },
+  ],
+  TICKET: [
+    { value: 'OPEN', label: '待处理' },
+    { value: 'IN_PROGRESS', label: '处理中' },
+    { value: 'WAITING_CUSTOMER', label: '待客户回复' },
+    { value: 'RESOLVED', label: '已解决' },
+    { value: 'CLOSED', label: '已关闭' },
+    { value: 'CANCELLED', label: '已取消' },
+  ],
+}
+const OUTBOUND_WMS_STATUS_LABELS: Record<string, string> = {
+  NOT_SYNCED: '未同步',
+  PENDING: '待处理',
+  PICKING: '拣货中',
+  PENDING_REVIEW: '待复核',
+  PENDING_OUTBOUND: '待出库',
+  SHIPPED: '已出库',
+  ABNORMAL_HOLD: '异常拦截',
+}
+export function globalOrderStatusLabel(kind: GlobalOrderKind, status: string): string {
+  return GLOBAL_ORDER_STATUS_OPTIONS[kind].find((o) => o.value === status)?.label ?? status
+}
+/** DTO → 页面行：代码目录回填缺失时呈现数值 ID 不伪造；出库双状态标签齐备 */
+export function globalOrderRowFromDto(dto: OmpGlobalOrderDto): GlobalOrderRow {
+  return {
+    kind: dto.kind === 'OUTBOUND' ? 'OUTBOUND' : 'INBOUND',
+    id: dto.id,
+    code: dto.docNo,
+    customerCode: dto.customerCode ?? String(dto.customerId),
+    warehouseCode: dto.warehouseCode ?? String(dto.warehouseId),
+    statusLabel: globalOrderStatusLabel(dto.kind, dto.status),
+    secondaryStatusLabel: dto.secondaryStatus
+      ? dto.kind === 'TICKET'
+        ? workTicketCategoryLabel(dto.secondaryStatus)
+        : (OUTBOUND_WMS_STATUS_LABELS[dto.secondaryStatus] ?? dto.secondaryStatus)
+      : null,
+    trackingNo: dto.trackingNo,
+    createdAtIso: dto.createdAt ?? '',
+    routingCarrier: dto.routingCarrier,
+    routingZone: dto.routingZone,
+    routingTrace: dto.routingTrace,
+  }
+}
+
+// --- WMS 退件逐行选位（深挖三十五轮，契约 WMS v1.0.32，backend §155）---------
+export interface WmsReturnLocationCandidateDto {
+  locationId: number
+  code: string
+  zoneId: number
+  zoneCode: string
+  zoneType: string
+}
+export interface WmsReturnLocationCandidatesDto {
+  returnOrderId: number
+  lineId: number
+  part: string
+  countedQty: number
+  processed: boolean
+  warehouseId: number
+  candidates: WmsReturnLocationCandidateDto[]
+}
+export function listWmsReturnLocationCandidates(
+  client: ApiClient,
+  returnOrderId: number,
+  lineId: number,
+  part: 'GOOD' | 'DEFECTIVE' = 'GOOD',
+): Promise<WmsReturnLocationCandidatesDto> {
+  return client.get<WmsReturnLocationCandidatesDto>(
+    `/api/wms/return-orders/${returnOrderId}/lines/${lineId}/location-candidates`,
+    { part },
+  )
+}
+/** 正品逐行各选一位批量上架（整批原子，任一行不合格整批拒绝） */
+export function processWmsReturnGoodLines(
+  client: ApiClient,
+  returnOrderId: number,
+  lines: Array<{ lineId: number; locationId: number }>,
+): Promise<WmsReturnOrderDto> {
+  return client.post<WmsReturnOrderDto>(
+    `/api/wms/return-orders/${returnOrderId}/process-good-lines`,
+    {
+      lines,
+    },
+  )
+}
+
+// --- 工单三端面（深挖三十六轮，契约 OMP v1.0.61 / OMS v1.0.42 /
+// WMS v1.0.33，backend §156）--------------------------------------------
+// 工单必绑客户、可绑仓库/关联单号；状态机 OPEN→IN_PROGRESS→
+// WAITING_CUSTOMER→IN_PROGRESS→RESOLVED→CLOSED、CANCELLED 运营取消
+// 终态；回复自动流转（运营/仓内回复 OPEN→IN_PROGRESS、客户回复
+// WAITING_CUSTOMER→IN_PROGRESS）；解决须结论、终态不可回复/分派/流转
+// （异常必有落点）。OMS account 定归属不自报 customerId；WMS 只见本仓。
+export type WorkTicketStatus =
+  'OPEN' | 'IN_PROGRESS' | 'WAITING_CUSTOMER' | 'RESOLVED' | 'CLOSED' | 'CANCELLED'
+export type WorkTicketCategory = 'GENERAL' | 'FEE' | 'INVENTORY' | 'LOGISTICS' | 'RETURN' | 'OTHER'
+export type WorkTicketPriority = 'LOW' | 'NORMAL' | 'HIGH' | 'URGENT'
+export type WorkTicketSource = 'OMS' | 'OMP'
+export type WorkTicketAuthorEnd = 'OMS' | 'OMP' | 'WMS'
+
+export const WORK_TICKET_STATUS_OPTIONS: Array<{ value: WorkTicketStatus; label: string }> = [
+  { value: 'OPEN', label: '待处理' },
+  { value: 'IN_PROGRESS', label: '处理中' },
+  { value: 'WAITING_CUSTOMER', label: '待客户回复' },
+  { value: 'RESOLVED', label: '已解决' },
+  { value: 'CLOSED', label: '已关闭' },
+  { value: 'CANCELLED', label: '已取消' },
+]
+export const WORK_TICKET_CATEGORY_OPTIONS: Array<{ value: WorkTicketCategory; label: string }> = [
+  { value: 'GENERAL', label: '综合' },
+  { value: 'FEE', label: '费用' },
+  { value: 'INVENTORY', label: '库存' },
+  { value: 'LOGISTICS', label: '物流' },
+  { value: 'RETURN', label: '退件' },
+  { value: 'OTHER', label: '其他' },
+]
+export const WORK_TICKET_PRIORITY_OPTIONS: Array<{ value: WorkTicketPriority; label: string }> = [
+  { value: 'LOW', label: '低' },
+  { value: 'NORMAL', label: '普通' },
+  { value: 'HIGH', label: '高' },
+  { value: 'URGENT', label: '紧急' },
+]
+export function workTicketStatusLabel(status: string): string {
+  return WORK_TICKET_STATUS_OPTIONS.find((o) => o.value === status)?.label ?? status
+}
+export function workTicketCategoryLabel(category: string): string {
+  return WORK_TICKET_CATEGORY_OPTIONS.find((o) => o.value === category)?.label ?? category
+}
+export function workTicketPriorityLabel(priority: string): string {
+  return WORK_TICKET_PRIORITY_OPTIONS.find((o) => o.value === priority)?.label ?? priority
+}
+/** 合法流转（与后端 WorkTicketService.TRANSITIONS 逐字对齐；UI 只呈现合法目标） */
+export const WORK_TICKET_TRANSITIONS: Record<WorkTicketStatus, WorkTicketStatus[]> = {
+  OPEN: ['IN_PROGRESS', 'WAITING_CUSTOMER', 'CANCELLED'],
+  IN_PROGRESS: ['WAITING_CUSTOMER', 'RESOLVED', 'CANCELLED'],
+  WAITING_CUSTOMER: ['IN_PROGRESS', 'RESOLVED', 'CANCELLED'],
+  RESOLVED: ['CLOSED', 'IN_PROGRESS'],
+  CLOSED: [],
+  CANCELLED: [],
+}
+export function isWorkTicketTerminal(status: string): boolean {
+  return status === 'CLOSED' || status === 'CANCELLED'
+}
+
+export interface WorkTicketDto {
+  id: number
+  docNo: string
+  customerId: number
+  warehouseId: number | null
+  category: WorkTicketCategory
+  priority: WorkTicketPriority
+  status: WorkTicketStatus
+  source: WorkTicketSource
+  title: string
+  description: string | null
+  relatedDocNo: string | null
+  assignee: string | null
+  resolution: string | null
+  resolvedAt: string | null
+  closedAt: string | null
+  createdAt?: string | null
+  updatedAt?: string | null
+}
+export interface WorkTicketReplyDto {
+  id: number
+  ticketId: number
+  authorEnd: WorkTicketAuthorEnd
+  authorAccount: string
+  content: string
+  createdAt?: string | null
+}
+export interface WorkTicketDetailDto {
+  ticket: WorkTicketDto
+  replies: WorkTicketReplyDto[]
+}
+export interface CreateWorkTicketPayload {
+  warehouseId?: number
+  category?: WorkTicketCategory
+  priority?: WorkTicketPriority
+  title: string
+  description?: string
+  relatedDocNo?: string
+}
+
+// OMS：account 定归属客户，他人单 404
+export function createOmsTicket(
+  client: ApiClient,
+  account: string,
+  payload: CreateWorkTicketPayload,
+): Promise<WorkTicketDto> {
+  return client.post<WorkTicketDto>('/api/oms/tickets', payload, { account })
+}
+export function listOmsTickets(
+  client: ApiClient,
+  account: string,
+  query: { status?: WorkTicketStatus; page?: number; size?: number } = {},
+): Promise<PageDto<WorkTicketDto>> {
+  return client.get<PageDto<WorkTicketDto>>('/api/oms/tickets', { account, ...query })
+}
+export function getOmsTicket(
+  client: ApiClient,
+  account: string,
+  id: number,
+): Promise<WorkTicketDetailDto> {
+  return client.get<WorkTicketDetailDto>(`/api/oms/tickets/${id}`, { account })
+}
+export function replyOmsTicket(
+  client: ApiClient,
+  account: string,
+  id: number,
+  content: string,
+): Promise<WorkTicketDto> {
+  return client.post<WorkTicketDto>(`/api/oms/tickets/${id}/replies`, { content }, { account })
+}
+export function closeOmsTicket(
+  client: ApiClient,
+  account: string,
+  id: number,
+): Promise<WorkTicketDto> {
+  return client.post<WorkTicketDto>(`/api/oms/tickets/${id}/close`, undefined, { account })
+}
+
+// OMP：监管筛选 + 代建（须真实客户）/分派/回复/状态
+export function listOmpTickets(
+  client: ApiClient,
+  query: {
+    status?: WorkTicketStatus
+    customerId?: number
+    warehouseId?: number
+    keyword?: string
+    page?: number
+    size?: number
+  } = {},
+): Promise<PageDto<WorkTicketDto>> {
+  return client.get<PageDto<WorkTicketDto>>('/api/omp/tickets', { ...query })
+}
+export function createOmpTicket(
+  client: ApiClient,
+  payload: CreateWorkTicketPayload & { customerId: number },
+): Promise<WorkTicketDto> {
+  return client.post<WorkTicketDto>('/api/omp/tickets', payload)
+}
+export function getOmpTicket(client: ApiClient, id: number): Promise<WorkTicketDetailDto> {
+  return client.get<WorkTicketDetailDto>(`/api/omp/tickets/${id}`)
+}
+export function assignOmpTicket(
+  client: ApiClient,
+  id: number,
+  assignee: string,
+): Promise<WorkTicketDto> {
+  return client.post<WorkTicketDto>(`/api/omp/tickets/${id}/assign`, { assignee })
+}
+export function replyOmpTicket(
+  client: ApiClient,
+  id: number,
+  content: string,
+): Promise<WorkTicketDto> {
+  return client.post<WorkTicketDto>(`/api/omp/tickets/${id}/replies`, { content })
+}
+export function transitionOmpTicket(
+  client: ApiClient,
+  id: number,
+  status: WorkTicketStatus,
+  resolution?: string,
+): Promise<WorkTicketDto> {
+  return client.post<WorkTicketDto>(`/api/omp/tickets/${id}/status`, {
+    status,
+    ...(resolution ? { resolution } : {}),
+  })
+}
+
+// WMS：只见本仓（warehouseId 必带，他仓 404）
+export function listWmsTickets(
+  client: ApiClient,
+  warehouseId: number,
+  query: { status?: WorkTicketStatus; page?: number; size?: number } = {},
+): Promise<PageDto<WorkTicketDto>> {
+  return client.get<PageDto<WorkTicketDto>>('/api/wms/tickets', { warehouseId, ...query })
+}
+export function getWmsTicket(
+  client: ApiClient,
+  warehouseId: number,
+  id: number,
+): Promise<WorkTicketDetailDto> {
+  return client.get<WorkTicketDetailDto>(`/api/wms/tickets/${id}`, { warehouseId })
+}
+export function replyWmsTicket(
+  client: ApiClient,
+  warehouseId: number,
+  id: number,
+  content: string,
+): Promise<WorkTicketDto> {
+  return client.post<WorkTicketDto>(`/api/wms/tickets/${id}/replies`, { content }, { warehouseId })
+}
+export function transitionWmsTicket(
+  client: ApiClient,
+  warehouseId: number,
+  id: number,
+  status: WorkTicketStatus,
+  resolution?: string,
+): Promise<WorkTicketDto> {
+  return client.post<WorkTicketDto>(
+    `/api/wms/tickets/${id}/status`,
+    { status, ...(resolution ? { resolution } : {}) },
+    { warehouseId },
+  )
+}
+
+// --- 工单 mock 本地集（与后端同语义：状态机/自动流转/终态守卫）-----------
+export interface MockWorkTicket extends WorkTicketDto {
+  customerCode: string
+  warehouseCode: string | null
+  replies: WorkTicketReplyDto[]
+}
+export const MOCK_WORK_TICKETS: MockWorkTicket[] = [
+  {
+    id: 9001,
+    docNo: 'WO2612260001',
+    customerId: 1,
+    customerCode: '5PAE001',
+    warehouseId: 1,
+    warehouseCode: 'MUSEZIYING',
+    category: 'FEE',
+    priority: 'HIGH',
+    status: 'OPEN',
+    source: 'OMS',
+    title: '出库费用疑问',
+    description: '本月出库费较上月偏高，请核对计费口径。',
+    relatedDocNo: 'OB2612060001',
+    assignee: null,
+    resolution: null,
+    resolvedAt: null,
+    closedAt: null,
+    createdAt: '2026-12-26T01:00:00Z',
+    updatedAt: '2026-12-26T01:00:00Z',
+    replies: [],
+  },
+  {
+    id: 9002,
+    docNo: 'WO2612260002',
+    customerId: 1,
+    customerCode: '5PAE001',
+    warehouseId: 1,
+    warehouseCode: 'MUSEZIYING',
+    category: 'INVENTORY',
+    priority: 'NORMAL',
+    status: 'WAITING_CUSTOMER',
+    source: 'OMS',
+    title: '库存数量对不上',
+    description: '系统可用库存与实盘差 2 件。',
+    relatedDocNo: null,
+    assignee: 'ops01',
+    resolution: null,
+    resolvedAt: null,
+    closedAt: null,
+    createdAt: '2026-12-25T03:00:00Z',
+    updatedAt: '2026-12-25T05:00:00Z',
+    replies: [
+      {
+        id: 9101,
+        ticketId: 9002,
+        authorEnd: 'OMP',
+        authorAccount: 'ops01',
+        content: '已安排仓内复盘，请确认 SKU 清单。',
+        createdAt: '2026-12-25T05:00:00Z',
+      },
+    ],
+  },
+  {
+    id: 9003,
+    docNo: 'WO2612260003',
+    customerId: 2,
+    customerCode: '5PAE002',
+    warehouseId: null,
+    warehouseCode: null,
+    category: 'GENERAL',
+    priority: 'LOW',
+    status: 'RESOLVED',
+    source: 'OMP',
+    title: '账号权限咨询',
+    description: null,
+    relatedDocNo: null,
+    assignee: 'ops01',
+    resolution: '已开通子账号下单权限。',
+    resolvedAt: '2026-12-24T08:00:00Z',
+    closedAt: null,
+    createdAt: '2026-12-24T02:00:00Z',
+    updatedAt: '2026-12-24T08:00:00Z',
+    replies: [],
+  },
+]
+let mockTicketSeq = 9004
+let mockReplySeq = 9102
+export function queryMockTickets(
+  filter: { status?: string; customerCode?: string; warehouseCode?: string; keyword?: string },
+  page: number,
+  size: number,
+): PageDto<MockWorkTicket> {
+  const kw = filter.keyword?.trim().toLowerCase()
+  const filtered = MOCK_WORK_TICKETS.filter(
+    (t) =>
+      (!filter.status || t.status === filter.status) &&
+      (!filter.customerCode || t.customerCode === filter.customerCode) &&
+      (!filter.warehouseCode || t.warehouseCode === filter.warehouseCode) &&
+      (!kw ||
+        t.docNo.toLowerCase().includes(kw) ||
+        t.title.toLowerCase().includes(kw) ||
+        (t.relatedDocNo ?? '').toLowerCase().includes(kw)),
+  ).sort((a, b) => b.id - a.id)
+  const start = page * size
+  return { items: filtered.slice(start, start + size), total: filtered.length, page, size }
+}
+export function createMockTicket(
+  payload: CreateWorkTicketPayload,
+  owner: { customerCode: string; warehouseCode: string | null; source: WorkTicketSource },
+): MockWorkTicket {
+  if (!payload.title.trim()) throw new Error('工单标题不能为空')
+  const id = mockTicketSeq++
+  const ticket: MockWorkTicket = {
+    id,
+    docNo: `WO${String(id)}`,
+    customerId: 0,
+    customerCode: owner.customerCode,
+    warehouseId: payload.warehouseId ?? null,
+    warehouseCode: owner.warehouseCode,
+    category: payload.category ?? 'GENERAL',
+    priority: payload.priority ?? 'NORMAL',
+    status: 'OPEN',
+    source: owner.source,
+    title: payload.title.trim(),
+    description: payload.description ?? null,
+    relatedDocNo: payload.relatedDocNo ?? null,
+    assignee: null,
+    resolution: null,
+    resolvedAt: null,
+    closedAt: null,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    replies: [],
+  }
+  MOCK_WORK_TICKETS.unshift(ticket)
+  return ticket
+}
+function requireMockTicket(id: number): MockWorkTicket {
+  const ticket = MOCK_WORK_TICKETS.find((t) => t.id === id)
+  if (!ticket) throw new Error(`工单不存在：${id}`)
+  return ticket
+}
+export function replyMockTicket(
+  id: number,
+  end: WorkTicketAuthorEnd,
+  account: string,
+  content: string,
+): MockWorkTicket {
+  const ticket = requireMockTicket(id)
+  if (!content.trim()) throw new Error('回复内容不能为空')
+  if (isWorkTicketTerminal(ticket.status)) throw new Error('工单已终态，不可回复')
+  ticket.replies.push({
+    id: mockReplySeq++,
+    ticketId: id,
+    authorEnd: end,
+    authorAccount: account,
+    content: content.trim(),
+    createdAt: new Date().toISOString(),
+  })
+  if (end === 'OMS' && ticket.status === 'WAITING_CUSTOMER') ticket.status = 'IN_PROGRESS'
+  else if (end !== 'OMS' && ticket.status === 'OPEN') ticket.status = 'IN_PROGRESS'
+  ticket.updatedAt = new Date().toISOString()
+  return ticket
+}
+export function assignMockTicket(id: number, assignee: string): MockWorkTicket {
+  const ticket = requireMockTicket(id)
+  if (!assignee.trim()) throw new Error('分派处理人不能为空')
+  if (isWorkTicketTerminal(ticket.status)) throw new Error('工单已终态，不可分派')
+  ticket.assignee = assignee.trim()
+  ticket.updatedAt = new Date().toISOString()
+  return ticket
+}
+export function transitionMockTicket(
+  id: number,
+  target: WorkTicketStatus,
+  resolution?: string,
+): MockWorkTicket {
+  const ticket = requireMockTicket(id)
+  if (!WORK_TICKET_TRANSITIONS[ticket.status].includes(target))
+    throw new Error(`工单状态不可由 ${ticket.status} 流转至 ${target}`)
+  if (target === 'RESOLVED') {
+    if (!resolution?.trim()) throw new Error('解决工单须填写结论（处置必有落点）')
+    ticket.resolution = resolution.trim()
+    ticket.resolvedAt = new Date().toISOString()
+  }
+  if (target === 'CLOSED' || target === 'CANCELLED') ticket.closedAt = new Date().toISOString()
+  ticket.status = target
+  ticket.updatedAt = new Date().toISOString()
+  return ticket
+}
+
+// --- 次品逐行批量处置（深挖三十六轮，契约 WMS v1.0.33，backend §156）---
+// 整批原子预检（行存在/未处置/无待审批销毁/处置状态适用/去向必填/
+// 次品区库位可选/行不重复），任一行不合格整批拒绝无半批中间态。
+export interface WmsDefectiveLinePayload {
+  lineId: number
+  dispositionCode: string
+  locationId?: number
+  destination?: string
+}
+export function processWmsReturnDefectiveLines(
+  client: ApiClient,
+  returnOrderId: number,
+  lines: WmsDefectiveLinePayload[],
+): Promise<WmsReturnOrderDto> {
+  return client.post<WmsReturnOrderDto>(
+    `/api/wms/return-orders/${returnOrderId}/process-defective-lines`,
+    {
+      lines,
+    },
+  )
 }

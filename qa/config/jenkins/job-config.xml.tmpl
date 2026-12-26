@@ -9,7 +9,22 @@
 <flow-definition plugin="workflow-job">
   <description>飞思博物流管理体系夜间全量回归（含 E2E，B17）：每日 02:00 Asia/Shanghai 定时 + 手动触发即里程碑回归。失败口径：夜间红=缺陷信号，不自动回滚、不自动开单，QA 次日归因（环境/种子/真实缺陷），通知走开发日报通道。</description>
   <keepDependencies>false</keepDependencies>
-  <properties/>
+  <!-- 定时触发必须写进模板：jenkins-local.sh 冷启 setup 会用本模板
+       覆盖 config.xml，若 properties 为空，会抹掉 Jenkinsfile
+       triggers 注册的 PipelineTriggersJobProperty，导致冷启当晚
+       02:00 定时不触发（2026-12-24 01:35 守夜检查实测）。
+       spec 与 Jenkinsfile.nightly 的 cron 同口径，build 后由
+       Pipeline 以同值重注册，无双触发。 -->
+  <properties>
+    <org.jenkinsci.plugins.workflow.job.properties.PipelineTriggersJobProperty>
+      <triggers>
+        <hudson.triggers.TimerTrigger>
+          <spec>TZ=Asia/Shanghai
+H 2 * * *</spec>
+        </hudson.triggers.TimerTrigger>
+      </triggers>
+    </org.jenkinsci.plugins.workflow.job.properties.PipelineTriggersJobProperty>
+  </properties>
   <definition class="org.jenkinsci.plugins.workflow.cps.CpsScmFlowDefinition" plugin="workflow-cps">
     <scm class="hudson.plugins.git.GitSCM" plugin="git">
       <configVersion>2</configVersion>

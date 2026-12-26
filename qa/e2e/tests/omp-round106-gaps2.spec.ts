@@ -19,7 +19,7 @@ test.describe('第 106 轮 · 剩余契约面 OMP 段表燃油段与附加费编
     await page.goto('/#/freight/fuel');
     await expect(page.getByTestId('omp-freight-setup-tabs')).toBeVisible();
     await expect(page.getByTestId('omp-freight-setup-real-note')).toContainText(
-      '模板段表与燃油费率段均回读呈现',
+      '燃油表/分区方案（含分区行）/运费模板列表与附加费均来自服务端回读',
     );
     const fuelRow = page
       .getByTestId('omp-freight-setup-fuel-table')

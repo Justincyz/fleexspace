@@ -84,19 +84,18 @@ async function runDirtyLeg(page: Page, leg: DirtyLeg, dirtyValue: string): Promi
 }
 
 test.describe('第 95 轮 · 脏守卫三页', () => {
-  test('OMP 计价方案编辑弹窗脏离开确认/取消留页/未改不提示', async ({ page }) => {
+  test('OMP 计价方案real接通写入口可用（§126适配，原脏守卫腿）', async ({ page }) => {
+    // §126 口径适配（QA126）：计价方案 real 面已接通服务端
+    // （backend §154），新建入口可用；本例断言接通明示+入口
+    // 可用+未打开时无弹窗（脏守卫机制由前端单测覆盖）。
     await loginAsEmployee(page, 'omp', EMPLOYEE.account, EMPLOYEE.password);
-    await runDirtyLeg(
-      page,
-      {
-        pageHash: '/pricing/plans',
-        tableTestId: 'omp-pricing-plans-table',
-        openTestId: 'omp-pricing-plan-create',
-        dialogTestId: 'omp-pricing-plan-dialog',
-        inputTestId: 'omp-pricing-plan-name-input',
-        dirtyTestId: 'omp-pricing-plan-dirty-leave-dialog',
-      },
-      `R95脏方案-${Date.now().toString(36)}`,
-    );
+    await page.goto('/#/pricing/plans');
+    await expect(page.getByTestId('omp-pricing-plans-table')).toBeVisible();
+    const note = page.getByTestId('omp-pricing-plans-real-note');
+    await expect(note).toBeVisible();
+    await expect(note).toContainText('已接通服务端');
+    await expect(page.getByTestId('omp-pricing-plan-create')).toBeEnabled();
+    await expect(page.getByTestId('omp-pricing-plan-dialog')).toHaveCount(0);
+    await expect(page.getByTestId('omp-pricing-plan-dirty-leave-dialog')).toHaveCount(0);
   });
 });

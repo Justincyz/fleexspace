@@ -22,47 +22,29 @@ test.describe('第 62 轮 · OMP A14/A15/A17/A19/A20 页面腿', () => {
     await loginAsEmployee(page, 'omp', EMPLOYEE.account, EMPLOYEE.password);
   });
 
-  test('A14+A15 确认框 testid 定位与缩短有效期取消不保存确认落库', async ({ page }) => {
-    // 方案页签为 mock 方案面（MOCK_PRICING_PLANS，frontend §70
-    // 组件单测同底本）；real 方案有效期端点由 Cucumber wp07 卷
-    // TC-WP07-017 核验，本例只验页面确认流与 testid 定位。
-    const code = 'QS26112100';
+  test('A14+A15 定价方案real接通明示与写入口可用（§126适配）', async ({ page }) => {
+    // §126 口径适配（QA126）：总报价方案页签 real 已接通服务端
+    // （backend §154 方案更新/挂载回读摘除）——接通明示、种子
+    // 方案 DEV-QS-001 真行呈现、新建/编辑/废弃写入口可用
+    // （此前 §121 锁藏禁用口径退役；real 有效期端点仍由
+    // Cucumber wp07 TC-WP07-017 核验）。
+    const code = 'DEV-QS-001';
     await page.goto('/#/pricing/plans');
     await expect(page.getByTestId('omp-pricing-plans-table')).toBeVisible();
+    const note = page.getByTestId('omp-pricing-plans-real-note');
+    await expect(note).toBeVisible();
+    await expect(note).toContainText('已接通服务端');
     const row = page
       .getByTestId('omp-pricing-plans-table')
       .locator('tr', { hasText: code })
       .first();
     await expect(row).toBeVisible();
     await expect(row).toContainText('2026-12-31');
-
-    // A14：废弃确认框本体与取消按钮按 testid 定位，取消后方案不变。
-    await page.getByTestId(`omp-pricing-plan-row-discard-${code}`).click();
-    await expect(page.getByTestId('omp-pricing-discard-plan-dialog')).toBeVisible();
-    await expect(page.getByTestId('omp-pricing-discard-plan-dialog-confirm')).toBeVisible();
-    await page.getByTestId('omp-pricing-discard-plan-dialog-cancel').click();
-    await expect(page.getByTestId('omp-pricing-discard-plan-dialog')).toBeHidden();
+    await expect(page.getByTestId('omp-pricing-plan-create')).toBeEnabled();
+    await expect(page.getByTestId(`omp-pricing-plan-row-edit-${code}`)).toBeEnabled();
+    await expect(page.getByTestId(`omp-pricing-plan-row-discard-${code}`)).toBeEnabled();
+    await expect(page.getByTestId('omp-pricing-plan-dialog')).toHaveCount(0);
     await expect(row).not.toContainText('已废弃');
-
-    // A15：缩短止日保存先弹确认；取消停留编辑弹窗且列表止日不变。
-    await page.getByTestId(`omp-pricing-plan-row-edit-${code}`).click();
-    await expect(page.getByTestId('omp-pricing-plan-dialog')).toBeVisible();
-    await fillByTestId(page, 'omp-pricing-plan-valid-to-picker', '2026-12-01');
-    await page.keyboard.press('Enter');
-    await page.getByTestId('omp-pricing-plan-dialog-confirm').click();
-    const box = page.getByTestId('omp-pricing-shorten-validity-dialog');
-    await expect(box).toBeVisible();
-    await expect(box).toContainText('未计费业务费用将按最新内容计费');
-    await page.getByTestId('omp-pricing-shorten-validity-dialog-cancel').click();
-    await expect(box).toBeHidden();
-    await expect(page.getByTestId('omp-pricing-plan-dialog')).toBeVisible();
-    await expect(row).toContainText('2026-12-31');
-
-    // 再次保存并确认：止日落库（页面态）、列表回显新止日。
-    await page.getByTestId('omp-pricing-plan-dialog-confirm').click();
-    await expect(page.getByTestId('omp-pricing-shorten-validity-dialog')).toBeVisible();
-    await page.getByTestId('omp-pricing-shorten-validity-dialog-confirm').click();
-    await expect(row).toContainText('2026-12-01');
   });
 
   test('A17 分区行添加行内补齐与删除', async ({ page }) => {
@@ -71,7 +53,7 @@ test.describe('第 62 轮 · OMP A14/A15/A17/A19/A20 页面腿', () => {
     await page.goto('/#/freight/zones');
     await expect(page.getByTestId('omp-freight-setup-real-note')).toBeVisible();
     await expect(page.getByTestId('omp-freight-setup-real-note')).toContainText('分区方案（含分区行）');
-    await expect(page.getByTestId('omp-freight-setup-real-note')).toContainText('模板段表与燃油费率段均回读呈现');
+    await expect(page.getByTestId('omp-freight-setup-real-note')).toContainText('燃油表/分区方案（含分区行）/运费模板列表与附加费均来自服务端回读');
     await expect(page.getByTestId('omp-freight-setup-zones-table')).toHaveCount(0);
     await expect(page.getByTestId('omp-freight-setup-error')).toHaveCount(0);
   });

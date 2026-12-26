@@ -343,7 +343,7 @@ Then('公告回读为草稿且字段集与建单一致', function (this: FleexWo
   assert.equal(v.audience, 'ALL');
   assert.equal(v.permanent, true, '常驻标记应落值');
   assert.equal(v.publishedAt ?? null, null, '草稿无发布时间');
-  assert.equal(v.createdBy, 'omp-operator', '创建人落痕（REST 过渡口径）');
+  assert.equal(v.createdBy, 'qaauto', '创建人落痕（§148 operator 真实化：带令牌=员工账号）');
   assert.deepEqual(v.attachments, [], '保存携带附件元数据不落附件（D0014 双写退役）');
 });
 

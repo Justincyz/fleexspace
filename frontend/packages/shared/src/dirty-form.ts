@@ -20,7 +20,11 @@ function stableStringify(value: unknown, seen = new WeakSet<object>()): string {
   }
   if (typeof value === 'bigint') return `"#bigint:${value.toString()}"`
   if (typeof value !== 'object') return JSON.stringify(value) ?? 'undefined'
-  if (value instanceof Date) return `"#date:${value.toISOString()}"`
+  // 深挖二十八轮：Invalid Date 的 toISOString 抛 RangeError，路由守卫内
+  // 调用即守卫崩溃；编码哨兵与有效日期恒不等。
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? '"#date:invalid"' : `"#date:${value.toISOString()}"`
+  }
   if (typeof Blob !== 'undefined' && value instanceof Blob) {
     const file = value as File
     return `"#blob:${file.name ?? ''}:${value.size}:${value.type}:${file.lastModified ?? ''}"`

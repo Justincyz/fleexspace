@@ -88,8 +88,13 @@ export const OMS_CUSTOMER = cred(envOr('E2E_OMS_ACCOUNT', 'devcust'), omsSecret(
  */
 export const OMS_TRUSTED_DEVICE_ID = 'dev-automation-device';
 
-/** 令牌在 sessionStorage 的键（shared api.ts AUTH_TOKEN_STORAGE_KEY）。 */
-export const AUTH_TOKEN_STORAGE_KEY = 'fleex-auth-token';
+/**
+ * 令牌在 sessionStorage 的键（shared api.ts，深挖二十八轮 §119
+ * 按端分键 fleex-auth-token-<end>，旧共用键仅迁移读入）。
+ */
+export function authTokenStorageKey(end: 'omp' | 'oms' | 'wms'): string {
+  return `fleex-auth-token-${end}`;
+}
 
 /** 设备 ID 在 sessionStorage 的键（shared api.ts DEVICE_ID_STORAGE_KEY）。 */
 export const DEVICE_ID_STORAGE_KEY = 'fleex-device-id';

@@ -83,9 +83,10 @@ describe('手动调整与重新计费（TC-WP09-008/011/015）', () => {
     expect(adj).toHaveLength(1)
     expect(adj[0]?.amount).toBe('2.000000')
     expect(next.adjusted).toBe(true)
-    // 调整即时计入显示总额；结算金额（已过账口径）不动——出账时才合并过账
+    // 调整即时计入显示总额；settlementAmount 同步应收合计（深挖三十轮：
+    // 出账按 settlementAmount 汇集，调整须入账单总额）；余额出账才过账
     expect(feeDocumentReceivableTotal(next)).toBe('28.400000')
-    expect(next.settlementAmount).toBe(d.settlementAmount)
+    expect(next.settlementAmount).toBe('28.400000')
   })
 
   it('非增值服务项不得经调整勾选计费；停用项同样拦截', () => {

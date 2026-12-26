@@ -352,7 +352,7 @@ Given('收窄全部其他启用员工三维至不可达', { timeout: 120000 }, a
   await restrictOthers(this, ['wms', 'omp', 'customers']);
 });
 
-Given('收窄全部其他启用员工 WMS 维至不可达', async function (this: FleexWorld) {
+Given('收窄全部其他启用员工 WMS 维至不可达', { timeout: 120000 }, async function (this: FleexWorld) {
   await restrictOthers(this, ['wms']);
 });
 

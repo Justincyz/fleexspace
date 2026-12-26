@@ -953,7 +953,7 @@ describe('安全轮 · 令牌鉴权接线（契约形状 stub）', () => {
     expect(JSON.parse(init?.body as string)).toEqual({ account: 'admin', password: 'secret' })
     // 令牌落本层存储：内存回读与 sessionStorage 原始值一致（不落 localStorage）
     expect(getAuthToken()).toMatchObject({ token: 'tok-login-1', account: 'admin', end: 'omp' })
-    expect(sessionStorage.getItem('fleex-auth-token')).toContain('tok-login-1')
+    expect(sessionStorage.getItem('fleex-auth-token-omp')).toContain('tok-login-1')
     expect(localStorage.getItem('fleex-auth-token')).toBeNull()
   })
 
@@ -1282,6 +1282,19 @@ describe('安全轮 · 令牌鉴权接线（契约形状 stub）', () => {
     expect(getDeviceId()).not.toBe(first)
   })
 
+  it('deviceId：VITE_DEVICE_ID 构建期覆盖恒返回固定值且不落存储（测试环境注入）', () => {
+    // 构建期 env 经 resolveApiConfig().deviceId 进入（Vite 静态替换，
+    // 单测以 configureApi 同口径注入覆盖值验证 getDeviceId 分支）
+    expect(resolveApiConfig().deviceId).toBe('')
+    configureApi({ deviceId: 'dev-automation-device' })
+    expect(getDeviceId()).toBe('dev-automation-device')
+    expect(getDeviceId()).toBe('dev-automation-device')
+    expect(sessionStorage.getItem('fleex-device-id')).toBeNull()
+    resetApiConfig()
+    // 覆盖撤除后恢复默认生成口径
+    expect(getDeviceId().startsWith('web-')).toBe(true)
+  })
+
   it('登录失败：AUTH_FAILED 以 ApiError 透传且不落令牌、不触发会话失效处置', async () => {
     const handler = vi.fn()
     setSessionInvalidHandler(handler)
@@ -1309,7 +1322,7 @@ describe('安全轮 · 令牌鉴权接线（契约形状 stub）', () => {
     expect(error).toBeInstanceOf(ApiError)
     expect((error as ApiError).code).toBe('SESSION_INVALID')
     expect(getAuthToken()).toBeNull()
-    expect(sessionStorage.getItem('fleex-auth-token')).toBeNull()
+    expect(sessionStorage.getItem('fleex-auth-token-omp')).toBeNull()
     expect(handler).toHaveBeenCalledTimes(1)
     expect(consumeSessionInvalidNotice()).toBe(true)
     expect(consumeSessionInvalidNotice()).toBe(false)

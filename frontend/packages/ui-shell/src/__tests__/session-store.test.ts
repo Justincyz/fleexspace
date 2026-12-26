@@ -40,13 +40,13 @@ beforeEach(() => {
 
 describe('createSessionStore（A22 共享壳）', () => {
   it('saveSession 落首仓首客户并持久化，restoreSession 恢复，sessionContext 给数值 ID', () => {
-    const store = createSessionStore({ storageKey: 'test-session' })
+    const store = createSessionStore({ storageKey: 'test-session', authEnd: 'omp' })
     store.saveSession(result())
     expect(store.session.currentWarehouseCode).toBe('WH-A')
     expect(store.session.currentCustomerCode).toBe('5PAE001')
     expect(store.sessionContext()).toEqual({ customerId: 11, warehouseId: 21 })
 
-    const restored = createSessionStore({ storageKey: 'test-session' })
+    const restored = createSessionStore({ storageKey: 'test-session', authEnd: 'omp' })
     restored.restoreSession()
     expect(restored.session.result?.profile.account).toBe('tester')
     expect(restored.session.currentWarehouseCode).toBe('WH-A')
@@ -58,7 +58,7 @@ describe('createSessionStore（A22 共享壳）', () => {
 
   it('clearSession 清状态与存储并触发 onClear 钩子', () => {
     const onClear = vi.fn()
-    const store = createSessionStore({ storageKey: 'test-session', onClear })
+    const store = createSessionStore({ storageKey: 'test-session', authEnd: 'omp', onClear })
     store.saveSession(result())
     store.clearSession()
     expect(store.session.result).toBeNull()
@@ -74,6 +74,7 @@ describe('createSessionStore（A22 共享壳）', () => {
     })
     const store = createSessionStore({
       storageKey: 'test-session',
+      authEnd: 'omp',
       refreshAssembly: async () => next,
     })
     store.saveSession(result())
@@ -88,6 +89,7 @@ describe('createSessionStore（A22 共享壳）', () => {
   it('refreshAssembly 回 null（mock/无令牌）不动作；抛错保留旧会话并明示原文', async () => {
     const store = createSessionStore({
       storageKey: 'test-session',
+      authEnd: 'omp',
       refreshAssembly: async () => null,
     })
     store.saveSession(result())
@@ -97,6 +99,7 @@ describe('createSessionStore（A22 共享壳）', () => {
 
     const failing = createSessionStore({
       storageKey: 'test-session-2',
+      authEnd: 'omp',
       refreshAssembly: async () => {
         throw new Error('装配端点不可达')
       },

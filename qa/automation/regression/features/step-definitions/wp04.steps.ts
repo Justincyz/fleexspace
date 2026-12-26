@@ -1007,6 +1007,8 @@ async function seedVirtualLocationId(world: FleexWorld): Promise<number> {
 
 When(
   '仓库建认领单甲，跟踪号 {string}，失效日期为昨日',
+  // QA124 复跑：backdateClaimExpiry 经 DbTool JVM 子进程，5s 默认步超时高负载必红（同第37轮钩子口径，断言不变）
+  { timeout: 90_000 },
   async function (this: FleexWorld, tracking: string) {
     // §142 失效日入参校验后 REST 不得直造昨日失效单：REST 建单后
     // 回拨自建单失效日模拟时间流逝，到期断言口径不变。
@@ -1032,7 +1034,7 @@ When(
   },
 );
 
-When('回拨认领单乙失效日期为昨日', async function (this: FleexWorld) {
+When('回拨认领单乙失效日期为昨日', { timeout: 90_000 }, async function (this: FleexWorld) {
   await backdateClaimExpiry(this.claimId!, warehouseDatePlus(-1));
 });
 

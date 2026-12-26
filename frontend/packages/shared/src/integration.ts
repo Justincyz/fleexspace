@@ -43,7 +43,14 @@ export type IntegrationExceptionType =
 export type IntegrationExceptionStatus = 'OPEN' | 'RESOLVED'
 export type IntegrationMessageDirection = 'INBOUND' | 'OUTBOUND'
 export type IntegrationMessageStatus =
-  'RECEIVED' | 'PROCESSED' | 'PENDING' | 'SENT' | 'WAITING_ENDPOINT' | 'DEAD_LETTER' | 'ABANDONED'
+  | 'RECEIVED'
+  | 'PROCESSED'
+  | 'PENDING'
+  | 'SENDING'
+  | 'SENT'
+  | 'WAITING_ENDPOINT'
+  | 'DEAD_LETTER'
+  | 'ABANDONED'
 
 export interface IntegrationConnection {
   id: number
@@ -200,6 +207,11 @@ export interface IntegrationMessage {
   ownerAccount: string | null
   sentAtIso: string | null
   createdAtIso: string
+  /** 深挖三十二轮（backend §152 SENDING 认领）：认领人/时刻/租约到期，
+   * 非 SENDING 为 null；后端 DTO 未下发时前端回落 null 明示「—」 */
+  claimedBy: string | null
+  claimedAtIso: string | null
+  leaseUntilIso: string | null
 }
 
 export interface IntegrationDispatchResult {
@@ -282,6 +294,7 @@ export const INTEGRATION_MESSAGE_STATUS_LABELS: Record<IntegrationMessageStatus,
   RECEIVED: '已接收',
   PROCESSED: '已处理',
   PENDING: '待发送',
+  SENDING: '发送中',
   SENT: '已送达',
   WAITING_ENDPOINT: '等待回调地址',
   DEAD_LETTER: '死信',
@@ -940,6 +953,9 @@ function seedState(): IntegrationMockState {
         ownerAccount: null,
         sentAtIso: null,
         createdAtIso: T0,
+        claimedBy: null,
+        claimedAtIso: null,
+        leaseUntilIso: null,
       },
       {
         id: 2,
@@ -957,6 +973,9 @@ function seedState(): IntegrationMockState {
         ownerAccount: null,
         sentAtIso: T0,
         createdAtIso: T0,
+        claimedBy: null,
+        claimedAtIso: null,
+        leaseUntilIso: null,
       },
       {
         id: 3,
@@ -974,6 +993,9 @@ function seedState(): IntegrationMockState {
         ownerAccount: 'admin',
         sentAtIso: null,
         createdAtIso: T0,
+        claimedBy: null,
+        claimedAtIso: null,
+        leaseUntilIso: null,
       },
       {
         id: 4,
@@ -991,6 +1013,30 @@ function seedState(): IntegrationMockState {
         ownerAccount: 'admin',
         sentAtIso: null,
         createdAtIso: T0,
+        claimedBy: null,
+        claimedAtIso: null,
+        leaseUntilIso: null,
+      },
+      {
+        // 深挖三十三轮：SENDING 认领种子（backend §153 三字段，mock 认领列可见）
+        id: 5,
+        direction: 'OUTBOUND',
+        connectionId: 1,
+        messageType: 'ORDER_SHIPPED',
+        poolEntryId: 4,
+        forecastPoolEntryId: null,
+        externalRef: 'LX-ORDER-1005',
+        status: 'SENDING',
+        outcome: null,
+        attempts: 2,
+        nextRetryAtIso: null,
+        lastError: null,
+        ownerAccount: null,
+        sentAtIso: null,
+        createdAtIso: T0,
+        claimedBy: 'dispatcher-1',
+        claimedAtIso: T0,
+        leaseUntilIso: '2999-01-01T00:00:00.000Z',
       },
     ],
     nextId: 100,
@@ -1293,6 +1339,9 @@ export function rejectOrderPoolLocal(id: number, reason: string, operator: strin
       ownerAccount: conn?.approvedBy ?? operator,
       sentAtIso: null,
       createdAtIso: nowIso(),
+      claimedBy: null,
+      claimedAtIso: null,
+      leaseUntilIso: null,
     },
   ]
   return entry
@@ -1399,6 +1448,9 @@ export function rejectForecastPoolLocal(
       ownerAccount: conn?.approvedBy ?? operator,
       sentAtIso: null,
       createdAtIso: nowIso(),
+      claimedBy: null,
+      claimedAtIso: null,
+      leaseUntilIso: null,
     },
   ]
   return entry
@@ -1429,6 +1481,24 @@ export function resolveIntegrationExceptionLocal(
 
 export function listIntegrationMessagesLocal(): IntegrationMessage[] {
   return [...mockState.messages]
+}
+
+/**
+ * 深挖三十三轮（backend §153 认领三字段下发）：认领列呈现判定——
+ * 非 SENDING 无认领；SENDING 且认领人缺失为未下发（不伪造）；
+ * 租约已过为待回收（围栏回写/重认领前明示，不冒充仍在发送）；
+ * 租约缺失不伪造过期。nowMs 由页面传入便于测试。
+ */
+export type IntegrationClaimState = 'NONE' | 'CLAIMED' | 'LEASE_EXPIRED' | 'UNREPORTED'
+
+export function integrationClaimState(
+  row: Pick<IntegrationMessage, 'status' | 'claimedBy' | 'leaseUntilIso'>,
+  nowMs: number,
+): IntegrationClaimState {
+  if (row.status !== 'SENDING') return 'NONE'
+  if (!row.claimedBy) return 'UNREPORTED'
+  if (row.leaseUntilIso && Date.parse(row.leaseUntilIso) <= nowMs) return 'LEASE_EXPIRED'
+  return 'CLAIMED'
 }
 
 /** 死信/失败重放：回待发送并清退避；已送达/入站不可重放 */

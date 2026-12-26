@@ -20,7 +20,12 @@ import {
   type TransshipmentOrderRecord,
   pageErrorText,
 } from '@fleex/shared'
+import { useRequestSeq } from '@fleex/ui-shell'
 import { session, sessionContext } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadOrdersSeq = useRequestSeq()
+const loadDetailSeq = useRequestSeq()
+const openDetailSeq = useRequestSeq()
 
 /**
  * 转运作业（WMS；转运页面接线包 2026-12-08，契约 WMS v1.0.9，
@@ -123,6 +128,7 @@ function warehouseIdOrError(): number | null {
 }
 
 async function loadOrders() {
+  const isCurrentLoadOrders = loadOrdersSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const warehouseId = warehouseIdOrError()
   if (warehouseId === null) return
   const client = getApiClient()
@@ -140,6 +146,7 @@ async function loadOrders() {
         return null
       }),
     ])
+    if (!isCurrentLoadOrders()) return
     if (customers) {
       customerDirectory.value = customerCodeDirectory(customers)
       setDirectoryError('customers', null)
@@ -154,6 +161,7 @@ async function loadOrders() {
     )
     pageError.value = ''
   } catch (error) {
+    if (!isCurrentLoadOrders()) return
     const text = pageErrorText(error)
     pageError.value = `转运台账加载失败：${text}`
   }
@@ -185,6 +193,8 @@ const detailError = ref('')
 /** 行级作业输入（按行 id 键控）：本次收货箱数 / 本行换标件数 */
 const receiveCounts = reactive<Record<number, number>>({})
 const relabelQtys = reactive<Record<number, number>>({})
+/** 深挖三十轮：行级作业 busy 守卫（收货/出库防双发） */
+const actionBusy = ref('')
 const detailProgress = computed(() =>
   detailOrder.value ? transshipmentBoxProgress(detailOrder.value) : { received: 0, total: 0 },
 )
@@ -195,10 +205,12 @@ const detailBoxes = computed(() =>
 )
 
 async function loadDetail(id: number) {
+  const isCurrentLoadDetail = loadDetailSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const warehouseId = warehouseIdOrError()
   if (warehouseId === null) return
   try {
     const view = await getWmsTransshipmentOrderDetail(getApiClient(), id, warehouseId)
+    if (!isCurrentLoadDetail()) return
     detailOrder.value = transshipmentViewToRecord(view, {
       warehouseCode: session.currentWarehouseCode,
     })
@@ -210,12 +222,14 @@ async function loadDetail(id: number) {
       relabelQtys[line.id] = relabelQtys[line.id] ?? line.relabelQty
     }
   } catch (error) {
+    if (!isCurrentLoadDetail()) return
     const text = pageErrorText(error)
     detailError.value = `转运单详情加载失败：${text}`
   }
 }
 
 async function openDetail(row: TransshipmentOrderRecord) {
+  const isCurrentOpenDetail = openDetailSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   detailError.value = ''
   detailOrder.value = null
   detailDrawer.visible = true
@@ -223,6 +237,7 @@ async function openDetail(row: TransshipmentOrderRecord) {
     await loadDetail(row.id)
     return
   }
+  if (!isCurrentOpenDetail()) return
   const found = mockOrders.value.find((o) => o.id === row.id) ?? row
   detailOrder.value = found
   for (const line of found.lines) {
@@ -238,6 +253,16 @@ function replaceMockOrder(next: TransshipmentOrderRecord) {
 }
 
 async function doReceive(lineId: number) {
+  if (actionBusy.value) return
+  actionBusy.value = `receive-${lineId}`
+  try {
+    await doReceiveInner(lineId)
+  } finally {
+    actionBusy.value = ''
+  }
+}
+
+async function doReceiveInner(lineId: number) {
   const order = detailOrder.value
   if (!order) return
   detailError.value = ''
@@ -246,6 +271,8 @@ async function doReceive(lineId: number) {
     try {
       await receiveWmsTransshipmentBoxes(getApiClient(), order.id, lineId, boxCount)
       ElMessage.success(`已收 ${boxCount} 箱`)
+      // 成功清本次收货数（回读重置为默认 1，防残留数重复收货）
+      delete receiveCounts[lineId]
       await loadDetail(order.id)
       await loadOrders()
     } catch (error) {
@@ -263,10 +290,21 @@ async function doReceive(lineId: number) {
     return
   }
   replaceMockOrder(res.order)
+  receiveCounts[lineId] = 1
   ElMessage.success(res.message)
 }
 
 async function doShip(lineId: number) {
+  if (actionBusy.value) return
+  actionBusy.value = `ship-${lineId}`
+  try {
+    await doShipInner(lineId)
+  } finally {
+    actionBusy.value = ''
+  }
+}
+
+async function doShipInner(lineId: number) {
   const order = detailOrder.value
   if (!order) return
   detailError.value = ''
@@ -275,6 +313,8 @@ async function doShip(lineId: number) {
     try {
       await shipWmsTransshipmentLine(getApiClient(), order.id, lineId, relabelQty)
       ElMessage.success('本行已出库（转运全程不生成费用单，计费基数已落行留痕）')
+      // 成功清换标件数输入（回读以服务端行值重置）
+      delete relabelQtys[lineId]
       await loadDetail(order.id)
       await loadOrders()
     } catch (error) {
@@ -296,6 +336,7 @@ async function doShip(lineId: number) {
     return
   }
   if (res.order) replaceMockOrder(res.order)
+  relabelQtys[lineId] = res.order?.lines.find((l) => l.id === lineId)?.relabelQty ?? 0
   ElMessage.success('本行已出库（转运全程不生成费用单，计费基数已落行留痕）')
 }
 </script>
@@ -438,7 +479,8 @@ async function doShip(lineId: number) {
               <el-button
                 size="small"
                 type="primary"
-                :disabled="row.status === 'SHIPPED'"
+                :disabled="row.status === 'SHIPPED' || actionBusy !== ''"
+                :loading="actionBusy === `receive-${row.id}`"
                 :data-testid="`wms-transshipment-line-receive-${row.id}`"
                 @click="doReceive(row.id)"
                 >收货</el-button
@@ -457,7 +499,8 @@ async function doShip(lineId: number) {
               <el-button
                 size="small"
                 type="primary"
-                :disabled="row.status === 'SHIPPED'"
+                :disabled="row.status === 'SHIPPED' || actionBusy !== ''"
+                :loading="actionBusy === `ship-${row.id}`"
                 :data-testid="`wms-transshipment-line-ship-${row.id}`"
                 @click="doShip(row.id)"
                 >出库</el-button

@@ -561,7 +561,7 @@ Given(
   },
 );
 
-When('读取补转子账号的会话装配', async function (this: FleexWorld) {
+When('读取补转子账号的会话装配', { timeout: 90_000 }, async function (this: FleexWorld) {
   const token = await trustSubAndLogin(this);
   const res = await this.client.omsMeWithToken(token);
   mustOk(res, '读子账号 /me');
@@ -605,7 +605,7 @@ Then('设置响应与账号回读的仓库范围均为仅第二仓', async funct
   assert.deepEqual(d.warehouseIds, [this.wp01fSecondWarehouseId]);
 });
 
-When('再次读取补转子账号的会话装配', async function (this: FleexWorld) {
+When('再次读取补转子账号的会话装配', { timeout: 90_000 }, async function (this: FleexWorld) {
   const res = await this.client.omsLoginWithPassword(
     this.wp01fSubAccount!,
     SUB_PW,

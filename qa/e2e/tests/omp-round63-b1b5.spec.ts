@@ -94,7 +94,7 @@ test.describe('第 63 轮 · OMP B1/B3/B5/A16 页面腿', () => {
     await page.goto('/#/freight/templates');
     // §105 口径：模板段表回读面已补齐（backend §136），段表回读呈现
     await expect(page.getByTestId('omp-freight-setup-real-note')).toBeVisible();
-    await expect(page.getByTestId('omp-freight-setup-real-note')).toContainText('模板段表与燃油费率段均回读呈现');
+    await expect(page.getByTestId('omp-freight-setup-real-note')).toContainText('燃油表/分区方案（含分区行）/运费模板列表与附加费均来自服务端回读');
   });
 
   test('B5 看板自定义勾选人效保存后未采集呈现', async ({ page }) => {
@@ -119,7 +119,7 @@ test.describe('第 63 轮 · OMP B1/B3/B5/A16 页面腿', () => {
     await page.goto('/#/freight/templates');
     await expect(page.getByTestId('omp-freight-setup-real-note')).toBeVisible();
     await expect(page.getByTestId('omp-freight-setup-real-note')).toContainText('运费模板列表');
-    await expect(page.getByTestId('omp-freight-setup-real-note')).toContainText('模板段表与燃油费率段均回读呈现');
+    await expect(page.getByTestId('omp-freight-setup-real-note')).toContainText('燃油表/分区方案（含分区行）/运费模板列表与附加费均来自服务端回读');
     await expect(page.getByTestId('omp-freight-setup-error')).toHaveCount(0);
   });
 });

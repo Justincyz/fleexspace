@@ -30,8 +30,12 @@ import {
   type WaveRecord,
   isRealApiMode,
 } from '@fleex/shared'
-import { useDirtyFormDialog } from '@fleex/ui-shell'
+import { useDirtyFormDialog, useRequestSeq } from '@fleex/ui-shell'
+import { confirmBox } from '../confirm'
 import { session, sessionContext } from '../session'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadRealLinesSeq = useRequestSeq()
+const loadRealSeq = useRequestSeq()
 
 /** §109 真列表：real 波次台账走 GET /api/wms/waves（含空波次），生成/完成/异常标记走服务端 */
 const realMode = isRealApiMode()
@@ -51,10 +55,21 @@ const waves = ref<WaveRow[]>(
   realMode ? [] : MOCK_WAVES.map((w) => ({ ...w, orderCodes: [...w.orderCodes] })),
 )
 const loadError = ref('')
+/** 深挖三十轮：客户/库位目录失败独立收集，主面（订单/波次）照常赋值、旧目录保留 */
+const directoryErrors = ref<Record<string, string>>({})
+const directoryError = computed(() => Object.values(directoryErrors.value).join('；'))
+function setDirectoryError(key: string, message: string | null) {
+  const next = { ...directoryErrors.value }
+  if (message) next[key] = message
+  else delete next[key]
+  directoryErrors.value = next
+}
+const customerDirectory = ref<Map<number, string>>(new Map())
 const realLines = ref<PickLine[]>([])
 const locationDirectory = ref<Map<number, string>>(new Map())
 
 async function loadRealLines() {
+  const isCurrentLoadRealLines = loadRealLinesSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const current = selectedWave.value
   if (!current || current.id === undefined) {
     realLines.value = []
@@ -62,6 +77,7 @@ async function loadRealLines() {
   }
   try {
     const rows = await listWmsPickList(getApiClient(), current.id, pickMode.value)
+    if (!isCurrentLoadRealLines()) return
     const orderCodeById = new Map(orders.value.map((o) => [o.id, o.code]))
     realLines.value = rows.map((r) =>
       pickLineFromDto(r, {
@@ -71,35 +87,60 @@ async function loadRealLines() {
       }),
     )
   } catch (error) {
+    if (!isCurrentLoadRealLines()) return
     loadError.value = `拣货清单加载失败：${pageErrorText(error)}`
   }
 }
 
 async function loadReal() {
+  const isCurrentLoadReal = loadRealSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   const warehouseId = sessionContext().warehouseId
   if (warehouseId === undefined) {
     loadError.value = '会话上下文缺失：无当前仓 warehouseId，无法加载波次'
     return
   }
-  try {
-    const client = getApiClient()
-    const [rows, waveRows, customers, locations] = await Promise.all([
-      listWmsOutboundOrders(client, warehouseId),
-      listWmsWaves(client, warehouseId),
-      listWmsCustomers(client),
-      listWmsLocations(client, warehouseId),
-    ])
+  const client = getApiClient()
+  const mainErrors: string[] = []
+  const [rows, waveRows, customers, locations] = await Promise.all([
+    listWmsOutboundOrders(client, warehouseId).catch((error: unknown) => {
+      mainErrors.push(`出库单加载失败：${pageErrorText(error)}`)
+      return null
+    }),
+    listWmsWaves(client, warehouseId).catch((error: unknown) => {
+      mainErrors.push(`波次台账加载失败：${pageErrorText(error)}`)
+      return null
+    }),
+    listWmsCustomers(client).catch((error: unknown) => {
+      setDirectoryError('customers', `客户目录加载失败：${pageErrorText(error)}`)
+      return null
+    }),
+    listWmsLocations(client, warehouseId).catch((error: unknown) => {
+      setDirectoryError('locations', `库位目录加载失败：${pageErrorText(error)}`)
+      return null
+    }),
+  ])
+  if (!isCurrentLoadReal()) return
+  if (locations) {
     locationDirectory.value = locationCodeDirectory(locations)
-    const directory = customerCodeDirectory(customers)
+    setDirectoryError('locations', null)
+  }
+  if (customers) {
+    customerDirectory.value = customerCodeDirectory(customers)
+    setDirectoryError('customers', null)
+  }
+  const directory = customerDirectory.value
+  if (rows) {
     orders.value = rows.map((r) =>
       wmsQueueRowFromDto(r, {
         warehouseCode: session.currentWarehouseCode,
         customerCodeById: directory,
       }),
     )
+  }
+  if (waveRows) {
     // §109 真列表面：台账含空波次、orderCount 服务端如实；订单代码由出库单回填
     const orderCodesByWave = new Map<number, string[]>()
-    for (const row of rows) {
+    for (const row of rows ?? []) {
       if (row.order.waveId === null) continue
       orderCodesByWave.set(row.order.waveId, [
         ...(orderCodesByWave.get(row.order.waveId) ?? []),
@@ -113,11 +154,10 @@ async function loadReal() {
         orderCount: r.orderCount,
       }),
     )
-    loadError.value = ''
-    await loadRealLines()
-  } catch (error) {
-    loadError.value = `波次加载失败：${pageErrorText(error)}`
   }
+  loadError.value = mainErrors.join('；')
+  if (!mainErrors.length) await loadRealLines()
+  if (!isCurrentLoadReal()) return
 }
 onMounted(() => {
   if (realMode) void loadReal()
@@ -141,6 +181,8 @@ const {
   markClean: markWaveClean,
   onClosed: onWaveClosed,
   beforeClose: waveBeforeClose,
+  saving: waveSaving,
+  runSaving: runWaveSaving,
   requestClose: requestCloseWave,
 } = useDirtyFormDialog(
   () =>
@@ -156,7 +198,13 @@ function openGenerate() {
   dialog.visible = true
   markWaveClean()
 }
+// 深挖三十一轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
 async function submitGenerate() {
+  await runWaveSaving(async () => {
+    await submitGenerateInner()
+  })
+}
+async function submitGenerateInner() {
   if (realMode) {
     const warehouseId = sessionContext().warehouseId
     if (warehouseId === undefined) return ElMessage.error('会话上下文缺失：无当前仓 warehouseId')
@@ -223,6 +271,21 @@ const waveOrders = computed(() =>
 
 async function doCompletePicking() {
   if (!selectedWave.value) return
+  // 深挖二十八轮：本页无逐行勾选，完成拣货须二次确认并明示主管确认口径
+  // （整波完成以主管核对实物为准；逐行勾选在拣货工作站完成）
+  try {
+    await confirmBox(
+      `波次 ${selectedWave.value.code} 在本页未逐行勾选确认拣货行。确认完成拣货即按主管确认口径整波完成：请主管确认实物已全部拣齐后再继续。截单处理中订单不被推进。`,
+      '完成拣货确认',
+      {
+        testId: 'wms-wave-complete-picking-confirm-dialog',
+        confirmButtonText: '确认完成（主管确认）',
+        cancelButtonText: '取消',
+      },
+    )
+  } catch {
+    return // 取消确认：不完成拣货、不改状态
+  }
   if (realMode) {
     if (selectedWave.value.id === undefined) return ElMessage.error('波次缺服务端 id，无法完成拣货')
     try {
@@ -287,12 +350,12 @@ async function doMarkAbnormal() {
   <div>
     <h2 class="page-title">波次管理</h2>
     <el-alert
-      v-if="loadError"
+      v-if="loadError || directoryError"
       type="error"
       :closable="false"
       style="margin-bottom: 12px"
       data-testid="wms-waves-error"
-      :title="loadError"
+      :title="[loadError, directoryError].filter(Boolean).join('；')"
     />
     <el-button type="primary" data-testid="wms-wave-create" @click="openGenerate"
       >生成波次（规则）</el-button
@@ -312,7 +375,9 @@ async function doMarkAbnormal() {
       <el-table-column label="订单数" width="90">
         <template #default="{ row }">{{ row.orderCount ?? row.orderCodes.length }}</template>
       </el-table-column>
-      <el-table-column prop="picker" label="拣货员" width="130" />
+      <el-table-column label="拣货员" width="130">
+        <template #default="{ row }">{{ row.picker || '—' }}</template>
+      </el-table-column>
       <el-table-column label="状态" width="110">
         <template #default="{ row }">
           {{
@@ -344,7 +409,10 @@ async function doMarkAbnormal() {
         <el-button type="primary" data-testid="wms-wave-complete-picking" @click="doCompletePicking"
           >完成拣货</el-button
         >
-        <span class="note">截单处理中订单不被推进（completePicking 硬排除）</span>
+        <span class="note"
+          >本页未逐行勾选，完成拣货须主管确认；截单处理中订单不被推进（completePicking
+          硬排除）</span
+        >
       </div>
       <h4 class="section-title">标记异常订单</h4>
       <el-select
@@ -401,10 +469,17 @@ async function doMarkAbnormal() {
           <span class="note">关闭时：锁定量不足整波失败并报真实可拣数</span>
         </el-form-item>
         <el-form-item label="分配拣货员">
-          <el-select v-model="dialog.picker" data-testid="wms-wave-create-picker-select">
+          <el-select
+            v-model="dialog.picker"
+            :disabled="realMode"
+            data-testid="wms-wave-create-picker-select"
+          >
             <el-option label="仓库操作员A" value="仓库操作员A" />
             <el-option label="仓库操作员B" value="仓库操作员B" />
           </el-select>
+          <span v-if="realMode" class="note" data-testid="wms-wave-create-picker-real-note">
+            分配拣货员未接通服务端（生成载荷不含 picker），真实模式不录入
+          </span>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -413,7 +488,12 @@ async function doMarkAbnormal() {
           @click="requestCloseWave(() => (dialog.visible = false))"
           >取消</el-button
         >
-        <el-button type="primary" data-testid="wms-wave-create-confirm" @click="submitGenerate"
+        <el-button
+          type="primary"
+          data-testid="wms-wave-create-confirm"
+          :loading="waveSaving"
+          :disabled="waveSaving"
+          @click="submitGenerate"
           >生成</el-button
         >
       </template>

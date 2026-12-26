@@ -201,7 +201,7 @@ export const RECHARGE_STATUS_LABELS: Record<RechargeStatus, string> = {
 // 后端鉴权代理仅 READY，隔离件 QUARANTINED 呈现状态不可下载。
 // ---------------------------------------------------------------------------
 
-export type RechargeVoucherStatus = 'READY' | 'QUARANTINED'
+export type RechargeVoucherStatus = 'READY' | 'QUARANTINED' | 'REMOVED'
 export type RechargeVoucherScanStatus = 'PASSED' | 'INFECTED' | 'NOT_SCANNED'
 
 /** 凭证附件页面形（后端 VoucherDto 逐字对齐，storage_key 永不回前端） */
@@ -223,6 +223,8 @@ export const RECHARGE_VOUCHER_MAX_COUNT = 5
 export const RECHARGE_VOUCHER_STATUS_LABELS: Record<RechargeVoucherStatus, string> = {
   READY: '可下载',
   QUARANTINED: '已隔离',
+  // backend §152 保留期清理：终态单凭证超期删文件体、行留痕，不可下载
+  REMOVED: '已清理（保留期）',
 }
 
 export const RECHARGE_VOUCHER_SCAN_LABELS: Record<RechargeVoucherScanStatus, string> = {
@@ -256,8 +258,7 @@ export interface LocalRechargeVoucherStore {
 }
 
 const MOCK_VOUCHER_PNG_BYTES = new Uint8Array([
-  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
-  0x52,
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
 ])
 
 function voucherBodyKey(rechargeId: number, attachmentId: number): string {
@@ -295,6 +296,24 @@ export function createLocalRechargeVoucherStore(
   return { byRecharge, bodies, nextId }
 }
 
+/**
+ * mock 跨页共享凭证仓库单例（深挖二十八轮，销 §118 登记）：同一端内
+ * 跨页同仓——OMP 审核页与公告页容量水位同仓、OMS 充值页离页回页保留，
+ * 不再各页一份种子仓。注意三端是三个独立 SPA，模块单例跨不了端：
+ * OMS 上传在 OMP 仍不可见（mock 限制，real 口径不受影响，登记 §119）。
+ * reset 供测试隔离与演示重置（回种子态）。
+ */
+let sharedVoucherStore: LocalRechargeVoucherStore | null = null
+
+export function sharedLocalRechargeVoucherStore(): LocalRechargeVoucherStore {
+  sharedVoucherStore ??= createLocalRechargeVoucherStore()
+  return sharedVoucherStore
+}
+
+export function resetSharedLocalRechargeVoucherStore(): void {
+  sharedVoucherStore = null
+}
+
 /** mock 凭证已用字节（READY+QUARANTINED，backend §148 与公告附件共池计量） */
 export function rechargeVoucherBytesLocal(store: LocalRechargeVoucherStore): number {
   let used = 0
@@ -311,6 +330,72 @@ export function listRechargeVouchersLocal(
   rechargeId: number,
 ): RechargeVoucherAttachment[] {
   return (store.byRecharge.get(rechargeId) ?? []).map((att) => ({ ...att }))
+}
+
+/** 凭证保留期清理结果（与后端 VoucherRetentionCleanupView 逐字对齐） */
+export interface VoucherRetentionCleanupResult {
+  enabled: boolean
+  dryRun: boolean
+  retentionDays: number
+  candidates: number
+  removed: number
+  removedBytes: number
+  deleteFailures: number
+}
+
+/** 保留天数校验（backend §153：显式给出 1~36500，财务年限不取隐藏默认） */
+export function assertVoucherRetentionDays(retentionDays: number): void {
+  if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 36500) {
+    throw new Error('凭证保留天数须为 1~36500 的整数（显式给出，不取隐藏默认）')
+  }
+}
+
+/**
+ * mock 凭证保留期手动清理（同后端 VoucherRetentionService 口径）：
+ * 终态单（APPROVED/REJECTED）READY/QUARANTINED 凭证超期为候选，
+ * 待审永不清；dryRun 只报不删；真清标 REMOVED 留痕 + 删文件体。
+ * mock 凭证无上传时刻，以充值单 createdAtIso 为时界（明示近似）。
+ */
+export function cleanupVoucherRetentionLocal(
+  store: LocalRechargeVoucherStore,
+  recharges: RechargeRecord[],
+  retentionDays: number,
+  dryRun: boolean,
+  nowMs: number = Date.now(),
+): VoucherRetentionCleanupResult {
+  assertVoucherRetentionDays(retentionDays)
+  const cutoff = nowMs - retentionDays * 86_400_000
+  const terminalOld = new Set(
+    recharges
+      .filter((r) => r.status !== 'PENDING' && Date.parse(r.createdAtIso) < cutoff)
+      .map((r) => r.id),
+  )
+  let candidates = 0
+  let removed = 0
+  let removedBytes = 0
+  for (const [rechargeId, list] of store.byRecharge) {
+    if (!terminalOld.has(rechargeId)) continue
+    for (const att of list) {
+      if (att.status !== 'READY' && att.status !== 'QUARANTINED') continue
+      candidates += 1
+      if (!dryRun) {
+        att.status = 'REMOVED'
+        att.downloadable = false
+        store.bodies.delete(voucherBodyKey(rechargeId, att.id))
+        removed += 1
+        removedBytes += att.sizeBytes
+      }
+    }
+  }
+  return {
+    enabled: true,
+    dryRun,
+    retentionDays,
+    candidates,
+    removed: dryRun ? 0 : removed,
+    removedBytes: dryRun ? 0 : removedBytes,
+    deleteFailures: 0,
+  }
 }
 
 /** mock 上传：仅待审、最多 5 份、文件头校验；失败抛后端同文案明示。 */
@@ -338,7 +423,7 @@ export async function uploadRechargeVoucherLocal(
     throw new Error(message)
   }
   // 容量共池守卫（backend §148）：公告+凭证合并计量，超限拒收同后端原文。
-  // mock 跨页仓库不共享，announcementBytes 由调用方按已知口径传入（缺省 0）。
+  // 凭证仓跨页单例（深挖二十八轮）；announcementBytes 由调用方按种子口径传入。
   const capacityLimit = options.capacityLimitBytes ?? ATTACHMENT_CAPACITY_DEFAULT_LIMIT_BYTES
   const capacityUsed =
     Math.max(0, options.announcementBytes ?? 0) + rechargeVoucherBytesLocal(store)
@@ -376,9 +461,7 @@ export function downloadRechargeVoucherLocal(
   rechargeId: number,
   attachmentId: number,
 ): AnnouncementAttachmentDownload {
-  const attachment = (store.byRecharge.get(rechargeId) ?? []).find(
-    (att) => att.id === attachmentId,
-  )
+  const attachment = (store.byRecharge.get(rechargeId) ?? []).find((att) => att.id === attachmentId)
   const body = store.bodies.get(voucherBodyKey(rechargeId, attachmentId))
   if (!attachment || !attachment.downloadable || attachment.status !== 'READY' || !body) {
     throw new Error(`凭证附件不存在: ${attachmentId}`)
@@ -709,6 +792,46 @@ export const MOCK_BILLS: BillRecord[] = [
     createdAtIso: '2026-11-29T10:41:00.000Z',
   },
 ]
+
+/**
+ * mock 费用单/账单同账单例（深挖三十轮，仿 §119 凭证仓范式）：费用页
+ * 调整、账单页生成/审核/核销/废弃、成本对账、OMS 账单/账户卡同读
+ * 一本账，不再各页克隆种子互不可见。注意三端是三个独立 SPA，模块
+ * 单例跨不了端：OMP 生成账单在 OMS 仍不可见（mock 限制，real 口径
+ * 不受影响）。新账单 id/单号序号由 nextBillId/nextBillSeq 递增分配
+ * （见 generateBill），reset 供测试隔离与演示重置（回种子态）。
+ */
+export interface MockBillingState {
+  feeDocuments: FeeDocumentRecord[]
+  bills: BillRecord[]
+  nextBillId: number
+  nextBillSeq: number
+}
+
+export function createMockBillingState(): MockBillingState {
+  return {
+    feeDocuments: structuredClone(MOCK_FEE_DOCUMENTS),
+    bills: structuredClone(MOCK_BILLS),
+    nextBillId: Math.max(0, ...MOCK_BILLS.map((b) => b.id)) + 1,
+    nextBillSeq: 1,
+  }
+}
+
+let sharedBillingState: MockBillingState | null = null
+
+export function sharedMockBillingState(): MockBillingState {
+  sharedBillingState ??= createMockBillingState()
+  return sharedBillingState
+}
+
+export function resetSharedMockBillingState(): void {
+  sharedBillingState = null
+}
+
+/** 下一张自动账单号预览（不分配）：BL-<日期段>-<序号三位>，序号单例递增 */
+export function peekMockBillDocNo(state: MockBillingState, dateCompact = '20261206'): string {
+  return `BL-${dateCompact}-${String(state.nextBillSeq).padStart(3, '0')}`
+}
 
 export const MOCK_BALANCE_FLOWS: BalanceFlowRecord[] = [
   // 5PAE001 链：期初 31.600000 → 链尾 12.600000（与客户档案余额同源）
@@ -1046,7 +1169,16 @@ export function applyFeeDocumentAdjustment(
       adjustment: true,
     }
   }
-  return { ...doc, adjusted: true, lines: [...doc.lines, line] }
+  const lines = [...doc.lines, line]
+  // 深挖三十轮：settlementAmount 同步为应收行合计（含调整行）——此前
+  // 停在调整前结算额，generateBill 按 settlementAmount 出账时调整
+  // 金额不入账单总额。余额仍不动，出账时才合并过账（批次 I 口径）。
+  return {
+    ...doc,
+    adjusted: true,
+    lines,
+    settlementAmount: feeDocumentReceivableTotal({ ...doc, lines }),
+  }
 }
 
 let taskSeq = 100
@@ -1101,12 +1233,15 @@ export function billableDocuments(
 }
 
 export interface GenerateBillInput {
-  docNo: string
+  /** 手工指定账单号；缺省由单例 nextBillSeq 自动分配（第二张不重号） */
+  docNo?: string
   customerCode: string
   documents: FeeDocumentRecord[]
   /** 通用费用记录（D0003）：可与费用单混合汇集，也可只含通用费用 */
   genericFeeRecords?: GenericFeeRecord[]
   createdAtIso: string
+  /** 同账单例（缺省 sharedMockBillingState）：id/单号分配与唯一校验在此 */
+  state?: MockBillingState
 }
 
 /**
@@ -1137,9 +1272,25 @@ export function generateBill(input: GenerateBillInput): {
     throw new Error('账单汇集须同一客户同一币种、仅已计费费用单与未出账通用费用记录')
   }
   const dates = [...docs.map((d) => d.businessDate), ...records.map((r) => r.businessDate)].sort()
+  // 深挖三十轮：id/单号由同账单例递增分配，单号唯一校验——此前 id 按
+  // 种子 max+汇集行数拼、单号靠页面固定默认值，第二张账单重号/撞 id。
+  const state = input.state ?? sharedMockBillingState()
+  let docNo = input.docNo
+  if (docNo !== undefined) {
+    if (state.bills.some((b) => b.docNo === docNo)) {
+      throw new Error(`账单号已存在: ${docNo}`)
+    }
+  } else {
+    const dateCompact = input.createdAtIso.slice(0, 10).replace(/-/g, '')
+    docNo = peekMockBillDocNo(state, dateCompact)
+    while (state.bills.some((b) => b.docNo === docNo)) {
+      state.nextBillSeq += 1
+      docNo = peekMockBillDocNo(state, dateCompact)
+    }
+  }
   const bill: BillRecord = {
-    id: Math.max(0, ...MOCK_BILLS.map((b) => b.id)) + docs.length + records.length + 100,
-    docNo: input.docNo,
+    id: state.nextBillId,
+    docNo,
     customerCode: input.customerCode,
     currency: currency ?? 'USD',
     periodStart: dates[0] ?? '',
@@ -1154,6 +1305,8 @@ export function generateBill(input: GenerateBillInput): {
     genericFeeDocNos: records.map((r) => r.docNo),
     createdAtIso: input.createdAtIso,
   }
+  state.nextBillId += 1
+  state.nextBillSeq += 1
   const documents = docs.map((d) => ({
     ...d,
     status: 'POSTED' as FeeDocumentStatus,
@@ -1190,6 +1343,8 @@ export function billWriteOffState(bill: BillRecord): BillWriteOffState {
 /** 核销：仅已对账可核销（可部分），超额拦截，核满转已核销 */
 export function writeOffBill(bill: BillRecord, amount: string): BillRecord {
   if (bill.status !== 'RECONCILED') throw new Error('仅已对账账单可核销')
+  // 深挖二十八轮：负数核销此前无声反核销（已核销额被调减），同后端 >0 口径
+  if (moneyToMicro(amount) <= 0n) throw new Error('核销金额须大于 0')
   const next = addMoney(bill.writtenOffAmount, amount)
   if (next > moneyToMicro(bill.totalAmount)) throw new Error('核销金额超过账单总额')
   const updated: BillRecord = {
@@ -1329,7 +1484,12 @@ export interface AccountCards {
 export function accountCards(balance: CustomerBalanceRecord, bills: BillRecord[]): AccountCards {
   const orderable = sumMoney([balance.balance, balance.creditLimit])
   const pending = bills
-    .filter((b) => b.customerCode === balance.customerCode && b.status === 'RECONCILED')
+    .filter(
+      (b) =>
+        b.customerCode === balance.customerCode &&
+        b.currency === balance.currency &&
+        b.status === 'RECONCILED',
+    )
     .map((b) => sumMoney([b.totalAmount, `-${b.writtenOffAmount}`]))
   return {
     balance: balance.balance,
@@ -1380,6 +1540,10 @@ export function correctRecharge(
   patch: { amount?: string; serialNo?: string | null },
 ): RechargeRecord {
   if (recharge.status !== 'PENDING') throw new Error('仅待审核充值可更正')
+  // 深挖二十八轮：更正路此前不验金额，可更正为负额后审核生成负数流水扣余额
+  if (patch.amount !== undefined && moneyToMicro(patch.amount) <= 0n) {
+    throw new Error('充值金额须大于 0')
+  }
   return {
     ...recharge,
     amount: patch.amount ?? recharge.amount,
@@ -1440,10 +1604,15 @@ export function markWarningHandled(
 
 export interface GlobalOrderRow {
   kind: 'INBOUND' | 'OUTBOUND'
+  /** 服务端单 id（real 全局订单面回读；mock 聚合无） */
+  id?: number
   code: string
   customerCode: string
   warehouseCode: string
   statusLabel: string
+  /** 出库 WMS 侧状态标签（双状态机；其余类为空） */
+  secondaryStatusLabel?: string | null
+  trackingNo?: string | null
   createdAtIso: string
   /** 多仓选仓留痕（D0018，出库行）；未启用选仓为 null */
   routingCarrier?: string | null

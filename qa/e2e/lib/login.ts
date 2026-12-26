@@ -1,5 +1,5 @@
 import { expect, type Page } from '@playwright/test';
-import { AUTH_TOKEN_STORAGE_KEY, DEVICE_ID_STORAGE_KEY, OMS_TRUSTED_DEVICE_ID } from './env';
+import { authTokenStorageKey, DEVICE_ID_STORAGE_KEY, OMS_TRUSTED_DEVICE_ID } from './env';
 import { fillByTestId } from './ui';
 
 /**
@@ -19,13 +19,13 @@ async function fillLoginForm(page: Page, end: End, account: string, password: st
 }
 
 /** 登录成功判据：离开 /login 且 sessionStorage 已落令牌（不靠文案断言）。 */
-export async function expectLoggedIn(page: Page): Promise<void> {
+export async function expectLoggedIn(page: Page, end: End): Promise<void> {
   // 三端均为 hash 路由（createWebHashHistory）：登录后 URL 形如 /login#/home，
   // 路径段恒为首访路径，判据须落在 hash 段离开 #/login（2026-12-12 首跑实测）。
   await expect(page).not.toHaveURL(/#\/login/);
   await expect
-    .poll(async () => page.evaluate((key) => window.sessionStorage.getItem(key), AUTH_TOKEN_STORAGE_KEY), {
-      message: '登录后 sessionStorage 应落 fleex-auth-token',
+    .poll(async () => page.evaluate((key) => window.sessionStorage.getItem(key), authTokenStorageKey(end)), {
+      message: '登录后 sessionStorage 应落分端令牌键 fleex-auth-token-<end>',
     })
     .not.toBeNull();
 }
@@ -33,7 +33,7 @@ export async function expectLoggedIn(page: Page): Promise<void> {
 /** OMP / WMS 员工登录（bootstrap 自举的 qaauto，两端共用）。 */
 export async function loginAsEmployee(page: Page, end: 'omp' | 'wms', account: string, password: string): Promise<void> {
   await fillLoginForm(page, end, account, password);
-  await expectLoggedIn(page);
+  await expectLoggedIn(page, end);
 }
 
 /**
@@ -53,5 +53,5 @@ export async function prepareOmsTrustedDevice(page: Page): Promise<void> {
 
 export async function loginAsOmsCustomer(page: Page, account: string, password: string): Promise<void> {
   await fillLoginForm(page, 'oms', account, password);
-  await expectLoggedIn(page);
+  await expectLoggedIn(page, 'oms');
 }

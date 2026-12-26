@@ -74,6 +74,10 @@ test.describe('第 55 轮 · OMP 公告附件上传/移除/追溯下载', () => 
     );
     try {
       await row.locator('[data-testid^="omp-announcements-row-publish-"]').click();
+      // 深挖二十八轮 §119：立即发布加二次确认，确认后才发布（断言不变）
+      await page
+        .getByTestId('omp-announcements-publish-dialog-confirm')
+        .evaluate((el) => (el as HTMLElement).click());
       await expect(row).toContainText('已发布');
       await detailBtn.click();
       await expect(page.getByTestId('omp-announcements-detail-drawer')).toBeVisible();

@@ -6,7 +6,7 @@ import type {
   OmpHomeSummary,
   WmsHomeSummary,
 } from './api'
-import { MOCK_FEE_DOCUMENTS, feeDocumentReceivableTotal } from './billing'
+import { feeDocumentReceivableTotal, sharedMockBillingState } from './billing'
 import { getMockGenericFeeState } from './generic-fee'
 import {
   MOCK_INBOUND_ORDERS,
@@ -282,7 +282,7 @@ function homeRangeLocal(scope: HomeRangeScope, query: HomeRangeLocalQuery): Home
     .sort((a, b) => a.warehouseId - b.warehouseId)
 
   const feeRows: Array<{ currency: string; amount: string }> = []
-  for (const doc of MOCK_FEE_DOCUMENTS) {
+  for (const doc of sharedMockBillingState().feeDocuments) {
     if (!inScope(doc.customerCode, doc.warehouseCode)) continue
     if (doc.businessDate < from || doc.businessDate > to) continue
     if (feeCaliber === 'INCURRED') {
