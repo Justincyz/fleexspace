@@ -21,8 +21,11 @@ import java.time.Instant;
  */
 @Entity
 @Table(name = "int_platform_connection",
+        // 深挖三十一轮：店铺全局唯一（去 customer_id）——webhook/OAuth
+        // 按（平台,店铺）全局路由，跨客户同店登记串店；应用层查重
+        // （§149）+ DB 唯一兜底，迁移草案待 Infra 定版
         uniqueConstraints = @UniqueConstraint(name = "uq_int_platform_conn_shop",
-                columnNames = {"tenant_id", "customer_id", "platform_code", "shop_code"}))
+                columnNames = {"tenant_id", "platform_code", "shop_code"}))
 public class PlatformConnection extends BaseEntity {
 
     public enum Status {

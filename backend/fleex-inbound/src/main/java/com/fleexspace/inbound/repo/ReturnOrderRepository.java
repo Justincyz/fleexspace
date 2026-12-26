@@ -51,6 +51,34 @@ public interface ReturnOrderRepository extends JpaRepository<ReturnOrder, Long> 
                                       @Param("createdTo") java.time.Instant createdTo,
                                       Pageable pageable);
 
+    /** 深挖三十四轮：WMS 退件作业台列表（仓库维度，status/keyword 可选，id 降序分页）。 */
+    @Query("select o from ReturnOrder o where o.tenantId = :tenantId"
+            + " and o.warehouseId = :warehouseId"
+            + " and (:status is null or o.status = :status)"
+            + " and (:keywordPattern is null or lower(o.docNo) like :keywordPattern escape '\\'"
+            + " or lower(coalesce(o.trackingNo, '')) like :keywordPattern escape '\\')"
+            + " order by o.id desc")
+    Page<ReturnOrder> pageForWarehouse(@Param("tenantId") Long tenantId,
+                                       @Param("warehouseId") Long warehouseId,
+                                       @Param("status") ReturnOrder.Status status,
+                                       @Param("keywordPattern") String keywordPattern,
+                                       Pageable pageable);
+
+    /** 深挖三十五轮：OMP 全局订单监管分页（租户维度，status/客户/仓库/keyword 可选，id 降序）。 */
+    @Query("select o from ReturnOrder o where o.tenantId = :tenantId"
+            + " and (:status is null or o.status = :status)"
+            + " and (:customerId is null or o.customerId = :customerId)"
+            + " and (:warehouseId is null or o.warehouseId = :warehouseId)"
+            + " and (:keywordPattern is null or lower(o.docNo) like :keywordPattern escape '\\'"
+            + " or lower(coalesce(o.trackingNo, '')) like :keywordPattern escape '\\'"
+            + ") order by o.id desc")
+    Page<ReturnOrder> pageForGlobalOrders(@Param("tenantId") Long tenantId,
+                                          @Param("status") ReturnOrder.Status status,
+                                          @Param("customerId") Long customerId,
+                                          @Param("warehouseId") Long warehouseId,
+                                          @Param("keywordPattern") String keywordPattern,
+                                          Pageable pageable);
+
     /** 深挖十轮：单据状态机变更一律经悲观行锁取单串行化（查状态→改状态→落账同临界区）。 */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select e from ReturnOrder e where e.tenantId = :tenantId and e.id = :id")

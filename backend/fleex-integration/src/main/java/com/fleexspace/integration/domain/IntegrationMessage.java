@@ -31,6 +31,10 @@ public class IntegrationMessage extends BaseEntity {
         PROCESSED,
         /** 出站待发送（含退避等待，nextRetryAt 到期可发） */
         PENDING,
+        /** 出站认领发送中（深挖三十二轮：lease-CAS 认领置此态，
+         * claimed_by/claimed_at/lease_until 记认领人/时刻/租约到期；
+         * 租约过期未回写可被接管认领，运营视图与退避等待可区分） */
+        SENDING,
         /** 出站已发送且对方 2xx 确认 */
         SENT,
         /** 对方回调端点未配置：等待配置，不重试不丢弃 */
@@ -95,6 +99,18 @@ public class IntegrationMessage extends BaseEntity {
     @Column(name = "sent_at")
     private Instant sentAt;
 
+    /** 认领人（SENDING 期有效，围栏回写/重放/放弃时清空）。 */
+    @Column(name = "claimed_by", length = 64)
+    private String claimedBy;
+
+    /** 认领时刻（SENDING 期有效）。 */
+    @Column(name = "claimed_at")
+    private Instant claimedAt;
+
+    /** 认领租约到期（SENDING 期有效；过期可接管，围栏以此比对）。 */
+    @Column(name = "lease_until")
+    private Instant leaseUntil;
+
     public Direction getDirection() { return direction; }
     public void setDirection(Direction v) { this.direction = v; }
     public Long getConnectionId() { return connectionId; }
@@ -127,4 +143,10 @@ public class IntegrationMessage extends BaseEntity {
     public void setOwnerAccount(String v) { this.ownerAccount = v; }
     public Instant getSentAt() { return sentAt; }
     public void setSentAt(Instant v) { this.sentAt = v; }
+    public String getClaimedBy() { return claimedBy; }
+    public void setClaimedBy(String v) { this.claimedBy = v; }
+    public Instant getClaimedAt() { return claimedAt; }
+    public void setClaimedAt(Instant v) { this.claimedAt = v; }
+    public Instant getLeaseUntil() { return leaseUntil; }
+    public void setLeaseUntil(Instant v) { this.leaseUntil = v; }
 }

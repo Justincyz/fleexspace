@@ -664,6 +664,16 @@ public class FreightCalculationService {
         BigDecimal amount = pctOf(base, ratePct);
         String t = "税费「" + s.getName() + "」" + rateDesc + " × 基数 " + baseDesc + " "
                 + base.toPlainString() + " = " + amount.toPlainString();
+        if (s.getPctBase() == FreightSurcharge.PercentBase.INSURED_AMOUNT
+                && base.signum() == 0) {
+            // 深挖三十三轮保险 D0005 评估落地：真实单据无保险金额录入
+            // 字段（仅试算面可录），存量启用本基数时实扣恒 0——trace
+            // 明示原因不静默（异常必有落点）；真接线口径待 Justin 定
+            // （订单保险金额字段 vs 申报价聚合，后者申报价为报关口径、
+            // 币种未定，聚合会静默改变计费，不擅自接）。
+            t += "（保险金额为 0：真实单据无录入字段，本基数实扣恒 0，"
+                    + "配置面已拦截新启用，见 backend/README §153）";
+        }
         lines.add(new CalcLine(s.getName(), LineKind.TAX, 1, amount, amount, t));
         trace.append("；").append(t);
         return amount;

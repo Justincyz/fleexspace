@@ -65,20 +65,22 @@ class DeepSweep25LeaseCapacityTest extends AbstractIntegrationTest {
         assertEquals(1, messageRepository.claimLease(msg.getId(), tid,
                 IntegrationMessage.Direction.OUTBOUND,
                 PlatformAutoConfirmService.MESSAGE_TYPE,
-                IntegrationMessage.Status.PENDING, now, lease, "op-a"));
+                IntegrationMessage.Status.PENDING, IntegrationMessage.Status.SENDING,
+                now, lease, "op-a"));
         // 租约内第二认领（调度×手动并发）恰 SKIP
         assertEquals(0, messageRepository.claimLease(msg.getId(), tid,
                 IntegrationMessage.Direction.OUTBOUND,
                 PlatformAutoConfirmService.MESSAGE_TYPE,
-                IntegrationMessage.Status.PENDING, now.plusSeconds(1),
+                IntegrationMessage.Status.PENDING, IntegrationMessage.Status.SENDING,
+                now.plusSeconds(1),
                 now.plusSeconds(301), "op-b"));
         // 陈旧围栏（错租约时刻）回写落空，不覆盖
         assertEquals(0, messageRepository.completeSentFenced(msg.getId(), tid,
-                IntegrationMessage.Status.PENDING, IntegrationMessage.Status.SENT,
+                IntegrationMessage.Status.SENDING, IntegrationMessage.Status.SENT,
                 0, now.plusSeconds(301), Instant.now(), "op-b"));
         // 正确围栏回写 SENT，attempts 自增、nextRetryAt 清空
         assertEquals(1, messageRepository.completeSentFenced(msg.getId(), tid,
-                IntegrationMessage.Status.PENDING, IntegrationMessage.Status.SENT,
+                IntegrationMessage.Status.SENDING, IntegrationMessage.Status.SENT,
                 0, lease, Instant.now(), "op-a"));
         IntegrationMessage after = messageRepository.findByTenantIdAndId(tid, msg.getId())
                 .orElseThrow();
@@ -89,7 +91,8 @@ class DeepSweep25LeaseCapacityTest extends AbstractIntegrationTest {
         assertEquals(0, messageRepository.claimLease(msg.getId(), tid,
                 IntegrationMessage.Direction.OUTBOUND,
                 PlatformAutoConfirmService.MESSAGE_TYPE,
-                IntegrationMessage.Status.PENDING, Instant.now(),
+                IntegrationMessage.Status.PENDING, IntegrationMessage.Status.SENDING,
+                Instant.now(),
                 Instant.now().plusSeconds(300), "op-a"));
     }
 
@@ -103,21 +106,25 @@ class DeepSweep25LeaseCapacityTest extends AbstractIntegrationTest {
         assertEquals(1, messageRepository.claimLease(msg.getId(), tid,
                 IntegrationMessage.Direction.OUTBOUND,
                 PlatformAutoConfirmService.MESSAGE_TYPE,
-                IntegrationMessage.Status.PENDING, now, lease, "op-a"));
+                IntegrationMessage.Status.PENDING, IntegrationMessage.Status.SENDING,
+                now, lease, "op-a"));
         // 租约过期后接管认领成功
         Instant later = lease.plusSeconds(1);
         Instant lease2 = later.plusSeconds(300);
         assertEquals(1, messageRepository.claimLease(msg.getId(), tid,
                 IntegrationMessage.Direction.OUTBOUND,
                 PlatformAutoConfirmService.MESSAGE_TYPE,
-                IntegrationMessage.Status.PENDING, later, lease2, "op-b"));
+                IntegrationMessage.Status.PENDING, IntegrationMessage.Status.SENDING,
+                later, lease2, "op-b"));
         // 原持有者陈旧回写被围栏拦截
         assertEquals(0, messageRepository.rescheduleRetryFenced(msg.getId(), tid,
-                IntegrationMessage.Status.PENDING, 0, lease,
+                IntegrationMessage.Status.SENDING, IntegrationMessage.Status.PENDING,
+                0, lease,
                 Instant.now().plusSeconds(60), "stale", Instant.now(), "op-a"));
         // 接管者退避回写成功
         assertEquals(1, messageRepository.rescheduleRetryFenced(msg.getId(), tid,
-                IntegrationMessage.Status.PENDING, 0, lease2,
+                IntegrationMessage.Status.SENDING, IntegrationMessage.Status.PENDING,
+                0, lease2,
                 Instant.now().plusSeconds(60), "boom", Instant.now(), "op-b"));
     }
 

@@ -114,6 +114,35 @@ public class PricingPlanController {
         return ApiResponse.ok(planService.getPlan(tenantId, id));
     }
 
+    public record UpdatePlanRequest(String name, BigDecimal fuelPct, Boolean clearFuelPct) {
+    }
+
+    /** 深挖三十四轮：方案本体更新（name/fuelPct，null 不变；已审核保持已审核）。 */
+    @PostMapping("/{id}")
+    public ApiResponse<PricingPlan> update(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                           @RequestHeader(value = "Authorization", required = false) String authorization,
+                                           @PathVariable Long id, @Valid @RequestBody UpdatePlanRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(planService.updatePlan(tenantId, id, req.name(), req.fuelPct(),
+                Boolean.TRUE.equals(req.clearFuelPct()), operator));
+    }
+
+    /** 深挖三十四轮：方案已挂载费用项回读（编辑页回填调整）。 */
+    @GetMapping("/{id}/fee-items")
+    public ApiResponse<List<PlanFeeItem>> feeItems(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                   @PathVariable Long id) {
+        return ApiResponse.ok(planService.listFeeItems(tenantId, id));
+    }
+
+    /** 深挖三十四轮：方案摘除费用项（未挂载明示）。 */
+    @DeleteMapping("/{id}/fee-items/{feeItemId}")
+    public ApiResponse<PlanFeeItem> detachFeeItem(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                                  @RequestHeader(value = "Authorization", required = false) String authorization,
+                                                  @PathVariable Long id, @PathVariable Long feeItemId) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(planService.detachFeeItem(tenantId, id, feeItemId, operator));
+    }
+
     @PostMapping("/{id}/approve")
     public ApiResponse<PricingPlan> approve(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id) {
         String operator = actorResolver.resolve(tenantId, authorization).account();

@@ -48,7 +48,8 @@ public class FuelRateTableService {
     @Transactional
     public FuelRateRow appendRow(Long tenantId, Long tableId, LocalDate periodFrom, LocalDate periodTo,
                                  BigDecimal ratePct, String operator) {
-        tableRepository.findByTenantIdAndId(tenantId, tableId)
+        // 深挖二十九轮：锁费率表父行后扫描重叠再插入——无锁两路同扫空窗双落重叠行。
+        tableRepository.findByTenantIdAndIdLocked(tenantId, tableId)
                 .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "燃油费率表不存在"));
         // D-20-01 同类排查：periodTo 省略 = 开放区间，服务层按迁移定案口径落哨兵值，
         // 不许直传 null 落 NOT NULL 列回 500。

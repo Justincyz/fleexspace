@@ -101,6 +101,39 @@ public class ReturnQueryService {
         return lineRepository.findByTenantIdAndReturnOrderId(tenantId, returnId);
     }
 
+    /** 深挖三十四轮：WMS 退件详情（单头 + 明细行，作业台三页签数据源）。 */
+    public record ReturnOrderDetail(ReturnOrder order, List<ReturnLine> lines) {
+    }
+
+    /**
+     * 深挖三十四轮：WMS 退件列表（仓库维度）——此前 WMS 只有动作端点、
+     * 无列表/详情读面，前三页签 real 恒演示数据。分页口径与 OMS 面一致
+     * （page 0 起、size 1~200 非法明示），keyword 命中单号/跟踪号字面子串。
+     */
+    @Transactional(readOnly = true)
+    public ReturnOrderPage pageForWarehouse(Long tenantId, Long warehouseId,
+                                            ReturnOrder.Status status, String keyword,
+                                            int page, int size) {
+        if (page < 0 || size < 1 || size > 200) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "分页参数非法：page 须 ≥ 0、size 须在 1~200 之间（收到 page=" + page + ", size=" + size + "）");
+        }
+        String keywordPattern = keyword == null || keyword.isBlank()
+                ? null : "%" + escapeLike(keyword.trim().toLowerCase()) + "%";
+        Page<ReturnOrder> result = orderRepository.pageForWarehouse(
+                tenantId, warehouseId, status, keywordPattern, PageRequest.of(page, size));
+        return new ReturnOrderPage(result.getContent(), result.getTotalElements(), page, size);
+    }
+
+    /** 深挖三十四轮：WMS 退件详情（租户维度，不存在 404 明示）。 */
+    @Transactional(readOnly = true)
+    public ReturnOrderDetail detailForTenant(Long tenantId, Long returnId) {
+        ReturnOrder order = orderRepository.findByTenantIdAndId(tenantId, returnId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "退件单不存在: " + returnId));
+        return new ReturnOrderDetail(order,
+                lineRepository.findByTenantIdAndReturnOrderId(tenantId, returnId));
+    }
+
     /** LIKE 通配符转义（深挖 §118，同 AuditService 口径）：%/_/\ 按字面匹配。 */
     private static String escapeLike(String value) {
         return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");

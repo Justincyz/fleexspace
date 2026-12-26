@@ -262,6 +262,65 @@ public class PricingPlanService {
         return savedLink;
     }
 
+    /**
+     * 深挖三十四轮：方案本体更新面（此前只有创建/审核/废弃/改期，总报价页签
+     * 编辑无端点）——name/fuelPct null 维度不变，clearFuelPct 显式清燃油；
+     * 已审核走「更新」保持已审核（TC-WP07-002），已废弃/已过期明示拒绝；
+     * 燃油负值与创建同口径拦截。客户/仓库/类型/编码不可改（改绑走新建+废弃）。
+     */
+    @Transactional
+    public PricingPlan updatePlan(Long tenantId, Long planId, String name,
+                                  BigDecimal fuelPct, boolean clearFuelPct, String operator) {
+        PricingPlan plan = getPlanForUpdate(tenantId, planId);
+        if (plan.getStatus() == PricingPlan.Status.DISCARDED
+                || plan.getStatus() == PricingPlan.Status.EXPIRED) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "已废弃/已过期方案不可更新，当前状态: " + plan.getStatus());
+        }
+        if (name != null) {
+            if (name.isBlank()) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED, "方案名称不能为空");
+            }
+            plan.setName(name.trim());
+        }
+        if (clearFuelPct) {
+            plan.setFuelPct(null);
+        } else if (fuelPct != null) {
+            if (fuelPct.signum() < 0) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "方案燃油比例不得为负: " + fuelPct.toPlainString());
+            }
+            plan.setFuelPct(fuelPct);
+        }
+        plan.setUpdatedBy(operator);
+        return saveWithAudit(tenantId, plan, operator, "PRICING_PLAN_UPDATED");
+    }
+
+    /** 深挖三十四轮：方案已挂载费用项回读面（此前只有挂载写面，编辑页无回读）。 */
+    @Transactional(readOnly = true)
+    public List<PlanFeeItem> listFeeItems(Long tenantId, Long planId) {
+        getPlan(tenantId, planId);
+        return planFeeItemRepository.findByTenantIdAndPlanId(tenantId, planId);
+    }
+
+    /** 深挖三十四轮：方案摘除费用项（与物流费解绑同口径，未挂载明示不静默成功）。 */
+    @Transactional
+    public PlanFeeItem detachFeeItem(Long tenantId, Long planId, Long feeItemId, String operator) {
+        PricingPlan plan = getPlanForUpdate(tenantId, planId);
+        if (plan.getStatus() == PricingPlan.Status.DISCARDED) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "已废弃方案不可再摘除费用项");
+        }
+        PlanFeeItem link = planFeeItemRepository
+                .findByTenantIdAndPlanIdAndFeeItemId(tenantId, planId, feeItemId)
+                .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED,
+                        "该费用项未挂载于本方案: " + feeItemId));
+        planFeeItemRepository.delete(link);
+        auditService.record(tenantId, "EMPLOYEE", operator, "PRICING_PLAN_FEE_ITEM_DETACHED",
+                "PricingPlan", String.valueOf(planId),
+                "code=" + plan.getCode() + " feeItemId=" + feeItemId);
+        return link;
+    }
+
     /** 深挖二十三轮：调整 type≠NONE 时 value 必填非负——此前 null 静默等同无调整
      * （MULTIPLY+PERCENT+null 确认路径 NPE）、负 ADD 减价/负 MULTIPLY 落负行。 */
     private void validateAdjustment(PlanFeeItem.AdjustmentType type, BigDecimal value) {

@@ -853,6 +853,21 @@ class FreightEngineTest extends AbstractBillingTest {
     }
 
     @Test
+    void deep33_tax_insuredBaseZero_traceExplicitNotSilent() {
+        // 深挖三十三轮保险 D0005 评估：真实单据无保险金额录入字段，
+        // 存量启用 INSURED_AMOUNT 基数时基数恒 0——trace 须明示原因，
+        // 不得静默按 0 计费（异常必有落点）。
+        var fx = newWarehouseFixture("F843");
+        PricingPlan plan = approvedPlan(newCustomer(), fx.warehouse(), "QS-843");
+        Freight f = kgFreightWithSurcharge(plan, "TAX43", "100");
+        taxOn(f, "保险税", "10", FreightSurcharge.PercentBase.INSURED_AMOUNT, 1);
+        var r = engine.calculate(TENANT, plan, facts("TAX43", "90210", parcelKg("0.5")));
+        assertAmount("100.0000", r.total());
+        assertTrue(r.trace().contains("保险金额为 0"), r.trace());
+        assertTrue(r.trace().contains("无录入字段"), r.trace());
+    }
+
+    @Test
     void tc041_tax_provinceTable_hitAndFallbackWithTrace() {
         var fx = newWarehouseFixture("F841");
         PricingPlan plan = approvedPlan(newCustomer(), fx.warehouse(), "QS-841");

@@ -71,8 +71,9 @@ public class ZoneSchemeService {
                 throw new BizException(ErrorCode.VALIDATION_FAILED, "分区行分区编码不能为空");
             }
         }
+        // 深挖二十九轮：更新整表替换分区行先锁方案父行串行化，防两路删旧写新并集/撞删。
         ZoneScheme scheme = schemeId == null ? new ZoneScheme()
-                : schemeRepository.findByTenantIdAndId(tenantId, schemeId)
+                : schemeRepository.findByTenantIdAndIdLocked(tenantId, schemeId)
                         .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "分区方案不存在"));
         scheme.setTenantId(tenantId);
         scheme.setName(name);
@@ -165,7 +166,9 @@ public class ZoneSchemeService {
     @Transactional
     public SaveResult importListValues(Long tenantId, Long schemeId, String zoneCode,
                                        String text, String operator) {
-        ZoneScheme scheme = schemeRepository.findByTenantIdAndId(tenantId, schemeId)
+        // 深挖二十九轮：读既有行拼整表前先锁方案行——无锁时与并发 saveScheme 交错，
+        // 拼出的行集基于旧快照回写，覆盖对方刚落的整表（lost update）。
+        ZoneScheme scheme = schemeRepository.findByTenantIdAndIdLocked(tenantId, schemeId)
                 .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "分区方案不存在"));
         List<String> values = ZoneRow.parseListValues(text == null ? null
                 : text.replaceAll("[\\t ]+", "\n"));

@@ -4,6 +4,7 @@ import com.fleexspace.billing.service.AttachmentOrphanReconcileService;
 import com.fleexspace.billing.service.CustomerCreditService;
 import com.fleexspace.billing.service.PricingPlanService;
 import com.fleexspace.billing.service.RentService;
+import com.fleexspace.billing.service.VoucherRetentionService;
 import com.fleexspace.billing.service.WarningTimeoutScanService;
 import com.fleexspace.inbound.service.ClaimService;
 import com.fleexspace.integration.service.IntegrationOutboxService;
@@ -59,6 +60,7 @@ public class ScheduledJobs {
     private final PlatformHealthService platformHealthService;
     private final AttachmentCapacityService attachmentCapacityService;
     private final AttachmentOrphanReconcileService attachmentOrphanReconcileService;
+    private final VoucherRetentionService voucherRetentionService;
 
     @Value("${fleex.scheduling.jobs.claim-expiry.enabled:true}")
     private boolean claimExpiryEnabled;
@@ -82,6 +84,8 @@ public class ScheduledJobs {
     private boolean attachmentOrphanReconcileEnabled;
     @Value("${fleex.scheduling.jobs.platform-order-rules.enabled:true}")
     private boolean platformOrderRulesEnabled;
+    @Value("${fleex.scheduling.jobs.voucher-retention.enabled:true}")
+    private boolean voucherRetentionEnabled;
 
     public ScheduledJobs(TenantRepository tenantRepository,
                          ClaimService claimService,
@@ -98,7 +102,8 @@ public class ScheduledJobs {
                          PlatformInventoryAutoPushService platformInventoryAutoPushService,
                          PlatformHealthService platformHealthService,
                          AttachmentCapacityService attachmentCapacityService,
-                         AttachmentOrphanReconcileService attachmentOrphanReconcileService) {
+                         AttachmentOrphanReconcileService attachmentOrphanReconcileService,
+                         VoucherRetentionService voucherRetentionService) {
         this.tenantRepository = tenantRepository;
         this.claimService = claimService;
         this.pricingPlanService = pricingPlanService;
@@ -115,6 +120,7 @@ public class ScheduledJobs {
         this.platformHealthService = platformHealthService;
         this.attachmentCapacityService = attachmentCapacityService;
         this.attachmentOrphanReconcileService = attachmentOrphanReconcileService;
+        this.voucherRetentionService = voucherRetentionService;
     }
 
     /** 认领单到期（创建 +30 天，WP-04 接续点）：每日 03:10 逐租户过期处理。 */
@@ -241,6 +247,23 @@ public class ScheduledJobs {
             attachmentOrphanReconcileService.reconcileConfigured(OPERATOR);
         } catch (RuntimeException e) {
             log.warn("附件孤儿对账失败", e);
+        }
+    }
+
+    /**
+     * 充值凭证保留期清理（深挖三十二轮）：默认每日 09:00 全局一轮；
+     * 保留期默认 0=关、dry-run 默认开（数值待 Justin 定），调度主
+     * 开关仍默认关（D0020）。
+     */
+    @Scheduled(cron = "${fleex.scheduling.jobs.voucher-retention.cron:0 0 9 * * *}")
+    public void cleanupVoucherRetention() {
+        if (!voucherRetentionEnabled) {
+            return;
+        }
+        try {
+            voucherRetentionService.cleanupConfigured(OPERATOR);
+        } catch (RuntimeException e) {
+            log.warn("凭证保留期清理失败", e);
         }
     }
 

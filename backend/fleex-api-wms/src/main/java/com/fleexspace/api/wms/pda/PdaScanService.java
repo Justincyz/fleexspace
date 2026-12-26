@@ -26,7 +26,10 @@ import com.fleexspace.outbound.repo.WaveOrderRepository;
 import com.fleexspace.outbound.service.ReviewService;
 import com.fleexspace.outbound.service.WaveService;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -69,6 +72,7 @@ public class PdaScanService {
     private final LocationRepository locationRepository;
     private final ZoneRepository zoneRepository;
     private final WarehouseRepository warehouseRepository;
+    private final TransactionTemplate requiresNewTx;
 
     public PdaScanService(PdaScanActionRepository actionRepository,
                           ArrivalScanService arrivalScanService, InboundService inboundService,
@@ -79,7 +83,10 @@ public class PdaScanService {
                           OutboundOrderRepository outboundOrderRepository,
                           WaveOrderRepository waveOrderRepository,
                           ProductRepository productRepository, LocationRepository locationRepository,
-                          ZoneRepository zoneRepository, WarehouseRepository warehouseRepository) {
+                          ZoneRepository zoneRepository, WarehouseRepository warehouseRepository,
+                          PlatformTransactionManager transactionManager) {
+        this.requiresNewTx = new TransactionTemplate(transactionManager);
+        this.requiresNewTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.actionRepository = actionRepository;
         this.arrivalScanService = arrivalScanService;
         this.inboundService = inboundService;
@@ -155,7 +162,13 @@ public class PdaScanService {
 
     // ---------------------------------------------------------- 动作提交 / 补传
 
-    @Transactional
+    /**
+     * 深挖二十九轮编排化：本方法不带事务。execute 在 REQUIRES_NEW 独立事务内
+     * 执行（下游服务事务并入该事务），BizException 在事务外 catch 转 REJECTED
+     * 回执；动作日志再以独立事务落库。此前 submit 全程一个事务，下游拒绝
+     * 把事务标 rollback-only，日志 save 后提交抛 UnexpectedRollbackException
+     * 变 500 且日志丢失——「每扫必有三态回执」不成立。batchSync 逐条复用本编排。
+     */
     public Receipt submit(Long tenantId, PdaDevice device, String employeeAccount, ActionCommand cmd) {
         var prior = actionRepository.findByTenantIdAndDeviceIdAndClientActionId(
                 tenantId, device.getId(), cmd.clientActionId());
@@ -165,25 +178,28 @@ public class PdaScanService {
         }
         Receipt receipt;
         try {
-            receipt = execute(tenantId, device, employeeAccount, cmd);
+            receipt = requiresNewTx.execute(status -> execute(tenantId, device, employeeAccount, cmd));
         } catch (BizException ex) {
             receipt = new Receipt(cmd.clientActionId(), Result.REJECTED, ex.getMessage(), false);
         }
-        PdaScanAction log = new PdaScanAction();
-        log.setTenantId(tenantId);
-        log.setDeviceId(device.getId());
-        log.setWarehouseId(device.getWarehouseId());
-        log.setClientActionId(cmd.clientActionId());
-        log.setAction(cmd.action());
-        log.setBarcode(cmd.barcode());
-        log.setRefId(cmd.refId());
-        log.setResult(receipt.result().name());
-        log.setMessage(receipt.message());
-        log.setEmployeeAccount(employeeAccount);
-        log.setScannedAt(cmd.scannedAt());
-        log.setCreatedBy(employeeAccount);
-        log.setUpdatedBy(employeeAccount);
-        actionRepository.save(log);
+        Receipt finalReceipt = receipt;
+        requiresNewTx.executeWithoutResult(status -> {
+            PdaScanAction log = new PdaScanAction();
+            log.setTenantId(tenantId);
+            log.setDeviceId(device.getId());
+            log.setWarehouseId(device.getWarehouseId());
+            log.setClientActionId(cmd.clientActionId());
+            log.setAction(cmd.action());
+            log.setBarcode(cmd.barcode());
+            log.setRefId(cmd.refId());
+            log.setResult(finalReceipt.result().name());
+            log.setMessage(finalReceipt.message());
+            log.setEmployeeAccount(employeeAccount);
+            log.setScannedAt(cmd.scannedAt());
+            log.setCreatedBy(employeeAccount);
+            log.setUpdatedBy(employeeAccount);
+            actionRepository.save(log);
+        });
         return receipt;
     }
 

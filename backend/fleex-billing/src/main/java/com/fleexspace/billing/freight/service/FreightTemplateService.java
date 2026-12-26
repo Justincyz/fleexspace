@@ -44,8 +44,10 @@ public class FreightTemplateService {
 
     @Transactional
     public FreightTemplate save(Long tenantId, Long templateId, TemplateInput input, String operator) {
+        // 深挖二十九轮：更新锁模板行——模板是段表/分区参数整表替换与 upsert 的共同父行，
+        // 与 BandImportService/saveZoneParam 同锁串行化。
         FreightTemplate template = templateId == null ? new FreightTemplate()
-                : templateRepository.findByTenantIdAndId(tenantId, templateId)
+                : templateRepository.findByTenantIdAndIdLocked(tenantId, templateId)
                         .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "运费模板不存在"));
         template.setTenantId(tenantId);
         template.setName(input.name());

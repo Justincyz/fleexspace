@@ -72,9 +72,11 @@ public class BandImportService {
         if (rows == null || rows.isEmpty()) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "导入行不能为空：空导入不得清空既有重量段表");
         }
+        // 深挖二十九轮：按 ownerType 锁父行（模板/物流费）后重做存在性+覆盖确认——
+        // 无锁时两路同过覆盖确认各删各写，段表并集或撞删 500。
         boolean ownerExists = ownerType == FreightBand.OwnerType.TEMPLATE
-                ? templateRepository.findByTenantIdAndId(tenantId, ownerId).isPresent()
-                : freightRepository.findByTenantIdAndId(tenantId, ownerId).isPresent();
+                ? templateRepository.findByTenantIdAndIdLocked(tenantId, ownerId).isPresent()
+                : freightRepository.findByTenantIdAndIdLocked(tenantId, ownerId).isPresent();
         if (!ownerExists) {
             throw new BizException(ErrorCode.NOT_FOUND, "重量段表归属对象不存在: " + ownerType + "/" + ownerId);
         }

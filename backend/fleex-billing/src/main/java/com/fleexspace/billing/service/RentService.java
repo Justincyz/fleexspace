@@ -140,7 +140,9 @@ public class RentService {
     @Transactional
     public RentTableSaveResult saveRentTable(Long tenantId, Long planId, PlanRentTable.InventoryType inventoryType,
                                              BigDecimal minBillableVolumeCbm, List<TierInput> tiers, String operator) {
-        PricingPlan plan = planRepository.findByTenantIdAndId(tenantId, planId)
+        // 深挖二十九轮：锁方案行串行化仓租表保存——首建 check-then-act 无锁双建两表、
+        // 整表替换无锁档集并集；方案行是首建前唯一存在的父行。
+        PricingPlan plan = planRepository.findByTenantIdAndIdLocked(tenantId, planId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "报价方案不存在: " + planId));
         if (tiers == null || tiers.isEmpty()) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "仓租表至少需要一档库龄费率");

@@ -213,6 +213,47 @@ public class FreightController {
         return ApiResponse.ok(freightService.listFreights(tenantId));
     }
 
+    public record UpdateFreightRequest(String name, String channelCode, FreightMethod method,
+                                       WeightUnit unitSystem, Integer divisor, Boolean weightCarry,
+                                       BigDecimal overageUnitPrice, BigDecimal overageMaxWeight,
+                                       com.fleexspace.billing.freight.domain.VolumetricTriggerMode volumetricTriggerMode,
+                                       BigDecimal volumetricVolumeThreshold,
+                                       BigDecimal volumetricMultipleThreshold,
+                                       BigDecimal volumetricActualThreshold,
+                                       BigDecimal carryStep, BigDecimal minBillingWeight,
+                                       Boolean clearThresholds) {
+    }
+
+    /**
+     * 深挖三十四轮：物流费本体/计费重管线更新（null 维度不变，阈值清零须
+     * clearThresholds 显式；divisor/weightCarry 原语以现值回填防省略误改）。
+     */
+    @PostMapping("/freights/{id}")
+    public ApiResponse<Freight> updateFreight(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                              @RequestHeader(value = "Authorization", required = false) String authorization,
+                                              @PathVariable Long id,
+                                              @Valid @RequestBody UpdateFreightRequest req) {
+        Freight current = freightService.get(tenantId, id);
+        Freight input = new Freight();
+        input.setName(req.name());
+        input.setChannelCode(req.channelCode());
+        input.setMethod(req.method());
+        input.setUnitSystem(req.unitSystem());
+        input.setDivisor(req.divisor() == null ? current.getDivisor() : req.divisor());
+        input.setWeightCarry(req.weightCarry() == null ? current.isWeightCarry() : req.weightCarry());
+        input.setOverageUnitPrice(req.overageUnitPrice());
+        input.setOverageMaxWeight(req.overageMaxWeight());
+        input.setVolumetricTriggerMode(req.volumetricTriggerMode());
+        input.setVolumetricVolumeThreshold(req.volumetricVolumeThreshold());
+        input.setVolumetricMultipleThreshold(req.volumetricMultipleThreshold());
+        input.setVolumetricActualThreshold(req.volumetricActualThreshold());
+        input.setCarryStep(req.carryStep());
+        input.setMinBillingWeight(req.minBillingWeight());
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(freightService.updateFreight(tenantId, id, input,
+                Boolean.TRUE.equals(req.clearThresholds()), operator));
+    }
+
     @GetMapping("/freights/{id}")
     public ApiResponse<Freight> getFreight(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id) {
         return ApiResponse.ok(freightService.get(tenantId, id));

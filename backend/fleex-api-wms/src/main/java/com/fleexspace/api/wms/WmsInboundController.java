@@ -17,6 +17,7 @@ import com.fleexspace.inbound.service.InboundService;
 import com.fleexspace.inbound.service.InboundSettingsService;
 import com.fleexspace.inbound.service.NewProductMaintenanceService;
 import com.fleexspace.inbound.service.PutawayService;
+import com.fleexspace.inbound.service.ReturnQueryService;
 import com.fleexspace.inbound.service.ReturnService;
 import com.fleexspace.inbound.service.TransshipmentGuardService;
 import com.fleexspace.masterdata.domain.Product;
@@ -57,6 +58,7 @@ public class WmsInboundController {
     private final ClaimService claimService;
     private final ClaimQueryService claimQueryService;
     private final ReturnService returnService;
+    private final ReturnQueryService returnQueryService;
     private final InboundSettingsService inboundSettingsService;
     private final TransshipmentGuardService transshipmentGuardService;
     private final WmsActorResolver actorResolver;
@@ -67,6 +69,7 @@ public class WmsInboundController {
                                 ClaimService claimService,
                                 ClaimQueryService claimQueryService,
                                 ReturnService returnService,
+                                ReturnQueryService returnQueryService,
                                 InboundSettingsService inboundSettingsService,
                                 TransshipmentGuardService transshipmentGuardService, WmsActorResolver actorResolver) {
         this.arrivalScanService = arrivalScanService;
@@ -77,6 +80,7 @@ public class WmsInboundController {
         this.claimService = claimService;
         this.claimQueryService = claimQueryService;
         this.returnService = returnService;
+        this.returnQueryService = returnQueryService;
         this.inboundSettingsService = inboundSettingsService;
         this.transshipmentGuardService = transshipmentGuardService;
         this.actorResolver = actorResolver;
@@ -285,6 +289,26 @@ public class WmsInboundController {
 
     // ---------------------------------------------------------- 退件作业
 
+    /** 深挖三十四轮：WMS 退件列表（仓库维度分页，作业台三页签数据源）。 */
+    @GetMapping("/return-orders")
+    public ApiResponse<ReturnQueryService.ReturnOrderPage> listReturnOrders(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestParam Long warehouseId,
+            @RequestParam(required = false) ReturnOrder.Status status,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "50") int size) {
+        return ApiResponse.ok(returnQueryService.pageForWarehouse(
+                tenantId, warehouseId, status, keyword, page, size));
+    }
+
+    /** 深挖三十四轮：WMS 退件详情（单头 + 明细行）。 */
+    @GetMapping("/return-orders/{id}")
+    public ApiResponse<ReturnQueryService.ReturnOrderDetail> getReturnOrder(
+            @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id) {
+        return ApiResponse.ok(returnQueryService.detailForTenant(tenantId, id));
+    }
+
     @PostMapping("/return-orders/{id}/register-arrival")
     public ApiResponse<ReturnOrder> registerArrival(@RequestHeader("X-Tenant-Id") Long tenantId,
                                                     @RequestHeader(value = "Authorization", required = false) String authorization,
@@ -322,6 +346,41 @@ public class WmsInboundController {
         String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(returnService.processGoodPart(tenantId, id, req.lineId(), req.locationId(),
                 operator));
+    }
+
+    /** 退件逐行可选库位（深挖三十五轮）：part=GOOD（默认）/DEFECTIVE，只下发本仓启用非虚拟匹配库区库位。 */
+    @GetMapping("/return-orders/{id}/lines/{lineId}/location-candidates")
+    public ApiResponse<ReturnService.LineLocationCandidates> returnLineLocationCandidates(
+            @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+            @PathVariable Long lineId,
+            @org.springframework.web.bind.annotation.RequestParam(required = false) String part) {
+        return ApiResponse.ok(returnService.locationCandidates(tenantId, id, lineId, part));
+    }
+
+    public record ProcessGoodLinesRequest(
+            @jakarta.validation.constraints.NotEmpty(message = "逐行选位清单不能为空")
+            java.util.List<ReturnService.GoodLineSelection> lines) {
+    }
+
+    /** 正品逐行选位批量上架（深挖三十五轮）：整批原子预检，任一行不合格整批拒绝。 */
+    @PostMapping("/return-orders/{id}/process-good-lines")
+    public ApiResponse<ReturnOrder> processGoodLines(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id,
+                                                     @Valid @RequestBody ProcessGoodLinesRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(returnService.processGoodLines(tenantId, id, req.lines(), operator));
+    }
+
+    public record ProcessDefectiveLinesRequest(
+            @jakarta.validation.constraints.NotEmpty(message = "逐行处置清单不能为空")
+            java.util.List<ReturnService.DefectiveLineSelection> lines) {
+    }
+
+    /** 次品逐行批量处置（深挖三十六轮）：整批原子预检，任一行不合格整批拒绝。 */
+    @PostMapping("/return-orders/{id}/process-defective-lines")
+    public ApiResponse<ReturnOrder> processDefectiveLines(@RequestHeader("X-Tenant-Id") Long tenantId, @RequestHeader(value = "Authorization", required = false) String authorization, @PathVariable Long id,
+                                                          @Valid @RequestBody ProcessDefectiveLinesRequest req) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(returnService.processDefectiveLines(tenantId, id, req.lines(), operator));
     }
 
     public record ProcessDefectiveRequest(@NotNull(message = "退货单行不能为空") Long lineId,

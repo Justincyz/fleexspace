@@ -10,7 +10,11 @@ import com.fleexspace.inbound.repo.ReturnLineRepository;
 import com.fleexspace.inbound.repo.ReturnOrderRepository;
 import com.fleexspace.inventory.domain.Inventory;
 import com.fleexspace.inventory.service.InventoryService;
+import com.fleexspace.masterdata.domain.Location;
 import com.fleexspace.masterdata.domain.Warehouse;
+import com.fleexspace.masterdata.domain.Zone;
+import com.fleexspace.masterdata.repo.LocationRepository;
+import com.fleexspace.masterdata.repo.ZoneRepository;
 import com.fleexspace.masterdata.repo.WarehouseRepository;
 import com.fleexspace.platform.domain.OmsAccount;
 import com.fleexspace.platform.service.OmsAccountService;
@@ -47,12 +51,15 @@ public class ReturnService {
     private final DispositionStateService dispositionStateService;
     private final OmsAccountService omsAccountService;
     private final RelabelWorkService relabelWorkService;
+    private final ZoneRepository zoneRepository;
+    private final LocationRepository locationRepository;
 
     public ReturnService(ReturnOrderRepository orderRepository, ReturnLineRepository lineRepository,
                          DestructionAuditRepository auditRepository, InventoryService inventoryService,
                          FeeDocumentService feeDocumentService, WarehouseRepository warehouseRepository,
                          InboundDocNoGenerator docNoGenerator, DispositionStateService dispositionStateService,
-                         OmsAccountService omsAccountService, RelabelWorkService relabelWorkService) {
+                         OmsAccountService omsAccountService, RelabelWorkService relabelWorkService,
+                         ZoneRepository zoneRepository, LocationRepository locationRepository) {
         this.orderRepository = orderRepository;
         this.lineRepository = lineRepository;
         this.auditRepository = auditRepository;
@@ -63,6 +70,8 @@ public class ReturnService {
         this.dispositionStateService = dispositionStateService;
         this.omsAccountService = omsAccountService;
         this.relabelWorkService = relabelWorkService;
+        this.zoneRepository = zoneRepository;
+        this.locationRepository = locationRepository;
     }
 
     // ---------------------------------------------------------------- 建单
@@ -240,6 +249,7 @@ public class ReturnService {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "该行有未完成的换标作业，请先完成换标作业再上架");
         }
         if (line.getCountedGoodQty() > 0) {
+            requireSelectableLocation(tenantId, order, locationId, Zone.ZoneType.POSITIVE);
             inventoryService.putaway(tenantId, new InventoryService.PutawayCommand(
                     order.getCustomerId(), order.getWarehouseId(), line.getProductId(), locationId,
                     warehouseToday(tenantId, order.getWarehouseId()), null, Inventory.Quality.POSITIVE,
@@ -250,6 +260,139 @@ public class ReturnService {
         lineRepository.save(line);
         maybeComplete(tenantId, order, operator);
         return order;
+    }
+
+
+    /** 退件逐行选位候选（深挖三十五轮）：part=GOOD 正品区 / DEFECTIVE 次品区。 */
+    public record LocationCandidate(Long locationId, String code, Long zoneId, String zoneCode,
+                                    Zone.ZoneType zoneType) {
+    }
+
+    public record LineLocationCandidates(Long returnOrderId, Long lineId, String part, int countedQty,
+                                         boolean processed, Long warehouseId,
+                                         List<LocationCandidate> candidates) {
+    }
+
+    public record GoodLineSelection(Long lineId, Long locationId) {
+    }
+
+    /**
+     * 逐行可选库位面（深挖三十五轮，承接 frontend §126「退件上架库位取目录
+     * 首个正品区，逐行选位待反馈」）：只下发本单仓库内启用、非系统虚拟、
+     * 库区类型与处置部分匹配的库位（正品→POSITIVE、次品→DEFECTIVE），
+     * 按库区/库位代码升序；带该行清点量与处置态供作业面逐行选位。
+     * 候选为空如实空列表（前端明示无可用库位，不回落首个/虚拟位）。
+     */
+    @Transactional(readOnly = true)
+    public LineLocationCandidates locationCandidates(Long tenantId, Long returnId, Long lineId, String part) {
+        ReturnOrder order = get(tenantId, returnId);
+        ReturnLine line = line(tenantId, returnId, lineId);
+        boolean defective = "DEFECTIVE".equalsIgnoreCase(part == null ? "" : part.trim());
+        if (!defective && part != null && !part.isBlank() && !"GOOD".equalsIgnoreCase(part.trim())) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "选位部分非法（GOOD/DEFECTIVE）: " + part);
+        }
+        Zone.ZoneType wanted = defective ? Zone.ZoneType.DEFECTIVE : Zone.ZoneType.POSITIVE;
+        List<LocationCandidate> candidates = new java.util.ArrayList<>();
+        for (Zone zone : zoneRepository.findByTenantIdAndWarehouseId(tenantId, order.getWarehouseId())) {
+            if (zone.getType() != wanted) {
+                continue;
+            }
+            for (Location loc : locationRepository.findByTenantIdAndZoneId(tenantId, zone.getId())) {
+                if (loc.isEnabled() && !loc.isSystemVirtual()) {
+                    candidates.add(new LocationCandidate(loc.getId(), loc.getCode(),
+                            zone.getId(), zone.getCode(), zone.getType()));
+                }
+            }
+        }
+        candidates.sort(java.util.Comparator.comparing(LocationCandidate::zoneCode)
+                .thenComparing(LocationCandidate::code));
+        return new LineLocationCandidates(order.getId(), line.getId(),
+                defective ? "DEFECTIVE" : "GOOD",
+                defective ? line.getCountedDefectiveQty() : line.getCountedGoodQty(),
+                defective ? line.isDefectiveProcessed() : line.isGoodProcessed(),
+                order.getWarehouseId(), candidates);
+    }
+
+    /**
+     * 正品逐行选位批量上架（深挖三十五轮）：一次提交多行各自选定库位，
+     * 整批原子——先全量预检（行存在/未处置/无未完成换标/库位可选/行不重复）
+     * 再逐行上架，任一行不合格整批拒绝、无一行先行处置（异常必有落点，
+     * 不留半批上架的中间态）。单行面 processGoodPart 保留兼容。
+     */
+    @Transactional
+    public ReturnOrder processGoodLines(Long tenantId, Long returnId,
+                                        List<GoodLineSelection> selections, String operator) {
+        if (selections == null || selections.isEmpty()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "逐行选位清单不能为空");
+        }
+        ReturnOrder order = getForUpdate(tenantId, returnId);
+        requireCounted(order);
+        java.util.Set<Long> seen = new java.util.HashSet<>();
+        List<ReturnLine> lines = new java.util.ArrayList<>();
+        for (GoodLineSelection sel : selections) {
+            if (sel.lineId() == null || sel.locationId() == null) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED, "逐行选位须同时给出退件行与库位");
+            }
+            if (!seen.add(sel.lineId())) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED, "逐行选位清单含重复行: " + sel.lineId());
+            }
+            ReturnLine line = line(tenantId, returnId, sel.lineId());
+            if (line.isGoodProcessed()) {
+                throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                        "正品部分已处置（行 " + sel.lineId() + "）");
+            }
+            if (relabelWorkService.hasOpenRecordForLine(tenantId, sel.lineId())) {
+                throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                        "该行有未完成的换标作业，请先完成换标作业再上架（行 " + sel.lineId() + "）");
+            }
+            if (line.getCountedGoodQty() > 0) {
+                requireSelectableLocation(tenantId, order, sel.locationId(), Zone.ZoneType.POSITIVE);
+            }
+            lines.add(line);
+        }
+        for (int i = 0; i < selections.size(); i++) {
+            ReturnLine line = lines.get(i);
+            if (line.getCountedGoodQty() > 0) {
+                inventoryService.putaway(tenantId, new InventoryService.PutawayCommand(
+                        order.getCustomerId(), order.getWarehouseId(), line.getProductId(),
+                        selections.get(i).locationId(),
+                        warehouseToday(tenantId, order.getWarehouseId()), null,
+                        Inventory.Quality.POSITIVE, line.getCountedGoodQty(),
+                        "RETURN", order.getDocNo()), operator);
+            }
+            line.setGoodProcessed(true);
+            line.setUpdatedBy(operator);
+            lineRepository.save(line);
+        }
+        maybeComplete(tenantId, order, operator);
+        return order;
+    }
+
+    /** 库位可选守卫：存在、本单仓库、启用、非系统虚拟、库区类型匹配，任一不符明示拒绝。 */
+    private void requireSelectableLocation(Long tenantId, ReturnOrder order, Long locationId,
+                                           Zone.ZoneType wanted) {
+        if (locationId == null) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "上架必须指定库位");
+        }
+        Location loc = locationRepository.findByTenantIdAndId(tenantId, locationId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "库位不存在: " + locationId));
+        Zone zone = zoneRepository.findByTenantIdAndId(tenantId, loc.getZoneId())
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "库区不存在: " + loc.getZoneId()));
+        if (!zone.getWarehouseId().equals(order.getWarehouseId())) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "库位 " + loc.getCode() + " 不在本退件单仓库内，不可上架");
+        }
+        if (!loc.isEnabled() || loc.isSystemVirtual()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "库位 " + loc.getCode() + " 已停用或为系统虚拟位，不可作业选位");
+        }
+        if (zone.getType() != wanted) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    (wanted == Zone.ZoneType.POSITIVE ? "正品部分须入正品区库位" : "次品部分须入次品区库位")
+                            + "，库位 " + loc.getCode() + " 属"
+                            + (zone.getType() == Zone.ZoneType.POSITIVE ? "正品区" : "次品区")
+                            + "，与处置部分不匹配");
+        }
     }
 
     /**
@@ -298,6 +441,11 @@ public class ReturnService {
                 if (locationId == null) {
                     throw new BizException(ErrorCode.VALIDATION_FAILED, "次品上架必须指定次品区库位");
                 }
+                // 深挖三十六轮（§155 候选面核验）：单行次品上架此前无库位可选守卫，
+                // 可入正品区/停用/虚拟/跨仓位——与正品面同守卫明示拒绝
+                if (line.getCountedDefectiveQty() > 0) {
+                    requireSelectableLocation(tenantId, order, locationId, Zone.ZoneType.DEFECTIVE);
+                }
                 if (line.getCountedDefectiveQty() > 0) {
                     inventoryService.putaway(tenantId, new InventoryService.PutawayCommand(
                             order.getCustomerId(), order.getWarehouseId(), line.getProductId(), locationId,
@@ -319,6 +467,89 @@ public class ReturnService {
         line.setUpdatedBy(operator);
         lineRepository.save(line);
         maybeComplete(tenantId, order, operator);
+        return order;
+    }
+
+    /** 次品逐行处置选择（深挖三十六轮）：每行处置状态 + 库位（上架类）/去向（返修类）。 */
+    public record DefectiveLineSelection(Long lineId, String dispositionCode,
+                                         Long locationId, String destination) {
+    }
+
+    /**
+     * 次品逐行批量处置（深挖三十六轮，§155 次品候选面接续）：整批原子——
+     * 先全量预检（行存在/未处置/无待审批销毁/处置状态适用/去向必填/
+     * 上架库位次品区可选/行不重复）再逐行执行，任一行不合格整批拒绝、
+     * 无一行先行处置。单行面 processDefectivePart 保留兼容。
+     */
+    @Transactional
+    public ReturnOrder processDefectiveLines(Long tenantId, Long returnId,
+                                             List<DefectiveLineSelection> selections,
+                                             String operator) {
+        if (selections == null || selections.isEmpty()) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "逐行处置清单不能为空");
+        }
+        ReturnOrder order = getForUpdate(tenantId, returnId);
+        requireCounted(order);
+        java.util.Set<Long> seen = new java.util.HashSet<>();
+        for (DefectiveLineSelection sel : selections) {
+            if (sel.lineId() == null) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED, "逐行处置须给出退件行");
+            }
+            if (!seen.add(sel.lineId())) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "逐行处置清单含重复行: " + sel.lineId());
+            }
+            ReturnLine line = line(tenantId, returnId, sel.lineId());
+            if (line.isDefectiveProcessed()) {
+                throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                        "次品部分已处置（行 " + sel.lineId() + "）");
+            }
+            if (!auditRepository.findByTenantIdAndReturnLineIdAndStatus(tenantId, sel.lineId(),
+                    DestructionAudit.Status.PENDING_APPROVAL).isEmpty()) {
+                throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                        "次品销毁申请待审批中，不可再走其他处置（行 " + sel.lineId() + "）");
+            }
+            if (sel.dispositionCode() == null || sel.dispositionCode().isBlank()) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "请选择次品处置状态（行 " + sel.lineId() + "）");
+            }
+            com.fleexspace.inbound.domain.DispositionState state =
+                    dispositionStateService.resolve(tenantId, sel.dispositionCode().trim());
+            if (state.getScope() != com.fleexspace.inbound.domain.DispositionState.Scope.RETURN_LINE
+                    || state.getTargetPart()
+                            != com.fleexspace.inbound.domain.DispositionState.TargetPart.DEFECTIVE) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "处置状态不适用于次品部分: " + state.getCode());
+            }
+            if (state.isDestinationRequired()
+                    && (sel.destination() == null || sel.destination().isBlank())) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "处置状态「" + state.getName() + "」必须指定去向（处置必有落点）");
+            }
+            switch (state.getActionType()) {
+                case PUTAWAY_DEFECTIVE -> {
+                    if (sel.locationId() == null) {
+                        throw new BizException(ErrorCode.VALIDATION_FAILED,
+                                "次品上架必须指定次品区库位（行 " + sel.lineId() + "）");
+                    }
+                    if (line.getCountedDefectiveQty() > 0) {
+                        requireSelectableLocation(tenantId, order, sel.locationId(),
+                                Zone.ZoneType.DEFECTIVE);
+                    }
+                }
+                case DISPOSE -> throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "弃置须走二次确认 + 审批流程（requestDestruction），不可直接处置");
+                case PUTAWAY_POSITIVE -> throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "处置状态不适用于次品部分: " + state.getCode());
+                case RETURN_TO_MERCHANT -> {
+                    // 去向已预检，执行面生成返修单号
+                }
+            }
+        }
+        for (DefectiveLineSelection sel : selections) {
+            processDefectivePart(tenantId, returnId, sel.lineId(), sel.dispositionCode(),
+                    sel.locationId(), sel.destination(), operator);
+        }
         return order;
     }
 

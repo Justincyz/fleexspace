@@ -142,11 +142,83 @@ public class FreightService {
         return freightRepository.save(freight);
     }
 
+    /**
+     * 深挖三十四轮：物流费本体/计费重管线更新面（此前只有直建/模板建，
+     * 物流费页签管线编辑无端点）——input 非 null 维度覆盖，阈值类可空参数
+     * 以 clearThresholds 显式清；保存前整组复检管线数值（与直建同校验），
+     * 父行锁串行化（与分区行替换同锁）。
+     */
+    @Transactional
+    public Freight updateFreight(Long tenantId, Long freightId, Freight input,
+                                 boolean clearThresholds, String operator) {
+        Freight freight = getLocked(tenantId, freightId);
+        if (input.getName() != null && !input.getName().isBlank()) {
+            freight.setName(input.getName().trim());
+        }
+        if (input.getChannelCode() != null && !input.getChannelCode().isBlank()) {
+            freight.setChannelCode(input.getChannelCode().trim());
+        }
+        if (input.getMethod() != null) {
+            freight.setMethod(input.getMethod());
+        }
+        if (input.getUnitSystem() != null) {
+            freight.setUnitSystem(input.getUnitSystem());
+        }
+        freight.setDivisor(input.getDivisor());
+        freight.setWeightCarry(input.isWeightCarry());
+        if (input.getVolumetricTriggerMode() != null) {
+            freight.setVolumetricTriggerMode(input.getVolumetricTriggerMode());
+        }
+        if (clearThresholds) {
+            freight.setVolumetricVolumeThreshold(null);
+            freight.setVolumetricMultipleThreshold(null);
+            freight.setVolumetricActualThreshold(null);
+            freight.setCarryStep(null);
+            freight.setMinBillingWeight(null);
+            freight.setOverageUnitPrice(null);
+            freight.setOverageMaxWeight(null);
+        } else {
+            if (input.getVolumetricVolumeThreshold() != null) {
+                freight.setVolumetricVolumeThreshold(input.getVolumetricVolumeThreshold());
+            }
+            if (input.getVolumetricMultipleThreshold() != null) {
+                freight.setVolumetricMultipleThreshold(input.getVolumetricMultipleThreshold());
+            }
+            if (input.getVolumetricActualThreshold() != null) {
+                freight.setVolumetricActualThreshold(input.getVolumetricActualThreshold());
+            }
+            if (input.getCarryStep() != null) {
+                freight.setCarryStep(input.getCarryStep());
+            }
+            if (input.getMinBillingWeight() != null) {
+                freight.setMinBillingWeight(input.getMinBillingWeight());
+            }
+            if (input.getOverageUnitPrice() != null) {
+                freight.setOverageUnitPrice(input.getOverageUnitPrice());
+            }
+            if (input.getOverageMaxWeight() != null) {
+                freight.setOverageMaxWeight(input.getOverageMaxWeight());
+            }
+        }
+        FreightParamValidator.validatePipelineParams("物流费「" + freight.getName() + "」",
+                freight.getDivisor(), freight.getOverageUnitPrice(), freight.getOverageMaxWeight(),
+                freight.getVolumetricVolumeThreshold(), freight.getVolumetricMultipleThreshold(),
+                freight.getVolumetricActualThreshold(), freight.getCarryStep(),
+                freight.getMinBillingWeight());
+        freight.setUpdatedBy(operator);
+        Freight saved = freightRepository.save(freight);
+        auditService.record(tenantId, "EMPLOYEE", operator, "FREIGHT_UPDATED",
+                "Freight", String.valueOf(saved.getId()),
+                "name=" + saved.getName() + " channelCode=" + saved.getChannelCode());
+        return saved;
+    }
+
     /** 替换物流费的分区行快照（物流费内维护分区，不回写分区方案）。 */
     @Transactional
     public SaveOutcome replaceZoneRows(Long tenantId, Long freightId,
                                        List<ZoneSchemeService.RowInput> rows, String operator) {
-        Freight freight = get(tenantId, freightId);
+        // 深挖二十九轮：分区行整表替换先锁物流费父行，防两路删旧写新并集/撞删。
+        Freight freight = getLocked(tenantId, freightId);
         freightRowRepository.deleteByTenantIdAndFreightId(tenantId, freightId);
         int sort = 0;
         for (ZoneSchemeService.RowInput input : rows) {
@@ -228,7 +300,8 @@ public class FreightService {
     /** 一键同步：以模板当前内容整体覆盖物流费快照（分区行与段表对称处理）。 */
     @Transactional
     public SaveOutcome syncFromTemplate(Long tenantId, Long freightId, String operator) {
-        Freight freight = get(tenantId, freightId);
+        // 深挖二十九轮：整体覆盖快照（分区行+段表+参数）先锁物流费父行串行化。
+        Freight freight = getLocked(tenantId, freightId);
         if (freight.getSourceTemplateId() == null) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "物流费无来源模板，无法同步");
         }
@@ -265,7 +338,9 @@ public class FreightService {
                                      List<com.fleexspace.billing.freight.domain.SurchargeWindow> windows,
                                      List<com.fleexspace.billing.freight.domain.SurchargeProvinceRate> provinceRates,
                                      String operator) {
-        Freight freight = get(tenantId, surcharge.getFreightId());
+        // 深挖二十九轮：锁物流费父行后校验（互斥组模式/calcFuel 前置均为查存量
+        // check-then-act）再插入，防两路同查空窗双落冲突附加费。
+        Freight freight = getLocked(tenantId, surcharge.getFreightId());
         validateSurcharge(tenantId, freight, surcharge, windows, provinceRates, null);
         surcharge.setTenantId(tenantId);
         surcharge.setCreatedBy(operator);
@@ -306,7 +381,10 @@ public class FreightService {
             throw new BizException(ErrorCode.VALIDATION_FAILED,
                     "附加费「" + surcharge.getName() + "」已挂载物流费不可迁挂，编辑的 freightId 须与原挂载一致");
         }
-        Freight freight = get(tenantId, surcharge.getFreightId());
+        // 深挖二十九轮：附加费行锁只串行化同一行编辑；互斥组/calcFuel 校验查的是
+        // 同物流费全部附加费，须补锁物流费父行与 saveSurcharge 同锁串行化后再校验，
+        // 否则编辑×新增并发仍可双过校验落出模式冲突组。
+        Freight freight = getLocked(tenantId, surcharge.getFreightId());
         validateSurcharge(tenantId, freight, input, windows, provinceRates, surchargeId);
         surcharge.setName(input.getName());
         surcharge.setCategory(input.getCategory());
@@ -505,7 +583,9 @@ public class FreightService {
      *  bl_plan_freight 唯一约束 (tenant, plan, freight) 的显式守卫，禁止撞库回 500）。 */
     @Transactional
     public PlanFreight attachToPlan(Long tenantId, Long planId, Long freightId, String operator) {
-        PricingPlan plan = planRepository.findByTenantIdAndId(tenantId, planId)
+        // 深挖二十九轮：先锁方案行再查挂载集——同渠道一条是 check-then-act，
+        // 无锁两路同查空集双挂同渠道两条物流费。
+        PricingPlan plan = planRepository.findByTenantIdAndIdLocked(tenantId, planId)
                 .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "报价方案不存在"));
         Freight freight = get(tenantId, freightId);
         for (PlanFreight link : planFreightRepository.findByTenantIdAndPlanId(tenantId, planId)) {
@@ -541,7 +621,8 @@ public class FreightService {
      */
     @Transactional
     public PlanFreight detachFromPlan(Long tenantId, Long planId, Long freightId, String operator) {
-        planRepository.findByTenantIdAndId(tenantId, planId)
+        // 深挖二十九轮：与 attachToPlan 同锁方案行，解绑×挂载并发不交错出双挂/误删。
+        planRepository.findByTenantIdAndIdLocked(tenantId, planId)
                 .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "报价方案不存在"));
         get(tenantId, freightId);
         PlanFreight link = planFreightRepository.findByTenantIdAndPlanId(tenantId, planId).stream()
@@ -590,7 +671,9 @@ public class FreightService {
     public FreightZoneParam saveZoneParam(Long tenantId, FreightBand.OwnerType ownerType, Long ownerId,
                                           FreightZoneParam input, String operator) {
         validateZoneParam(input);
-        assertParamOwner(tenantId, ownerType, ownerId);
+        // 深挖二十九轮：锁 owner 父行（模板/物流费）后 find-or-create——无锁两路
+        // 同查无行双建同分区参数行，计算面按单行读取口径被破坏。
+        assertParamOwnerLocked(tenantId, ownerType, ownerId);
         FreightZoneParam param = paramRepository
                 .findByTenantIdAndOwnerTypeAndOwnerIdAndZoneCode(tenantId, ownerType, ownerId, input.getZoneCode())
                 .orElseGet(FreightZoneParam::new);
@@ -624,9 +707,27 @@ public class FreightService {
         }
     }
 
+    /** 深挖二十九轮：assertParamOwner 的行锁版（写路径用，错误口径不变）。 */
+    private void assertParamOwnerLocked(Long tenantId, FreightBand.OwnerType ownerType, Long ownerId) {
+        switch (ownerType) {
+            case TEMPLATE -> templateRepository.findByTenantIdAndIdLocked(tenantId, ownerId)
+                    .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "运费模板不存在"));
+            case FREIGHT -> getLocked(tenantId, ownerId);
+        }
+    }
+
     @Transactional(readOnly = true)
     public Freight get(Long tenantId, Long freightId) {
         return freightRepository.findByTenantIdAndId(tenantId, freightId)
+                .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "物流费不存在"));
+    }
+
+    /**
+     * 深挖二十九轮：锁物流费父行——分区行/段表/分区参数整表替换与附加费
+     * check-then-act 的共同串行化点（Locked 命名纳入行锁刷新切面）。
+     */
+    private Freight getLocked(Long tenantId, Long freightId) {
+        return freightRepository.findByTenantIdAndIdLocked(tenantId, freightId)
                 .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "物流费不存在"));
     }
 

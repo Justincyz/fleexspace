@@ -461,18 +461,25 @@ public class OmpIntegrationController {
                 req == null ? null : req.resolution(), actor.account())));
     }
 
+    /**
+     * 消息视图（深挖三十三轮补认领三字段下发，§152 登记接续）：
+     * claimedBy/claimedAt/leaseUntil 仅 SENDING 认领中非空，围栏回写
+     * 后清空——前端据此区分退避等待与认领中并呈现认领人/租约到期。
+     */
     public record MessageView(Long id, String direction, Long connectionId, String messageType,
                               Long poolEntryId, Long forecastPoolEntryId, String externalRef,
                               String status,
                               String outcome, int attempts, Instant nextRetryAt,
                               String lastError, String ownerAccount, Instant sentAt,
-                              Instant createdAt) {
+                              Instant createdAt, String claimedBy, Instant claimedAt,
+                              Instant leaseUntil) {
         static MessageView of(IntegrationMessage m) {
             return new MessageView(m.getId(), m.getDirection().name(), m.getConnectionId(),
                     m.getMessageType(), m.getPoolEntryId(), m.getForecastPoolEntryId(),
                     m.getExternalRef(),
                     m.getStatus().name(), m.getOutcome(), m.getAttempts(), m.getNextRetryAt(),
-                    m.getLastError(), m.getOwnerAccount(), m.getSentAt(), m.getCreatedAt());
+                    m.getLastError(), m.getOwnerAccount(), m.getSentAt(), m.getCreatedAt(),
+                    m.getClaimedBy(), m.getClaimedAt(), m.getLeaseUntil());
         }
     }
 

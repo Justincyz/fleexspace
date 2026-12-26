@@ -81,7 +81,10 @@ public class FeeItemService {
 
     @Transactional
     public FeeItem updateFeeItem(Long tenantId, Long feeItemId, FeeItem item, List<RuleDraft> rules, String operator) {
-        FeeItem existing = getFeeItem(tenantId, feeItemId);
+        // 深挖二十九轮：规则整表替换先锁费用项父行——无锁时两路各删旧集各写新集，
+        // 终态并集双收（或删行撞乐观锁 500）；锁后后到者读到的是先行者终态再替换。
+        FeeItem existing = feeItemRepository.findByTenantIdAndIdLocked(tenantId, feeItemId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "费用项不存在: " + feeItemId));
         validate(item, rules);
         existing.setName(item.getName());
         existing.setCategory(item.getCategory());

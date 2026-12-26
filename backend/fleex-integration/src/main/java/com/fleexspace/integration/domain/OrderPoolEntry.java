@@ -161,6 +161,24 @@ public class OrderPoolEntry extends BaseEntity {
     @Column(name = "matched_rule_id")
     private Long matchedRuleId;
 
+    /**
+     * 摄入时规则匹配上下文快照 JSON（深挖三十一轮，§150 登记）：延时
+     * 规则到期应用前以此复检现行条件，条件漂移清痕+落点不静默分仓；
+     * 存量单为空维持 §150 口径（只复检状态/enabled/仓库范围）。
+     */
+    @Column(name = "rule_match_context_json", length = 8192)
+    private String ruleMatchContextJson;
+
+    /**
+     * 摄入时规则动作快照 JSON（深挖三十二轮，§151 动作漂移登记落地）：
+     * 命中即定版发货仓/渠道/面单/自动审核，延时到期按快照落动作，
+     * 摄入后改规则动作不静默改道存量单；规则停用/删除、条件漂移、
+     * 快照仓移出连接范围仍拦截清痕（安全阀）。存量单为空维持现行
+     * 规则口径。口径裁定见 backend/README §152。
+     */
+    @Column(name = "rule_action_snapshot_json", length = 1024)
+    private String ruleActionSnapshotJson;
+
     /** 延时规则运行到期时刻（摄入 + delayHours；即时规则为空）。 */
     @Column(name = "rule_due_at")
     private Instant ruleDueAt;
@@ -248,6 +266,10 @@ public class OrderPoolEntry extends BaseEntity {
     public void setPayloadJson(String v) { this.payloadJson = v; }
     public Long getMatchedRuleId() { return matchedRuleId; }
     public void setMatchedRuleId(Long v) { this.matchedRuleId = v; }
+    public String getRuleMatchContextJson() { return ruleMatchContextJson; }
+    public void setRuleMatchContextJson(String v) { this.ruleMatchContextJson = v; }
+    public String getRuleActionSnapshotJson() { return ruleActionSnapshotJson; }
+    public void setRuleActionSnapshotJson(String v) { this.ruleActionSnapshotJson = v; }
     public Instant getRuleDueAt() { return ruleDueAt; }
     public void setRuleDueAt(Instant v) { this.ruleDueAt = v; }
     public Instant getRuleAppliedAt() { return ruleAppliedAt; }
