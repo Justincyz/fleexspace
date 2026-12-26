@@ -153,7 +153,7 @@ public class IntegrationConnectionService {
     @Transactional
     public IntegrationConnection setPlatformBackingStatus(Long tenantId, Long connectionId,
                                                           IntegrationConnection.Status target, String operator) {
-        IntegrationConnection conn = get(tenantId, connectionId);
+        IntegrationConnection conn = getForUpdate(tenantId, connectionId);
         conn.setStatus(target);
         if (target == IntegrationConnection.Status.ACTIVE && conn.getApprovedAt() == null) {
             conn.setApprovedBy(operator);
@@ -191,7 +191,7 @@ public class IntegrationConnectionService {
     /** 运营审核开通：签发 AppKey/Secret + 回调签名密钥（明文仅回执一次）。 */
     @Transactional
     public CredentialIssued approve(Long tenantId, Long connectionId, String operator) {
-        IntegrationConnection conn = get(tenantId, connectionId);
+        IntegrationConnection conn = getForUpdate(tenantId, connectionId);
         if (conn.getStatus() != IntegrationConnection.Status.PENDING_REVIEW) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
                     "只有待审核连接可开通，当前状态: " + conn.getStatus());
@@ -216,7 +216,7 @@ public class IntegrationConnectionService {
     /** 轮换 secret：新旧并存过渡不支持时旧 secret 立即失效，须通知对方更新（§2.9）。 */
     @Transactional
     public CredentialIssued rotateSecret(Long tenantId, Long connectionId, String operator) {
-        IntegrationConnection conn = get(tenantId, connectionId);
+        IntegrationConnection conn = getForUpdate(tenantId, connectionId);
         if (conn.getStatus() == IntegrationConnection.Status.PENDING_REVIEW
                 || conn.getStatus() == IntegrationConnection.Status.DISABLED) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
@@ -236,7 +236,7 @@ public class IntegrationConnectionService {
     @Transactional
     public IntegrationConnection changeStatus(Long tenantId, Long connectionId,
                                               IntegrationConnection.Status target, String operator) {
-        IntegrationConnection conn = get(tenantId, connectionId);
+        IntegrationConnection conn = getForUpdate(tenantId, connectionId);
         boolean allowed = switch (conn.getStatus()) {
             case PENDING_REVIEW -> target == IntegrationConnection.Status.DISABLED;
             case ACTIVE -> target == IntegrationConnection.Status.SUSPENDED
@@ -262,7 +262,7 @@ public class IntegrationConnectionService {
     public IntegrationConnection updateSettings(Long tenantId, Long connectionId, Boolean directRelease,
                                                 String callbackUrl, List<Long> warehouseIds,
                                                 String operator) {
-        IntegrationConnection conn = get(tenantId, connectionId);
+        IntegrationConnection conn = getForUpdate(tenantId, connectionId);
         if (directRelease != null) {
             conn.setDirectRelease(directRelease);
         }
@@ -351,18 +351,47 @@ public class IntegrationConnectionService {
         List<IntegrationConnection> conns =
                 connectionRepository.findByTenantIdOrderByIdDesc(tenantId);
         for (IntegrationConnection conn : conns) {
-            String current = currentCapabilityJson(conn);
-            if (!current.equals(conn.getCapabilityJson())) {
-                conn.setCapabilityJson(current);
-                conn.setUpdatedBy("system");
-                connectionRepository.save(conn);
+            if (currentCapabilityJson(conn).equals(conn.getCapabilityJson())) {
+                continue;
+            }
+            // 深挖二十九轮：能力刷新此前拿列表快照全实体 save，可覆盖期间的
+            // 状态/凭证/设置变更；改锁行重读后按现行 authType 复算再刷新，
+            // 与变更面同锁串行化。锁后已一致则不写不审计（只认真刷新）。
+            IntegrationConnection fresh;
+            try {
+                fresh = getForUpdate(tenantId, conn.getId());
+            } catch (BizException e) {
+                continue;
+            }
+            String current = currentCapabilityJson(fresh);
+            if (!current.equals(fresh.getCapabilityJson())) {
+                fresh.setCapabilityJson(current);
+                fresh.setUpdatedBy("system");
+                connectionRepository.save(fresh);
                 auditService.record(tenantId, "SYSTEM", "system",
                         "INTEGRATION_CAPABILITY_REFRESHED", "IntegrationConnection",
-                        String.valueOf(conn.getId()),
-                        "source=" + conn.getSourceSystemCode());
+                        String.valueOf(fresh.getId()),
+                        "source=" + fresh.getSourceSystemCode());
             }
         }
         return conns;
+    }
+
+    /** 深挖二十九轮：变更面统一行锁入口（Locked 命名纳入行锁刷新切面）。 */
+    private IntegrationConnection getForUpdate(Long tenantId, Long connectionId) {
+        return connectionRepository.findByTenantIdAndIdLocked(tenantId, connectionId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                        "对接连接不存在: " + connectionId));
+    }
+
+    /**
+     * 深挖二十九轮：调用方事务内锁连接行（规则到期复检仓库范围与
+     * updateSettings 收窄范围同锁串行化）。无事务注解——参与调用方事务，
+     * 连接缺失以空返回由调用方落点，不毒化调用方事务。
+     */
+    public java.util.Optional<IntegrationConnection> findLocked(Long tenantId,
+                                                                Long connectionId) {
+        return connectionRepository.findByTenantIdAndIdLocked(tenantId, connectionId);
     }
 
     @Transactional(readOnly = true)

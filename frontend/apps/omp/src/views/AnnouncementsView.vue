@@ -13,13 +13,13 @@ import {
   announcementAttachmentFromDto,
   attachmentCapacityErrorHint,
   attachmentCapacityLocal,
-  createLocalRechargeVoucherStore,
+  sharedLocalRechargeVoucherStore,
   rechargeVoucherBytesLocal,
   announcementFromDto,
   announcementSavePayload,
   cloneAnnouncementRecord,
   createAnnouncementLocal,
-  createLocalAnnouncementAttachmentStore,
+  sharedLocalAnnouncementStore,
   createOmpAnnouncement,
   appendAnnouncementAttachment,
   createDirtyTracker,
@@ -40,7 +40,6 @@ import {
   listOmpCustomers,
   listOmpAnnouncementsLocal,
   MOCK_ANNOUNCEMENT_CUSTOMERS,
-  MOCK_ANNOUNCEMENTS,
   patrolAttachmentCapacityLocal,
   patrolOmpAttachmentCapacity,
   publishAnnouncementLocal,
@@ -60,9 +59,14 @@ import {
   sanitizeAnnouncementHtml,
   pageErrorText,
 } from '@fleex/shared'
-import { useDirtyDialogClose } from '@fleex/ui-shell'
+import { useDirtyDialogClose, useRequestSeq } from '@fleex/ui-shell'
 import { session } from '../session'
 import { useMenuGate } from '../menu-gate'
+// 深挖三十一轮：列表/详情请求序号（useRequestSeq，后发使先发失效）
+const loadCustomersSeq = useRequestSeq()
+const loadListSeq = useRequestSeq()
+const loadCapacitySeq = useRequestSeq()
+const openDetailSeq = useRequestSeq()
 
 /** 高危按钮门（D0019 B16④）：发布/废弃无公告设置节点不呈现 */
 const canHighRisk = useMenuGate('omp.system.announcements')
@@ -110,11 +114,14 @@ const customerLabel = (id: number): string => {
 }
 
 async function loadCustomers() {
+  const isCurrentLoadCustomers = loadCustomersSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!realMode) return
   try {
     const list = await listOmpCustomers(getApiClient())
+    if (!isCurrentLoadCustomers()) return
     customerOptions.value = list.map((c) => ({ id: c.id, code: c.code, name: c.name }))
   } catch (error) {
+    if (!isCurrentLoadCustomers()) return
     pageError.value = errorText(error)
   }
 }
@@ -132,10 +139,15 @@ const applied = reactive<{ status: AnnouncementStatusCode | ''; keyword: string 
   keyword: '',
 })
 const serverRows = ref<AnnouncementRecord[]>([])
-const mockRows = ref<AnnouncementRecord[]>(
-  realMode ? [] : MOCK_ANNOUNCEMENTS.map(cloneAnnouncementRecord),
-)
-const mockAttachmentStore = createLocalAnnouncementAttachmentStore(mockRows.value)
+// mock 公告仓单例（深挖三十轮）：行/附件体/nextId/巡检时刻同仓，
+// 写回 store 后同端跨页可见；三端独立 SPA 跨端不可见为 mock 限制
+const mockStore = sharedLocalAnnouncementStore()
+const mockRows = ref<AnnouncementRecord[]>(realMode ? [] : mockStore.rows)
+const mockAttachmentStore = mockStore.attachments
+function setMockRows(rows: AnnouncementRecord[]) {
+  mockRows.value = rows
+  mockStore.rows = rows
+}
 const pageError = ref('')
 
 /** el-date-picker 本地时刻字符串 → ISO Instant（后端 createdFrom/To 为 date-time） */
@@ -157,6 +169,7 @@ const rows = computed<AnnouncementRecord[]>(() => {
 })
 
 async function loadList() {
+  const isCurrentLoadList = loadListSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!realMode) {
     // mock 时间窗非法由本地规则在查询动作时回示（见 applySearch），此处仅呈现
     return
@@ -168,8 +181,10 @@ async function loadList() {
       createdFrom: toIso(createdFrom.value),
       createdTo: toIso(createdTo.value),
     })
+    if (!isCurrentLoadList()) return
     serverRows.value = list.map(announcementFromDto)
   } catch (error) {
+    if (!isCurrentLoadList()) return
     pageError.value = errorText(error)
   }
 }
@@ -203,25 +218,28 @@ function resetFilters() {
 // 附件卷容量水位（backend §114/§148，契约 OMP v1.0.47）：公告附件与
 // 充值凭证共池，已用 = 两类 READY+QUARANTINED 合计 / 阈值默认 2GiB /
 // 80% 告警水位；超限两类新上传均拒收；手动巡检达水位落审计告警 24h
-// 去重。mock 以凭证种子体积计入分项（跨页 mock 仓库不共享，登记 §118）。
+// 去重。mock 凭证走同端跨页共享单例仓（深挖二十八轮销 §118 登记；
+// 三端独立 SPA，OMS 上传跨端不可见为 mock 限制）；读水位现算不缓存。
 // ---------------------------------------------------------------------------
 
-const mockVoucherBytes = rechargeVoucherBytesLocal(createLocalRechargeVoucherStore())
+const mockVoucherBytes = () => rechargeVoucherBytesLocal(sharedLocalRechargeVoucherStore())
 const capacity = ref<AttachmentCapacityStatus | null>(
-  realMode ? null : attachmentCapacityLocal(mockRows.value, { voucherBytes: mockVoucherBytes }),
+  realMode ? null : attachmentCapacityLocal(mockRows.value, { voucherBytes: mockVoucherBytes() }),
 )
 const capacityPatrolResult = ref('')
 const capacityPatrolling = ref(false)
-let mockCapacityLastAlertAtIso: string | null = null
 
 async function loadCapacity() {
+  const isCurrentLoadCapacity = loadCapacitySeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   if (!realMode) {
-    capacity.value = attachmentCapacityLocal(mockRows.value, { voucherBytes: mockVoucherBytes })
+    capacity.value = attachmentCapacityLocal(mockRows.value, { voucherBytes: mockVoucherBytes() })
     return
   }
   try {
     capacity.value = await getOmpAttachmentCapacity(getApiClient())
+    if (!isCurrentLoadCapacity()) return
   } catch (error) {
+    if (!isCurrentLoadCapacity()) return
     pageError.value = errorText(error)
   }
 }
@@ -241,16 +259,16 @@ async function patrolCapacity() {
       const now = new Date()
       const result = patrolAttachmentCapacityLocal(mockRows.value, {
         now,
-        lastAlertAtIso: mockCapacityLastAlertAtIso,
-        voucherBytes: mockVoucherBytes,
+        lastAlertAtIso: mockStore.capacityLastAlertAtIso,
+        voucherBytes: mockVoucherBytes(),
       })
-      if (result.alertRaised) mockCapacityLastAlertAtIso = now.toISOString()
+      if (result.alertRaised) mockStore.capacityLastAlertAtIso = now.toISOString()
       capacityPatrolResult.value =
         `巡检完成：${ATTACHMENT_CAPACITY_LEVEL_LABELS[result.level]}（${result.level}），` +
         `已用 ${formatCapacitySize(result.usedBytes)} / ${formatCapacitySize(result.limitBytes)}` +
         `（${(result.usageRatio * 100).toFixed(1)}%），` +
         (result.alertRaised ? '已落容量告警' : '未落新告警（未达水位或 24h 内已告警）')
-      capacity.value = attachmentCapacityLocal(mockRows.value, { voucherBytes: mockVoucherBytes })
+      capacity.value = attachmentCapacityLocal(mockRows.value, { voucherBytes: mockVoucherBytes() })
     }
   } catch (error) {
     pageError.value = errorText(error)
@@ -274,13 +292,16 @@ const detailRow = ref<AnnouncementRecord | null>(null)
 const detailError = ref('')
 
 async function openDetail(row: AnnouncementRecord) {
+  const isCurrentOpenDetail = openDetailSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   detailError.value = ''
   detailRow.value = row
   detailVisible.value = true
   if (!realMode) return
   try {
     detailRow.value = announcementFromDto(await getOmpAnnouncement(getApiClient(), row.id))
+    if (!isCurrentOpenDetail()) return
   } catch (error) {
+    if (!isCurrentOpenDetail()) return
     detailError.value = errorText(error)
   }
 }
@@ -326,10 +347,12 @@ const isEditorFormDirty = () =>
   dirtyTracker.isDirty({ ...form, targetCustomerIds: [...form.targetCustomerIds] })
 const isEditorDirty = () => dialogVisible.value && isEditorFormDirty()
 // 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
-const { beforeClose: editorBeforeClose, requestClose: requestCloseEditor } = useDirtyDialogClose(
-  isEditorFormDirty,
-  'omp-announcements-dirty-close-dialog',
-)
+const {
+  beforeClose: editorBeforeClose,
+  saving: editorSaving,
+  runSaving: runEditorSaving,
+  requestClose: requestCloseEditor,
+} = useDirtyDialogClose(isEditorFormDirty, 'omp-announcements-dirty-close-dialog')
 let disposeUnloadGuard: (() => void) | undefined
 onMounted(() => {
   disposeUnloadGuard = guardBeforeUnload(isEditorDirty)
@@ -445,7 +468,7 @@ async function uploadPendingAttachment(pending: PendingAttachmentUpload) {
       if (!result.ok || !result.value) {
         throw new ApiError(result.code, result.message, 0)
       }
-      mockRows.value = result.value.rows
+      setMockRows(result.value.rows)
       attachment = result.value.attachment
     }
     editorAttachments.value = appendAnnouncementAttachment(editorAttachments.value, attachment)
@@ -479,7 +502,7 @@ async function removeEditorAttachment(attachment: AnnouncementAttachment) {
         attachment.id,
       )
       if (!result.ok || !result.value) throw new ApiError(result.code, result.message, 0)
-      mockRows.value = result.value.rows
+      setMockRows(result.value.rows)
     }
     editorAttachments.value = editorAttachments.value.filter((att) => att.id !== attachment.id)
     ElMessage.success(`附件已移除：${attachment.fileName}`)
@@ -530,9 +553,13 @@ function attachmentStatusTagType(
   return 'info'
 }
 
-let mockNextId = Math.max(0, ...MOCK_ANNOUNCEMENTS.map((r) => r.id)) + 1
-
-async function saveAnnouncement() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function saveAnnouncement(...args: Parameters<typeof saveAnnouncementInner>) {
+  await runEditorSaving(async () => {
+    await saveAnnouncementInner(...args)
+  })
+}
+async function saveAnnouncementInner() {
   dialogError.value = ''
   const input = {
     title: form.title,
@@ -569,7 +596,7 @@ async function saveAnnouncement() {
       const result = editingRow.value
         ? updateAnnouncementLocal(mockRows.value, editingRow.value.id, input, { nowIso })
         : createAnnouncementLocal(mockRows.value, input, {
-            nextId: mockNextId,
+            nextId: mockStore.nextId,
             nowIso,
             operator: session.result?.profile.account ?? 'omp-admin',
           })
@@ -578,9 +605,9 @@ async function saveAnnouncement() {
         return
       }
       const wasCreate = !editingRow.value
-      mockRows.value = result.value.rows
+      setMockRows(result.value.rows)
       if (wasCreate) {
-        mockNextId += 1
+        mockStore.nextId += 1
         editingRow.value = cloneAnnouncementRecord(result.value.saved)
         editorAttachments.value = []
         ElMessage.success('公告已新建（草稿），可继续上传附件')
@@ -601,6 +628,20 @@ async function saveAnnouncement() {
 // ---------------------------------------------------------------------------
 
 async function publishRow(row: AnnouncementRecord) {
+  // 深挖二十八轮：立即发布二次确认（发布即客户可见、不可直改）
+  try {
+    await confirmBox(
+      `确认立即发布公告「${row.title}」？发布后客户在 OMS 立即可见，已发布公告不能直接改内容（需废弃后新建）。`,
+      '立即发布确认',
+      {
+        type: 'warning',
+        testId: 'omp-announcements-publish-dialog',
+        confirmButtonText: '确认发布',
+      },
+    )
+  } catch {
+    return
+  }
   pageError.value = ''
   try {
     if (realMode) {
@@ -615,7 +656,7 @@ async function publishRow(row: AnnouncementRecord) {
         pageError.value = `${pageErrorText(result)}`
         return
       }
-      mockRows.value = result.value.rows
+      setMockRows(result.value.rows)
     }
     ElMessage.success('公告已发布')
   } catch (error) {
@@ -652,7 +693,7 @@ async function discardRow(row: AnnouncementRecord) {
         pageError.value = `${pageErrorText(result)}`
         return
       }
-      mockRows.value = result.value.rows
+      setMockRows(result.value.rows)
     }
     ElMessage.success('公告已废弃')
   } catch (error) {
@@ -1154,6 +1195,8 @@ function statusTagType(status: AnnouncementStatusCode): 'info' | 'success' | 'wa
         <el-button
           type="primary"
           data-testid="omp-announcements-dialog-confirm"
+          :loading="editorSaving"
+          :disabled="editorSaving"
           @click="saveAnnouncement"
         >
           保存（草稿）

@@ -16,6 +16,7 @@ import { createSessionStore } from '@fleex/ui-shell'
  */
 const store = createSessionStore({
   storageKey: 'fleex-omp-session',
+  authEnd: 'omp',
   refreshAssembly: async () => {
     if (!isRealApiMode()) return null
     const auth = getAuthToken()

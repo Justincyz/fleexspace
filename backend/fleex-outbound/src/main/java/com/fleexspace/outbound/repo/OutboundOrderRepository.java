@@ -2,6 +2,8 @@ package com.fleexspace.outbound.repo;
 
 import com.fleexspace.outbound.domain.OutboundOrder;
 import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -75,6 +77,20 @@ public interface OutboundOrderRepository extends JpaRepository<OutboundOrder, Lo
                                               @Param("warehouseIds") java.util.Collection<Long> warehouseIds,
                                               @Param("from") java.time.Instant from,
                                               @Param("toExclusive") java.time.Instant toExclusive);
+
+    /** 深挖三十五轮：OMP 全局订单监管分页（租户维度，status/客户/仓库/keyword 可选，id 降序）。 */
+    @Query("select o from OutboundOrder o where o.tenantId = :tenantId"
+            + " and (:status is null or o.omsStatus = :status)"
+            + " and (:customerId is null or o.customerId = :customerId)"
+            + " and (:warehouseId is null or o.warehouseId = :warehouseId)"
+            + " and (:keywordPattern is null or lower(o.docNo) like :keywordPattern escape '\\'"
+            + ") order by o.id desc")
+    Page<OutboundOrder> pageForGlobalOrders(@Param("tenantId") Long tenantId,
+                                            @Param("status") OutboundOrder.OmsStatus status,
+                                            @Param("customerId") Long customerId,
+                                            @Param("warehouseId") Long warehouseId,
+                                            @Param("keywordPattern") String keywordPattern,
+                                            Pageable pageable);
 
     /** 深挖十轮：单据状态机变更一律经悲观行锁取单串行化（查状态→改状态→落账同临界区）。 */
     @Lock(LockModeType.PESSIMISTIC_WRITE)

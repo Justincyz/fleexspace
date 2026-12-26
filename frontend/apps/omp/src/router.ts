@@ -24,6 +24,7 @@ const WarningRulesView = () => import('./views/WarningRulesView.vue')
 const WarningQueueView = () => import('./views/WarningQueueView.vue')
 const TasksView = () => import('./views/TasksView.vue')
 const GlobalOrdersView = () => import('./views/GlobalOrdersView.vue')
+const TicketsView = () => import('./views/TicketsView.vue')
 const InventoryProductsView = () => import('./views/InventoryProductsView.vue')
 const InventoryGlobalView = () => import('./views/InventoryGlobalView.vue')
 const OpsView = () => import('./views/OpsView.vue')
@@ -229,6 +230,7 @@ export const router = createRouter({
           component: GlobalOrdersView,
           props: { tab: 'workorders' },
         },
+        { path: '/orders/tickets', name: 'tickets', component: TicketsView },
         { path: '/:rest(.*)*', name: 'placeholder', component: PlaceholderView },
       ],
     },

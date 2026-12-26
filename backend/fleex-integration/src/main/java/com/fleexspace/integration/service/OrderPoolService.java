@@ -196,7 +196,34 @@ public class OrderPoolService {
     public PushReceipt push(IntegrationConnection conn, PushOrderCommand cmd, String rawBody) {
         String operator = "integration:" + conn.getSourceSystemCode();
         String fingerprint = CredentialCipher.fingerprint(rawBody == null ? "" : rawBody);
-        PushReceipt receipt = tx.execute(status -> ingest(conn, cmd, rawBody, fingerprint, operator));
+        PushReceipt receipt;
+        try {
+            receipt = tx.execute(status -> ingest(conn, cmd, rawBody, fingerprint, operator));
+        } catch (org.springframework.dao.DataIntegrityViolationException dup) {
+            // 深挖三十一轮双通道并发：双路同单同时摄入，先查后插双过
+            // 查重、后到者撞 inbox/池单唯一约束此前整单 500。唯一约束
+            // 冲突意味着赢家已提交——新事务重读赢家池单回 DUPLICATE
+            // 回执（内容不一致走 duplicateReceipt 冲突落点）；无池单
+            // （赢家结构拒绝只落 inbox）重跑摄入回结构化拒绝。
+            receipt = tx.execute(status -> {
+                String externalNo = cmd.externalOrderNo() == null
+                        ? "" : cmd.externalOrderNo().trim();
+                var existing = externalNo.isEmpty()
+                        ? java.util.Optional.<OrderPoolEntry>empty()
+                        : poolRepository.findByTenantIdAndConnectionIdAndExternalOrderNo(
+                                conn.getTenantId(), conn.getId(), externalNo);
+                if (existing.isEmpty() && cmd.businessIdentityKey() != null
+                        && !cmd.businessIdentityKey().isBlank()) {
+                    existing = poolRepository
+                            .findByTenantIdAndCustomerIdAndBusinessIdentityKey(
+                                    conn.getTenantId(), conn.getCustomerId(),
+                                    cmd.businessIdentityKey().trim());
+                }
+                return existing.map(e -> duplicateReceipt(conn, e, fingerprint, operator,
+                                "双通道并发同单去重，返回原单"))
+                        .orElseGet(() -> ingest(conn, cmd, rawBody, fingerprint, operator));
+            });
+        }
         // 直通放行/规则自动审核在摄入事务外执行（放行失败不回滚接单事实；
         // TC-WP10-012 自动审核与「审核成功自动提交仓库」叠加成全自动链）
         boolean autoRelease = conn.isDirectRelease();
@@ -379,6 +406,8 @@ public class OrderPoolService {
         pool.setPayloadFingerprint(fingerprint);
         pool.setPayloadJson(truncate(rawBody));
         pool.setMatchedRuleId(null);
+        pool.setRuleMatchContextJson(null);
+        pool.setRuleActionSnapshotJson(null);
         pool.setRuleDueAt(null);
         pool.setRuleAppliedAt(null);
         pool.setHoldReason(null);
@@ -428,10 +457,17 @@ public class OrderPoolService {
         // 平台订单规则引擎（TC-WP10-012）：首命中分仓/分物流/自动审核；
         // 延时规则先留痕待到期运行，等待期不因仓/渠道未定拦截（异常必有落点：
         // 池内待放行 + ruleDueAt 可见，到期应用面出清）
-        var matchedRule = ruleService.firstMatch(tenantId, conn.getCustomerId(),
-                matchContext(conn, cmd));
+        var matchCtx = matchContext(conn, cmd);
+        // 深挖三十一轮：摄入事实快照落池单，延时规则到期复检现行条件
+        String snapshotJson = ruleService.writeMatchContext(matchCtx);
+        pool.setRuleMatchContextJson(snapshotJson != null && snapshotJson.length() <= 8192
+                ? snapshotJson : null);
+        var matchedRule = ruleService.firstMatch(tenantId, conn.getCustomerId(), matchCtx);
         if (matchedRule != null) {
             pool.setMatchedRuleId(matchedRule.getId());
+            // 深挖三十二轮：动作快照摄入定版（延时到期按快照落动作，
+            // 摄入后改规则不改道存量单；停用/条件漂移仍拦截）
+            pool.setRuleActionSnapshotJson(ruleService.writeActionSnapshot(matchedRule));
             if (matchedRule.getDelayHours() > 0) {
                 pool.setRuleDueAt(Instant.now()
                         .plusSeconds(matchedRule.getDelayHours() * 3600L));
@@ -962,35 +998,74 @@ public class OrderPoolService {
         List<OrderPoolEntry> released = poolRepository.findByTenantIdAndStatusIn(tenantId,
                 List.of(OrderPoolEntry.Status.RELEASED));
         int synced = 0;
-        for (OrderPoolEntry pool : released) {
-            if (pool.getOutboundOrderId() == null) {
+        for (OrderPoolEntry snapshot : released) {
+            boolean transitioned;
+            try {
+                transitioned = Boolean.TRUE.equals(tx.execute(
+                        s -> syncShippedOne(tenantId, snapshot, operator)));
+            } catch (RuntimeException e) {
+                // 深挖二十九轮逐单隔离：单单失败只回滚本单并落异常队列，
+                // 同批其余单继续同步，不整轮陪葬。
+                raiseSyncShippedFailure(tenantId, snapshot, e, operator);
                 continue;
             }
-            OutboundOrder order = outboundOrderRepository
-                    .findByTenantIdAndId(tenantId, pool.getOutboundOrderId()).orElse(null);
-            if (order == null || order.getOmsStatus() != OutboundOrder.OmsStatus.SHIPPED) {
-                continue;
+            if (transitioned) {
+                synced++;
             }
-            OrderPoolEntry shipped = tx.execute(s -> {
-                OrderPoolEntry fresh = poolRepository.findByTenantIdAndId(tenantId, pool.getId())
-                        .orElseThrow();
-                fresh.setStatus(OrderPoolEntry.Status.SHIPPED);
-                fresh.setShippedAt(Instant.now());
-                fresh.setUpdatedBy(operator);
-                return poolRepository.save(fresh);
-            });
-            if (shipped.getSourceType()
-                    != IntegrationCanonical.SourceType.CHANNEL_STORE) {
-                // §105：平台单发货回传走自动发货确认（tracking 回平台），不重复发 ERP 回调；
-                // ERP 单维持 ORDER_SHIPPED/FEE_DETAIL_REPORTED 回调口径
-                IntegrationConnection conn = connectionService.get(tenantId,
-                        pool.getConnectionId());
-                enqueuePoolEvent(conn, shipped,
-                        IntegrationCanonical.IntegrationEventType.ORDER_SHIPPED, operator);
-            }
-            synced++;
         }
         return synced;
+    }
+
+    /**
+     * 深挖二十九轮：逐单单事务——锁池单行重读复检（仍 RELEASED、出库单
+     * 关联与快照一致、出库单确已 SHIPPED），置 SHIPPED 与 ORDER_SHIPPED
+     * 入队同事务落定。此前先提交 SHIPPED 再取连接入队，连接缺失/入队
+     * 失败即假报已出库且回传永久丢失、整批中断；现连接缺失整单回滚
+     * 保持 RELEASED，下轮巡检可重试。计数只认本事务真迁移（并发双跑
+     * 后到者锁后见 SHIPPED 不计数）。平台单（CHANNEL_STORE）发货回传
+     * 走自动发货确认（§105），本面不取连接不重复发 ERP 回调。
+     */
+    private boolean syncShippedOne(Long tenantId, OrderPoolEntry snapshot, String operator) {
+        OrderPoolEntry fresh = poolRepository.findByTenantIdAndIdLocked(tenantId, snapshot.getId())
+                .orElse(null);
+        if (fresh == null || fresh.getStatus() != OrderPoolEntry.Status.RELEASED
+                || fresh.getOutboundOrderId() == null
+                || !fresh.getOutboundOrderId().equals(snapshot.getOutboundOrderId())) {
+            return false;
+        }
+        OutboundOrder order = outboundOrderRepository
+                .findByTenantIdAndId(tenantId, fresh.getOutboundOrderId()).orElse(null);
+        if (order == null || order.getOmsStatus() != OutboundOrder.OmsStatus.SHIPPED) {
+            return false;
+        }
+        IntegrationConnection conn = fresh.getSourceType()
+                == IntegrationCanonical.SourceType.CHANNEL_STORE
+                ? null : connectionService.get(tenantId, fresh.getConnectionId());
+        fresh.setStatus(OrderPoolEntry.Status.SHIPPED);
+        fresh.setShippedAt(Instant.now());
+        fresh.setUpdatedBy(operator);
+        poolRepository.save(fresh);
+        if (conn != null) {
+            enqueuePoolEvent(conn, fresh,
+                    IntegrationCanonical.IntegrationEventType.ORDER_SHIPPED, operator);
+        }
+        return true;
+    }
+
+    private void raiseSyncShippedFailure(Long tenantId, OrderPoolEntry snapshot,
+                                         RuntimeException e, String operator) {
+        try {
+            supportService.raiseIndependent(tenantId, snapshot.getConnectionId(),
+                    snapshot.getId(), snapshot.getWarehouseId(),
+                    IntegrationExceptionRecord.Type.CALLBACK_FAILED,
+                    "出库状态同步失败（" + snapshot.getExternalOrderNo() + "）："
+                            + e.getClass().getSimpleName()
+                            + "，池单保持 RELEASED 未假报出库；出清：恢复连接/回传通道后"
+                            + "下轮巡检自动重试",
+                    operator);
+        } catch (RuntimeException ignored) {
+            // 落点本身失败不连坐同批；池单仍 RELEASED 可见，下轮巡检重试
+        }
     }
 
     /**
@@ -1123,7 +1198,8 @@ public class OrderPoolService {
     /**
      * 延时规则到期应用（TC-WP10-012）：到期未运行单逐单运行动作三件套，
      * 自动审核单随即触发放行链（校验不绕过，受阻落 RELEASE_HELD 明示）；
-     * 规则已删除/停用则清命中留痕、单留待放行等人工（不静默分仓）。
+     * 规则已删除/停用/规则仓移出连接范围则清命中留痕 + 异常落点、单留
+     * 待放行等人工（不静默分仓）。
      * customerId 为空 = 全租户（调度面），非空 = 本客户（OMS 手动面）。
      */
     public RuleApplyResult applyDueRules(Long tenantId, Long customerId, String operator) {
@@ -1133,52 +1209,215 @@ public class OrderPoolService {
         int applied = 0;
         int autoAuditAttempted = 0;
         int skipped = 0;
-        for (OrderPoolEntry entry : due) {
-            if (customerId != null && !customerId.equals(entry.getCustomerId())) {
+        for (OrderPoolEntry snapshot : due) {
+            if (customerId != null && !customerId.equals(snapshot.getCustomerId())) {
                 continue;
             }
-            var rule = ruleService.list(tenantId, entry.getCustomerId()).stream()
-                    .filter(r -> r.getId().equals(entry.getMatchedRuleId()))
-                    .findFirst().orElse(null);
-            if (rule == null || !rule.isEnabled()) {
-                tx.executeWithoutResult(s -> {
-                    OrderPoolEntry fresh = poolRepository
-                            .findByTenantIdAndId(tenantId, entry.getId()).orElseThrow();
-                    fresh.setMatchedRuleId(null);
-                    fresh.setRuleDueAt(null);
-                    fresh.setUpdatedBy(operator);
-                    poolRepository.save(fresh);
-                });
-                auditService.record(tenantId, "INTEGRATION", operator,
-                        "PLATFORM_ORDER_RULE_SKIPPED", "OrderPoolEntry",
-                        String.valueOf(entry.getId()),
-                        "ruleId=" + entry.getMatchedRuleId() + " 已删除或停用，留待人工分配");
-                skipped++;
+            RuleOutcome outcome;
+            try {
+                outcome = tx.execute(
+                        s -> applyDueRuleOne(tenantId, customerId, snapshot, operator));
+            } catch (RuntimeException e) {
+                // 逐单隔离：单单失败只回滚本单并落异常队列，同批继续
+                raiseApplyDueFailure(tenantId, snapshot, e, operator);
                 continue;
             }
-            tx.executeWithoutResult(s -> {
-                OrderPoolEntry fresh = poolRepository
-                        .findByTenantIdAndId(tenantId, entry.getId()).orElseThrow();
-                ruleService.applyActions(fresh, rule);
-                fresh.setUpdatedBy(operator);
-                poolRepository.save(fresh);
-            });
-            auditService.record(tenantId, "INTEGRATION", operator,
-                    "PLATFORM_ORDER_RULE_APPLIED", "OrderPoolEntry",
-                    String.valueOf(entry.getId()),
-                    "ruleId=" + rule.getId() + " warehouseId=" + rule.getWarehouseId()
-                            + " channel=" + rule.getChannelCode());
-            applied++;
-            if (rule.isAutoAudit()) {
-                autoAuditAttempted++;
-                try {
-                    release(tenantId, entry.getId(), operator);
-                } catch (BizException e) {
-                    // release 已落 RELEASE_HELD + 异常队列，不吞不假报
+            if (outcome == null) {
+                continue;
+            }
+            switch (outcome.kind()) {
+                case APPLIED -> {
+                    applied++;
+                    if (outcome.autoAudit()) {
+                        autoAuditAttempted++;
+                        try {
+                            release(tenantId, snapshot.getId(), operator);
+                        } catch (RuntimeException e) {
+                            // 深挖三十二轮：放行内层事务 rollback-only 时
+                            // commit 抛 UnexpectedRollbackException（非
+                            // BizException）此前穿透整批——逐单隔离口径
+                            // 扩至 RuntimeException，池单保持待放行可见、
+                            // 同批继续（release 自身落点不假报）
+                        }
+                    }
+                }
+                case SKIPPED -> skipped++;
+                case NOOP -> {
                 }
             }
         }
         return new RuleApplyResult(applied, autoAuditAttempted, skipped);
+    }
+
+    private enum RuleOutcomeKind { APPLIED, SKIPPED, NOOP }
+
+    private record RuleOutcome(RuleOutcomeKind kind, boolean autoAudit) {
+    }
+
+    /**
+     * 深挖二十九轮：逐单单事务——锁池单行重读复检（仍待放行、命中规则/
+     * 到期时刻与快照一致、未运行、确已到期），事务内锁连接行（仓库范围
+     * 复检与 updateSettings 收窄同锁串行化）+ 锁规则行重读 enabled 与
+     * 发货仓并复检规则仓在连接范围内；不符清命中痕 + 异常落点 + 审计
+     * 同事务，计数只认真落动作/真清痕（并发双跑后到者锁后见已运行或
+     * 已清痕不计数）。此前拿快照规则直接落动作：摄入后规则停用/改仓/
+     * 连接范围收窄到期仍分到范围外仓，且清痕/落动作无状态复检可覆盖
+     * 并发已放行单。
+     *
+     * <p>深挖三十一轮补齐：摄入 MatchContext 快照落列
+     * （rule_match_context_json），到期以快照复检现行条件，漂移
+     * 清痕+落点；存量无快照单维持本轮口径。
+     *
+     * <p>深挖三十二轮动作漂移口径落地（§151 登记）：动作摄入定版
+     * 快照（rule_action_snapshot_json），到期按快照落仓/渠道/面单/
+     * 自动审核，摄入后改规则不改道存量单；规则停用/删除、条件
+     * 漂移、快照仓移出连接范围仍拦截清痕。存量无动作快照单维持
+     * 现行规则口径。
+     */
+    private RuleOutcome applyDueRuleOne(Long tenantId, Long customerId,
+                                        OrderPoolEntry snapshot, String operator) {
+        OrderPoolEntry fresh = poolRepository.findByTenantIdAndIdLocked(tenantId, snapshot.getId())
+                .orElse(null);
+        if (fresh == null
+                || (customerId != null && !customerId.equals(fresh.getCustomerId()))
+                || fresh.getStatus() != OrderPoolEntry.Status.PENDING_RELEASE
+                || fresh.getRuleAppliedAt() != null
+                || !java.util.Objects.equals(fresh.getMatchedRuleId(), snapshot.getMatchedRuleId())
+                || !java.util.Objects.equals(fresh.getRuleDueAt(), snapshot.getRuleDueAt())
+                || fresh.getRuleDueAt() == null
+                || fresh.getRuleDueAt().isAfter(Instant.now())) {
+            return new RuleOutcome(RuleOutcomeKind.NOOP, false);
+        }
+        var conn = connectionService.findLocked(tenantId, fresh.getConnectionId());
+        var rule = ruleService.findLocked(tenantId, fresh.getCustomerId(),
+                fresh.getMatchedRuleId()).orElse(null);
+        String skipReason = null;
+        IntegrationExceptionRecord.Type skipType = null;
+        String driftReason = rule == null || !rule.isEnabled()
+                ? null : conditionDriftReason(fresh, rule);
+        // 深挖三十二轮动作快照：有快照按快照落动作（摄入定版），
+        // 无快照存量单维持现行规则；快照损坏清痕+落点不猜动作。
+        PlatformOrderRuleService.ActionSnapshot actionSnapshot = null;
+        boolean actionSnapshotCorrupt = false;
+        try {
+            actionSnapshot = ruleService.readActionSnapshot(
+                    fresh.getRuleActionSnapshotJson());
+        } catch (RuntimeException e) {
+            actionSnapshotCorrupt = true;
+        }
+        Long effectiveWarehouseId = actionSnapshot != null
+                ? actionSnapshot.warehouseId()
+                : rule == null ? null : rule.getWarehouseId();
+        if (conn.isEmpty()) {
+            skipType = IntegrationExceptionRecord.Type.PAIRING_MISSING;
+            skipReason = "延时规则到期应用跳过（" + fresh.getExternalOrderNo()
+                    + "）：连接不存在，规则仓范围无法复检，已清命中痕留待人工分配；"
+                    + "出清：恢复连接后人工分仓/分渠道放行";
+        } else if (rule == null || !rule.isEnabled()) {
+            skipType = IntegrationExceptionRecord.Type.RELEASE_BLOCKED;
+            skipReason = "延时规则到期应用跳过（" + fresh.getExternalOrderNo()
+                    + "）：规则已删除或停用（ruleId=" + fresh.getMatchedRuleId()
+                    + "），已清命中痕留待人工分配；出清：人工分仓/分渠道后放行";
+        } else if (driftReason != null) {
+            skipType = IntegrationExceptionRecord.Type.RELEASE_BLOCKED;
+            skipReason = driftReason;
+        } else if (actionSnapshotCorrupt) {
+            skipType = IntegrationExceptionRecord.Type.RELEASE_BLOCKED;
+            skipReason = "延时规则到期应用跳过（" + fresh.getExternalOrderNo()
+                    + "）：摄入动作快照损坏无法落动作，已清命中痕留待人工分配；"
+                    + "出清：人工分仓/分渠道后放行";
+        } else if (!connectionService.warehouseInScope(tenantId, fresh.getConnectionId(),
+                effectiveWarehouseId)) {
+            skipType = IntegrationExceptionRecord.Type.PAIRING_MISSING;
+            skipReason = "延时规则到期应用跳过（" + fresh.getExternalOrderNo()
+                    + "）：规则发货仓库不在连接范围内（warehouseId="
+                    + effectiveWarehouseId + "），已清命中痕留待人工分配；"
+                    + "出清：恢复连接仓库范围或人工分仓后放行";
+        }
+        String owner = conn.map(c -> c.getApprovedBy() == null ? operator : c.getApprovedBy())
+                .orElse(operator);
+        if (skipReason != null) {
+            Long ruleId = fresh.getMatchedRuleId();
+            fresh.setMatchedRuleId(null);
+            fresh.setRuleDueAt(null);
+            fresh.setRuleActionSnapshotJson(null);
+            fresh.setUpdatedBy(operator);
+            poolRepository.save(fresh);
+            supportService.raise(tenantId, fresh.getConnectionId(), fresh.getId(),
+                    fresh.getWarehouseId(), skipType, skipReason, owner);
+            auditService.record(tenantId, "INTEGRATION", operator,
+                    "PLATFORM_ORDER_RULE_SKIPPED", "OrderPoolEntry",
+                    String.valueOf(fresh.getId()),
+                    "ruleId=" + ruleId + " " + skipReason);
+            return new RuleOutcome(RuleOutcomeKind.SKIPPED, false);
+        }
+        boolean autoAudit;
+        String appliedWarehouse;
+        String appliedChannel;
+        if (actionSnapshot != null) {
+            ruleService.applyActionSnapshot(fresh, actionSnapshot);
+            autoAudit = actionSnapshot.autoAudit();
+            appliedWarehouse = String.valueOf(actionSnapshot.warehouseId());
+            appliedChannel = actionSnapshot.channelCode();
+        } else {
+            ruleService.applyActions(fresh, rule);
+            autoAudit = rule.isAutoAudit();
+            appliedWarehouse = String.valueOf(rule.getWarehouseId());
+            appliedChannel = rule.getChannelCode();
+        }
+        fresh.setUpdatedBy(operator);
+        poolRepository.save(fresh);
+        auditService.record(tenantId, "INTEGRATION", operator,
+                "PLATFORM_ORDER_RULE_APPLIED", "OrderPoolEntry",
+                String.valueOf(fresh.getId()),
+                "ruleId=" + rule.getId() + " warehouseId=" + appliedWarehouse
+                        + " channel=" + appliedChannel
+                        + " actionSource=" + (actionSnapshot != null
+                                ? "INGEST_SNAPSHOT" : "CURRENT_RULE"));
+        return new RuleOutcome(RuleOutcomeKind.APPLIED, autoAudit);
+    }
+
+    /**
+     * 深挖三十一轮规则条件复检：摄入快照存在时以快照复检现行条件，
+     * 不符（条件漂移）或快照损坏回跳过原因（清痕+落点）；快照为空
+     * （存量单）维持 §150 口径不复检条件。返回 null=可应用。
+     */
+    private String conditionDriftReason(OrderPoolEntry fresh,
+                                        com.fleexspace.integration.domain.PlatformOrderRule rule) {
+        if (fresh.getRuleMatchContextJson() == null
+                || fresh.getRuleMatchContextJson().isBlank()) {
+            return null;
+        }
+        PlatformOrderRuleService.MatchContext snapshot;
+        try {
+            snapshot = ruleService.readMatchContext(fresh.getRuleMatchContextJson());
+        } catch (RuntimeException e) {
+            return "延时规则到期应用跳过（" + fresh.getExternalOrderNo()
+                    + "）：摄入条件快照损坏无法复检，已清命中痕留待人工分配；"
+                    + "出清：人工分仓/分渠道后放行";
+        }
+        if (snapshot != null && !ruleService.matches(rule, snapshot)) {
+            return "延时规则到期应用跳过（" + fresh.getExternalOrderNo()
+                    + "）：规则条件摄入后已变更，摄入快照不符现行条件（ruleId="
+                    + rule.getId() + "），已清命中痕留待人工分配；"
+                    + "出清：人工分仓/分渠道后放行";
+        }
+        return null;
+    }
+
+    private void raiseApplyDueFailure(Long tenantId, OrderPoolEntry snapshot,
+                                      RuntimeException e, String operator) {
+        try {
+            supportService.raiseIndependent(tenantId, snapshot.getConnectionId(),
+                    snapshot.getId(), snapshot.getWarehouseId(),
+                    IntegrationExceptionRecord.Type.RELEASE_BLOCKED,
+                    "延时规则到期应用失败（" + snapshot.getExternalOrderNo() + "）："
+                            + e.getClass().getSimpleName()
+                            + "，池单保持待放行；出清：修复后下轮到期应用自动重试",
+                    operator);
+        } catch (RuntimeException ignored) {
+            // 落点本身失败不连坐同批；池单仍待放行可见，下轮重试
+        }
     }
 
     /** 摄入事实 → 规则匹配上下文；平台专属事实经 extAttrs 标准键透传。 */

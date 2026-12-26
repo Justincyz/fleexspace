@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { nextTick } from 'vue'
+import { resetSharedLocalPdaDeviceStore } from '@fleex/shared'
 import PdaDevicesView from '../views/PdaDevicesView.vue'
 import { mountPage, seedSession } from './helpers'
 
@@ -8,6 +9,9 @@ import { mountPage, seedSession } from './helpers'
  * 设备列表呈现、签发令牌弹窗（二维码 + 明文一次 + 过期明示）、
  * 停用经确认落状态。
  */
+// PDA 仓单例（深挖三十轮）跨用例隔离
+beforeEach(() => resetSharedLocalPdaDeviceStore())
+
 afterEach(() => {
   document.body.innerHTML = ''
 })

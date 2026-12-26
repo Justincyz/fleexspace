@@ -179,13 +179,15 @@ class DeepSweep18PlatformTest {
         pending.setNextRetryAt(Instant.now().minusSeconds(10));
         PlatformInventoryAutoPushService service = new PlatformInventoryAutoPushService(
                 repo(PlatformConnectionRepository.class,
-                        Map.of("findByTenantIdAndStatus", List.of(conn))),
+                        Map.of("findByTenantIdAndStatus", List.of(conn),
+                                "findByTenantIdAndIdLocked", Optional.of(conn))),
                 repo(PlatformSkuMappingRepository.class,
                         Map.of("findByTenantIdAndPlatformConnectionId", List.of(sku))),
                 repo(PlatformLocationMappingRepository.class,
                         Map.of("findByTenantIdAndPlatformConnectionId", List.of(loc))),
                 repo(IntegrationMessageRepository.class,
-                        Map.of("findByTenantIdAndDirectionAndStatusOrderByIdAsc", List.of(pending))),
+                        Map.of("findByTenantIdAndDirectionAndStatusAndMessageTypeOrderByIdAsc",
+                                List.of(pending))),
                 null, new RecordingSupport(), null, 60);
         service.enqueueForChange(new InventoryChangedEvent(1L, 10L, 3L, 20L, "op"));
         assertTrue(!pending.getNextRetryAt().isAfter(Instant.now().plusSeconds(5)),

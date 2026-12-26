@@ -78,6 +78,9 @@ public class PlatformAutoConfirmService {
     private final IntegrationSupportService supportService;
     private final TransactionTemplate newTx;
 
+    @jakarta.persistence.PersistenceContext
+    private jakarta.persistence.EntityManager entityManager;
+
     public PlatformAutoConfirmService(OrderPoolEntryRepository poolRepository,
                                       OrderPoolLineRepository poolLineRepository,
                                       PlatformConnectionRepository platformConnectionRepository,
@@ -224,7 +227,8 @@ public class PlatformAutoConfirmService {
             } catch (org.springframework.dao.DataIntegrityViolationException dup) {
                 String dedupKey = dedupKey(pool, conn, order, parcel, lines);
                 messageRepository.findByTenantIdAndDedupKey(tenantId, dedupKey)
-                        .filter(m -> m.getStatus() == IntegrationMessage.Status.PENDING
+                        .filter(m -> (m.getStatus() == IntegrationMessage.Status.PENDING
+                                || m.getStatus() == IntegrationMessage.Status.SENDING)
                                 && (m.getNextRetryAt() == null
                                         || !m.getNextRetryAt().isAfter(Instant.now())))
                         .ifPresent(m -> enqueuedId[0] = m.getId());
@@ -245,11 +249,17 @@ public class PlatformAutoConfirmService {
     /** 重试队列冲刷（调度 integration-dispatch 同轮）：到期 PLATFORM_SHIPMENT_CONFIRM 逐条尝试。 */
     public int dispatchDueConfirmations(Long tenantId, String operator) {
         // 深挖二十五轮：按类型过滤 + 每轮上限 200 + 逐条隔离（单条失败不陪跑）
-        List<IntegrationMessage> due = messageRepository
+        List<IntegrationMessage> due = new java.util.ArrayList<>(messageRepository
                 .findByTenantIdAndDirectionAndStatusAndMessageTypeAndNextRetryAtLessThanEqualOrderByIdAsc(
                         tenantId, IntegrationMessage.Direction.OUTBOUND,
                         IntegrationMessage.Status.PENDING, MESSAGE_TYPE, Instant.now(),
-                        org.springframework.data.domain.PageRequest.of(0, 200));
+                        org.springframework.data.domain.PageRequest.of(0, 200)));
+        // 深挖三十二轮：SENDING 租约过期接管（持有者崩溃未回写）
+        due.addAll(messageRepository
+                .findByTenantIdAndDirectionAndStatusAndMessageTypeAndNextRetryAtLessThanEqualOrderByIdAsc(
+                        tenantId, IntegrationMessage.Direction.OUTBOUND,
+                        IntegrationMessage.Status.SENDING, MESSAGE_TYPE, Instant.now(),
+                        org.springframework.data.domain.PageRequest.of(0, 200)));
         int sent = 0;
         for (IntegrationMessage msg : due) {
             try {
@@ -306,7 +316,13 @@ public class PlatformAutoConfirmService {
         }
         String dedupKey = pool.getDocNo() + ":" + MESSAGE_TYPE + ":"
                 + CredentialCipher.fingerprint(payloadJson).substring(0, 16);
-        // 深挖二十五轮注记：dedupKey() 与此处同构，冲突重读靠同键定位
+        // 深挖三十二轮：同 outbox 入队 advisory 事务锁串行化先查后插，
+        // 并发同键后到者复查命中回 null，不走撞约束异常路径（外层
+        // REQUIRES_NEW+冲突重读保留为兜底）。dedupKey() 与此处同构。
+        entityManager.createNativeQuery(
+                        "select pg_advisory_xact_lock(hashtextextended(:k, 0))")
+                .setParameter("k", "outbox:" + tenantId + ":" + dedupKey)
+                .getSingleResult();
         if (messageRepository.findByTenantIdAndDedupKey(tenantId, dedupKey).isPresent()) {
             return null;
         }
@@ -342,7 +358,8 @@ public class PlatformAutoConfirmService {
         Instant leaseUntil = now.plusSeconds(LEASE_SECONDS);
         int claimed = messageRepository.claimLease(messageId, tenantId,
                 IntegrationMessage.Direction.OUTBOUND, MESSAGE_TYPE,
-                IntegrationMessage.Status.PENDING, now, leaseUntil, operator);
+                IntegrationMessage.Status.PENDING, IntegrationMessage.Status.SENDING,
+                now, leaseUntil, operator);
         if (claimed == 0) {
             return "SKIP";
         }
@@ -370,7 +387,7 @@ public class PlatformAutoConfirmService {
                     operator);
             if (run.getStatus() == PlatformSyncRun.Status.SUCCEEDED) {
                 int updated = messageRepository.completeSentFenced(messageId, tenantId,
-                        IntegrationMessage.Status.PENDING, IntegrationMessage.Status.SENT,
+                        IntegrationMessage.Status.SENDING, IntegrationMessage.Status.SENT,
                         snapshotAttempts, leaseUntil, Instant.now(), operator);
                 if (updated == 0) {
                     log.warn("发货确认成功但围栏回写落空（租约被接管/状态被改）"
@@ -393,7 +410,7 @@ public class PlatformAutoConfirmService {
                 : error.length() > 1024 ? error.substring(0, 1024) : error;
         if (attempts >= MAX_ATTEMPTS) {
             int updated = messageRepository.markDeadFenced(msg.getId(), tenantId,
-                    IntegrationMessage.Status.PENDING, IntegrationMessage.Status.DEAD_LETTER,
+                    IntegrationMessage.Status.SENDING, IntegrationMessage.Status.DEAD_LETTER,
                     snapshotAttempts, leaseUntil, lastError, Instant.now(), operator);
             if (updated == 0) {
                 return "LEASE_LOST";
@@ -408,7 +425,8 @@ public class PlatformAutoConfirmService {
         }
         long backoffSeconds = Math.min(30L << Math.min(attempts, 6), 3600L);
         int updated = messageRepository.rescheduleRetryFenced(msg.getId(), tenantId,
-                IntegrationMessage.Status.PENDING, snapshotAttempts, leaseUntil,
+                IntegrationMessage.Status.SENDING, IntegrationMessage.Status.PENDING,
+                snapshotAttempts, leaseUntil,
                 Instant.now().plusSeconds(backoffSeconds), lastError, Instant.now(), operator);
         return updated == 0 ? "LEASE_LOST" : "RETRY";
     }

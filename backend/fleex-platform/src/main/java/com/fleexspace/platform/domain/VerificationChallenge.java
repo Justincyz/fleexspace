@@ -46,6 +46,10 @@ public class VerificationChallenge extends BaseEntity {
     @Column(name = "expires_at", nullable = false)
     private Instant expiresAt;
 
+    /** 错码累计次数（深挖二十九轮）：达 5 次置 EXPIRED，防在线爆破 6 位码。 */
+    @Column(name = "attempt_count", nullable = false)
+    private int attemptCount = 0;
+
     public Long getAccountId() { return accountId; }
     public void setAccountId(Long accountId) { this.accountId = accountId; }
     public String getDeviceId() { return deviceId; }
@@ -60,4 +64,6 @@ public class VerificationChallenge extends BaseEntity {
     public void setStatus(Status status) { this.status = status; }
     public Instant getExpiresAt() { return expiresAt; }
     public void setExpiresAt(Instant expiresAt) { this.expiresAt = expiresAt; }
+    public int getAttemptCount() { return attemptCount; }
+    public void setAttemptCount(int attemptCount) { this.attemptCount = attemptCount; }
 }

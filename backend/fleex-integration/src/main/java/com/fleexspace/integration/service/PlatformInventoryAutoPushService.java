@@ -42,6 +42,8 @@ public class PlatformInventoryAutoPushService {
     public static final String MESSAGE_TYPE = "PLATFORM_INVENTORY_PUSH";
     static final int MAX_ATTEMPTS = 8;
 
+    private static final org.slf4j.Logger log =
+            org.slf4j.LoggerFactory.getLogger(PlatformInventoryAutoPushService.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final PlatformConnectionRepository connectionRepository;
@@ -132,34 +134,57 @@ public class PlatformInventoryAutoPushService {
     /**
      * 防抖合并入队：同连接已有 PENDING 回写消息则合并（不新增、到期时间
      * 顺延至本变动后一个防抖窗口，执行时读最新量）；无则新入队。
+     * 深挖三十一轮：逐连接先锁平台连接行再查重合并——此前先查后插
+     * 无锁，并发变动双落 PENDING（防抖失效、平台双写）；认领中
+     * （LEASE_CLAIMED）消息不顺延租约（执行读最新量，顺延只会破围栏）。
      *
      * @return 本次新入队条数（合并命中不计）
      */
+    @org.springframework.transaction.annotation.Transactional
     public int enqueueForChange(InventoryChangedEvent event) {
         int enqueued = 0;
         Instant due = Instant.now().plusSeconds(debounceSeconds);
-        for (PlatformConnection conn : targetConnections(event)) {
+        // 锁序恒按连接 id 升序，防多连接并发合并死锁
+        var targets = new java.util.ArrayList<>(targetConnections(event));
+        targets.sort(java.util.Comparator.comparing(PlatformConnection::getId));
+        for (PlatformConnection target : targets) {
+            PlatformConnection conn = connectionRepository
+                    .findByTenantIdAndIdLocked(event.tenantId(), target.getId())
+                    .orElse(target);
             String dedupPrefix = MESSAGE_TYPE + ":" + conn.getId() + ":";
-            var pending = messageRepository
-                    .findByTenantIdAndDirectionAndStatusOrderByIdAsc(event.tenantId(),
-                            IntegrationMessage.Direction.OUTBOUND,
-                            IntegrationMessage.Status.PENDING)
-                    .stream()
-                    .filter(m -> MESSAGE_TYPE.equals(m.getMessageType())
-                            && m.getDedupKey() != null
+            // 深挖三十二轮：合并面含 SENDING（认领中执行读最新量，
+            // 新变动合并不另落 PENDING；此前 LEASE_CLAIMED 标记同口径）
+            var pending = java.util.stream.Stream.concat(
+                            messageRepository
+                                    .findByTenantIdAndDirectionAndStatusAndMessageTypeOrderByIdAsc(
+                                            event.tenantId(),
+                                            IntegrationMessage.Direction.OUTBOUND,
+                                            IntegrationMessage.Status.PENDING, MESSAGE_TYPE)
+                                    .stream(),
+                            messageRepository
+                                    .findByTenantIdAndDirectionAndStatusAndMessageTypeOrderByIdAsc(
+                                            event.tenantId(),
+                                            IntegrationMessage.Direction.OUTBOUND,
+                                            IntegrationMessage.Status.SENDING, MESSAGE_TYPE)
+                                    .stream())
+                    .filter(m -> m.getDedupKey() != null
                             && m.getDedupKey().startsWith(dedupPrefix))
                     .findFirst();
             if (pending.isPresent()) {
                 IntegrationMessage msg = pending.get();
-                // 深挖十八轮：防抖顺延加最大等待上限（入队起 10 个防抖窗口）——
-                // 持续变动此前可无限顺延，平台库存长期陈旧且无异常行
-                Instant cap = msg.getCreatedAt() == null ? due
-                        : msg.getCreatedAt().plusSeconds(Math.max(debounceSeconds * 10, debounceSeconds));
-                Instant cappedDue = due.isAfter(cap) ? cap : due;
-                if (msg.getNextRetryAt() == null || msg.getNextRetryAt().isBefore(cappedDue)) {
-                    msg.setNextRetryAt(cappedDue);
-                    msg.setUpdatedBy(event.operator());
-                    messageRepository.save(msg);
+                if (msg.getStatus() != IntegrationMessage.Status.SENDING) {
+                    // 深挖十八轮：防抖顺延加最大等待上限（入队起 10 个防抖窗口）——
+                    // 持续变动此前可无限顺延，平台库存长期陈旧且无异常行
+                    Instant cap = msg.getCreatedAt() == null ? due
+                            : msg.getCreatedAt().plusSeconds(
+                                    Math.max(debounceSeconds * 10, debounceSeconds));
+                    Instant cappedDue = due.isAfter(cap) ? cap : due;
+                    if (msg.getNextRetryAt() == null
+                            || msg.getNextRetryAt().isBefore(cappedDue)) {
+                        msg.setNextRetryAt(cappedDue);
+                        msg.setUpdatedBy(event.operator());
+                        messageRepository.save(msg);
+                    }
                 }
                 continue;
             }
@@ -197,77 +222,114 @@ public class PlatformInventoryAutoPushService {
 
     /** 到期回写冲刷（调度/手动 dispatch 同轮）：逐条整店回写最新量。 */
     public int dispatchDueInventoryPushes(Long tenantId, String operator) {
-        List<IntegrationMessage> due = messageRepository
-                .findByTenantIdAndDirectionAndStatusAndNextRetryAtLessThanEqualOrderByIdAsc(
+        // 深挖三十一轮：按类型过滤 + 每轮上限 200 + 逐条隔离（同 §148）
+        List<IntegrationMessage> due = new java.util.ArrayList<>(messageRepository
+                .findByTenantIdAndDirectionAndStatusAndMessageTypeAndNextRetryAtLessThanEqualOrderByIdAsc(
                         tenantId, IntegrationMessage.Direction.OUTBOUND,
-                        IntegrationMessage.Status.PENDING, Instant.now())
-                .stream().filter(m -> MESSAGE_TYPE.equals(m.getMessageType())).toList();
+                        IntegrationMessage.Status.PENDING, MESSAGE_TYPE, Instant.now(),
+                        org.springframework.data.domain.PageRequest.of(0, 200)));
+        // 深挖三十二轮：SENDING 租约过期接管（持有者崩溃未回写）
+        due.addAll(messageRepository
+                .findByTenantIdAndDirectionAndStatusAndMessageTypeAndNextRetryAtLessThanEqualOrderByIdAsc(
+                        tenantId, IntegrationMessage.Direction.OUTBOUND,
+                        IntegrationMessage.Status.SENDING, MESSAGE_TYPE, Instant.now(),
+                        org.springframework.data.domain.PageRequest.of(0, 200)));
         int sent = 0;
         for (IntegrationMessage msg : due) {
-            if ("SENT".equals(attempt(tenantId, msg.getId(), operator))) {
-                sent++;
+            try {
+                if ("SENT".equals(attempt(tenantId, msg.getId(), operator))) {
+                    sent++;
+                }
+            } catch (RuntimeException e) {
+                log.error("到期库存回写冲刷单条失败 tenantId={} messageId={} error={}",
+                        tenantId, msg.getId(), describe(e));
             }
         }
         return sent;
     }
 
-    /** 单条尝试：成功/已停用 SKIPPED 均出清；失败退避重试 + 异常落点。 */
+    /** 租约时长同 §148：整店回写多 SKU 串行调用，5 分钟充足。 */
+    static final long LEASE_SECONDS = 300;
+
+    /**
+     * 单条尝试（深挖三十一轮 lease-CAS 整包，同 §148 口径）：先原子
+     * 认领再事务外整店回写，最后带围栏回写；成功/已停用 SKIPPED 均
+     * 出清，失败退避重试 + 异常落点（围栏命中才落，防双落）。
+     * 此前无认领：调度+手动并发双冲刷双写平台、attempts 丢更新。
+     */
     String attempt(Long tenantId, Long messageId, String operator) {
-        IntegrationMessage msg = messageRepository.findByTenantIdAndId(tenantId, messageId)
-                .orElse(null);
-        if (msg == null || msg.getStatus() == IntegrationMessage.Status.SENT
-                || msg.getStatus() == IntegrationMessage.Status.DEAD_LETTER
-                || msg.getStatus() == IntegrationMessage.Status.ABANDONED) {
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        Instant leaseUntil = now.plusSeconds(LEASE_SECONDS);
+        int claimed = messageRepository.claimLease(messageId, tenantId,
+                IntegrationMessage.Direction.OUTBOUND, MESSAGE_TYPE,
+                IntegrationMessage.Status.PENDING, IntegrationMessage.Status.SENDING,
+                now, leaseUntil, operator);
+        if (claimed == 0) {
             return "SKIP";
         }
+        IntegrationMessage msg = messageRepository.findByTenantIdAndId(tenantId, messageId)
+                .orElse(null);
+        if (msg == null) {
+            return "SKIP";
+        }
+        int snapshotAttempts = msg.getAttempts();
         try {
             JsonNode p = MAPPER.readTree(msg.getPayloadJson());
             PlatformSyncRun run = platformSyncService.pushInventory(tenantId,
                     p.path("platformConnectionId").asLong(), operator);
             if (run.getStatus() == PlatformSyncRun.Status.SUCCEEDED
                     || run.getStatus() == PlatformSyncRun.Status.SKIPPED) {
-                msg.setStatus(IntegrationMessage.Status.SENT);
-                msg.setSentAt(Instant.now());
-                msg.setAttempts(msg.getAttempts() + 1);
-                msg.setLastError(null);
-                msg.setOutcome("INVENTORY_PUSHED_" + run.getStatus().name());
-                msg.setUpdatedBy(operator);
-                messageRepository.save(msg);
-                return "SENT";
+                int updated = messageRepository.completeSentFencedOutcome(messageId, tenantId,
+                        IntegrationMessage.Status.SENDING, IntegrationMessage.Status.SENT,
+                        snapshotAttempts, leaseUntil,
+                        "INVENTORY_PUSHED_" + run.getStatus().name(),
+                        Instant.now(), operator);
+                return updated == 0 ? "LEASE_LOST" : "SENT";
             }
-            return retryOrDead(tenantId, msg,
+            return retryOrDead(tenantId, msg, snapshotAttempts, leaseUntil,
                     "库存自动回写未全成功（" + run.getStatus()
                             + (run.getErrorMessage() == null ? "" : ": " + run.getErrorMessage())
                             + "）", operator);
         } catch (Exception e) {
-            return retryOrDead(tenantId, msg, "库存自动回写异常: " + describe(e), operator);
+            return retryOrDead(tenantId, msg, snapshotAttempts, leaseUntil,
+                    "库存自动回写异常: " + describe(e), operator);
         }
     }
 
-    private String retryOrDead(Long tenantId, IntegrationMessage msg, String error,
-                               String operator) {
-        int attempts = msg.getAttempts() + 1;
-        msg.setAttempts(attempts);
-        msg.setLastError(error == null ? null
-                : error.length() > 1024 ? error.substring(0, 1024) : error);
-        // 每次失败落接口异常队列（绑 backing 连接），不静默（异常必有落点）
-        supportService.raiseIndependent(tenantId, msg.getConnectionId(), null, null,
-                IntegrationExceptionRecord.Type.CALLBACK_FAILED,
-                "库存回写失败待重试（" + msg.getExternalRef() + "，第 " + attempts
-                        + " 次）: " + error, operator);
+    private String retryOrDead(Long tenantId, IntegrationMessage msg, int snapshotAttempts,
+                               Instant leaseUntil, String error, String operator) {
+        int attempts = snapshotAttempts + 1;
+        String lastError = error == null ? null
+                : error.length() > 1024 ? error.substring(0, 1024) : error;
         if (attempts >= MAX_ATTEMPTS) {
-            msg.setStatus(IntegrationMessage.Status.DEAD_LETTER);
-            msg.setUpdatedBy(operator);
-            messageRepository.save(msg);
+            int updated = messageRepository.markDeadFenced(msg.getId(), tenantId,
+                    IntegrationMessage.Status.SENDING, IntegrationMessage.Status.DEAD_LETTER,
+                    snapshotAttempts, leaseUntil, lastError, Instant.now(), operator);
+            if (updated == 0) {
+                return "LEASE_LOST";
+            }
+            supportService.raiseIndependent(tenantId, msg.getConnectionId(), null, null,
+                    IntegrationExceptionRecord.Type.CALLBACK_FAILED,
+                    "库存回写失败待重试（" + msg.getExternalRef() + "，第 " + attempts
+                            + " 次）: " + error, operator);
             supportService.raiseIndependent(tenantId, msg.getConnectionId(), null, null,
                     IntegrationExceptionRecord.Type.DEAD_LETTER,
                     "库存回写死信（" + msg.getExternalRef() + "）: " + error, operator);
             return "DEAD";
         }
         long backoffSeconds = Math.min(3600L, 30L << Math.min(attempts - 1, 7));
-        msg.setNextRetryAt(Instant.now().plusSeconds(backoffSeconds));
-        msg.setUpdatedBy(operator);
-        messageRepository.save(msg);
+        int updated = messageRepository.rescheduleRetryFenced(msg.getId(), tenantId,
+                IntegrationMessage.Status.SENDING, IntegrationMessage.Status.PENDING,
+                snapshotAttempts, leaseUntil,
+                Instant.now().plusSeconds(backoffSeconds), lastError, Instant.now(), operator);
+        if (updated == 0) {
+            return "LEASE_LOST";
+        }
+        // 每次失败落接口异常队列（绑 backing 连接），不静默（异常必有落点）
+        supportService.raiseIndependent(tenantId, msg.getConnectionId(), null, null,
+                IntegrationExceptionRecord.Type.CALLBACK_FAILED,
+                "库存回写失败待重试（" + msg.getExternalRef() + "，第 " + attempts
+                        + " 次）: " + error, operator);
         return "RETRY";
     }
 

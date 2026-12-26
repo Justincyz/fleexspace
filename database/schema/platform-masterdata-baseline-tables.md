@@ -59,7 +59,7 @@
 | oms_role_menu_permissions | 集合 | OmsRole | OMS 角色菜单权限节点集合 |
 | oms_session | 实体 | OmsSession | 登录会话；token 全局唯一；login_type 枚举 PASSWORD/SSO |
 | oms_trusted_device | 实体 | TrustedDevice | 可信设备；(tenant_id, account_id, device_id) 唯一 |
-| oms_verification_challenge | 实体 | VerificationChallenge | 二步验证挑战；只存 code_hash；channel 枚举 SMS/EMAIL；status 枚举 PENDING/USED/EXPIRED |
+| oms_verification_challenge | 实体 | VerificationChallenge | 二步验证挑战；只存 code_hash；channel 枚举 SMS/EMAIL；status 枚举 PENDING/USED/EXPIRED；attempt_count 错码计数（迁移42，达 5 置 EXPIRED） |
 
 ### fleex-masterdata（11 表）
 

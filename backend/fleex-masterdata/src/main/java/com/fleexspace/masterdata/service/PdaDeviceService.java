@@ -119,7 +119,12 @@ public class PdaDeviceService {
                 result.getTotalElements(), p, s);
     }
 
-    /** OMP 停用/启用设备：停用即全扫码端点 403（authenticate 口径）；他租户 id 一律 404。 */
+    /**
+     * OMP 停用/启用设备：停用即全扫码端点 403（authenticate 口径）；他租户 id 一律 404。
+     * 登记（深挖二十九轮，维持现状待总控定案）：停用不轮换凭证——重新启用后旧凭证
+     * 仍有效；同序列号凭新绑定令牌重注册即轮换凭证并复活已停用设备（register
+     * 不拒重注册，审计记 wasEnabled）。是否改「停用即轮换/重注册须审批」待总控拍板。
+     */
     @Transactional
     public DeviceView setEnabled(Long tenantId, Long deviceId, boolean enabled, String operator) {
         PdaDevice device = deviceRepository.findByTenantIdAndId(tenantId, deviceId)
@@ -137,7 +142,8 @@ public class PdaDeviceService {
     @Transactional
     public RegisterResult register(Long tenantId, String bindToken, String deviceSerial,
                                    String vendor, String model, String appVersion, String operator) {
-        PdaBindToken token = bindTokenRepository.findByTenantIdAndTokenHash(tenantId, sha256(bindToken))
+        // 深挖二十九轮：锁令牌行后再查消费态，并发同令牌注册恰一成功（防双花）
+        PdaBindToken token = bindTokenRepository.findByTenantIdAndTokenHashLocked(tenantId, sha256(bindToken))
                 .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "绑定令牌无效"));
         if (token.getConsumedAt() != null || token.getExpiresAt().isBefore(Instant.now())) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "绑定令牌已使用或已过期");
@@ -181,12 +187,17 @@ public class PdaDeviceService {
     @Transactional
     public HeartbeatResult heartbeat(Long tenantId, Long deviceId, String credential,
                                      String appVersion, Integer batteryPercent, Integer pendingSyncCount) {
-        PdaDevice device = authenticate(tenantId, deviceId, credential);
-        device.setAppVersion(appVersion);
-        device.setBatteryPercent(batteryPercent);
-        device.setPendingSyncCount(pendingSyncCount);
-        device.setLastHeartbeatAt(Instant.now());
-        deviceRepository.save(device);
+        if (deviceId == null || credential == null || credential.isBlank()) {
+            throw new BizException(ErrorCode.FORBIDDEN, "缺少设备凭证");
+        }
+        // 深挖二十九轮：原子条件更新替代 load-modify-save——enabled=true 且
+        // credential_hash 匹配才落心跳字段，0 行（停用/凭证不符/不存在）403，
+        // 并发停用/凭证轮换不被心跳旧快照覆盖。
+        int updated = deviceRepository.updateHeartbeatIfEnabled(tenantId, deviceId,
+                sha256(credential), appVersion, batteryPercent, pendingSyncCount, Instant.now());
+        if (updated == 0) {
+            throw new BizException(ErrorCode.FORBIDDEN, "设备凭证无效或设备已停用");
+        }
         return new HeartbeatResult(compareVersion(appVersion, minVersion) < 0, latestVersion);
     }
 

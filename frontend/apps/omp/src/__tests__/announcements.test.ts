@@ -1,8 +1,12 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { flushPromises } from '@vue/test-utils'
+import { resetSharedLocalAnnouncementStore } from '@fleex/shared'
 import AnnouncementsView from '../views/AnnouncementsView.vue'
 import { mountPage } from './helpers'
+
+// 公告仓单例（深挖三十轮）跨用例隔离：每例回种子态
+beforeEach(() => resetSharedLocalAnnouncementStore())
 
 afterEach(() => {
   document.body.innerHTML = ''
@@ -86,8 +90,9 @@ async function pickSelectOption(selectTestId: string, optionText: string) {
 }
 
 function bodyButton(text: string): HTMLButtonElement {
-  const box = document.body.querySelector('.el-message-box')
-  const scope = box ?? document.body
+  // 深挖二十八轮：发布确认框残留 DOM，按钮在全部 message-box 中倒序找
+  const boxes = [...document.body.querySelectorAll('.el-message-box')].reverse()
+  const scope = boxes.find((b) => [...b.querySelectorAll('button')].some((x) => x.textContent?.trim() === text)) ?? document.body
   const button = [...scope.querySelectorAll<HTMLButtonElement>('button')].find(
     (b) => b.textContent?.trim() === text,
   )
@@ -233,6 +238,8 @@ describe('OMP 公告设置页 · mock 模式', () => {
   it('发布与废弃：草稿发布落已发布；废弃确认文案点明不可见 + 记录保留，确认后终态', async () => {
     await mountPage(AnnouncementsView)
     byTestId('omp-announcements-row-publish-4').click()
+    await settleLong()
+    bodyButton('确认发布').click()
     await settle()
     let rows = tableRows()
     expect(rows.some((r) => r.includes('旺季尾程时效提示（草稿）') && r.includes('已发布'))).toBe(
@@ -241,7 +248,9 @@ describe('OMP 公告设置页 · mock 模式', () => {
     expect(maybeTestId('omp-announcements-row-edit-4')).toBeNull()
     byTestId('omp-announcements-row-discard-4').click()
     await settleLong()
-    const box = document.body.querySelector('.el-message-box')
+    const box = [...document.body.querySelectorAll('.el-message-box')].find((b) =>
+      b.textContent?.includes('废弃后客户'),
+    )
     expect(box?.textContent).toContain('废弃后客户在 OMS 不再可见')
     expect(box?.textContent).toContain('公告记录保留在系统中可查')
     bodyButton('确认废弃').click()

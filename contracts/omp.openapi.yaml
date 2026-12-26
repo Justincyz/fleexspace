@@ -1,9 +1,53 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMP 管理后台 API
-  version: 1.0.57
+  version: 1.0.61
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.61（2026-12-26，深挖三十六轮，backend/README
+    §156，承接 §155 工单无实体登记）新增 6 个操作（252 → 258）：
+    工单监管 GET/POST /api/omp/tickets + GET /{id}（含回复线程）+
+    POST /{id}/assign 分派 + POST /{id}/replies 回复（OPEN 自动转
+    处理中）+ POST /{id}/status 状态流转（解决须结论、终态不可流转）；
+    全局订单 kind 新增 TICKET 工单页签（secondaryStatus=类别、
+    trackingNo=关联单号、routingTrace=标题）。迁移第四十九支草案
+    新表 md_work_ticket/reply。需知会 Frontend（工单页签 real
+    接线销空态）与 QA（工单三端黑盒腿）。
+    变更记录：1.0.60（2026-12-26，深挖三十五轮，backend/README
+    §155，承接 frontend §125/§126 全局订单非认领登记）新增 2 个
+    操作（250 → 252，机械计数；§154 登记 251 差 1 以实测为准）：GET /api/omp/global-orders 全局订单统一
+    监管列表（kind=ARRIVAL/OUTBOUND/STOCKING/RETURNS 必填，
+    status 按各类枚举（出库为 OMS 状态、行另带 secondaryStatus
+    WMS 状态与选仓留痕）/customerId/warehouseId/keyword 可选，
+    page 0 起 size 1~200）；GET /api/omp/global-orders/{kind}/{id}
+    详情（跨租户 404）。工单无实体维持空态登记。需知会 Frontend
+    （全局订单四页签 real 接线销锁藏）与 QA（四类监管黑盒腿）。
+    变更记录：1.0.59（2026-12-26，深挖三十四轮，backend/README
+    §154，承接 frontend/README §125 余面）新增 10 个操作
+    （241 → 251）：物流商账号 GET/POST /api/omp/logistics/carriers
+    + POST /{id} 更新（编码租户内唯一撞码 DUPLICATE_CODE、kind
+    CUSTOM/SYSTEM、启停、编码不可改）；物流渠道 GET/POST
+    /api/omp/logistics/channels + POST /{id} 更新（绑物流商/绑仓
+    至少一仓且仓库须真实存在/绑物流费 freightId 须存在、kind
+    CARRIER/UPLOAD_LABEL/NO_LOGISTICS、clearFreight 显式解绑）；
+    POST /api/omp/pricing-plans/{id} 方案本体更新（name/fuelPct
+    null 不变、clearFuelPct 清燃油、已审核保持已审核、已废弃/
+    已过期拒绝）；GET /api/omp/pricing-plans/{id}/fee-items 挂载
+    回读 + DELETE /{id}/fee-items/{feeItemId} 摘除（未挂载明示）；
+    POST /api/omp/freight/freights/{id} 物流费本体/计费重管线
+    更新（null 不变、clearThresholds 清阈值组、管线数值整组复检）。
+    迁移第四十八支草案新表 md_logistics_carrier/channel/集合表。
+    需知会 Frontend（五面 real 接线）与 QA（目录/更新黑盒腿）。
+    变更记录：1.0.58（2026-12-25，深挖三十三轮，backend/README
+    §153，承接 §152 登记）新增 1 个操作（240 → 241）：POST
+    /api/omp/recharges/voucher-retention/cleanup 凭证保留期手动
+    清理（租户隔离、retentionDays 显式 1~36500、dryRun 省略默认
+    true 只报不删、真清显式 false、调用落审计；终态单凭证超期标
+    REMOVED 删文件体、待审永不清）。同批无操作增减：GET
+    /api/omp/integration/messages（及 replay/abandon 回执）消息
+    视图增 claimedBy/claimedAt/leaseUntil 认领三字段（仅 SENDING
+    认领中非空）。需知会 Frontend（认领人列/租约呈现、手动清理面）
+    与 QA（认领字段下发、手动清理租户隔离/dry-run 腿）。
     变更记录：1.0.57（2026-12-25，深挖二十五轮容量含凭证体积，
     backend/README §148）无操作增减（240 不变）：附件卷容量水位
     usedBytes 口径合并充值凭证 READY+QUARANTINED 体积（同卷计量，
@@ -1611,6 +1655,121 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '404': {$ref: '#/components/responses/Error'}
+  /api/omp/global-orders:
+    get:
+      tags: [global-orders]
+      summary: 全局订单统一监管列表（kind=ARRIVAL 到货/OUTBOUND 一件代发/STOCKING 备货中转/RETURNS 退件；status 按各类枚举、出库为 OMS 状态；customerId/warehouseId/keyword 可选；page 0 起、size 1~200；v1.0.60 新增，深挖三十五轮）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: kind, in: query, required: true, schema: {type: string, enum: [ARRIVAL, OUTBOUND, STOCKING, RETURNS, TICKET]}}
+        - {name: status, in: query, required: false, schema: {type: string}, description: 该类状态枚举名，非法回 400 明示}
+        - {name: customerId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: warehouseId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: keyword, in: query, required: false, schema: {type: string}, description: 单号子串（到货/退件含跟踪号，大小写不敏感）}
+        - {name: page, in: query, required: false, schema: {type: integer, default: 0}}
+        - {name: size, in: query, required: false, schema: {type: integer, default: 50}}
+      responses:
+        '200':
+          description: '{items: GlobalOrderRow[], total, page, size}；行含 kind/id/docNo/customerId/customerCode/warehouseId/warehouseCode/status/secondaryStatus/trackingNo/routingCarrier/routingZone/routingTrace/createdAt/updatedAt'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/global-orders/{kind}/{id}:
+    get:
+      tags: [global-orders]
+      summary: 全局订单详情（统一行形，出库含双状态与选仓留痕；不存在或跨租户 404；v1.0.60 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: kind, in: path, required: true, schema: {type: string, enum: [ARRIVAL, OUTBOUND, STOCKING, RETURNS, TICKET]}}
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/tickets:
+    get:
+      tags: [work-tickets]
+      summary: 工单监管列表（status/customerId/warehouseId/keyword 单号·标题·关联单号可选；page 0 起 size 1~200；v1.0.61 新增，深挖三十六轮工单立项）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: status, in: query, required: false, schema: {type: string, enum: [OPEN, IN_PROGRESS, WAITING_CUSTOMER, RESOLVED, CLOSED, CANCELLED]}}
+        - {name: customerId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: warehouseId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: keyword, in: query, required: false, schema: {type: string}}
+        - {name: page, in: query, required: false, schema: {type: integer, default: 0}}
+        - {name: size, in: query, required: false, schema: {type: integer, default: 50}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+    post:
+      tags: [work-tickets]
+      summary: 运营代建工单（须指定真实客户；warehouseId 可空须真实存在；v1.0.61 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [customerId, title], properties: {customerId: {type: integer, format: int64}, warehouseId: {type: integer, format: int64}, category: {type: string, enum: [GENERAL, FEE, INVENTORY, LOGISTICS, RETURN, OTHER]}, priority: {type: string, enum: [LOW, NORMAL, HIGH, URGENT]}, title: {type: string}, description: {type: string}, relatedDocNo: {type: string}}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/tickets/{id}:
+    get:
+      tags: [work-tickets]
+      summary: 工单详情（含回复线程 replies；跨租户 404；v1.0.61 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/tickets/{id}/assign:
+    post:
+      tags: [work-tickets]
+      summary: 分派处理人（终态拒绝；v1.0.61 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [assignee], properties: {assignee: {type: string}}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/tickets/{id}/replies:
+    post:
+      tags: [work-tickets]
+      summary: 运营回复（OPEN 自动转 IN_PROGRESS；终态拒绝；v1.0.61 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [content], properties: {content: {type: string}}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/tickets/{id}/status:
+    post:
+      tags: [work-tickets]
+      summary: 工单状态流转（状态机守卫；RESOLVED 须 resolution 结论；v1.0.61 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [status], properties: {status: {type: string, enum: [OPEN, IN_PROGRESS, WAITING_CUSTOMER, RESOLVED, CLOSED, CANCELLED]}, resolution: {type: string}}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
   /api/omp/warehouse-routing/config:
     get:
       tags: [outbound]
@@ -1740,6 +1899,53 @@ paths:
         - {name: customerId, in: query, required: true, schema: {type: integer, format: int64}}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
+  /api/omp/logistics/carriers:
+    get:
+      tags: [logistics]
+      summary: 物流商账号列表（深挖三十四轮）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+    post:
+      tags: [logistics]
+      summary: 新建物流商账号（编码租户内唯一）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/omp/logistics/carriers/{id}:
+    post:
+      tags: [logistics]
+      summary: 更新物流商账号（null 不变，编码不可改）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/logistics/channels:
+    get:
+      tags: [logistics]
+      summary: 物流渠道列表（深挖三十四轮）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+    post:
+      tags: [logistics]
+      summary: 新建物流渠道（绑物流商/绑仓/绑物流费校验）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /api/omp/logistics/channels/{id}:
+    post:
+      tags: [logistics]
+      summary: 更新物流渠道（null 不变，clearFreight 解绑物流费）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/omp/pricing-plans:
     post:
       tags: [pricing]
@@ -1767,6 +1973,31 @@ paths:
       parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
       responses:
         '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+    post:
+      tags: [pricing]
+      summary: 方案本体更新（name/fuelPct，null 不变；深挖三十四轮）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/pricing-plans/{id}/fee-items:
+    get:
+      tags: [pricing]
+      summary: 方案已挂载费用项回读（深挖三十四轮）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/pricing-plans/{id}/fee-items/{feeItemId}:
+    delete:
+      tags: [pricing]
+      summary: 方案摘除费用项（未挂载明示；深挖三十四轮）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
   /api/omp/pricing-plans/{id}/approve:
     post:
@@ -2135,6 +2366,13 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '404': {$ref: '#/components/responses/Error'}
+    post:
+      tags: [freight]
+      summary: 物流费本体/计费重管线更新（null 不变；深挖三十四轮）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
   /api/omp/freight/freights/{id}/zone-params:
     post:
       tags: [freight]
@@ -2602,6 +2840,25 @@ paths:
       responses:
         '200': {description: 凭证文件体流}
         '404': {$ref: '#/components/responses/Error'}
+  /api/omp/recharges/voucher-retention/cleanup:
+    post:
+      tags: [billing]
+      summary: 凭证保留期手动清理（租户隔离；dryRun 省略默认 true 只报候选，真清显式 false；调用落审计）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [retentionDays]
+              properties:
+                retentionDays: {type: integer, format: int64, minimum: 1, maximum: 36500}
+                dryRun: {type: boolean, nullable: true, description: 省略默认 true}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
   /api/omp/tasks:
     get:
       tags: [billing]
@@ -3267,7 +3524,7 @@ paths:
   /api/omp/integration/messages:
     get:
       tags: [integration]
-      summary: inbox/outbox 交互记录列表（视图含 poolEntryId/forecastPoolEntryId 双落点）
+      summary: inbox/outbox 交互记录列表（视图含 poolEntryId/forecastPoolEntryId 双落点与 claimedBy/claimedAt/leaseUntil 认领三字段，仅 SENDING 非空）
       parameters: [$ref: '#/components/parameters/TenantId']
       responses:
         '200': {$ref: '#/components/responses/Ok'}

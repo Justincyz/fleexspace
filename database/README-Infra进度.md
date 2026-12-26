@@ -1386,3 +1386,58 @@ Backend 在分支 `feat/backend-p0005-billing-weights` @ 63697ae 交付 P0005 �
 - **约束探针（4 路全符）**：IN_TRANSIT/COMPLETED/CANCELLED 直写放行，非法值 BOGUS 被 `ck_inv_transfer_status` 按名拦截。
 - **存量升级（库 fleex_m41_stock）**：先应用 40 支，存量 IN_TRANSIT/COMPLETED 行落库、CANCELLED 直写被旧两值约束按名拦截（红探针）；再应用第 41 支恰 1 支，存量行完好、CANCELLED 转绿放行、BOGUS 仍按名拦截。
 - 复验后停隔离 PG 并清理。至此 41 支迁移覆盖全部 135 实体/集合表（本支无新表，表数不变）；测试环境下次重启 Flyway 自动应用（放宽对存量恒成立）。
+
+## 2026-12-25 · test.fleexspace.com 公网入口（Worker 中继）通
+
+- 背景：本机出站只放行 HTTP 代理，cloudflared 直连 Cloudflare 边缘（argotunnel DNS/7844）被拦，隧道方案不通；Justin 批准自建中继绕开。
+- 构成：Cloudflare Worker `fleexspace-test-relay`（长轮询 + Durable Object SQLite 队列，请求体上限 8MB，等待 25s 超时 504，`/__relay/*` 共享密钥校验）+ 本机 agent（8 线程长轮询经 HTTPS_PROXY，转发单入口 proxy 127.0.0.1:18090，respond 重试 4 次）。代码入仓 `scripts/relay/`，启停 `scripts/test-relay.sh start|stop|status|verify`；密钥仅存 `~/workspace/fleexspace-testenv/relay-key`（chmod 600）与 Worker secret_text，不入 git。
+- 域名：workers/domains 自定义域 test.fleexspace.com（原 tunnel CNAME 已删，内容 d8246df4-d9c7-4bee-be8b-ca4af9008be8.cfargotunnel.com 留档可回滚）+ zone route `test.fleexspace.com/*` 覆盖通配 `*.fleexspace.com/*`（summer-disk-c126，官网 Webflow 代理，未动）。
+- 验证（2026-12-25 13:1x 公网 curl）：`/`、`/omp/`、`/oms/`、`/wms/` 均 200 且标题为飞思博物流管理体系对应端；OMS 登录 API 公网 POST 200、stage=SUCCESS、令牌返回。偶发单请求 504（代理连接重置，刷新即好），测试用途可接受，正式环境不用。
+- 重启恢复顺序：`scripts/test-env.sh start` → `scripts/test-tunnel.sh start`（只起 18090 proxy，cloudflared 失败无妨）→ `scripts/test-relay.sh start` → `scripts/test-relay.sh verify`。
+
+## 2026-12-25 · test.fleexspace.com 登录 AUTH_FAILED 修复
+
+- 现象：Justin 浏览器登 OMS 演示账号回 AUTH_FAILED。两因：①测试环境租户为 seed.env `TENANT_ID=2`，tunnel 三端构建未设 `VITE_TENANT_ID`（默认 1），登录打错租户；②OMS 浏览器随机 deviceId 未信任，正确租户下回 VERIFICATION_REQUIRED，SMS 发往种子假号，浏览器登不进去。
+- 修复：shared `getDeviceId` 支持构建期 `VITE_DEVICE_ID` 固定覆盖（经 `resolveApiConfig().deviceId`，默认空、行为不变、不落存储，单测覆盖；正式构建禁止注入）；`scripts/test-tunnel.sh prepare` 从 `$ENV_HOME/seed.env` 读 `TENANT_ID`/`OMS_DEVICE_ID` 注入 `VITE_TENANT_ID`/`VITE_DEVICE_ID`（不写死进仓，缺失明示退出）。
+- 验证（2026-12-25 13:2x）：shared api.test 64 例绿；三端重建（产物含 `VITE_TENANT_ID:"2"` + 种子已信任 deviceId），重启 18090 proxy 后 relay verify `/`、`/omp/`、`/oms/`、`/wms/` 均 200；公网模拟浏览器登录（X-Tenant-Id: 2 + 固定 deviceId）http 200、code 0、stage=SUCCESS、令牌返回；公网 /oms/ 入口 asset 与本地新构建同哈希。偶发 504 仍在（中继代理重置，刷新即好）。
+
+## 2026-12-25 · 迁移42评审落定 + Jenkins 触发器模板集成（Infra Owner，分支 feat/infra-migration42-jenkins）
+
+- **迁移42对象**：`V20261225123000__add_verification_challenge_attempt_count.sql`（深挖二十九轮 backend/README §150 提出）——`oms_verification_challenge` 增 `attempt_count` integer NOT NULL DEFAULT 0 + 非负 CHECK `ck_oms_verification_challenge_attempt_count`。无新表；存量行回填 0。DDL 与草案一字未动，落定修正：无。
+- **空链验证（隔离 PG 15542，库 fleex_m42，JDBC 直写 SQL 全链）**：42 支迁移按序应用成功，public BASE TABLE 135（Flyway 栈含历史表 136）；information_schema 实建列 integer/NO/默认 0，pg_catalog CHECK 定义 `CHECK ((attempt_count >= 0))` 相符。
+- **约束探针（6 路全符）**：省略列插入回默认 0、attempt_count=5 放行、-1 插入与 -2 更新被 `ck_oms_verification_challenge_attempt_count` 按名拦截、null 被 NOT NULL 拦截、探针行清理零残留。
+- **存量升级（库 fleex_m42_stock）**：先应用 41 支（attempt_count 列不存在）+ PENDING/USED/EXPIRED 存量行 3 行；再应用第 42 支恰 1 支，存量行 attempt_count 全 0、状态完好，负数更新仍按名拦截，表数 135 不变。合计探针 15/15 PASS。复验后停隔离 PG 并清理。至此 42 支迁移覆盖全部 135 实体/集合表；测试环境下次重启 Flyway 自动应用（存量回填 0，无需停机处置）。
+- **Jenkins 触发器模板集成**：infra worktree（fleexspace-infra-jenkins）未提交版 `qa/config/jenkins/job-config.xml.tmpl` 与主仓对照——主仓 `<properties/>` 为空，jenkins-local.sh 冷启 setup 以模板覆盖 config.xml 时抹掉 Jenkinsfile triggers 注册的 PipelineTriggersJobProperty，冷启当晚 02:00 不触发（2026-12-24 01:35 守夜实测）。集成版模板内写死 PipelineTriggersJobProperty/TimerTrigger，spec `TZ=Asia/Shanghai` + `H 2 * * *` 与 Jenkinsfile.nightly cron 同口径，build 后 Pipeline 以同值重注册、无双触发；XML 解析合法、spec 回读相符。冷启不再抹触发器。
+
+## 2026-12-25 · 迁移43/44评审落定（第四十三、四十四支，Infra Owner，分支 feat/infra-migration43-44）
+
+- **迁移43对象**：`V20261225154500__add_rule_match_context_snapshot.sql`（深挖三十一轮 backend/README §151 提出）——`int_order_pool` 增 `rule_match_context_json` varchar(8192) 可空、无 DB DEFAULT，摄入 MatchContext 快照落列供延时规则到期复检现行条件。存量行新列为空、不回填（维持 §150 无快照不复检口径）。DDL 与草案一字未动，落定修正：无；实体 `OrderPoolEntry` length=8192 对齐。
+- **迁移44对象**：`V20261225155000__platform_connection_shop_global_unique.sql`（同 §151）——`uq_int_platform_conn_shop` 去 customer_id 收紧为 `(tenant_id, platform_code, shop_code)`，跨客户同店 DB 唯一兜底（webhook/OAuth 全局路由防串店）；前置 DO 块预检重复组，存量重复明示失败整支回滚、不静默合并。DDL 与草案一字未动，落定修正：无；实体 `PlatformConnection` uniqueConstraints 三列对齐。
+- **空链验证（隔离 PG 15544，库 fleex_m44，JDBC 直写 SQL 全链）**：44 支迁移按序应用成功，public BASE TABLE 135（Flyway 栈含历史表 136）；information_schema 实建快照列 varchar(8192)/可空/无默认，pg_catalog 约束 `UNIQUE (tenant_id, platform_code, shop_code)` 相符。
+- **约束探针（9 路全符）**：快照 JSON、8192 字符、null 放行，8193 字符超长明示拒绝；跨客户同店被 `uq_int_platform_conn_shop` 按名拦截，异平台/异租户同店、同客户异店放行；探针行清理零残留。
+- **存量升级（库 fleex_m44_stock）**：先应用 42 支（无快照列、约束四列）+ 存量池单 1 行 + 两客户各一连接；再应用第 43/44 支恰 2 支，存量池单快照为空零回填、连接行完好，升级后跨客户同店按名拦截，表数 135 不变。
+- **迁移44重复存量负向腿（库 fleex_m44_bad）**：42 支 + 两客户同店重复 2 行（旧四列约束放行）；第 43 支应用成功，第 44 支明示失败、错误原文含「跨客户同店重复 1 组」，回滚后约束仍四列、重复行完好不静默合并；删重复行（运营处置模拟）后重跑第 44 支成功、约束收紧三列。合计探针 32/32 PASS。复验后停隔离 PG 并清理；共享 dev 与测试环境未触碰。至此 44 支迁移覆盖全部 135 实体/集合表；测试环境下次重启 Flyway 自动应用（43 存量空列、44 须存量无跨客户同店重复——种子/测试数据单客户店铺，预期直通；若失败按错误原文处置重复连接再重启）。
+
+## 2026-12-25 · 迁移45/46/47评审落定（第四十五、四十六、四十七支，Infra Owner，分支 feat/infra-migration45-47）
+
+- **迁移45对象**：`V20261225183000__add_rule_action_snapshot.sql`（深挖三十二轮 backend/README §152 提出）——`int_order_pool` 增 `rule_action_snapshot_json` varchar(1024) 可空、无 DB DEFAULT，摄入规则动作快照定版落列、延时到期按快照落动作。存量行新列为空、不回填。DDL 与草案一字未动，落定修正：无；实体 `OrderPoolEntry` length=1024 对齐。
+- **迁移46对象**：`V20261225183500__add_message_sending_claim_fields.sql`（同 §152）——`int_message` 增认领三列 claimed_by varchar(64)/claimed_at/lease_until（可空），status/shape 两 CHECK 同名重建扩 SENDING（出站、sent_at 空、lease_until 非空）；存量 outcome='LEASE_CLAIMED' 且 next_retry_at 非空的 PENDING 行回填 SENDING（lease_until=next_retry_at、claimed_by=updated_by、claimed_at=updated_at、outcome 清空）。实体 `IntegrationMessage` 对齐。
+- **迁移47对象**：`V20261225184000__add_voucher_removed_retention.sql`（同 §152）——`bl_recharge_voucher_attachment` 增 removed_at/removed_by varchar(64)（可空），status CHECK 扩 REMOVED、shape CHECK 同名重建（REMOVED 须 removed_at 非空、storage_key 保留举证）。存量行零改动。DDL 与草案一字未动，落定修正：无；实体 `RechargeVoucherAttachment` 对齐。
+- **落定修正（迁移46一处，顺序）**：存量回填腿首跑复现草案缺陷——回填 UPDATE 在旧两 CHECK 未拆时写 status='SENDING'，撞旧 `ck_int_message_status` 整支失败（错误原文：new row for relation "int_message" violates check constraint "ck_int_message_status"）。修正：两 CHECK 的 drop 前移至回填 UPDATE 之前、新 CHECK 仍在回填后重建，DDL 其余一字未动；修正后全腿转绿。空链此前未暴露此缺陷（无存量 LEASE_CLAIMED 行），回填腿为定版必备证据。
+- **空链验证（隔离 PG 16.4 端口 15547，库 fleex_m47，JDBC 直写 SQL 全链）**：47 支迁移按序应用成功，public BASE TABLE 135（Flyway 栈含历史表 136）；information_schema 实建六列（rule_action_snapshot_json varchar(1024)、claimed_by/removed_by varchar(64)、claimed_at/lease_until/removed_at timestamptz，均可空无默认）与实体相符。
+- **约束探针（15 路全符）**：45 快照 JSON/1024 字符/null 放行、1025 超长明示拒绝；46 SENDING+租约与 PENDING 放行，无租约/带 sent_at/入站 SENDING 被 ck_int_message_shape 按名拦截、非法状态被 ck_int_message_status 按名拦截；47 READY/QUARANTINED/REMOVED+removed_at（保留 storage_key）放行，REMOVED 无 removed_at 被 shape CHECK 按名拦截、非法状态被 status CHECK 按名拦截。
+- **存量升级（库 fleex_m47_stock）**：先应用 44 支（无认领列）+ 存量池单 1 行 + 消息 5 行（LEASE_CLAIMED 带 next_retry_at、无 next_retry_at、PENDING 正常、SENT、入站 RECEIVED）+ 凭证 READY/QUARANTINED 2 行；再应用第 45/46/47 支恰 3 支——带租约 LEASE_CLAIMED 行回填 SENDING+claimed_by=updated_by+claimed_at=updated_at+lease_until=next_retry_at+outcome 清空，无租约行维持 PENDING+LEASE_CLAIMED 不误回填，其余消息行完好，池单快照为空零回填，凭证 removed 两列全空；升级后 SENDING 插入与 READY→REMOVED 更新放行，表数 135 不变。合计探针 38/38 PASS。复验后停隔离 PG 并清理；共享 dev 与测试环境未触碰。至此 47 支迁移覆盖全部 135 实体/集合表；测试环境下次重启 Flyway 自动应用（45 存量空列、46 存量 LEASE_CLAIMED 行按上口径回填、47 存量零改动，无需停机处置）。
+
+## 2026-12-26 · 迁移48评审落定（第四十八支，Infra Owner，分支 infra/migration48-finalize）
+
+- **迁移48对象**：`V20261226090000__add_logistics_carrier_channel.sql`（深挖三十四轮 backend/README §154 提出）——新表 `md_logistics_carrier`（物流商账号：`(tenant_id, code)` 唯一 `uq_md_logistics_carrier_code`、kind CUSTOM/SYSTEM CHECK `ck_md_logistics_carrier_kind`、enabled 默认 true）/ `md_logistics_channel`（物流渠道：`(tenant_id, code)` 唯一 `uq_md_logistics_channel_code`、carrier_code varchar(64) 可空、kind CARRIER/UPLOAD_LABEL/NO_LOGISTICS CHECK `ck_md_logistics_channel_kind`、freight_id bigint 可空、enabled 默认 true）/ 集合表 `md_logistics_channel_warehouse`（channel_id FK `fk_md_logistics_channel_warehouse_channel` + warehouse_code varchar(64) 非空）。存量口径：三表空起步、无回填，既有 channelCode 字符串引用不变；打单凭证不落明文（随规格 §11.2 连接器走保险库引用，登记不变）。DDL 与草案一字未动（仅头注释改落定口径）；实体 `LogisticsCarrier`/`LogisticsChannel`（含 `@ElementCollection` 集合表）列长/非空/唯一约束逐项对齐。评审注记（认可不改）：carrier_code/freight_id 为字符串/数值引用不设 FK，与既有 channelCode 引用口径一致，完整性由应用层维护；集合表无主键/唯一（Hibernate ElementCollection List 惯例），重复绑仓由应用层去重。
+- **空链验证（隔离 PG 16.4 端口 15548，库 fleex_m48，JDBC 直写 SQL 全链）**：48 支迁移按序应用成功，public BASE TABLE 138（Flyway 栈含历史表 139）；三新表实建且为空，information_schema 列型抽查（carrier.code varchar(64) 非空、channel.freight_id bigint 可空、warehouse.warehouse_code varchar(64) 非空）与实体相符。
+- **约束探针（与存量合计 33/33 PASS）**：carrier SYSTEM/CUSTOM 插入 + enabled 默认 true、跨租户同码放行、同租户重码被 `uq_md_logistics_carrier_code` 按名拦截、非法 kind 被 `ck_md_logistics_carrier_kind` 按名拦截、code/name 空与 code 65 字符明示拒绝；channel 三 kind 插入（carrier_code/freight_id 可空）、跨租户同码放行、重码/非法 kind 按名拦截；集合表双仓绑定放行、孤儿 channel_id 与删带绑定渠道被 FK 按名拦截、warehouse_code 空拒绝。
+- **存量升级（库 fleex_m48_stock）**：先应用 47 支（public BASE TABLE 135），再应用第 48 支恰 1 支——表数 135→138、三新表全空零回填、既有表行数未动（platform_tenant 抽查）；升级后三表写入放行；回滚按头注释 drop 三表（集合表先行）成功。复验后停隔离 PG 并清理；共享 dev 与测试环境未触碰。至此 48 支迁移覆盖全部 138 实体/集合表；测试环境下次重启 Flyway 自动应用（三表空起步，无需停机处置）。
+
+## 2026-12-26 · 迁移49评审落定（第四十九支，Infra Owner，分支 infra/migration49-finalize）
+
+- **迁移49对象**：`V20261226120000__add_work_ticket.sql`（深挖三十六轮 backend/README §156 提出）——新表 `md_work_ticket`（工单：`(tenant_id, doc_no)` 唯一 `uq_md_work_ticket_doc_no`、customer_id 必绑非空、warehouse_id/related_doc_no 可空、category 六值/priority 四值/status 六值/source OMS·OMP 四 CHECK、title varchar(200) 非空、description/resolution varchar(4000)、assignee varchar(64)、resolved_at/closed_at）/ `md_work_ticket_reply`（回复线程：ticket_id 非空、author_end OMS/OMP/WMS CHECK `ck_md_work_ticket_reply_end`、author_account varchar(64) 非空、content varchar(4000) 非空）+ 4 条索引。存量口径：两表空起步、无回填。DDL 与草案一字未动（仅头注释改落定口径）；实体 `WorkTicket`/`WorkTicketReply` 列长/非空/唯一约束逐项对齐。评审注记（认可不改）：customer_id/warehouse_id/ticket_id 为数值引用不设 FK，与既有引用口径一致，完整性由应用层维护；source 只 OMS/OMP（WMS 只回复不建单）与实体枚举一致。
+- **空链验证（隔离 PG 16.4 端口 15549，库 fleex_m49，JDBC 直写 SQL 全链）**：49 支迁移按序应用成功，public BASE TABLE 140（Flyway 栈含历史表 141）；两新表实建且为空，information_schema 列数（ticket 20 / reply 10）、4 条命名索引、列长/非空抽查与实体相符。
+- **约束探针（与存量合计 33/33 PASS）**：六 category/四 priority/六 status/两 source 合法插入、跨租户同单号放行、同租户重号被 `uq_md_work_ticket_doc_no` 按名拦截、非法 category/priority/status/source(WMS) 被对应 CHECK 按名拦截、customer_id/title 空与 doc_no 33 字符明示拒绝；reply 三 author_end 放行、非法 end 被 `ck_md_work_ticket_reply_end` 按名拦截、content/ticket_id 空与 content 4001 字符拒绝。
+- **存量升级（库 fleex_m49_stock）**：先应用 48 支（public BASE TABLE 138），再应用第 49 支恰 1 支——表数 138→140、两表全空零回填、既有表行数未动（platform_tenant 抽查）；升级后工单写入放行；回滚按头注释 drop 两表（回复先行）成功、表数回 138。复验后停隔离 PG 并清理；共享 dev 与测试环境未触碰。至此 49 支迁移覆盖全部 140 实体/集合表；测试环境下次重启 Flyway 自动应用（两表空起步，无需停机处置）。

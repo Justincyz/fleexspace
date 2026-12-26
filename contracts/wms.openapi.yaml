@@ -1,8 +1,29 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · WMS 仓库作业端 API
-  version: 1.0.30
+  version: 1.0.33
   description: |
+    变更记录：1.0.33（2026-12-26，深挖三十六轮，backend/README
+    §156）新增 5 个操作（124 → 129）：本仓工单 GET
+    /api/wms/tickets + GET /{id} + POST /{id}/replies +
+    POST /{id}/status；次品逐行批量处置 POST /api/wms/
+    return-orders/{id}/process-defective-lines（整批原子）。
+    单行 process-defective 上架补库位可选守卫（次品区/启用/
+    非虚拟/本仓）。需知会 Frontend 与 QA。
+    变更记录：1.0.32（2026-12-26，深挖三十五轮，backend/README
+    §155，承接 frontend §126 退件逐行选位登记）新增 2 个操作，
+    WMS 操作数 122 → 124：GET /api/wms/return-orders/{id}/lines/
+    {lineId}/location-candidates?part=GOOD|DEFECTIVE 逐行可选
+    库位（本仓启用非虚拟、库区类型匹配，带清点量/处置态）；
+    POST /api/wms/return-orders/{id}/process-good-lines 正品
+    逐行选位批量上架（整批原子预检，任一行不合格整批拒绝）。
+    需知会 Frontend（退件逐行选位接线）与 QA（候选/批量腿）。
+    变更记录：1.0.31（2026-12-26，深挖三十四轮，backend/README
+    §154）新增 2 个操作，WMS 操作数 120 → 122：GET /api/wms/
+    return-orders?warehouseId=&status=&keyword=&page=&size=
+    退件列表（仓库维度分页，size 1~200）；GET /api/wms/
+    return-orders/{id} 退件详情（{order, lines}）。需知会
+    Frontend（退件前三页签 real 接线）与 QA（退件读面腿）。
     变更记录：1.0.30（2026-12-24，深挖十七轮，backend/README §143）
     新增 1 个操作，WMS 操作数 119 → 120：POST /api/wms/inventory/
     transfers/{id}/cancel 移库取消（在途量全量退回源行、终态
@@ -390,6 +411,76 @@ tags:
   - name: returns
   - name: exceptions
 paths:
+  /api/wms/tickets:
+    get:
+      tags: [work-tickets]
+      summary: 本仓工单列表（warehouseId 必填、status 可选、服务端分页；v1.0.33 新增，深挖三十六轮）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - {name: status, in: query, required: false, schema: {type: string, enum: [OPEN, IN_PROGRESS, WAITING_CUSTOMER, RESOLVED, CLOSED, CANCELLED]}}
+        - {name: page, in: query, required: false, schema: {type: integer, default: 0}}
+        - {name: size, in: query, required: false, schema: {type: integer, default: 50}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/wms/tickets/{id}:
+    get:
+      tags: [work-tickets]
+      summary: 工单详情含回复线程（他仓单 404；v1.0.33 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/wms/tickets/{id}/replies:
+    post:
+      tags: [work-tickets]
+      summary: 仓内回复（OPEN 自动转处理中；终态拒绝；v1.0.33 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [content], properties: {content: {type: string}}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/tickets/{id}/status:
+    post:
+      tags: [work-tickets]
+      summary: 仓内状态流转（状态机守卫；RESOLVED 须结论；v1.0.33 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [status], properties: {status: {type: string, enum: [OPEN, IN_PROGRESS, WAITING_CUSTOMER, RESOLVED, CLOSED, CANCELLED]}, resolution: {type: string}}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/return-orders/{id}/process-defective-lines:
+    post:
+      tags: [returns]
+      summary: 次品逐行批量处置（整批原子预检：处置状态适用/去向/次品区库位可选；任一行不合格整批拒绝；v1.0.33 新增，深挖三十六轮）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [lines], properties: {lines: {type: array, items: {type: object, required: [lineId, dispositionCode], properties: {lineId: {type: integer, format: int64}, dispositionCode: {type: string}, locationId: {type: integer, format: int64}, destination: {type: string}}}}}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
   /api/wms/auth/login:
     post:
       tags: [auth]
@@ -742,6 +833,47 @@ paths:
         content:
           application/json:
             schema: {$ref: '#/components/schemas/LineLocation'}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/return-orders/{id}/lines/{lineId}/location-candidates:
+    get:
+      tags: [returns]
+      summary: 退件逐行可选库位（part=GOOD 默认正品区/DEFECTIVE 次品区；只下发本仓启用非虚拟匹配库区库位，带该行清点量与处置态；v1.0.32 新增，深挖三十五轮）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+        - {name: lineId, in: path, required: true, schema: {type: integer, format: int64}}
+        - {name: part, in: query, required: false, schema: {type: string, enum: [GOOD, DEFECTIVE], default: GOOD}}
+      responses:
+        '200':
+          description: '{returnOrderId, lineId, part, countedQty, processed, warehouseId, candidates: [{locationId, code, zoneId, zoneCode, zoneType}]}'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiResponse'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/wms/return-orders/{id}/process-good-lines:
+    post:
+      tags: [returns]
+      summary: 正品逐行选位批量上架（整批原子预检：行存在/未处置/无未完成换标/库位可选/不重复，任一行不合格整批拒绝；v1.0.32 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lines]
+              properties:
+                lines:
+                  type: array
+                  items:
+                    type: object
+                    required: [lineId, locationId]
+                    properties:
+                      lineId: {type: integer, format: int64}
+                      locationId: {type: integer, format: int64}
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
@@ -2178,6 +2310,23 @@ paths:
                         docNo: {type: string}
                         summary: {type: string}
                         createdAt: {type: string, format: date-time}
+  /api/wms/return-orders:
+    get:
+      tags: [inbound]
+      summary: 退件列表（仓库维度分页；深挖三十四轮）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/wms/return-orders/{id}:
+    get:
+      tags: [inbound]
+      summary: 退件详情（单头+明细行；深挖三十四轮）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+
 components:
   securitySchemes:
     BearerAuth:

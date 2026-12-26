@@ -6,7 +6,9 @@ import com.fleexspace.integration.repo.IntegrationExceptionRepository;
 import com.fleexspace.integration.repo.PlatformConnectionRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -46,6 +48,7 @@ public class PlatformHealthService {
     private final IntegrationSupportService supportService;
     private final Duration tokenWarnAhead;
     private final Duration refreshWarnAhead;
+    private final TransactionTemplate tx;
 
     public PlatformHealthService(PlatformConnectionRepository connectionRepository,
                                  IntegrationExceptionRepository exceptionRepository,
@@ -53,12 +56,14 @@ public class PlatformHealthService {
                                  @Value("${fleex.platform.health.token-warn-ahead-days:1}")
                                  long tokenWarnAheadDays,
                                  @Value("${fleex.platform.health.refresh-warn-ahead-days:7}")
-                                 long refreshWarnAheadDays) {
+                                 long refreshWarnAheadDays,
+                                 PlatformTransactionManager transactionManager) {
         this.connectionRepository = connectionRepository;
         this.exceptionRepository = exceptionRepository;
         this.supportService = supportService;
         this.tokenWarnAhead = Duration.ofDays(Math.max(0, tokenWarnAheadDays));
         this.refreshWarnAhead = Duration.ofDays(Math.max(0, refreshWarnAheadDays));
+        this.tx = new TransactionTemplate(transactionManager);
     }
 
     @Transactional(readOnly = true)
@@ -127,31 +132,57 @@ public class PlatformHealthService {
     /**
      * 巡检：临期/过期落异常队列（去重），过期无 refresh 置 AUTH_EXPIRED。
      * 返回计数供调度/手动触发面呈现。
+     *
+     * <p>深挖二十九轮：此前整租户单事务拿列表快照全实体 save——巡检期间
+     * 刚刷新的令牌/刚解绑的状态会被陈旧快照覆盖回 AUTH_EXPIRED/旧令牌，
+     * 并发双巡检双计数双落异常。现逐连接短事务：锁行重读后重新
+     * classify，仍临期/过期才落异常/置 AUTH_EXPIRED（与令牌刷新/解绑
+     * 同行锁串行化），计数只认本事务真动作；单连接失败隔离不连坐整轮。
      */
-    @Transactional
     public PatrolResult patrol(Long tenantId, String operator) {
-        Instant now = Instant.now();
-        int scanned = 0, soon = 0, expired = 0, raised = 0, marked = 0;
-        for (PlatformConnection c : connectionRepository.findByTenantIdOrderByIdDesc(tenantId)) {
-            scanned++;
-            Health health = classify(c, now);
-            switch (health) {
-                case TOKEN_EXPIRING_SOON, REFRESH_EXPIRING_SOON -> {
-                    soon++;
-                    if (raiseOnce(c, health, operator)) raised++;
-                }
-                case TOKEN_EXPIRED, REFRESH_EXPIRED -> {
-                    expired++;
-                    if (raiseOnce(c, health, operator)) raised++;
-                    c.setStatus(PlatformConnection.Status.AUTH_EXPIRED);
-                    c.setUpdatedBy(operator);
-                    connectionRepository.save(c);
-                    marked++;
-                }
-                default -> { }
+        List<Long> ids = connectionRepository.findByTenantIdOrderByIdDesc(tenantId)
+                .stream().map(PlatformConnection::getId).toList();
+        int soon = 0, expired = 0, raised = 0, marked = 0;
+        for (Long id : ids) {
+            PatrolDelta delta;
+            try {
+                delta = tx.execute(s -> patrolOne(tenantId, id, operator));
+            } catch (RuntimeException e) {
+                continue;
             }
+            if (delta == null) {
+                continue;
+            }
+            soon += delta.soon();
+            expired += delta.expired();
+            raised += delta.raised();
+            marked += delta.marked();
         }
-        return new PatrolResult(scanned, soon, expired, raised, marked);
+        return new PatrolResult(ids.size(), soon, expired, raised, marked);
+    }
+
+    private record PatrolDelta(int soon, int expired, int raised, int marked) {
+    }
+
+    private PatrolDelta patrolOne(Long tenantId, Long id, String operator) {
+        PlatformConnection c = connectionRepository.findByTenantIdAndIdLocked(tenantId, id)
+                .orElse(null);
+        if (c == null) {
+            return null;
+        }
+        Health health = classify(c, Instant.now());
+        return switch (health) {
+            case TOKEN_EXPIRING_SOON, REFRESH_EXPIRING_SOON ->
+                    new PatrolDelta(1, 0, raiseOnce(c, health, operator) ? 1 : 0, 0);
+            case TOKEN_EXPIRED, REFRESH_EXPIRED -> {
+                int raised = raiseOnce(c, health, operator) ? 1 : 0;
+                c.setStatus(PlatformConnection.Status.AUTH_EXPIRED);
+                c.setUpdatedBy(operator);
+                connectionRepository.save(c);
+                yield new PatrolDelta(0, 1, raised, 1);
+            }
+            default -> new PatrolDelta(0, 0, 0, 0);
+        };
     }
 
     private boolean raiseOnce(PlatformConnection c, Health health, String operator) {

@@ -1,8 +1,12 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { flushPromises } from '@vue/test-utils'
+import { resetSharedLocalAnnouncementStore } from '@fleex/shared'
 import AnnouncementsView from '../views/AnnouncementsView.vue'
 import { mountPage } from './helpers'
+
+// 公告仓单例（深挖三十轮）跨用例隔离：每例回种子态
+beforeEach(() => resetSharedLocalAnnouncementStore())
 
 afterEach(() => {
   document.body.innerHTML = ''

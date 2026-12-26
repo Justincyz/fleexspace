@@ -174,8 +174,35 @@ public class ForecastPoolService {
     private ForecastReceipt push(IntegrationConnection conn, Normalized cmd, String rawBody) {
         String operator = "integration:" + conn.getSourceSystemCode();
         String fingerprint = CredentialCipher.fingerprint(rawBody == null ? "" : rawBody);
-        ForecastReceipt receipt = tx.execute(
-                status -> ingest(conn, cmd, rawBody, fingerprint, operator));
+        ForecastReceipt receipt;
+        try {
+            receipt = tx.execute(
+                    status -> ingest(conn, cmd, rawBody, fingerprint, operator));
+        } catch (org.springframework.dao.DataIntegrityViolationException dup) {
+            // 深挖三十一轮双通道并发（同订单池口径）：撞唯一约束后新
+            // 事务重读赢家预报池单回 DUPLICATE 回执，非 500；无池单
+            // （赢家结构拒绝）重跑摄入回结构化拒绝。
+            receipt = tx.execute(status -> {
+                String externalNo = cmd.externalForecastNo() == null
+                        ? "" : cmd.externalForecastNo().trim();
+                var existing = externalNo.isEmpty()
+                        ? java.util.Optional.<ForecastPoolEntry>empty()
+                        : poolRepository
+                                .findByTenantIdAndConnectionIdAndForecastTypeAndExternalForecastNo(
+                                        conn.getTenantId(), conn.getId(), cmd.type(),
+                                        externalNo);
+                if (existing.isEmpty() && cmd.businessIdentityKey() != null
+                        && !cmd.businessIdentityKey().isBlank()) {
+                    existing = poolRepository
+                            .findByTenantIdAndCustomerIdAndForecastTypeAndBusinessIdentityKey(
+                                    conn.getTenantId(), conn.getCustomerId(), cmd.type(),
+                                    cmd.businessIdentityKey().trim());
+                }
+                return existing.map(e -> duplicateReceipt(conn, e, fingerprint, operator,
+                                "双通道并发同预报去重，返回原单"))
+                        .orElseGet(() -> ingest(conn, cmd, rawBody, fingerprint, operator));
+            });
+        }
         // 直通放行在摄入事务外执行（放行失败不回滚接单事实）
         if (receipt != null && conn.isDirectRelease()
                 && ForecastPoolEntry.Status.PENDING_RELEASE.name().equals(receipt.status())) {

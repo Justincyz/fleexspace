@@ -174,6 +174,15 @@ public class OmsSessionService {
         String target = channel == VerificationChallenge.Channel.EMAIL
                 ? acc.getEmail()
                 : accountService.resolveVerificationPhone(tenantId, acc.getAccount());
+        // 深挖二十九轮：新挑战作废同账号旧 PENDING——此前多次 begin 并存多枚
+        // 有效码，任一枚对码即可登录，爆破面成倍放大。
+        for (VerificationChallenge prior : challengeRepository
+                .findByTenantIdAndAccountId(tenantId, acc.getId())) {
+            if (prior.getStatus() == VerificationChallenge.Status.PENDING) {
+                prior.setStatus(VerificationChallenge.Status.EXPIRED);
+                challengeRepository.save(prior);
+            }
+        }
         String code = String.format("%06d", RANDOM.nextInt(1_000_000));
         VerificationChallenge challenge = new VerificationChallenge();
         challenge.setTenantId(tenantId);
@@ -200,14 +209,49 @@ public class OmsSessionService {
             throw new BizException(ErrorCode.VERIFICATION_FAILED, "验证码已过期或已使用，请重新登录");
         }
         if (!passwordEncoder.matches(plainCode, challenge.getCodeHash())) {
+            // 深挖二十九轮：错码计数走 REQUIRES_NEW 独立事务落库——本方法随后
+            // 抛错回滚当前事务，同事务递增会被一并回滚、计数永不增长。
+            // 达 5 次置 EXPIRED 锁定，6 位码不可在线爆破。
+            requiresNewTx.executeWithoutResult(status ->
+                    challengeRepository.findById(challenge.getId()).ifPresent(c -> {
+                        if (c.getStatus() == VerificationChallenge.Status.PENDING) {
+                            c.setAttemptCount(c.getAttemptCount() + 1);
+                            if (c.getAttemptCount() >= 5) {
+                                c.setStatus(VerificationChallenge.Status.EXPIRED);
+                            }
+                            challengeRepository.save(c);
+                        }
+                    }));
             throw new BizException(ErrorCode.VERIFICATION_FAILED, "验证码错误");
         }
-        challenge.setStatus(VerificationChallenge.Status.USED);
-        challengeRepository.save(challenge);
 
         OmsAccount acc = accountRepository.findById(challenge.getAccountId())
                 .filter(a -> a.getTenantId().equals(tenantId))
                 .orElseThrow(() -> new BizException(ErrorCode.ACCOUNT_NOT_FOUND));
+        // 深挖二十九轮：对码后、签发前复查账号/客户当前状态——挑战发出后账号
+        // 被停用、客户被停用/软删、密码被重置（mustChangePassword）时，
+        // 旧码不得再签发会话。复查不过则挑战独立事务置 EXPIRED 后抛错，
+        // 不留「状态恢复后旧码复活」的口子。
+        try {
+            if (!acc.isEnabled()) {
+                throw new BizException(ErrorCode.ACCOUNT_DISABLED);
+            }
+            assertCustomerLoginable(loadCustomer(tenantId, acc.getCustomerId()));
+            if (acc.isMustChangePassword()) {
+                throw new BizException(ErrorCode.MUST_CHANGE_PASSWORD);
+            }
+        } catch (BizException ex) {
+            requiresNewTx.executeWithoutResult(status ->
+                    challengeRepository.findById(challenge.getId()).ifPresent(c -> {
+                        if (c.getStatus() == VerificationChallenge.Status.PENDING) {
+                            c.setStatus(VerificationChallenge.Status.EXPIRED);
+                            challengeRepository.save(c);
+                        }
+                    }));
+            throw ex;
+        }
+        challenge.setStatus(VerificationChallenge.Status.USED);
+        challengeRepository.save(challenge);
         // 验证通过 → 登记设备信任，此后该设备免验（§8.3）
         if (challenge.getDeviceId() != null && !trustedDeviceRepository
                 .existsByTenantIdAndAccountIdAndDeviceId(tenantId, acc.getId(), challenge.getDeviceId())) {

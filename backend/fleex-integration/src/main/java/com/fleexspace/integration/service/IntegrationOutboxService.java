@@ -72,6 +72,24 @@ public class IntegrationOutboxService {
     private final IntegrationSupportService supportService;
     private final CallbackTransport transport;
 
+    @jakarta.persistence.PersistenceContext
+    private jakarta.persistence.EntityManager entityManager;
+
+    /**
+     * 深挖三十二轮入队 dedup 原子性：同 (tenant, dedupKey) advisory
+     * 事务锁串行化「先查后插」——并发同键后到者等赢家事务提交后
+     * 复查命中回幂等结果，不再撞 uq_int_message_dedup 使调用方整
+     * 事务回滚（§151 登记）。不用 REQUIRES_NEW 入队：那会使 outbox
+     * 行先于调用方业务事务提交、调用方回滚后留幽灵事件；advisory
+     * xact 锁保调用方原子性不变（同认领单/容量服务手法）。须事务内。
+     */
+    private void lockDedupKey(Long tenantId, String dedupKey) {
+        entityManager.createNativeQuery(
+                        "select pg_advisory_xact_lock(hashtextextended(:k, 0))")
+                .setParameter("k", "outbox:" + tenantId + ":" + dedupKey)
+                .getSingleResult();
+    }
+
     public IntegrationOutboxService(IntegrationMessageRepository messageRepository,
                                     IntegrationConnectionRepository connectionRepository,
                                     IntegrationConnectionService connectionService,
@@ -105,6 +123,7 @@ public class IntegrationOutboxService {
                                              String payloadJson, String operator) {
         String dedupKey = pool.getDocNo() + ":" + eventType.name() + ":"
                 + CredentialCipher.fingerprint(stablePayload(payloadJson)).substring(0, 16);
+        lockDedupKey(tenantId, dedupKey);
         var existing = messageRepository.findByTenantIdAndDedupKey(tenantId, dedupKey);
         if (existing.isPresent()) {
             return new EnqueueResult(existing.get(), false);
@@ -148,6 +167,7 @@ public class IntegrationOutboxService {
                                                  String payloadJson, String operator) {
         String dedupKey = pool.getDocNo() + ":" + eventType.name() + ":"
                 + CredentialCipher.fingerprint(stablePayload(payloadJson)).substring(0, 16);
+        lockDedupKey(tenantId, dedupKey);
         var existing = messageRepository.findByTenantIdAndDedupKey(tenantId, dedupKey);
         if (existing.isPresent()) {
             return new EnqueueResult(existing.get(), false);
@@ -188,6 +208,11 @@ public class IntegrationOutboxService {
         due.addAll(messageRepository.findByTenantIdAndDirectionAndStatusOrderByIdAsc(
                 tenantId, IntegrationMessage.Direction.OUTBOUND,
                 IntegrationMessage.Status.WAITING_ENDPOINT));
+        // 深挖三十二轮：SENDING 租约过期（持有者崩溃未回写）一并接管冲刷
+        due.addAll(messageRepository
+                .findByTenantIdAndDirectionAndStatusAndNextRetryAtLessThanEqualOrderByIdAsc(
+                        tenantId, IntegrationMessage.Direction.OUTBOUND,
+                        IntegrationMessage.Status.SENDING, now));
         int sent = 0, retried = 0, dead = 0, waiting = 0;
         Map<Long, Integer> dispatchedPerConnection = new java.util.HashMap<>();
         for (IntegrationMessage msg : due) {
@@ -211,24 +236,54 @@ public class IntegrationOutboxService {
         return new DispatchResult(sent, retried, dead, waiting);
     }
 
-    @Transactional
+    /** 租约时长同 §148：回调 HTTP 超时 10s，5 分钟充足且与调度周期对齐。 */
+    static final long LEASE_SECONDS = 300;
+
+    /**
+     * 单条冲刷（深挖三十一轮 lease-CAS 整包，同 §148 口径）：先原子
+     * 认领（next_retry_at 前推为租约 + LEASE_CLAIMED 标记）再事务外
+     * 发送，最后带围栏短事务回写。保证至多一个并发发送 + at-least-once
+     * 投递（对方无幂等键时 exactly-once 不成立，X-Event-Type/载荷
+     * dedup 键供对方去重）。此前整段 @Transactional 包住 HTTP 发送且
+     * 无认领：调度+手动并发双冲刷同条双发、attempts 丢更新。
+     */
     public String dispatchOne(Long tenantId, Long messageId, String operator) {
-        IntegrationMessage msg = messageRepository.findByTenantIdAndId(tenantId, messageId)
+        IntegrationMessage probe = messageRepository.findByTenantIdAndId(tenantId, messageId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
                         "接口消息不存在: " + messageId));
-        if (msg.getStatus() == IntegrationMessage.Status.SENT
-                || msg.getStatus() == IntegrationMessage.Status.DEAD_LETTER
-                || msg.getStatus() == IntegrationMessage.Status.ABANDONED) {
+        if (probe.getStatus() == IntegrationMessage.Status.SENT
+                || probe.getStatus() == IntegrationMessage.Status.DEAD_LETTER
+                || probe.getStatus() == IntegrationMessage.Status.ABANDONED
+                || PlatformAutoConfirmService.MESSAGE_TYPE.equals(probe.getMessageType())
+                || PlatformInventoryAutoPushService.MESSAGE_TYPE.equals(probe.getMessageType())) {
             return "SKIP";
         }
+        Instant now = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+        Instant leaseUntil = now.plusSeconds(LEASE_SECONDS);
+        int claimed = messageRepository.claimLeaseForDispatch(messageId, tenantId,
+                IntegrationMessage.Direction.OUTBOUND,
+                IntegrationMessage.Status.PENDING,
+                IntegrationMessage.Status.WAITING_ENDPOINT,
+                IntegrationMessage.Status.SENDING, now, leaseUntil, operator);
+        if (claimed == 0) {
+            return "SKIP";
+        }
+        IntegrationMessage msg = messageRepository.findByTenantIdAndId(tenantId, messageId)
+                .orElse(null);
+        if (msg == null) {
+            return "SKIP";
+        }
+        int snapshotAttempts = msg.getAttempts();
         IntegrationConnection conn = connectionRepository
                 .findByTenantIdAndId(tenantId, msg.getConnectionId()).orElse(null);
         if (conn == null || conn.getCallbackUrl() == null) {
-            msg.setStatus(IntegrationMessage.Status.WAITING_ENDPOINT);
-            msg.setLastError("对方回调端点未配置，等待配置后自动续发（状态回查拉取通道可用）");
-            msg.setUpdatedBy(operator);
-            messageRepository.save(msg);
-            return "WAITING";
+            int updated = messageRepository.markWaitingFenced(messageId, tenantId,
+                    IntegrationMessage.Status.SENDING,
+                    IntegrationMessage.Status.WAITING_ENDPOINT,
+                    snapshotAttempts, leaseUntil,
+                    "对方回调端点未配置，等待配置后自动续发（状态回查拉取通道可用）",
+                    Instant.now(), operator);
+            return updated == 0 ? "LEASE_LOST" : "WAITING";
         }
         String timestamp = String.valueOf(Instant.now().getEpochSecond());
         String secret = connectionService.callbackSecret(conn);
@@ -242,56 +297,69 @@ public class IntegrationOutboxService {
         try {
             statusCode = transport.send(conn.getCallbackUrl(), headers, msg.getPayloadJson());
         } catch (RuntimeException e) {
-            return retryOrDead(tenantId, msg, "网络异常: " + e.getMessage(), operator);
+            return retryOrDead(tenantId, msg, snapshotAttempts, leaseUntil,
+                    "网络异常: " + e.getMessage(), operator);
         }
         if (statusCode >= 200 && statusCode < 300) {
-            msg.setStatus(IntegrationMessage.Status.SENT);
-            msg.setSentAt(Instant.now());
-            msg.setAttempts(msg.getAttempts() + 1);
-            msg.setLastError(null);
-            msg.setUpdatedBy(operator);
-            messageRepository.save(msg);
-            return "SENT";
+            int updated = messageRepository.completeSentFencedOutcome(messageId, tenantId,
+                    IntegrationMessage.Status.SENDING, IntegrationMessage.Status.SENT,
+                    snapshotAttempts, leaseUntil, null, Instant.now(), operator);
+            return updated == 0 ? "LEASE_LOST" : "SENT";
         }
         if (statusCode == 429 || statusCode >= 500) {
-            return retryOrDead(tenantId, msg, "对方返回 " + statusCode + "（可重试类）", operator);
+            return retryOrDead(tenantId, msg, snapshotAttempts, leaseUntil,
+                    "对方返回 " + statusCode + "（可重试类）", operator);
         }
         // 其余 4xx：不可重试类，直接死信 + 异常队列
-        return deadLetter(tenantId, msg, "对方返回 " + statusCode + "（不可重试类）", operator);
+        return deadLetter(tenantId, msg, snapshotAttempts, leaseUntil,
+                "对方返回 " + statusCode + "（不可重试类）", operator);
     }
 
-    private String retryOrDead(Long tenantId, IntegrationMessage msg, String error, String operator) {
-        int attempts = msg.getAttempts() + 1;
-        msg.setAttempts(attempts);
-        msg.setLastError(error);
+    private String retryOrDead(Long tenantId, IntegrationMessage msg, int snapshotAttempts,
+                               Instant leaseUntil, String error, String operator) {
+        int attempts = snapshotAttempts + 1;
         if (attempts >= MAX_ATTEMPTS) {
-            return deadLetter(tenantId, msg, error + "；重试达上限 " + MAX_ATTEMPTS + " 次", operator);
+            return deadLetter(tenantId, msg, snapshotAttempts, leaseUntil,
+                    error + "；重试达上限 " + MAX_ATTEMPTS + " 次", operator);
         }
         long backoffSeconds = Math.min(30L << Math.min(attempts, 6), 3600L);
-        msg.setStatus(IntegrationMessage.Status.PENDING);
-        msg.setNextRetryAt(Instant.now().plusSeconds(backoffSeconds));
-        msg.setUpdatedBy(operator);
-        messageRepository.save(msg);
-        return "RETRY";
+        int updated = messageRepository.rescheduleRetryFenced(msg.getId(), tenantId,
+                IntegrationMessage.Status.SENDING, IntegrationMessage.Status.PENDING,
+                snapshotAttempts, leaseUntil,
+                Instant.now().plusSeconds(backoffSeconds), error, Instant.now(), operator);
+        return updated == 0 ? "LEASE_LOST" : "RETRY";
     }
 
-    private String deadLetter(Long tenantId, IntegrationMessage msg, String error, String operator) {
-        msg.setStatus(IntegrationMessage.Status.DEAD_LETTER);
-        msg.setLastError(error);
-        msg.setUpdatedBy(operator);
-        messageRepository.save(msg);
-        supportService.raise(tenantId, msg.getConnectionId(), msg.getPoolEntryId(), null,
-                IntegrationExceptionRecord.Type.DEAD_LETTER,
-                "回传死信 " + msg.getMessageType() + "（" + msg.getExternalRef() + "）: " + error
-                        + "；出清：修正端点/配对后重放，或确认放弃",
-                msg.getOwnerAccount() == null ? operator : msg.getOwnerAccount());
+    private String deadLetter(Long tenantId, IntegrationMessage msg, int snapshotAttempts,
+                              Instant leaseUntil, String error, String operator) {
+        // 4xx 直死信此前不烧 attempts、达上限死信烧一次——围栏更新恒
+        // attempts+1，口径统一为真尝试计数（深挖三十一轮登记变更）
+        int updated = messageRepository.markDeadFenced(msg.getId(), tenantId,
+                IntegrationMessage.Status.SENDING, IntegrationMessage.Status.DEAD_LETTER,
+                snapshotAttempts, leaseUntil, error, Instant.now(), operator);
+        if (updated == 0) {
+            return "LEASE_LOST";
+        }
+        String owner = msg.getOwnerAccount() == null ? operator : msg.getOwnerAccount();
+        String reason = "回传死信 " + msg.getMessageType() + "（" + msg.getExternalRef()
+                + "）: " + error + "；出清：修正端点/配对后重放，或确认放弃";
+        if (msg.getForecastPoolEntryId() != null) {
+            supportService.raiseForForecastIndependent(tenantId, msg.getConnectionId(),
+                    msg.getForecastPoolEntryId(), null,
+                    IntegrationExceptionRecord.Type.DEAD_LETTER, reason, owner);
+        } else {
+            supportService.raiseIndependent(tenantId, msg.getConnectionId(),
+                    msg.getPoolEntryId(), null,
+                    IntegrationExceptionRecord.Type.DEAD_LETTER, reason, owner);
+        }
         return "DEAD";
     }
 
     /** 死信重放（幂等键保护，人工点重发不产生重复单据；动作留痕）。 */
     @Transactional
     public IntegrationMessage replay(Long tenantId, Long messageId, String operator) {
-        IntegrationMessage msg = messageRepository.findByTenantIdAndId(tenantId, messageId)
+        // 深挖三十一轮：行锁读与认领/回写串行化，清认领标记
+        IntegrationMessage msg = messageRepository.findByTenantIdAndIdLocked(tenantId, messageId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
                         "接口消息不存在: " + messageId));
         if (msg.getDirection() != IntegrationMessage.Direction.OUTBOUND
@@ -301,6 +369,10 @@ public class IntegrationOutboxService {
         }
         msg.setStatus(IntegrationMessage.Status.PENDING);
         msg.setAttempts(0);
+        msg.setOutcome(null);
+        msg.setClaimedBy(null);
+        msg.setClaimedAt(null);
+        msg.setLeaseUntil(null);
         msg.setNextRetryAt(Instant.now());
         msg.setUpdatedBy(operator);
         return messageRepository.save(msg);
@@ -309,13 +381,17 @@ public class IntegrationOutboxService {
     /** 确认放弃（死信出清动作之一，留痕不删行）。 */
     @Transactional
     public IntegrationMessage abandon(Long tenantId, Long messageId, String operator) {
-        IntegrationMessage msg = messageRepository.findByTenantIdAndId(tenantId, messageId)
+        IntegrationMessage msg = messageRepository.findByTenantIdAndIdLocked(tenantId, messageId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
                         "接口消息不存在: " + messageId));
         if (msg.getStatus() == IntegrationMessage.Status.SENT) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION, "已发送消息不可放弃");
         }
         msg.setStatus(IntegrationMessage.Status.ABANDONED);
+        msg.setOutcome(null);
+        msg.setClaimedBy(null);
+        msg.setClaimedAt(null);
+        msg.setLeaseUntil(null);
         msg.setUpdatedBy(operator);
         return messageRepository.save(msg);
     }

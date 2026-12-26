@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { nextTick } from 'vue'
 import { flushPromises } from '@vue/test-utils'
-import { getMockGenericFeeState, resetMockGenericFeeState } from '@fleex/shared'
+import {
+  getMockGenericFeeState,
+  resetMockGenericFeeState,
+  resetSharedMockBillingState,
+} from '@fleex/shared'
 import BillsView from '../views/BillsView.vue'
 import FeeDocumentsView from '../views/FeeDocumentsView.vue'
 import { mountPage, seedSession } from './helpers'
@@ -42,6 +46,7 @@ async function setInputValue(testId: string, value: string) {
 
 beforeEach(() => {
   resetMockGenericFeeState()
+  resetSharedMockBillingState()
   seedSession({
     profile: {
       account: 'tester',

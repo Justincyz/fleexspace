@@ -74,8 +74,9 @@ async function setInputValue(testId: string, value: string) {
 }
 
 function bodyButton(text: string): HTMLButtonElement {
-  const box = document.body.querySelector('.el-message-box')
-  const scope = box ?? document.body
+  // 深挖二十八轮：发布确认框残留 DOM，按钮在全部 message-box 中倒序找
+  const boxes = [...document.body.querySelectorAll('.el-message-box')].reverse()
+  const scope = boxes.find((b) => [...b.querySelectorAll('button')].some((x) => x.textContent?.trim() === text)) ?? document.body
   const button = [...scope.querySelectorAll<HTMLButtonElement>('button')].find(
     (b) => b.textContent?.trim() === text,
   )
@@ -405,6 +406,8 @@ describe('OMP 公告设置页 · real 模式', () => {
     await mountPage(AnnouncementsView)
     await settle()
     byTestId('omp-announcements-row-publish-21').click()
+    await settleLong()
+    bodyButton('确认发布').click()
     await settle()
     byTestId('omp-announcements-row-discard-21').click()
     await settleLong()

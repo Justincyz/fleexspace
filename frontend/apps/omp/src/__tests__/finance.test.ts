@@ -172,14 +172,19 @@ describe('OMP 费用与监管（第 5 波）', { timeout: 30000 }, () => {
     expect(badge?.textContent).toBe('2')
   })
 
-  it('#35 全局订单监管：出库只读列表有数据、无种子页签如实空态', async () => {
+  it('#35 全局订单监管：出库只读列表有数据、工单页签呈现真实行', async () => {
     seed()
     const wrapper = await mountPage(GlobalOrdersView, { tab: 'outbound' })
     await settle()
     expect(wrapper.text()).toContain('只读监管')
-    expect(wrapper.text()).toContain('OBS2612060001')
-    const empty = await mountPage(GlobalOrdersView, { tab: 'workorders' })
+    // 深挖三十五轮：四页签分页（mock 同语义），首屏最新 10 条 + 总数
+    expect(wrapper.text()).toContain('OBS2612060012')
+    expect(wrapper.text()).toContain('共 12 条')
+    // 深挖三十六轮：工单实体立项后页签呈现真实行（mock 本地集同语义），空态销项
+    const tickets = await mountPage(GlobalOrdersView, { tab: 'workorders' })
     await settle()
-    expect(empty.text()).toContain('暂无数据（本期无种子单据）')
+    expect(tickets.text()).toContain('WO2612260001')
+    expect(tickets.text()).toContain('工单已接通真实服务')
+    expect(tickets.text()).not.toContain('工单暂无实体面')
   })
 })

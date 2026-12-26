@@ -2,10 +2,16 @@ package com.fleexspace.platform.service;
 
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.platform.domain.AuthSession;
 import com.fleexspace.platform.domain.OmsAccount;
 import com.fleexspace.platform.domain.OmsRole;
+import com.fleexspace.platform.domain.OmsSession;
+import com.fleexspace.platform.domain.VerificationChallenge;
+import com.fleexspace.platform.repo.AuthSessionRepository;
 import com.fleexspace.platform.repo.OmsAccountRepository;
 import com.fleexspace.platform.repo.OmsRoleRepository;
+import com.fleexspace.platform.repo.OmsSessionRepository;
+import com.fleexspace.platform.repo.VerificationChallengeRepository;
 import com.fleexspace.platform.security.PasswordPolicy;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -27,17 +33,53 @@ public class OmsAccountService {
     private final PasswordEncoder passwordEncoder;
     private final PasswordPolicy passwordPolicy;
     private final AuditService auditService;
+    private final AuthSessionRepository authSessionRepository;
+    private final OmsSessionRepository omsSessionRepository;
+    private final VerificationChallengeRepository challengeRepository;
 
     public OmsAccountService(OmsAccountRepository repository,
                              OmsRoleRepository roleRepository,
                              PasswordEncoder passwordEncoder,
                              PasswordPolicy passwordPolicy,
-                             AuditService auditService) {
+                             AuditService auditService,
+                             AuthSessionRepository authSessionRepository,
+                             OmsSessionRepository omsSessionRepository,
+                             VerificationChallengeRepository challengeRepository) {
         this.repository = repository;
         this.roleRepository = roleRepository;
         this.passwordEncoder = passwordEncoder;
         this.passwordPolicy = passwordPolicy;
         this.auditService = auditService;
+        this.authSessionRepository = authSessionRepository;
+        this.omsSessionRepository = omsSessionRepository;
+        this.challengeRepository = challengeRepository;
+    }
+
+    /**
+     * 深挖二十九轮：重置/改密同事务吊销该账号全部存量凭证——REST 令牌
+     * （AuthSession）、OMS 会话（OmsSession）置 active=false，未决二次验证
+     * 挑战置 EXPIRED。此前改密后旧令牌/旧挑战在有效期内仍可用，
+     * 「重置密码踢下线」不成立。只动目标账号自身，不连带同客户其他账号。
+     */
+    private void revokeAllCredentials(Long tenantId, OmsAccount acc) {
+        for (AuthSession session : authSessionRepository
+                .findByTenantIdAndPrincipalTypeAndPrincipalIdAndActiveTrue(
+                        tenantId, AuthSession.PrincipalType.OMS_ACCOUNT, acc.getId())) {
+            session.setActive(false);
+            authSessionRepository.save(session);
+        }
+        for (OmsSession session : omsSessionRepository
+                .findByTenantIdAndAccountIdAndActiveTrue(tenantId, acc.getId())) {
+            session.setActive(false);
+            omsSessionRepository.save(session);
+        }
+        for (VerificationChallenge challenge : challengeRepository
+                .findByTenantIdAndAccountId(tenantId, acc.getId())) {
+            if (challenge.getStatus() == VerificationChallenge.Status.PENDING) {
+                challenge.setStatus(VerificationChallenge.Status.EXPIRED);
+                challengeRepository.save(challenge);
+            }
+        }
     }
 
     /** 个人中心视图：字段全部来自账号本人（F5）。 */
@@ -162,6 +204,7 @@ public class OmsAccountService {
         acc.setPasswordHash(passwordEncoder.encode(newRawPassword));
         acc.setMustChangePassword(true);
         repository.save(acc);
+        revokeAllCredentials(tenantId, acc);
         auditService.record(tenantId, "OMS_ACCOUNT", operator, "OMS_PASSWORD_RESET",
                 "OmsAccount", String.valueOf(acc.getId()), "account=" + account);
     }
@@ -181,6 +224,7 @@ public class OmsAccountService {
         acc.setPasswordHash(passwordEncoder.encode(newRawPassword));
         acc.setMustChangePassword(false);
         OmsAccount saved = repository.save(acc);
+        revokeAllCredentials(tenantId, acc);
         auditService.record(tenantId, "OMS_ACCOUNT", account, "OMS_PASSWORD_CHANGED",
                 "OmsAccount", String.valueOf(acc.getId()), null);
         return saved;

@@ -105,6 +105,16 @@ public class PlatformOrderRuleService {
         return rule;
     }
 
+    /**
+     * 深挖二十九轮：调用方事务内锁规则行重读（到期应用复检 enabled/发货仓）。
+     * 无事务注解参与调用方事务；规则不存在或不属该客户以空返回由调用方落点。
+     */
+    public java.util.Optional<PlatformOrderRule> findLocked(Long tenantId, Long customerId,
+                                                            Long ruleId) {
+        return ruleRepository.findByTenantIdAndIdLocked(tenantId, ruleId)
+                .filter(r -> r.getCustomerId().equals(customerId));
+    }
+
     @Transactional
     public PlatformOrderRule create(Long tenantId, RuleCommand cmd, String operator) {
         validate(tenantId, cmd);
@@ -305,11 +315,86 @@ public class PlatformOrderRuleService {
 
     /** 动作三件套落池单：分仓 + 分物流（含面单类型）+ 自动审核快照。 */
     public void applyActions(OrderPoolEntry pool, PlatformOrderRule rule) {
-        pool.setWarehouseId(rule.getWarehouseId());
-        pool.setChannelCode(rule.getChannelCode());
-        pool.setLabelType(rule.getLabelType().name());
-        pool.setRuleAutoAudit(rule.isAutoAudit());
+        applyActionSnapshot(pool, actionSnapshotOf(rule));
+    }
+
+    /**
+     * 摄入动作快照（深挖三十二轮动作漂移口径）：命中时刻的动作三件套
+     * 定版落池单 rule_action_snapshot_json，延时到期按快照落动作——
+     * 摄入后客户改规则仓/渠道/面单/自动审核不静默改道已摄入单
+     * （与条件快照复检同源的摄入定版原则）；规则停用/删除、条件
+     * 漂移、快照仓不在连接范围仍由到期面拦截（安全阀不随快照失效）。
+     */
+    public record ActionSnapshot(Long warehouseId, String channelCode,
+                                 String labelType, boolean autoAudit) {
+    }
+
+    public ActionSnapshot actionSnapshotOf(PlatformOrderRule rule) {
+        return new ActionSnapshot(rule.getWarehouseId(), rule.getChannelCode(),
+                rule.getLabelType().name(), rule.isAutoAudit());
+    }
+
+    public String writeActionSnapshot(PlatformOrderRule rule) {
+        try {
+            return objectMapper.writeValueAsString(actionSnapshotOf(rule));
+        } catch (JsonProcessingException e) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "规则动作快照不可序列化");
+        }
+    }
+
+    /** 动作快照反序列化：空回 null（存量单），损坏抛错由调用方落点。 */
+    public ActionSnapshot readActionSnapshot(String json) {
+        if (json == null || json.isBlank()) {
+            return null;
+        }
+        try {
+            return objectMapper.readValue(json, ActionSnapshot.class);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("规则动作快照损坏", e);
+        }
+    }
+
+    /** 按动作快照落池单（到期面用；即时命中与现行规则同值）。 */
+    public void applyActionSnapshot(OrderPoolEntry pool, ActionSnapshot snapshot) {
+        pool.setWarehouseId(snapshot.warehouseId());
+        pool.setChannelCode(snapshot.channelCode());
+        pool.setLabelType(snapshot.labelType());
+        pool.setRuleAutoAudit(snapshot.autoAudit());
         pool.setRuleAppliedAt(Instant.now());
+    }
+
+    /**
+     * 深挖三十一轮：摄入 MatchContext 快照序列化（集合排序保确定性），
+     * 落池单 rule_match_context_json 供延时到期条件复检。
+     */
+    public String writeMatchContext(MatchContext ctx) {
+        if (ctx == null) {
+            return null;
+        }
+        MatchContext sorted = new MatchContext(ctx.platformCode(), ctx.siteCode(),
+                ctx.storeCode(), ctx.recipientCountry(), ctx.recipientState(),
+                ctx.recipientCity(), ctx.recipientZip(),
+                ctx.skus() == null ? null : new java.util.TreeSet<>(ctx.skus()),
+                ctx.estimatedWeightKg(), ctx.trackingNo(),
+                ctx.orderTags() == null ? null : new java.util.TreeSet<>(ctx.orderTags()),
+                ctx.platformCarrierCode(), ctx.platformWarehouseCode());
+        try {
+            return objectMapper.writeValueAsString(sorted);
+        } catch (JsonProcessingException e) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "规则匹配快照不可序列化");
+        }
+    }
+
+    /** 快照反序列化：空回 null（存量单），损坏抛错由调用方落点。 */
+    public MatchContext readMatchContext(String json) {
+        if (json == null || json.isBlank()) {
+            return null;
+        }
+        try {
+            return objectMapper.readValue(json, MatchContext.class);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException("规则匹配快照损坏", e);
+        }
     }
 
     public Conditions readConditions(PlatformOrderRule rule) {

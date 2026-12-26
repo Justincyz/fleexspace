@@ -118,7 +118,14 @@ public class PlatformConnectionService {
         conn.setRemark(cmd.remark());
         conn.setCreatedBy(operator);
         conn.setUpdatedBy(operator);
-        conn = connectionRepository.save(conn);
+        try {
+            // 深挖三十一轮：跨客户同店 DB 全局唯一兜底，并发双登记
+            // 后到者撞约束回 DUPLICATE_CODE 业务原文而非 500
+            conn = connectionRepository.saveAndFlush(conn);
+        } catch (org.springframework.dao.DataIntegrityViolationException dup) {
+            throw new BizException(ErrorCode.DUPLICATE_CODE,
+                    "该平台店铺已被登记，店铺全局唯一不可重复登记: " + shop);
+        }
         auditService.record(tenantId, "EMPLOYEE", operator, "PLATFORM_CONNECTION_REGISTERED",
                 "PlatformConnection", String.valueOf(conn.getId()),
                 "platform=" + platform + " shop=" + shop);
@@ -413,7 +420,9 @@ public class PlatformConnectionService {
                                                String platformProductId, String platformVariantId,
                                                String platformInventoryItemId, Long productId,
                                                String operator) {
-        PlatformConnection conn = get(tenantId, connectionId);
+        // 深挖二十九轮：先锁平台连接行再查插映射——并发同 SKU upsert 此前
+        // 双查空双插撞唯一约束 500，现串行化后到者命中存量行更新。
+        PlatformConnection conn = getForUpdate(tenantId, connectionId);
         if (blank(platformSku)) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "平台 SKU 不能为空");
         }
@@ -461,7 +470,8 @@ public class PlatformConnectionService {
                                                          String platformLocationId,
                                                          String platformLocationCode,
                                                          Long warehouseId, String operator) {
-        PlatformConnection conn = get(tenantId, connectionId);
+        // 深挖二十九轮：同 SKU 映射，先锁平台连接行再查插位置映射。
+        PlatformConnection conn = getForUpdate(tenantId, connectionId);
         if (blank(platformLocationId) || warehouseId == null) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "平台位置标识与系统仓不能为空");
         }

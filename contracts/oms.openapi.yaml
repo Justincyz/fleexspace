@@ -1,9 +1,19 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMS 客户端 API
-  version: 1.0.40
+  version: 1.0.42
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.42（2026-12-26，深挖三十六轮，backend/README
+    §156）新增 5 个操作（108 → 113）：客户工单 POST/GET
+    /api/oms/tickets（account 定归属）+ GET /{id} 详情含回复
+    线程 + POST /{id}/replies 回复 + POST /{id}/close 确认关闭。
+    需知会 Frontend（OMS 工单面）与 QA（工单归属腿）。
+    变更记录：1.0.41（2026-12-26，深挖三十四轮，backend/README
+    §154）新增 1 个操作（107 → 108）：GET /api/oms/logistics/
+    channels 物流渠道目录（只下发启用渠道，warehouseCode 可选
+    按绑仓收窄；异常单改渠道重提真实目录）。需知会 Frontend
+    （改渠道目录接线）与 QA（目录腿）。
     变更记录：1.0.40（2026-12-25，深挖二十五轮容量含凭证体积，
     backend/README §148）无操作增减（107 不变）：充值凭证上传新增
     附件卷容量拒收失败模式（公告+凭证合并水位超限回 400 明示，
@@ -497,6 +507,70 @@ tags:
   - name: billing
   - name: exceptions
 paths:
+  /api/oms/tickets:
+    post:
+      tags: [work-tickets]
+      summary: 客户建工单（account 定归属客户、不接受自报 customerId；warehouseId 可空须真实存在；v1.0.42 新增，深挖三十六轮）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: account, in: query, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [title], properties: {warehouseId: {type: integer, format: int64}, category: {type: string, enum: [GENERAL, FEE, INVENTORY, LOGISTICS, RETURN, OTHER]}, priority: {type: string, enum: [LOW, NORMAL, HIGH, URGENT]}, title: {type: string}, description: {type: string}, relatedDocNo: {type: string}}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [work-tickets]
+      summary: 本客户工单列表（status 可选、服务端分页；v1.0.42 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: account, in: query, required: true, schema: {type: string}}
+        - {name: status, in: query, required: false, schema: {type: string, enum: [OPEN, IN_PROGRESS, WAITING_CUSTOMER, RESOLVED, CLOSED, CANCELLED]}}
+        - {name: page, in: query, required: false, schema: {type: integer, default: 0}}
+        - {name: size, in: query, required: false, schema: {type: integer, default: 50}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+  /api/oms/tickets/{id}:
+    get:
+      tags: [work-tickets]
+      summary: 工单详情含回复线程（他人单 404；v1.0.42 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: account, in: query, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/tickets/{id}/replies:
+    post:
+      tags: [work-tickets]
+      summary: 客户回复（WAITING_CUSTOMER 自动转处理中；终态拒绝；v1.0.42 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: account, in: query, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [content], properties: {content: {type: string}}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/oms/tickets/{id}/close:
+    post:
+      tags: [work-tickets]
+      summary: 客户确认关闭（仅 RESOLVED 可关；v1.0.42 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: account, in: query, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
   /api/oms/profile:
     get:
       tags: [auth]
@@ -1867,6 +1941,14 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+  /api/oms/logistics/channels:
+    get:
+      tags: [logistics]
+      summary: 物流渠道目录（只下发启用，warehouseCode 可选；深挖三十四轮）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+
 components:
   securitySchemes:
     BearerAuth:

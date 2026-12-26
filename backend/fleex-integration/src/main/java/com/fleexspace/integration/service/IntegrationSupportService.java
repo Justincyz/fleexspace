@@ -116,6 +116,15 @@ public class IntegrationSupportService {
         return raise(tenantId, connectionId, poolEntryId, warehouseId, type, reason, ownerAccount);
     }
 
+    /** 深挖三十一轮：预报池异常独立事务登记（outbox 死信围栏回写后落点）。 */
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public IntegrationExceptionRecord raiseForForecastIndependent(
+            Long tenantId, Long connectionId, Long forecastPoolEntryId, Long warehouseId,
+            IntegrationExceptionRecord.Type type, String reason, String ownerAccount) {
+        return raiseForForecast(tenantId, connectionId, forecastPoolEntryId, warehouseId,
+                type, reason, ownerAccount);
+    }
+
     /** 预报池异常落点（盘点 A2）：绑连接 + 预报池条目/仓库 + 责任人，与订单池落点分开不混义。 */
     @Transactional
     public IntegrationExceptionRecord raiseForForecast(Long tenantId, Long connectionId,

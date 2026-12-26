@@ -9,8 +9,9 @@ import {
   type DashboardFieldDef,
   type DashboardValues,
   pageErrorText,
+  settleFaces,
 } from '@fleex/shared'
-import { useDirtyDialogClose, useDirtyLeaveGuard } from '@fleex/ui-shell'
+import { useDirtyDialogClose, useDirtyLeaveGuard, useRequestSeq } from '@fleex/ui-shell'
 
 /**
  * B5 看板自定义勾选 UI（D0017 / P0017 规格 §9.2，backend/README §91）：
@@ -40,6 +41,8 @@ const error = ref('')
 const customizeOpen = ref(false)
 const draft = ref<DashboardConfigItem[]>([])
 const saving = ref(false)
+/** 深挖二十八轮：目录/配置/取值全量加载成功才允许自定义，防空目录保存覆盖配置 */
+const loaded = ref(false)
 
 // 深挖二十二轮：自定义勾选脏守卫——基线为 openCustomize 展开归一后的
 // draft（全字段补行/sortOrder 重编/params 默认合并），归一本身不算修改；
@@ -51,10 +54,18 @@ useDirtyLeaveGuard(
   `${props.prefix}-dashboard-customize-dirty-leave-dialog`,
 )
 // 深挖二十四轮：关闭路（X/ESC/遮罩/取消）与离开守卫共用裸判定
-const { beforeClose: customizeBeforeClose, requestClose: requestCloseCustomize } =
-  useDirtyDialogClose(isCustomizeDirty, `${props.prefix}-dashboard-customize-dirty-close-dialog`, {
+const {
+  beforeClose: customizeBeforeClose,
+  saving: customizeSaving,
+  runSaving: runCustomizeSaving,
+  requestClose: requestCloseCustomize,
+} = useDirtyDialogClose(
+  isCustomizeDirty,
+  `${props.prefix}-dashboard-customize-dirty-close-dialog`,
+  {
     busy: () => saving.value,
-  })
+  },
+)
 
 const fieldByKey = computed(() => new Map(fields.value.map((f) => [f.key, f])))
 const categories = computed(() => {
@@ -67,23 +78,30 @@ function errorText(e: unknown): string {
   return pageErrorText(e)
 }
 
+const loadSeq = useRequestSeq()
 async function load() {
   error.value = ''
-  try {
-    const [catalog, cfg, vals] = await Promise.all([
-      props.fetchFields(),
-      props.fetchConfig(),
-      props.fetchValues(),
-    ])
-    fields.value = catalog.fields
-    config.value = cfg
-    values.value = vals
-  } catch (e) {
-    error.value = errorText(e)
-  }
+  loaded.value = false
+  const isCurrent = loadSeq.begin()
+  // 深挖三十一轮：与 OMS/WMS 看板同口径三路分面——values 失败不拖死
+  // fields/config，fields/config 任一失败 loaded 不立（防空保存覆盖）
+  const {
+    values: [catalog, cfg, vals],
+    errors,
+  } = await settleFaces(
+    [props.fetchFields(), props.fetchConfig(), props.fetchValues()],
+    [null, null, null],
+  )
+  if (!isCurrent()) return
+  if (catalog) fields.value = catalog.fields
+  if (cfg) config.value = cfg
+  if (vals) values.value = vals
+  loaded.value = catalog !== null && cfg !== null
+  error.value = errors.map((e) => errorText(e)).join('；')
 }
 
 function openCustomize() {
+  if (!loaded.value) return
   // 草稿 = 目录全字段 × 当前配置（未在配置内的字段补隐藏行，可勾选加入）
   const saved = new Map((config.value?.items ?? []).map((i) => [i.key, i]))
   draft.value = fields.value
@@ -126,7 +144,17 @@ function moveDraft(index: number, delta: number) {
   draft.value = rows.map((r, i) => ({ ...r, sortOrder: i }))
 }
 
-async function saveCustomize() {
+// 深挖三十二轮：保存 busy opt-in（防重入+保存中关窗守卫+按钮 loading）
+async function saveCustomize(...args: Parameters<typeof saveCustomizeInner>) {
+  await runCustomizeSaving(async () => {
+    await saveCustomizeInner(...args)
+  })
+}
+async function saveCustomizeInner() {
+  if (!loaded.value || !config.value || !fields.value.length) {
+    error.value = '看板尚未加载成功，已拦截保存（防空目录覆盖自定义配置）'
+    return
+  }
   saving.value = true
   error.value = ''
   try {
@@ -159,6 +187,7 @@ watch(
         <el-button
           size="small"
           type="primary"
+          :disabled="!loaded"
           :data-testid="`${prefix}-dashboard-customize-open`"
           @click="openCustomize"
         >
@@ -278,8 +307,9 @@ watch(
         </el-button>
         <el-button
           type="primary"
-          :loading="saving"
+          :loading="saving || customizeSaving"
           :data-testid="`${prefix}-dashboard-customize-save`"
+          :disabled="customizeSaving"
           @click="saveCustomize"
         >
           保存勾选
