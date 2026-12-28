@@ -73,21 +73,23 @@ function ruleView(partial: Partial<WarningRuleViewDto> = {}): WarningRuleViewDto
 }
 
 describe('条件全集（后端 WarningCondition 枚举对齐）', () => {
-  it('24 项：入库 3 / 出库超时 15 / 异常 6；阈值型 16、事件型 8', () => {
-    expect(WARNING_CONDITIONS.length).toBe(24)
+  it('25 项：入库 3 / 出库超时 15 / 异常 6 / 工单 1（深挖三十七轮 SLA）；阈值型 17、事件型 8', () => {
+    expect(WARNING_CONDITIONS.length).toBe(25)
     const byGroup = (g: string) => WARNING_CONDITIONS.filter((c) => c.group === g)
     expect(byGroup('INBOUND').length).toBe(3)
     expect(byGroup('OUTBOUND_TIMEOUT').length).toBe(15)
     expect(byGroup('EXCEPTION').length).toBe(6)
-    expect(WARNING_CONDITIONS.filter((c) => c.thresholdRequired).length).toBe(16)
+    expect(byGroup('TICKET').length).toBe(1)
+    expect(WARNING_CONDITIONS.filter((c) => c.thresholdRequired).length).toBe(17)
     expect(WARNING_CONDITIONS.filter((c) => !c.thresholdRequired).length).toBe(8)
     expect(WARNING_CONDITION_GROUPS.map((g) => g.key)).toEqual([
       'INBOUND',
       'OUTBOUND_TIMEOUT',
       'EXCEPTION',
+      'TICKET',
     ])
     // 代码不重复
-    expect(new Set(WARNING_CONDITIONS.map((c) => c.code)).size).toBe(24)
+    expect(new Set(WARNING_CONDITIONS.map((c) => c.code)).size).toBe(25)
   })
 
   it('标签原文抽查与摘要格式（阈值型带「>N 小时」）', () => {
@@ -96,6 +98,7 @@ describe('条件全集（后端 WarningCondition 枚举对齐）', () => {
     expect(warningConditionLabel('WAVE_PICKING_TIMEOUT')).toBe('波次单拣货超时')
     expect(warningConditionLabel('ORDER_EXCEPTION_TRANSFER')).toBe('订单异常（备货中转）')
     expect(warningConditionLabel('CHANNEL_AUDIT_TIMEOUT')).toBe('物流渠道审核超时')
+    expect(warningConditionLabel('WORK_TICKET_SLA_TIMEOUT')).toBe('工单SLA超时')
     expect(warningConditionLabel('TEST')).toBe('测试消息')
     expect(WARNING_DOC_TYPE_LABELS['WAVE_ORDER']).toBe('波次单')
     expect(

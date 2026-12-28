@@ -47,7 +47,8 @@ test.describe('第 121 轮 · OMP P1 脏弹窗与容量共池', () => {
     await page.goto('/#/system/announcements');
     const panel = page.getByTestId('omp-announcements-capacity');
     await expect(panel).toBeVisible();
-    await expect(panel).toContainText('附件卷容量（公告附件 + 充值凭证共池）');
+    // 深挖四十轮面板标题口径同步三类共池（frontend §133，强度不变）
+    await expect(panel).toContainText('附件卷容量（公告附件 + 充值凭证 + 工单附件共池）');
     await expect(page.getByTestId('omp-announcements-capacity-usage')).toBeVisible();
   });
 });

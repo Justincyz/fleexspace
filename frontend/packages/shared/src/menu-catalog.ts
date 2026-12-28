@@ -95,6 +95,7 @@ export const MENU_CATALOG_CODES: Record<string, string | null> = {
   'omp.system.alert-messages': 'OMP-7.8',
   'omp.system.payment-accounts': 'OMP-7.10',
   'omp.system.exchange-rates': 'OMP-7.11',
+  'omp.system.pda-devices': 'OMP-7.12',
   'omp.tools': 'OMP-11',
   'omp.tools.trial': 'OMP-11.2',
   'omp.tools.push-records': 'OMP-11.7',

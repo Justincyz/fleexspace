@@ -541,6 +541,27 @@ export const OMP_PERMISSION_TREE: MenuNode[] = [
     ],
   },
   { code: 'omp.tools.trial', title: '费用试算' },
+  // 深挖三十八轮（backend §158）：OMP-7.12 PDA设备管理（系统设置二级 +
+  // 6 按钮，飞思博自有增量尾插汇率管理之后不 renumber）角色树勾选呈现；
+  // 菜单面维持任务中心页内入口（后端 menu-catalog 未增菜单行，见 §131 登记）
+  {
+    code: 'omp.system',
+    title: '系统设置',
+    children: [
+      {
+        code: 'omp.system.pda-devices',
+        title: 'PDA设备管理',
+        children: [
+          { code: 'omp.system.pda-devices.view', title: '查看设备（按钮）' },
+          { code: 'omp.system.pda-devices.issue-token', title: '签发绑定令牌（按钮）' },
+          { code: 'omp.system.pda-devices.view-tokens', title: '查看绑定令牌（按钮）' },
+          { code: 'omp.system.pda-devices.revoke-token', title: '撤销绑定令牌（按钮）' },
+          { code: 'omp.system.pda-devices.disable', title: '停用设备（按钮）' },
+          { code: 'omp.system.pda-devices.enable', title: '启用设备（按钮）' },
+        ],
+      },
+    ],
+  },
 ]
 
 export const WMS_PERMISSION_TREE: MenuNode[] = [

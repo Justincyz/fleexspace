@@ -535,8 +535,10 @@ async function loadBatchCandidates() {
   if (failed?.status === 'rejected')
     dispError.value = `次品逐行可选库位加载失败：${pageErrorText(failed.reason)}`
 }
-watch(batchOrderCode, () => {
-  batchResult.value = ''
+watch(batchOrderCode, (code) => {
+  // D-127-01：提交成功后程序清选中（code=''）不得清掉刚写入的结果面板；
+  // 仅用户改选新单时清旧结果。
+  if (code) batchResult.value = ''
   void loadBatchCandidates()
 })
 async function submitBatchDefective() {
@@ -593,8 +595,8 @@ async function submitBatchDefective() {
           }
         }),
       )
-      batchResult.value = `批量处置完成：退件单 ${order.docNo}（状态 ${order.status}），${lines.length} 行次品整批原子处置`
       batchOrderCode.value = ''
+      batchResult.value = `批量处置完成：退件单 ${order.docNo}（状态 ${order.status}），${lines.length} 行次品整批原子处置`
       await loadRealReturns()
     } else {
       // mock 全量预检后才落标记（整批原子本地同语义）
@@ -627,8 +629,8 @@ async function submitBatchDefective() {
         line.dispositionDocNo = outcomes[i].value?.dispositionDocNo
         line.dispositionDestination = outcomes[i].value?.dispositionDestination
       })
-      batchResult.value = `批量处置完成：${row.code} ${lines.length} 行次品整批原子处置（本地演示）`
       batchOrderCode.value = ''
+      batchResult.value = `批量处置完成：${row.code} ${lines.length} 行次品整批原子处置（本地演示）`
     }
     ElMessage.success('次品逐行批量处置完成')
   } catch (error) {

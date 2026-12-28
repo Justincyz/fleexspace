@@ -251,6 +251,8 @@ export const OMP_MENUS: MenuNode[] = [
       { code: 'omp.system.alert-messages', title: '预警消息', path: '/system/alert-messages' },
       { code: 'omp.system.payment-accounts', title: '收款账号', path: '/system/payment-accounts' },
       { code: 'omp.system.exchange-rates', title: '汇率管理', path: '/system/exchange-rates' },
+      // 深挖三十九轮：PDA设备管理菜单行（↔ OMP-7.12，后端 menu-catalog 同步）
+      { code: 'omp.system.pda-devices', title: 'PDA设备管理', path: '/tools/pda-devices' },
     ],
   },
   {

@@ -61,7 +61,17 @@ import type {
   WarningMessageRecord,
 } from './billing'
 import { assertVoucherRetentionDays } from './billing'
-import type { PdaBindTokenResult, PdaDeviceFilter, PdaDevicePage, PdaDeviceRecord } from './pda'
+import type {
+  PdaBindTokenCleanupResult,
+  PdaBindTokenFilter,
+  PdaBindTokenMeta,
+  PdaBindTokenPage,
+  PdaBindTokenResult,
+  PdaDeviceFilter,
+  PdaDevicePage,
+  PdaDeviceRecord,
+} from './pda'
+import { assertPdaBindTokenRetentionDays } from './pda'
 import { feeItemLadderFromRules } from './pricing'
 import { beginPageRequest, endPageRequest } from './page-state'
 import type {
@@ -1979,6 +1989,49 @@ export function downloadOmpRechargeVoucher(
 }
 
 /**
+ * 充值凭证容量汇总（深挖四十轮，契约 OMP v1.0.65 / OMS v1.0.46，
+ * 与公告/工单附件 summary 同形，maxCount=5）：前端呈现不臆造上限；
+ * OMS 本客户定界、OMP 审核面租户定界，不可见统一 404 原文透传。
+ */
+export type RechargeVoucherSummary = AnnouncementAttachmentSummary
+
+export function getOmpRechargeVoucherSummary(
+  client: ApiClient,
+  rechargeId: number,
+): Promise<RechargeVoucherSummary> {
+  return client.get<RechargeVoucherSummary>(`/api/omp/recharges/${rechargeId}/voucher/summary`)
+}
+
+export function getOmsRechargeVoucherSummary(
+  client: ApiClient,
+  account: string,
+  rechargeId: number,
+): Promise<RechargeVoucherSummary> {
+  return client.get<RechargeVoucherSummary>(
+    `/api/oms/billing/recharges/${rechargeId}/voucher/summary`,
+    { account },
+  )
+}
+
+/** 充值凭证容量呈现文案（与公告/工单 summary 同口径） */
+export function rechargeVoucherSummaryText(summary: RechargeVoucherSummary): string {
+  return ticketAttachmentSummaryText(summary)
+}
+
+/** mock 充值凭证容量汇总（与清单同源，上限同后端 maxCount=5/单文件 10MB） */
+export function mockRechargeVoucherSummary(
+  vouchers: Pick<RechargeVoucherAttachment, 'sizeBytes'>[],
+): RechargeVoucherSummary {
+  return {
+    count: vouchers.length,
+    totalSizeBytes: vouchers.reduce((sum, v) => sum + v.sizeBytes, 0),
+    maxCount: 5,
+    maxFileSizeBytes: 10 * 1024 * 1024,
+    remainingCount: Math.max(5 - vouchers.length, 0),
+  }
+}
+
+/**
  * OMP 凭证保留期手动清理（backend §153，契约 OMP v1.0.58）：租户隔离、
  * retentionDays 显式 1~36500（前端先拦同口径）、dryRun 显式传参
  * （页面先预览后真清，不靠后端省略默认）、调用落审计。
@@ -2040,6 +2093,56 @@ export function issueOmpPdaBindToken(
   warehouseId: number,
 ): Promise<PdaBindTokenResult> {
   return client.post<PdaBindTokenResult>('/api/omp/pda/bind-tokens', { warehouseId })
+}
+
+/**
+ * 绑定令牌列表（深挖三十八轮，契约 OMP v1.0.63）：默认 ACTIVE，
+ * status=CONSUMED/REVOKED/EXPIRED 回查、warehouseId 可选、分页；
+ * 只下发元数据，不回显明文/哈希（DTO 原样映射不增字段）。
+ */
+export async function listOmpPdaBindTokens(
+  client: ApiClient,
+  filter: PdaBindTokenFilter,
+  page: number,
+  size: number,
+): Promise<PdaBindTokenPage> {
+  const dto = await client.get<PdaBindTokenPage>('/api/omp/pda/bind-tokens', {
+    warehouseId: filter.warehouseId,
+    status: filter.status,
+    page,
+    size,
+  })
+  return {
+    items: dto?.items ?? [],
+    total: dto?.total ?? 0,
+    page: dto?.page ?? page,
+    size: dto?.size ?? size,
+  }
+}
+
+/** 撤销绑定令牌（撤销即失效、已撤销幂等、已消费/已过期拒绝原文透传） */
+export function revokeOmpPdaBindToken(
+  client: ApiClient,
+  id: number,
+): Promise<PdaBindTokenMeta> {
+  return client.post<PdaBindTokenMeta>(`/api/omp/pda/bind-tokens/${id}/revoke`, {})
+}
+
+/**
+ * 绑定令牌过期件清理（深挖四十一轮，契约 OMP v1.0.66）：只删终态
+ * 超保留期者、活跃永不删；dryRun/retentionDays 显式传参（页面先
+ * 预览后真清，不靠后端省略默认），天数 0~36500 前端先拦同口径。
+ */
+export async function cleanupOmpPdaBindTokens(
+  client: ApiClient,
+  retentionDays: number,
+  dryRun: boolean,
+): Promise<PdaBindTokenCleanupResult> {
+  assertPdaBindTokenRetentionDays(retentionDays)
+  return client.post<PdaBindTokenCleanupResult>('/api/omp/pda/bind-tokens/cleanup', {
+    dryRun,
+    retentionDays,
+  })
 }
 
 /** 设备列表（warehouseId/enabled 可选筛选，page 0 起、size 1~200 服务端钳制） */
@@ -7925,10 +8028,12 @@ export function downloadOmpAnnouncementAttachment(
   )
 }
 
-/** 与后端 AttachmentCapacityService.CapacityStatus 逐字对齐（backend §114/§148：usedBytes 含充值凭证共池，无分项字段） */
+/** 与后端 AttachmentCapacityService.CapacityStatus 逐字对齐（backend §114/§148：usedBytes 共池合计，breakdownBytes 分项下发（深挖四十轮）） */
 export interface AttachmentCapacityDto {
   tenantId: number
   usedBytes: number
+  /** 深挖四十轮分项（announcement/voucher/ticket，和=usedBytes；旧后端缺失时不呈现） */
+  breakdownBytes?: { announcement: number; voucher: number; ticket: number }
   limitBytes: number
   warnBytes: number
   usageRatio: number
@@ -8043,6 +8148,60 @@ export function downloadOmsAnnouncementAttachment(
     `/api/oms/announcements/${announcementId}/attachments/${attachmentId}/download`,
     { account },
   )
+}
+
+/**
+ * 公告附件容量汇总（深挖三十九轮，契约 OMP v1.0.64 / OMS v1.0.45，
+ * 与工单附件 summary 同形）：count/totalSizeBytes/maxCount/
+ * maxFileSizeBytes/remainingCount，前端容量呈现不臆造上限；OMS 定界
+ * 同下载（account 归属客户，不可见统一 404 原文透传）。
+ */
+export interface AnnouncementAttachmentSummary {
+  count: number
+  totalSizeBytes: number
+  maxCount: number
+  maxFileSizeBytes: number
+  remainingCount: number
+}
+
+export function getOmpAnnouncementAttachmentSummary(
+  client: ApiClient,
+  announcementId: number,
+): Promise<AnnouncementAttachmentSummary> {
+  return client.get<AnnouncementAttachmentSummary>(
+    `/api/omp/announcements/${announcementId}/attachments/summary`,
+  )
+}
+
+export function getOmsAnnouncementAttachmentSummary(
+  client: ApiClient,
+  account: string,
+  announcementId: number,
+): Promise<AnnouncementAttachmentSummary> {
+  return client.get<AnnouncementAttachmentSummary>(
+    `/api/oms/announcements/${announcementId}/attachments/summary`,
+    { account },
+  )
+}
+
+/** 公告附件容量呈现文案（与工单 summary 同口径：份数/总量/剩余/单文件上限） */
+export function announcementAttachmentSummaryText(
+  summary: AnnouncementAttachmentSummary,
+): string {
+  return ticketAttachmentSummaryText(summary)
+}
+
+/** mock 公告附件容量汇总（与清单同源计算，上限同 D0014 口径 10 份/10MB） */
+export function mockAnnouncementAttachmentSummary(
+  attachments: Pick<AnnouncementAttachment, 'sizeBytes'>[],
+): AnnouncementAttachmentSummary {
+  return {
+    count: attachments.length,
+    totalSizeBytes: attachments.reduce((sum, a) => sum + a.sizeBytes, 0),
+    maxCount: 10,
+    maxFileSizeBytes: 10 * 1024 * 1024,
+    remainingCount: Math.max(10 - attachments.length, 0),
+  }
 }
 
 // ---------- DTO → 页面记录映射（映射动作在本层收口，页面不直接消费 DTO） ----------
@@ -11193,6 +11352,11 @@ export interface WorkTicketDto {
   resolution: string | null
   resolvedAt: string | null
   closedAt: string | null
+  /** 满意度评价（深挖三十七轮，OMS v1.0.43）：未评为 null，评后定版 */
+  satisfactionScore?: number | null
+  satisfactionComment?: string | null
+  ratedAt?: string | null
+  ratedBy?: string | null
   createdAt?: string | null
   updatedAt?: string | null
 }
@@ -11339,6 +11503,236 @@ export function transitionWmsTicket(
     { status, ...(resolution ? { resolution } : {}) },
     { warehouseId },
   )
+}
+
+
+// --- 工单附件 + 满意度（深挖三十七轮，契约 OMP v1.0.62/OMS v1.0.43/WMS v1.0.34）---
+// 三端同口径：multipart 单文件 ≤10MB、文件头校验+ClamAV fail-closed、单单最多
+// 10 份、终态禁上传；仅 READY 可下载，QUARANTINED 明示不可下；越界/隔离统一
+// 404 原文透传。OMS 满意度：RESOLVED/CLOSED 后一次评价 1~5 分定版不可改。
+
+export interface WorkTicketAttachmentDto {
+  id: number
+  ticketId: number
+  fileName: string
+  extension: string
+  contentType?: string | null
+  sizeBytes: number
+  status: string
+  scanStatus: string
+  downloadable: boolean
+  uploadedBy?: string | null
+  uploadedEnd?: string | null
+  createdAt?: string | null
+}
+
+export interface WorkTicketAttachment {
+  id: number
+  ticketId: number
+  fileName: string
+  extension: string
+  contentType: string | null
+  sizeBytes: number
+  status: string
+  scanStatus: string
+  downloadable: boolean
+  uploadedBy: string | null
+  uploadedEnd: string | null
+}
+
+export function workTicketAttachmentFromDto(
+  dto: WorkTicketAttachmentDto,
+): WorkTicketAttachment {
+  return {
+    id: dto.id,
+    ticketId: dto.ticketId,
+    fileName: dto.fileName,
+    extension: dto.extension,
+    contentType: dto.contentType ?? null,
+    sizeBytes: dto.sizeBytes,
+    status: dto.status,
+    scanStatus: dto.scanStatus,
+    // 仅 READY 可下载：QUARANTINED 即使 DTO 误报 true 也不放行（同凭证口径）
+    downloadable: dto.status === 'READY' && dto.downloadable === true,
+    uploadedBy: dto.uploadedBy ?? null,
+    uploadedEnd: dto.uploadedEnd ?? null,
+  }
+}
+
+/** 附件状态中文明示：READY 可下载 / QUARANTINED 隔离不可下载 */
+export function workTicketAttachmentStatusLabel(status: string): string {
+  if (status === 'READY') return '可下载'
+  if (status === 'QUARANTINED') return '已隔离（扫描命中，不可下载）'
+  return status
+}
+
+async function uploadTicketAttachment(
+  client: ApiClient,
+  path: string,
+  query: Record<string, string | number> | undefined,
+  file: AnnouncementAttachmentUploadFile,
+  onProgress?: (progress: AnnouncementAttachmentUploadProgress) => void,
+): Promise<WorkTicketAttachment> {
+  const formData = new FormData()
+  formData.append('file', file as unknown as Blob, file.name)
+  const dto = await client.upload<WorkTicketAttachmentDto>(path, formData, {
+    query,
+    onProgress,
+  })
+  return workTicketAttachmentFromDto(dto)
+}
+
+export function uploadOmsTicketAttachment(
+  client: ApiClient,
+  account: string,
+  id: number,
+  file: AnnouncementAttachmentUploadFile,
+  onProgress?: (progress: AnnouncementAttachmentUploadProgress) => void,
+): Promise<WorkTicketAttachment> {
+  return uploadTicketAttachment(client, `/api/oms/tickets/${id}/attachments`, { account }, file, onProgress)
+}
+export async function listOmsTicketAttachments(
+  client: ApiClient,
+  account: string,
+  id: number,
+): Promise<WorkTicketAttachment[]> {
+  const rows = await client.get<WorkTicketAttachmentDto[]>(`/api/oms/tickets/${id}/attachments`, {
+    account,
+  })
+  return (rows ?? []).map(workTicketAttachmentFromDto)
+}
+export function downloadOmsTicketAttachment(
+  client: ApiClient,
+  account: string,
+  id: number,
+  attachmentId: number,
+): Promise<AnnouncementAttachmentDownload> {
+  return client.download(`/api/oms/tickets/${id}/attachments/${attachmentId}/download`, {
+    account,
+  })
+}
+/** OMS 满意度评价（已解决/已关闭一次 1~5 分定版；未解决/重复评价后端拒绝原文透传） */
+export function rateOmsTicket(
+  client: ApiClient,
+  account: string,
+  id: number,
+  score: number,
+  comment?: string,
+): Promise<WorkTicketDto> {
+  return client.post<WorkTicketDto>(
+    `/api/oms/tickets/${id}/rating`,
+    { score, ...(comment ? { comment } : {}) },
+    { account },
+  )
+}
+
+export function uploadOmpTicketAttachment(
+  client: ApiClient,
+  id: number,
+  file: AnnouncementAttachmentUploadFile,
+  onProgress?: (progress: AnnouncementAttachmentUploadProgress) => void,
+): Promise<WorkTicketAttachment> {
+  return uploadTicketAttachment(client, `/api/omp/tickets/${id}/attachments`, undefined, file, onProgress)
+}
+export async function listOmpTicketAttachments(
+  client: ApiClient,
+  id: number,
+): Promise<WorkTicketAttachment[]> {
+  const rows = await client.get<WorkTicketAttachmentDto[]>(`/api/omp/tickets/${id}/attachments`)
+  return (rows ?? []).map(workTicketAttachmentFromDto)
+}
+export function downloadOmpTicketAttachment(
+  client: ApiClient,
+  id: number,
+  attachmentId: number,
+): Promise<AnnouncementAttachmentDownload> {
+  return client.download(`/api/omp/tickets/${id}/attachments/${attachmentId}/download`)
+}
+
+export function uploadWmsTicketAttachment(
+  client: ApiClient,
+  warehouseId: number,
+  id: number,
+  file: AnnouncementAttachmentUploadFile,
+  onProgress?: (progress: AnnouncementAttachmentUploadProgress) => void,
+): Promise<WorkTicketAttachment> {
+  return uploadTicketAttachment(
+    client,
+    `/api/wms/tickets/${id}/attachments`,
+    { warehouseId },
+    file,
+    onProgress,
+  )
+}
+export async function listWmsTicketAttachments(
+  client: ApiClient,
+  warehouseId: number,
+  id: number,
+): Promise<WorkTicketAttachment[]> {
+  const rows = await client.get<WorkTicketAttachmentDto[]>(`/api/wms/tickets/${id}/attachments`, {
+    warehouseId,
+  })
+  return (rows ?? []).map(workTicketAttachmentFromDto)
+}
+export function downloadWmsTicketAttachment(
+  client: ApiClient,
+  warehouseId: number,
+  id: number,
+  attachmentId: number,
+): Promise<AnnouncementAttachmentDownload> {
+  return client.download(`/api/wms/tickets/${id}/attachments/${attachmentId}/download`, {
+    warehouseId,
+  })
+}
+
+/**
+ * 工单附件容量汇总（深挖三十八轮，契约 OMP v1.0.63/OMS v1.0.44/
+ * WMS v1.0.35）：count/totalSizeBytes/maxCount/maxFileSizeBytes/
+ * remainingCount，前端容量呈现不臆造上限；定界同清单（OMS 本客户
+ * account、WMS 本仓 warehouseId、OMP 监管），越界 404 原文透传。
+ */
+export interface WorkTicketAttachmentSummary {
+  count: number
+  totalSizeBytes: number
+  maxCount: number
+  maxFileSizeBytes: number
+  remainingCount: number
+}
+
+export function getOmpTicketAttachmentSummary(
+  client: ApiClient,
+  id: number,
+): Promise<WorkTicketAttachmentSummary> {
+  return client.get<WorkTicketAttachmentSummary>(`/api/omp/tickets/${id}/attachments/summary`)
+}
+
+export function getOmsTicketAttachmentSummary(
+  client: ApiClient,
+  account: string,
+  id: number,
+): Promise<WorkTicketAttachmentSummary> {
+  return client.get<WorkTicketAttachmentSummary>(`/api/oms/tickets/${id}/attachments/summary`, {
+    account,
+  })
+}
+
+export function getWmsTicketAttachmentSummary(
+  client: ApiClient,
+  warehouseId: number,
+  id: number,
+): Promise<WorkTicketAttachmentSummary> {
+  return client.get<WorkTicketAttachmentSummary>(`/api/wms/tickets/${id}/attachments/summary`, {
+    warehouseId,
+  })
+}
+
+/** 附件容量呈现文案（份数/总量/剩余/单文件上限，字节原样+KB 换算） */
+export function ticketAttachmentSummaryText(summary: WorkTicketAttachmentSummary): string {
+  const kb = (bytes: number) =>
+    bytes >= 1024 * 1024
+      ? `${(bytes / (1024 * 1024)).toFixed(1)}MB`
+      : `${(bytes / 1024).toFixed(1)}KB`
+  return `已上传 ${summary.count}/${summary.maxCount} 份（共 ${kb(summary.totalSizeBytes)}），还可上传 ${summary.remainingCount} 份，单文件上限 ${kb(summary.maxFileSizeBytes)}`
 }
 
 // --- 工单 mock 本地集（与后端同语义：状态机/自动流转/终态守卫）-----------
@@ -11527,6 +11921,76 @@ export function transitionMockTicket(
   if (target === 'CLOSED' || target === 'CANCELLED') ticket.closedAt = new Date().toISOString()
   ticket.status = target
   ticket.updatedAt = new Date().toISOString()
+  return ticket
+}
+
+
+// --- 工单附件/满意度 mock 本地集（深挖三十七轮，与后端同语义）-----------
+export const MOCK_TICKET_ATTACHMENTS: WorkTicketAttachment[] = []
+let mockTicketAttachmentSeq = 9700
+export function listMockTicketAttachments(ticketId: number): WorkTicketAttachment[] {
+  requireMockTicket(ticketId)
+  return MOCK_TICKET_ATTACHMENTS.filter((a) => a.ticketId === ticketId)
+}
+
+/** mock 附件容量汇总（深挖三十八轮，与后端 summary 同字段同上限口径） */
+export function mockTicketAttachmentSummary(ticketId: number): WorkTicketAttachmentSummary {
+  const rows = listMockTicketAttachments(ticketId)
+  return {
+    count: rows.length,
+    totalSizeBytes: rows.reduce((sum, a) => sum + a.sizeBytes, 0),
+    maxCount: 10,
+    maxFileSizeBytes: 10 * 1024 * 1024,
+    remainingCount: Math.max(10 - rows.length, 0),
+  }
+}
+export function uploadMockTicketAttachment(
+  ticketId: number,
+  file: { name: string; size: number; type?: string },
+  uploadedEnd: string,
+  uploadedBy: string,
+): WorkTicketAttachment {
+  const ticket = requireMockTicket(ticketId)
+  if (isWorkTicketTerminal(ticket.status)) throw new Error('工单已终态，不可上传附件')
+  if (!file.name.trim() || file.size <= 0) throw new Error('工单附件文件为空')
+  if (file.size > 10 * 1024 * 1024) throw new Error('工单附件超过 10MB 上限')
+  if (listMockTicketAttachments(ticketId).length >= 10)
+    throw new Error('单工单附件最多 10 份')
+  const dot = file.name.lastIndexOf('.')
+  const attachment: WorkTicketAttachment = {
+    id: ++mockTicketAttachmentSeq,
+    ticketId,
+    fileName: file.name,
+    extension: dot >= 0 ? file.name.slice(dot + 1).toLowerCase() : '',
+    contentType: file.type ?? null,
+    sizeBytes: file.size,
+    status: 'READY',
+    scanStatus: 'PASSED',
+    downloadable: true,
+    uploadedBy,
+    uploadedEnd,
+  }
+  MOCK_TICKET_ATTACHMENTS.push(attachment)
+  return attachment
+}
+/** mock 满意度评价：RESOLVED/CLOSED 后一次 1~5 分定版（同后端守卫） */
+export function rateMockTicket(
+  id: number,
+  account: string,
+  score: number,
+  comment?: string,
+): MockWorkTicket {
+  const ticket = requireMockTicket(id)
+  if (ticket.status !== 'RESOLVED' && ticket.status !== 'CLOSED')
+    throw new Error('工单尚未解决，不可评价')
+  if (ticket.satisfactionScore != null) throw new Error('工单已评价，评分定版不可改')
+  if (!Number.isInteger(score) || score < 1 || score > 5)
+    throw new Error('满意度评分须为 1~5 分')
+  ticket.satisfactionScore = score
+  ticket.satisfactionComment = comment?.trim() || null
+  ticket.ratedAt = new Date().toISOString()
+  ticket.ratedBy = account
+  ticket.updatedAt = ticket.ratedAt
   return ticket
 }
 

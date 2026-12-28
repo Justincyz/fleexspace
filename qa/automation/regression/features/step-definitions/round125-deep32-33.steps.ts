@@ -312,15 +312,14 @@ Then('SENDING接管语义正确', { timeout: 180000 }, async function (this: Fle
     assert.ok(id > 0, `SENDING 夹具应落表：${JSON.stringify(inserted)}`);
     return id;
   };
-  const expiredId = await fixture('EXPIRED', `NOW() - INTERVAL '5 minutes'`);
+  // 先只摆 LIVE 行核认领三字段：EXPIRED 行一落表即可能被后台
+  // dispatch 接管回 PENDING（夜间 #18 实测竞态，产品行为正确），
+  // 先断言其 SENDING 态必竞态；EXPIRED 在三字段核完后才摆。
   const liveId = await fixture('LIVE', `NOW() + INTERVAL '30 minutes'`);
 
   // 认领三字段下发（§153）：SENDING 行 claimedBy/claimedAt/leaseUntil 非空
   const before = await messages(this);
-  for (const [id, tag] of [
-    [expiredId, 'EXPIRED'],
-    [liveId, 'LIVE'],
-  ] as const) {
+  for (const [id, tag] of [[liveId, 'LIVE']] as const) {
     const row = before.find((m) => m.id === id);
     assert.ok(row, `${tag} 夹具消息应在运营视图可见`);
     assert.equal(row.status, 'SENDING', `${tag} 应为 SENDING`);
@@ -329,6 +328,7 @@ Then('SENDING接管语义正确', { timeout: 180000 }, async function (this: Fle
     assert.ok(row.leaseUntil, `${tag} leaseUntil 须下发`);
   }
 
+  const expiredId = await fixture('EXPIRED', `NOW() - INTERVAL '5 minutes'`);
   const tok = await token(this);
   const results = await Promise.all(
     [0, 1, 2, 3].map(() => this.client.request('POST', '/api/omp/integration/dispatch', {}, tok)),

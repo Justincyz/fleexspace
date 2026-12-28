@@ -201,13 +201,20 @@ When('记录隔离仓场景产品 {string} 的批次日期', { timeout: 120000 }
   assert.ok(rows.length > 0, '场景产品在隔离仓应有在库批次行');
   const dates = rows.map((r) => String(r.batchNo)).sort();
   // §144 仓租日结未来日拒绝：逐日递进造景原以未来日模拟库龄，
-  // 现 DbTool 夹具把隔离仓场景批次回拨 40 天（库龄/档费率/金额
-  // 预期不变，结算日全落过去），断言强度不变。
+  // 现 DbTool 夹具把隔离仓场景批次回拨（库龄/档费率/金额预期
+  // 不变，结算日全落过去），断言强度不变。回拨至少 40 天且须
+  // 早于黄金用例固定结算日 2026-11-15（RENT-002）：2026-12-26
+  // 后仅回拨 40 天批次日晚于结算日、无单可查（夜间 #18 归因），
+  // 故回拨至不晚于 2026-11-01。
+  const backdate = Math.max(
+    40,
+    Math.ceil((Date.parse(dates[0]) - Date.parse('2026-11-01')) / 86400000),
+  );
   await runSql(
-    `UPDATE inv_inventory SET batch_no = batch_no - 40 WHERE warehouse_id = ${this.wp07WarehouseId} ` +
+    `UPDATE inv_inventory SET batch_no = batch_no - ${backdate} WHERE warehouse_id = ${this.wp07WarehouseId} ` +
       `AND product_id = ${this.wp07Products[sku]} AND qty_total > 0 RETURNING id`,
   );
-  this.wp07BatchDate = addDays(dates[0], -40);
+  this.wp07BatchDate = addDays(dates[0], -backdate);
 });
 
 When('触发仓租日结 {string}', async function (this: FleexWorld, rentDate: string) {

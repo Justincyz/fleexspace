@@ -121,7 +121,7 @@ start_backend() {
   PORT="$BACKEND_PORT" \
   FLEEX_ANNOUNCEMENT_ATTACHMENT_SCAN_PROVIDER=clamav \
   FLEEX_SHOPIFY_CLIENT_SECRET=fleex-qa-shopify-webhook-secret \
-    nohup "$JAVA_HOME/bin/java" -Djava.net.preferIPv4Stack=true -jar "$jar" \
+    nohup "$JAVA_HOME/bin/java" -Djava.net.preferIPv4Stack=true -Dfleex.outbound.allowed-hosts=127.0.0.1,localhost -jar "$jar" \
       --spring.profiles.active="dev,devseed" \
       > "$BACKEND_LOG" 2>&1 &
   echo $! > "$BACKEND_PID"

@@ -23,6 +23,10 @@ import {
   getApiClient,
   isRealApiMode,
   listOmsRechargeVouchers,
+  getOmsRechargeVoucherSummary,
+  mockRechargeVoucherSummary,
+  rechargeVoucherSummaryText,
+  type RechargeVoucherSummary,
   listOmsRecharges,
   listRechargeVouchersLocal,
   mockAnnouncementAttachmentBytes,
@@ -176,6 +180,8 @@ const voucherTarget = ref<RechargeRecord | null>(null)
 const vouchers = ref<RechargeVoucherAttachment[]>([])
 const voucherError = ref('')
 const voucherUploading = ref(false)
+// 深挖四十轮：凭证 summary 容量呈现（契约 OMS v1.0.46，本客户定界）
+const voucherSummary = ref<RechargeVoucherSummary | null>(null)
 const voucherFile = ref<File | null>(null)
 
 async function openVouchers(row: RechargeRecord) {
@@ -184,6 +190,7 @@ async function openVouchers(row: RechargeRecord) {
   voucherError.value = ''
   voucherFile.value = null
   vouchers.value = []
+  voucherSummary.value = null
   try {
     const rows = realMode
       ? await listOmsRechargeVouchers(getApiClient(), account.value, row.id)
@@ -191,6 +198,10 @@ async function openVouchers(row: RechargeRecord) {
     // 深挖三十轮：清单回读迟到时校验 target 仍为当前打开单，关 A 开 B 不串清单
     if (voucherTarget.value?.id !== row.id || !voucherVisible.value) return
     vouchers.value = rows
+    voucherSummary.value = realMode
+      ? await getOmsRechargeVoucherSummary(getApiClient(), account.value, row.id)
+      : mockRechargeVoucherSummary(rows)
+    if (voucherTarget.value?.id !== row.id || !voucherVisible.value) return
   } catch (error) {
     if (voucherTarget.value?.id !== row.id || !voucherVisible.value) return
     voucherError.value = `凭证清单加载失败：${pageErrorText(error)}`
@@ -243,6 +254,10 @@ async function runVoucherUpload() {
     if (voucherTarget.value?.id === target.id && voucherVisible.value) {
       vouchers.value = appendRechargeVoucher(vouchers.value, uploaded)
       voucherFile.value = null
+      // 深挖四十轮：上传后 summary 同步（real 回读后端汇总，mock 同源现算）
+      voucherSummary.value = realMode
+        ? await getOmsRechargeVoucherSummary(getApiClient(), account.value, target.id)
+        : mockRechargeVoucherSummary(vouchers.value)
     }
     ElMessage.success(`凭证已上传（充值单 ${target.docNo}）`)
   } catch (error) {
@@ -404,6 +419,9 @@ onMounted(() => {
         :title="voucherError"
         style="margin-bottom: 12px"
       />
+      <p v-if="voucherSummary" data-testid="oms-recharge-voucher-summary">
+        {{ rechargeVoucherSummaryText(voucherSummary) }}
+      </p>
       <el-table :data="vouchers" border data-testid="oms-recharge-voucher-table">
         <el-table-column prop="fileName" label="文件名" min-width="180" />
         <el-table-column label="大小" width="100">

@@ -2,7 +2,7 @@
  * 预警规则与预警消息领域口径（P0009 入规格 §10.3，backend/README §47/§49；
  * 契约 OMP v1.0.16 新增面、v1.0.17 波次落点修订：WAVE_ORDER 消息客户可空）：
  *
- * - 条件全集 24 项与后端 WarningCondition 枚举逐字一致（代码 / 中文标签 /
+ * - 条件全集 25 项（深挖三十七轮增工单 SLA 超时）与后端 WarningCondition 枚举逐字一致（代码 / 中文标签 /
  *   阈值型标记）：入库 3（一件上架超时为阈值型、破损/差异为事件型）、
  *   出库超时 15（一件代发 8 + 波次单拣货 1 + 备货中转 6，均为阈值型）、
  *   异常 6（事件型、无阈值）。页面分组按此三组呈现。
@@ -26,7 +26,7 @@ import type {
 // 条件全集（后端 WarningCondition 枚举原文序）与分组
 // ---------------------------------------------------------------------------
 
-export type WarningConditionGroup = 'INBOUND' | 'OUTBOUND_TIMEOUT' | 'EXCEPTION'
+export type WarningConditionGroup = 'INBOUND' | 'OUTBOUND_TIMEOUT' | 'EXCEPTION' | 'TICKET'
 
 export interface WarningConditionMeta {
   code: string
@@ -41,6 +41,7 @@ export const WARNING_CONDITION_GROUPS: { key: WarningConditionGroup; title: stri
   { key: 'INBOUND', title: '入库' },
   { key: 'OUTBOUND_TIMEOUT', title: '出库超时' },
   { key: 'EXCEPTION', title: '异常' },
+  { key: 'TICKET', title: '工单' },
 ]
 
 export const WARNING_CONDITIONS: WarningConditionMeta[] = [
@@ -185,6 +186,14 @@ export const WARNING_CONDITIONS: WarningConditionMeta[] = [
     label: '物流渠道审核超时',
     thresholdRequired: false,
     group: 'EXCEPTION',
+  },
+  // 工单组（1，深挖三十七轮 backend §157：OPEN/IN_PROGRESS 停留超
+  // N 小时触发，等客户 WAITING_CUSTOMER 不计、终态不扫；阈值型）
+  {
+    code: 'WORK_TICKET_SLA_TIMEOUT',
+    label: '工单SLA超时',
+    thresholdRequired: true,
+    group: 'TICKET',
   },
 ]
 

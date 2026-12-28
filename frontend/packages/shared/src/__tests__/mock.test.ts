@@ -50,19 +50,20 @@ describe('OMP 菜单权威枚举对齐（QA 第 4 轮 S3-4 差额复核）', () 
         '预警消息',
         '收款账号',
         '汇率管理',
+        'PDA设备管理', // 深挖三十九轮 menu-catalog 菜单行（OMP-7.12）
       ],
     ],
     ['工具模块', ['费用试算', '接口推送记录', '测试物流费分区', '任务中心']],
   ]
 
-  it('一级 14 个、二级合计 48，逐组逐项与权威枚举一致', () => {
+  it('一级 14 个、二级合计 49，逐组逐项与权威枚举一致', () => {
     expect(OMP_MENUS).toHaveLength(14)
     const actual = OMP_MENUS.map(
       (m) => [m.title, (m.children ?? []).map((c) => c.title)] as [string, string[]],
     )
     expect(actual).toEqual(EXPECTED)
     const childTotal = OMP_MENUS.reduce((sum, m) => sum + (m.children?.length ?? 0), 0)
-    expect(childTotal).toBe(48)
+    expect(childTotal).toBe(49)
   })
 
   it('补齐的实测节点存在（分类管理/全局设置/代理设置/ERP授权/预警消息 + 拆分 3 项）', () => {

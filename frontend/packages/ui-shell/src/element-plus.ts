@@ -33,6 +33,7 @@ import {
   ElRadio,
   ElRadioButton,
   ElRadioGroup,
+  ElRate,
   ElRow,
   ElSelect,
   ElSubMenu,
@@ -50,7 +51,7 @@ import zhCn from 'element-plus/es/locale/lang/zh-cn'
 
 /**
  * Element Plus 按需引入（盘点 A22 收口）：三端模板实际用到的组件
- * 全集（源码 `<el-*>` 机械盘点 44 个 + ElConfigProvider 语言包壳）
+ * 全集（源码 `<el-*>` 机械盘点 45 个（深挖三十七轮增 ElRate 满意度评分） + ElConfigProvider 语言包壳）
  * 在此显式注册，替代原三端 main.ts 的全量 `app.use(ElementPlus)` +
  * 全量 CSS。新增 el-* 组件时必须同步补本清单与 element-plus-styles
  * 的样式导入，否则页面渲染为空组件——清单与模板的对应关系由
@@ -92,6 +93,7 @@ export const elementPlusComponents: Component[] = [
   ElRadio,
   ElRadioButton,
   ElRadioGroup,
+  ElRate,
   ElRow,
   ElSelect,
   ElSubMenu,

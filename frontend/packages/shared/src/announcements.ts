@@ -1326,9 +1326,11 @@ export const ATTACHMENT_CAPACITY_DEFAULT_WARN_RATIO = 0.8
 
 export interface AttachmentCapacityStatus {
   usedBytes: number
-  /** mock 分项（backend §148 共池）；real DTO 无分项字段，页面不估算 */
+  /** 分项（mock 公告+凭证；real breakdownBytes 含工单，深挖四十轮） */
   announcementBytes?: number
   voucherBytes?: number
+  /** 工单附件分项（深挖四十轮 real breakdownBytes；mock 无工单仓不估算） */
+  ticketBytes?: number
   limitBytes: number
   warnBytes: number
   usageRatio: number

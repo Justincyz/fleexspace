@@ -20,7 +20,7 @@
  * 管理 / OMP-4 权限&账号 / OMP-8 物流设置 / OMP-15 数据看板（OMP-8
  * 为 frontend §87 按钮门扩围后分区行删除腿所需，第 81 轮补齐）；
  * WMS-1 入库 / WMS-3 出库 /
- * WMS-2 基础数据 / WMS-13 数据看板；首页节点为 D0019 B16② 首页
+ * WMS-2 基础数据 / WMS-7 工单（OMP-13 全局订单含工单页签，深挖三十六轮工单页门所需，第 127 轮补齐）/ WMS-13 数据看板；首页节点为 D0019 B16② 首页
  * 数据面权限门后既有首页腿所需，第 79 轮补齐）：
  * PermissionCatalog.expandSelection 按代码级联展开子孙，传节点名只会
  * 作为自由字符串原样落库、不产生任何代码权限（2026-12-11 QA 第 47 轮
@@ -41,8 +41,8 @@ const EMP = {
   password: 'QaAuto!2345',
   name: 'QA 自动化员工',
   roleName: 'QA自动化全权限角色',
-  ompPermissions: ['OMP-1', 'OMP-2', 'OMP-3', 'OMP-4', 'OMP-8', 'OMP-15'],
-  wmsPermissions: ['WMS-1', 'WMS-3', 'WMS-2', 'WMS-13'],
+  ompPermissions: ['OMP-1', 'OMP-2', 'OMP-3', 'OMP-4', 'OMP-8', 'OMP-13', 'OMP-15'],
+  wmsPermissions: ['WMS-1', 'WMS-3', 'WMS-2', 'WMS-7', 'WMS-13'],
 };
 
 function readTenantId() {

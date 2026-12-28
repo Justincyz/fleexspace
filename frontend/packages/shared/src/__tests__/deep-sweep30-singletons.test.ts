@@ -148,8 +148,9 @@ describe('深挖三十轮：PDA 仓单例', () => {
   it('签发令牌登记表：只存哈希+仓库+过期+已用，一次性消费', () => {
     const store = sharedLocalPdaDeviceStore()
     const issued = store.issueBindToken(1)
-    expect(store.bindTokens).toHaveLength(1)
-    const record = store.bindTokens[0]!
+    // 深挖三十八轮：种子令牌 2 条（一有效一已撤销）+ 本次签发 1 条
+    expect(store.bindTokens).toHaveLength(3)
+    const record = store.bindTokens[store.bindTokens.length - 1]!
     expect(record.warehouseId).toBe(1)
     expect(record.expiresAt).toBe(issued.expiresAt)
     expect(record.usedAt).toBeNull()
@@ -157,7 +158,7 @@ describe('深挖三十轮：PDA 仓单例', () => {
     expect(JSON.stringify(store.bindTokens)).not.toContain(issued.bindToken)
     // 消费一次成功并落已用时刻，二次消费拦截
     expect(store.consumeBindToken(issued.bindToken).warehouseId).toBe(1)
-    expect(store.bindTokens[0]!.usedAt).not.toBeNull()
+    expect(record.usedAt).not.toBeNull()
     expect(() => store.consumeBindToken(issued.bindToken)).toThrow('已使用')
     expect(() => store.consumeBindToken('no-such-token')).toThrow('不存在')
   })

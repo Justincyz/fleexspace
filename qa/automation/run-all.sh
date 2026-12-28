@@ -70,13 +70,19 @@ fi
 # webhook 假端点 truststore。数组逐项为 VAR=value，值含空格的 cron
 # 表达式以单个元素承载，经 env 注入两次 dev-up 启动。
 QA_SERVER_ENV=(
-  "JAVA_TOOL_OPTIONS=-Djavax.net.ssl.trustStore=${FLEEX_QA_WEBHOOK_STUB_DIR:-/tmp/fleex-qa-webhook-stub}/truststore.p12 -Djavax.net.ssl.trustStorePassword=changeit -Djava.net.preferIPv4Stack=true"
+  "JAVA_TOOL_OPTIONS=-Djavax.net.ssl.trustStore=${FLEEX_QA_WEBHOOK_STUB_DIR:-/tmp/fleex-qa-webhook-stub}/truststore.p12 -Djavax.net.ssl.trustStorePassword=changeit -Djava.net.preferIPv4Stack=true -Dfleex.outbound.allowed-hosts=127.0.0.1,localhost"
   "FLEEX_SCHEDULING_ENABLED=true"
   "FLEEX_SCHEDULING_JOBS_CLAIMEXPIRY_ENABLED=false"
   "FLEEX_SCHEDULING_JOBS_PLANEXPIRY_ENABLED=false"
   "FLEEX_SCHEDULING_JOBS_CREDITEXPIRY_ENABLED=false"
   "FLEEX_SCHEDULING_JOBS_DAILYRENT_ENABLED=false"
-  "FLEEX_SCHEDULING_JOBS_WARNINGSCAN_CRON=*/10 * * * * *"
+    "FLEEX_SCHEDULING_JOBS_WARNINGSCAN_CRON=*/10 * * * * *"
+  # 第 132 轮 bind-token 清理调度（backend §162）：cron 缩至每
+  # 10 秒、保留期注入 0，故意不注入 cleanup-dry-run——调度审计
+  # 行 dryRun=true/deleted=0 实证默认开只报不删（生产默认每日
+  # 09:10、保留 30 天、dry-run 开、调度主开关关 D0020）。
+  "FLEEX_SCHEDULING_JOBS_PDABINDTOKENCLEANUP_CRON=*/10 * * * * *"
+  "FLEEX_PDA_BINDTOKEN_CLEANUPRETENTIONDAYS=0"
   # 第 63 轮 B4：公告附件病毒扫描自建 ClamAV（D0017），本机
   # clamd 127.0.0.1:3310（scripts/clamav-local.sh start）；
   # provider=clamav 时 require-scan 强制生效，附件不再以

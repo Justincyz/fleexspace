@@ -11,7 +11,7 @@ import { collectMenuCodes, type MenuNode } from '../permissions'
  *   菜单树（mock.ts APP_MENUS）+ 对应表（MENU_CATALOG_CODES）降为后端基线的
  *   前端镜像（mock 模式装配与本断言在用，real 模式改消费 /auth/menus 下发）；
  * - 本断言把本地镜像与后端基线夹具（fleex-app 测试资源
- *   menu-catalog-frontend-baseline.tsv，与后端种子同为 165 行 9 列）逐行逐字段
+ *   menu-catalog-frontend-baseline.tsv，与后端种子同为 166 行 9 列）逐行逐字段
  *   比对：节点集/父子/标题/路由/呈现位置/锁定标记/对应目录码/页内入口键任一
  *   漂移即红——变更须前端本地、后端种子、基线夹具三方同步（后端
  *   MenuCatalogBaselineTest 自其侧守住种子 ≡ 夹具）；
@@ -75,7 +75,7 @@ describe('菜单目录基线完备性（本地镜像 ≡ 后端基线夹具）',
       ...collectMenuCodes(APP_MENUS.wms),
       ...collectMenuCodes(APP_MENUS.oms),
     ]
-    expect(allCodes.length).toBe(162)
+    expect(allCodes.length).toBe(163) // 深挖三十九轮 +PDA设备管理菜单行（OMP-7.12）
     for (const code of allCodes) {
       expect(
         Object.prototype.hasOwnProperty.call(MENU_CATALOG_CODES, code),
@@ -87,9 +87,9 @@ describe('菜单目录基线完备性（本地镜像 ≡ 后端基线夹具）',
     expect(Object.keys(MENU_CATALOG_CODES).length).toBe(allCodes.length + 3)
   })
 
-  it('本地菜单树 + 对应表与后端基线夹具逐行逐字段一致（165 行）', () => {
+  it('本地菜单树 + 对应表与后端基线夹具逐行逐字段一致（166 行）', () => {
     const baseline = readBaselineRows()
-    expect(baseline.length).toBe(165)
+    expect(baseline.length).toBe(166)
     expect(extractLocalRows()).toEqual(baseline)
   })
 
