@@ -173,16 +173,16 @@ async function saveCreateInner() {
       class="load-error"
     />
 
-    <el-table :data="filtered" border data-testid="omp-source-platforms-table">
-      <el-table-column prop="code" label="来源代码" min-width="160" />
-      <el-table-column prop="name" label="来源名称" min-width="160" />
-      <el-table-column label="类型" width="100">
+    <el-table :data="filtered" border data-testid="omp-source-platforms-table" empty-text="暂无符合条件的数据">
+      <el-table-column prop="code" label="来源代码" min-width="160" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="name" label="来源名称" min-width="160" / empty-text="暂无符合条件的数据">
+      <el-table-column label="类型" width="100" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ row.sourceType === 'PLATFORM' ? '平台' : 'ERP' }}</template>
       </el-table-column>
-      <el-table-column label="适配器" min-width="140">
+      <el-table-column label="适配器" min-width="140" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ row.adapterId ?? '-' }}</template>
       </el-table-column>
-      <el-table-column label="支持授权" width="100">
+      <el-table-column label="支持授权" width="100" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ row.authorizable ? '是' : '否' }}</template>
       </el-table-column>
     </el-table>

@@ -12,6 +12,7 @@ const notOpen = computed(() => isHiddenMenuPath(route.path))
   <div>
     <h2 class="page-title">{{ notOpen ? '功能未开放' : '功能建设中' }}</h2>
     <el-card>
+      <el-empty :description="notOpen ? '功能未开放' : '功能建设中'" />
       <p v-if="notOpen" data-testid="omp-placeholder-not-open">
         该功能尚未开放（菜单已锁藏，权限节点保留）；待真实需求与字段级证据就绪后再建页。
       </p>

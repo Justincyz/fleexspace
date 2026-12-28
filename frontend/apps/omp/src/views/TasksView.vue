@@ -156,18 +156,18 @@ async function download(task: AsyncTaskRecord) {
         data-testid="omp-tasks-tab-failed"
       />
     </el-tabs>
-    <el-table :data="current" border data-testid="omp-tasks-table">
-      <el-table-column prop="id" label="任务号" width="90" />
-      <el-table-column label="类型" width="150">
+    <el-table :data="current" border data-testid="omp-tasks-table" empty-text="暂无符合条件的数据">
+      <el-table-column prop="id" label="任务号" width="90" / empty-text="暂无符合条件的数据">
+      <el-table-column label="类型" width="150" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           {{ TASK_TYPE_LABELS[row.type as keyof typeof TASK_TYPE_LABELS] }}
         </template>
       </el-table-column>
-      <el-table-column prop="dataSource" label="数据来源" min-width="240" />
-      <el-table-column label="单据数" width="90">
+      <el-table-column prop="dataSource" label="数据来源" min-width="240" / empty-text="暂无符合条件的数据">
+      <el-table-column label="单据数" width="90" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ row.docCount }}</template>
       </el-table-column>
-      <el-table-column label="成功/失败" width="110">
+      <el-table-column label="成功/失败" width="110" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ row.successCount }} / {{ row.failureCount }}</template>
       </el-table-column>
       <el-table-column
@@ -175,8 +175,8 @@ async function download(task: AsyncTaskRecord) {
         prop="failureReason"
         label="失败原因"
         min-width="220"
-      />
-      <el-table-column v-if="tab === 'SUCCESS'" label="文件" min-width="280">
+      / empty-text="暂无符合条件的数据">
+      <el-table-column v-if="tab === 'SUCCESS'" label="文件" min-width="280" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <span>{{ row.fileName ?? '—' }}</span>
           <el-button
@@ -191,7 +191,7 @@ async function download(task: AsyncTaskRecord) {
           </el-button>
         </template>
       </el-table-column>
-      <el-table-column prop="createdAtIso" label="创建时间" min-width="180" />
+      <el-table-column prop="createdAtIso" label="创建时间" min-width="180" / empty-text="暂无符合条件的数据">
     </el-table>
   </div>
 </template>

@@ -324,49 +324,48 @@ function fmtNumber(value: number): string {
       show-summary
       :summary-method="summaryMethod"
       :row-class-name="rowClassName"
-      data-testid="omp-statistics-aging-table"
-    >
-      <el-table-column label="客户" min-width="110">
+      data-testid="omp-statistics-aging-table" empty-text="暂无符合条件的数据">
+      <el-table-column label="客户" min-width="110" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           {{ customerCodeById.get(row.customerId) ?? String(row.customerId) }}
         </template>
       </el-table-column>
-      <el-table-column label="仓库" min-width="120">
+      <el-table-column label="仓库" min-width="120" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           {{ warehouseCodeById.get(row.warehouseId) ?? String(row.warehouseId) }}
         </template>
       </el-table-column>
-      <el-table-column label="产品（SKU）" min-width="170">
+      <el-table-column label="产品（SKU）" min-width="170" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           {{ productSkuById.get(row.productId) ?? String(row.productId) }}
         </template>
       </el-table-column>
-      <el-table-column label="质量" width="80">
+      <el-table-column label="质量" width="80" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <el-tag :type="row.quality === 'DEFECTIVE' ? 'danger' : 'success'" size="small">
             {{ QUALITY_LABELS[row.quality] ?? row.quality }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="bucket0To30" label="0~30天" width="90" align="right" />
-      <el-table-column prop="bucket31To60" label="31~60天" width="90" align="right" />
-      <el-table-column prop="bucket61To90" label="61~90天" width="90" align="right" />
-      <el-table-column prop="bucket91To180" label="91~180天" width="100" align="right" />
-      <el-table-column prop="bucketOver180" label=">180天" width="90" align="right" />
-      <el-table-column prop="totalQty" label="合计件数" width="90" align="right" />
-      <el-table-column prop="totalWeightKg" label="重量(kg)" width="100" align="right">
+      <el-table-column prop="bucket0To30" label="0~30天" width="90" align="right" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="bucket31To60" label="31~60天" width="90" align="right" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="bucket61To90" label="61~90天" width="90" align="right" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="bucket91To180" label="91~180天" width="100" align="right" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="bucketOver180" label=" empty-text="暂无符合条件的数据">180天" width="90" align="right" />
+      <el-table-column prop="totalQty" label="合计件数" width="90" align="right" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="totalWeightKg" label="重量(kg)" width="100" align="right" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ fmtNumber(row.totalWeightKg) }}</template>
       </el-table-column>
-      <el-table-column prop="totalVolumeCbm" label="体积(m³)" width="100" align="right">
+      <el-table-column prop="totalVolumeCbm" label="体积(m³)" width="100" align="right" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ fmtNumber(row.totalVolumeCbm) }}</template>
       </el-table-column>
-      <el-table-column prop="totalDeclaredAmount" label="申报价值" width="100" align="right">
+      <el-table-column prop="totalDeclaredAmount" label="申报价值" width="100" align="right" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ fmtNumber(row.totalDeclaredAmount) }}</template>
       </el-table-column>
-      <el-table-column prop="averageAgeDays" label="平均库龄(天)" width="110" align="right">
+      <el-table-column prop="averageAgeDays" label="平均库龄(天)" width="110" align="right" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ fmtNumber(row.averageAgeDays) }}</template>
       </el-table-column>
-      <el-table-column label="异常" min-width="180">
+      <el-table-column label="异常" min-width="180" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <span v-if="row.anomaly" class="anomaly-text">
             {{ row.anomalyReasons.join('；') }}

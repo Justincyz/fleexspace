@@ -245,36 +245,36 @@ onMounted(async () => {
       :title="error"
       data-testid="omp-pda-devices-error"
     />
-    <el-table :data="devices" border data-testid="omp-pda-devices-table">
-      <el-table-column prop="deviceSerial" label="设备序列号" min-width="180" />
-      <el-table-column label="仓库" min-width="200">
+    <el-table :data="devices" border data-testid="omp-pda-devices-table" empty-text="暂无符合条件的数据">
+      <el-table-column prop="deviceSerial" label="设备序列号" min-width="180" / empty-text="暂无符合条件的数据">
+      <el-table-column label="仓库" min-width="200" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ warehouseLabel(row.warehouseId) }}</template>
       </el-table-column>
-      <el-table-column label="厂商 / 型号" min-width="160">
+      <el-table-column label="厂商 / 型号" min-width="160" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           {{ [row.vendor, row.model].filter(Boolean).join(' ') || '—' }}
         </template>
       </el-table-column>
-      <el-table-column prop="appVersion" label="应用版本" width="110" />
-      <el-table-column label="状态" width="90">
+      <el-table-column prop="appVersion" label="应用版本" width="110" / empty-text="暂无符合条件的数据">
+      <el-table-column label="状态" width="90" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <el-tag :type="row.enabled ? 'success' : 'danger'">
             {{ row.enabled ? '启用' : '停用' }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="电量" width="80">
+      <el-table-column label="电量" width="80" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           {{ row.batteryPercent === null ? '—' : `${row.batteryPercent}%` }}
         </template>
       </el-table-column>
-      <el-table-column label="待同步" width="90">
+      <el-table-column label="待同步" width="90" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ row.pendingSyncCount ?? '—' }}</template>
       </el-table-column>
-      <el-table-column label="最后心跳" min-width="180">
+      <el-table-column label="最后心跳" min-width="180" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ row.lastHeartbeatAt ?? '—' }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="110">
+      <el-table-column label="操作" width="110" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <el-button
             size="small"

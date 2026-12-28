@@ -402,22 +402,22 @@ function targetCellText(row: WarningRuleViewDto): string {
       data-testid="omp-warning-rules-test-result"
     />
 
-    <el-table :data="rules" border data-testid="omp-warning-rules-table">
-      <el-table-column prop="name" label="规则名称" min-width="160" />
-      <el-table-column label="提醒方式" width="190">
+    <el-table :data="rules" border data-testid="omp-warning-rules-table" empty-text="暂无符合条件的数据">
+      <el-table-column prop="name" label="规则名称" min-width="160" / empty-text="暂无符合条件的数据">
+      <el-table-column label="提醒方式" width="190" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{
           WARNING_REMIND_TYPE_LABELS[row.remindType as WarningRemindType]
         }}</template>
       </el-table-column>
-      <el-table-column label="推送对象" min-width="170">
+      <el-table-column label="推送对象" min-width="170" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ targetCellText(row) }}</template>
       </el-table-column>
-      <el-table-column label="条件摘要" min-width="260">
+      <el-table-column label="条件摘要" min-width="260" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <span class="conditions-summary">{{ formatWarningConditions(row.conditions) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="启用" width="90">
+      <el-table-column label="启用" width="90" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <el-switch
             :model-value="row.enabled"
@@ -426,10 +426,10 @@ function targetCellText(row: WarningRuleViewDto): string {
           />
         </template>
       </el-table-column>
-      <el-table-column label="最近推送时间" width="180">
+      <el-table-column label="最近推送时间" width="180" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ fmtTime(row.lastPushAt) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="230" fixed="right">
+      <el-table-column label="操作" width="230" fixed="right" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <el-button
             size="small"

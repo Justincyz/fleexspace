@@ -255,30 +255,30 @@ onMounted(() => {
       @close="loadError = ''"
     />
 
-    <el-table :data="rows" border data-testid="omp-audit-logs-table">
-      <el-table-column prop="id" label="ID" width="70" />
-      <el-table-column label="时刻" width="170">
+    <el-table :data="rows" border data-testid="omp-audit-logs-table" empty-text="暂无符合条件的数据">
+      <el-table-column prop="id" label="ID" width="70" / empty-text="暂无符合条件的数据">
+      <el-table-column label="时刻" width="170" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ fmtTime(row.createdAtIso) }}</template>
       </el-table-column>
-      <el-table-column label="分类" width="150">
+      <el-table-column label="分类" width="150" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <el-tag type="info">{{ auditLogCategoryLabel(row.category) }}</el-tag>
           <span class="actor-type">{{ row.category }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作者" min-width="170">
+      <el-table-column label="操作者" min-width="170" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           {{ row.actorAccount ?? '（系统）' }}
           <span class="actor-type">{{ row.actorType }}</span>
         </template>
       </el-table-column>
-      <el-table-column prop="action" label="动作" min-width="190" />
-      <el-table-column label="对象" min-width="180">
+      <el-table-column prop="action" label="动作" min-width="190" / empty-text="暂无符合条件的数据">
+      <el-table-column label="对象" min-width="180" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           {{ row.targetType ?? '—' }}<span v-if="row.targetId"> · {{ row.targetId }}</span>
         </template>
       </el-table-column>
-      <el-table-column prop="detail" label="详情" min-width="240" />
+      <el-table-column prop="detail" label="详情" min-width="240" / empty-text="暂无符合条件的数据">
     </el-table>
     <el-pagination
       v-model:current-page="currentPage"

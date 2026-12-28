@@ -239,24 +239,24 @@ async function confirmApprove(row: ReviewRow) {
         empty-text="暂无待审核产品"
         data-testid="omp-product-review-table"
       >
-        <el-table-column prop="sku" label="SKU" min-width="160" />
-        <el-table-column prop="name" label="产品名称" min-width="150" />
-        <el-table-column label="所属客户" width="150">
+        <el-table-column prop="sku" label="SKU" min-width="160" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="name" label="产品名称" min-width="150" / empty-text="暂无符合条件的数据">
+        <el-table-column label="所属客户" width="150" empty-text="暂无符合条件的数据">
           <template #default="{ row }">{{ customerName(row.customerCode) }}</template>
         </el-table-column>
-        <el-table-column label="尺寸（cm）" width="150">
+        <el-table-column label="尺寸（cm）" width="150" empty-text="暂无符合条件的数据">
           <template #default="{ row }">{{ row.sizeText }}</template>
         </el-table-column>
-        <el-table-column label="重量（kg）" width="100">
+        <el-table-column label="重量（kg）" width="100" empty-text="暂无符合条件的数据">
           <template #default="{ row }">{{ row.weightText }}</template>
         </el-table-column>
-        <el-table-column label="体积重（kg）" width="110">
+        <el-table-column label="体积重（kg）" width="110" empty-text="暂无符合条件的数据">
           <template #default="{ row }">{{ row.volumeText }}</template>
         </el-table-column>
-        <el-table-column label="申报价" width="110">
+        <el-table-column label="申报价" width="110" empty-text="暂无符合条件的数据">
           <template #default="{ row }">{{ row.priceText }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="150">
+        <el-table-column label="操作" width="150" empty-text="暂无符合条件的数据">
           <template #default="{ row }">
             <el-button
               link
@@ -287,15 +287,15 @@ async function confirmApprove(row: ReviewRow) {
 
     <el-card v-if="reviewed.length" class="reviewed-card">
       <template #header>本次已处理</template>
-      <el-table :data="reviewed" border data-testid="omp-product-review-reviewed-table">
-        <el-table-column prop="sku" label="SKU" min-width="160" />
-        <el-table-column label="结果" width="120">
+      <el-table :data="reviewed" border data-testid="omp-product-review-reviewed-table" empty-text="暂无符合条件的数据">
+        <el-table-column prop="sku" label="SKU" min-width="160" / empty-text="暂无符合条件的数据">
+        <el-table-column label="结果" width="120" empty-text="暂无符合条件的数据">
           <template #default="{ row }">
             <el-tag v-if="row.reviewRejectReason" type="danger">已驳回</el-tag>
             <el-tag v-else type="success">已通过</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="驳回原因" min-width="200">
+        <el-table-column label="驳回原因" min-width="200" empty-text="暂无符合条件的数据">
           <template #default="{ row }">{{ row.reviewRejectReason ?? '-' }}</template>
         </el-table-column>
       </el-table>

@@ -99,7 +99,7 @@ const carryStepText = computed({
   </el-form-item>
   <el-alert
     v-if="thresholdMissing"
-    type="warning"
+    type="warning" class="fs-early-warning"
     :closable="false"
     :data-testid="`${testidPrefix}-fallback-hint`"
     title="未配阈值：当前模式缺少对应阈值，计费时将回落「总是取大」，请补配阈值"

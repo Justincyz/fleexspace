@@ -345,40 +345,39 @@ function rowClassName({ row }: { row: PeriodRowDto }): string {
       show-summary
       :summary-method="summaryMethod"
       :row-class-name="rowClassName"
-      data-testid="omp-statistics-inventory-table"
-    >
-      <el-table-column label="客户" min-width="110">
+      data-testid="omp-statistics-inventory-table" empty-text="暂无符合条件的数据">
+      <el-table-column label="客户" min-width="110" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           {{ customerCodeById.get(row.customerId) ?? String(row.customerId) }}
         </template>
       </el-table-column>
-      <el-table-column label="仓库" min-width="120">
+      <el-table-column label="仓库" min-width="120" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           {{ warehouseCodeById.get(row.warehouseId) ?? String(row.warehouseId) }}
         </template>
       </el-table-column>
-      <el-table-column label="产品（SKU）" min-width="170">
+      <el-table-column label="产品（SKU）" min-width="170" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           {{ productSkuById.get(row.productId) ?? String(row.productId) }}
         </template>
       </el-table-column>
-      <el-table-column label="质量" width="80">
+      <el-table-column label="质量" width="80" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <el-tag :type="row.quality === 'DEFECTIVE' ? 'danger' : 'success'" size="small">
             {{ QUALITY_LABELS[row.quality] ?? row.quality }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column prop="openingQty" label="期初" width="80" align="right" />
-      <el-table-column prop="inboundQty" label="入库" width="80" align="right" />
-      <el-table-column prop="returnQty" label="退件" width="80" align="right" />
-      <el-table-column prop="transferQty" label="移库" width="80" align="right" />
-      <el-table-column prop="outboundQty" label="出库" width="80" align="right" />
-      <el-table-column prop="adjustQty" label="调整" width="80" align="right" />
-      <el-table-column prop="stocktakeQty" label="盘点" width="80" align="right" />
-      <el-table-column prop="disposalQty" label="处置" width="80" align="right" />
-      <el-table-column prop="closingQty" label="期末" width="80" align="right" />
-      <el-table-column label="异常" min-width="200">
+      <el-table-column prop="openingQty" label="期初" width="80" align="right" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="inboundQty" label="入库" width="80" align="right" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="returnQty" label="退件" width="80" align="right" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="transferQty" label="移库" width="80" align="right" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="outboundQty" label="出库" width="80" align="right" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="adjustQty" label="调整" width="80" align="right" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="stocktakeQty" label="盘点" width="80" align="right" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="disposalQty" label="处置" width="80" align="right" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="closingQty" label="期末" width="80" align="right" / empty-text="暂无符合条件的数据">
+      <el-table-column label="异常" min-width="200" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <span v-if="row.anomaly" class="anomaly-text">
             {{ row.anomalyReasons.join('；') }}

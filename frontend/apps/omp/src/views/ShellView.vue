@@ -31,6 +31,23 @@ const warehouses = computed(() => session.result?.warehouses ?? [])
 const customers = computed(() => session.result?.customers ?? [])
 const profile = computed(() => session.result?.profile)
 const activePath = computed(() => route.path)
+// UX 模板层：菜单图标按标题关键词映射（内联 SVG，不新增依赖；映射不到给默认点）
+const MENU_ICONS: Array<[RegExp, string]> = [
+  [/首页|看板|概览/, 'M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7h-6v7H4a1 1 0 0 1-1-1z'],
+  [/客户/, 'M12 12a5 5 0 1 0-5-5 5 5 0 0 0 5 5zm0 2c-4 0-8 2-8 5v2h16v-2c0-3-4-5-8-5z'],
+  [/仓库|库区|库位|库存/, 'M12 2l9 5v10l-9 5-9-5V7zm0 2.3L5 8.2l7 3.9 7-3.9zM5 10.5v5.2l6 3.3v-5.2zm14 0l-6 3.8V19l6-3.3z'],
+  [/订单/, 'M6 2h9l5 5v15H6zm8 1.5V8h4.5zM8 12h8v2H8zm0 4h8v2H8z'],
+  [/费用|账单|财务|充值|余额|汇率|报价|定价|运费/, 'M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm1 15h-2v-2h2zm0-4h-2V7h2z'],
+  [/员工|角色|权限/, 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zm-1 12l6-6-1.4-1.4L11 12.2 8.4 9.6 7 11z'],
+  [/预警|异常|任务|工单/, 'M12 2L1 21h22zm1 14h-2v2h2zm0-7h-2v5h2z'],
+  [/产品|审核/, 'M9 16.2l-3.5-3.5L4 14.2 9 19.2 20 8.2l-1.4-1.4z'],
+  [/集成|平台|渠道|物流|设备|PDA/i, 'M7 7h4v4H7zm6 0h4v4h-4zM7 13h4v4H7zm6 0h4v4h-4z'],
+  [/公告|日志|统计|分析|报表/, 'M4 20V10h3v10zm6.5 0V4h3v16zM17 20v-7h3v7z'],
+]
+function menuIcon(title: string): string {
+  return MENU_ICONS.find(([re]) => re.test(title))?.[1] ?? 'M12 5a7 7 0 1 0 7 7 7 7 0 0 0-7-7z'
+}
+
 
 function onMenuSelect(path: string) {
   if (!path) return
@@ -73,14 +90,14 @@ function onCommand(command: string) {
             :index="node.code"
             :data-testid="`omp-shell-submenu-${node.code}`"
           >
-            <template #title>{{ node.title }}</template>
+            <template #title><svg class="menu-icon" viewBox="0 0 24 24" aria-hidden="true"><path :d="menuIcon(node.title)" /></svg><span>{{ node.title }}</span></template>
             <el-menu-item
               v-for="child in node.children"
               :key="child.code"
               :index="child.path ?? ''"
               :data-testid="`omp-shell-menu-item-${child.code}`"
             >
-              {{ child.title }}
+              <svg class="menu-icon" viewBox="0 0 24 24" aria-hidden="true"><path :d="menuIcon(child.title)" /></svg><span>{{ child.title }}</span>
               <span v-if="child.locked" class="locked-tag">套餐锁定</span>
             </el-menu-item>
           </el-sub-menu>
@@ -89,7 +106,7 @@ function onCommand(command: string) {
             :index="node.path ?? ''"
             :data-testid="`omp-shell-menu-item-${node.code}`"
           >
-            {{ node.title }}
+            <svg class="menu-icon" viewBox="0 0 24 24" aria-hidden="true"><path :d="menuIcon(node.title)" /></svg><span>{{ node.title }}</span>
             <span v-if="node.locked" class="locked-tag">套餐锁定</span>
           </el-menu-item>
         </template>
@@ -151,6 +168,9 @@ function onCommand(command: string) {
           data-testid="omp-shell-menu-error"
           style="margin-bottom: 12px"
         />
+        <div v-if="pageLoading" class="fs-page-skeleton" aria-busy="true">
+          <el-skeleton :rows="6" animated />
+        </div>
         <router-view :key="`${route.path}:${session.contextVersion}`" />
       </el-main>
     </el-container>
@@ -197,6 +217,7 @@ function onCommand(command: string) {
 }
 .menu :deep(.el-sub-menu .el-menu-item) { font-size: 15px; height: 42px; line-height: 42px; padding-left: 34px !important; }
 .menu :deep(.el-sub-menu__icon-arrow) { color: var(--fs-navy-100); }
+.menu-icon { width: 18px; height: 18px; margin-right: 9px; flex: none; fill: currentColor; opacity: .9; }
 .locked-tag {
   margin-left: 6px; padding: 0 6px;
   border: 1px solid var(--fs-tag-warning-bg); border-radius: 99px;

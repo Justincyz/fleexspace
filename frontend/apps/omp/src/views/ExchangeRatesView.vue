@@ -391,18 +391,18 @@ function resetLogFilters() {
       data-testid="omp-exchange-rates-error"
     />
 
-    <el-table :data="rows" border data-testid="omp-exchange-rates-table">
-      <el-table-column label="币种对" min-width="180">
+    <el-table :data="rows" border data-testid="omp-exchange-rates-table" empty-text="暂无符合条件的数据">
+      <el-table-column label="币种对" min-width="180" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ row.fromCurrency }} → {{ row.toCurrency }}</template>
       </el-table-column>
-      <el-table-column prop="rate" label="汇率" min-width="140" />
-      <el-table-column label="创建时间" width="180">
+      <el-table-column prop="rate" label="汇率" min-width="140" / empty-text="暂无符合条件的数据">
+      <el-table-column label="创建时间" width="180" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ fmtTime(row.createdAtIso) }}</template>
       </el-table-column>
-      <el-table-column label="上次更新时间" width="180">
+      <el-table-column label="上次更新时间" width="180" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ fmtTime(row.updatedAtIso) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="160" fixed="right">
+      <el-table-column label="操作" width="160" fixed="right" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <el-button
             size="small"
@@ -551,24 +551,24 @@ function resetLogFilters() {
         @close="logError = ''"
       />
 
-      <el-table :data="logRows" border data-testid="omp-exchange-rates-logs-table">
-        <el-table-column prop="id" label="ID" width="70" />
-        <el-table-column label="时刻" width="170">
+      <el-table :data="logRows" border data-testid="omp-exchange-rates-logs-table" empty-text="暂无符合条件的数据">
+        <el-table-column prop="id" label="ID" width="70" / empty-text="暂无符合条件的数据">
+        <el-table-column label="时刻" width="170" empty-text="暂无符合条件的数据">
           <template #default="{ row }">{{ fmtTime(row.createdAtIso) }}</template>
         </el-table-column>
-        <el-table-column label="操作者" min-width="150">
+        <el-table-column label="操作者" min-width="150" empty-text="暂无符合条件的数据">
           <template #default="{ row }">
             {{ row.actorAccount ?? '（系统）' }}
             <span class="actor-type">{{ row.actorType }}</span>
           </template>
         </el-table-column>
-        <el-table-column prop="action" label="动作" min-width="190" />
-        <el-table-column label="对象" min-width="130">
+        <el-table-column prop="action" label="动作" min-width="190" / empty-text="暂无符合条件的数据">
+        <el-table-column label="对象" min-width="130" empty-text="暂无符合条件的数据">
           <template #default="{ row }">
             {{ row.targetType ?? '—' }}<span v-if="row.targetId"> · {{ row.targetId }}</span>
           </template>
         </el-table-column>
-        <el-table-column prop="detail" label="详情" min-width="160" />
+        <el-table-column prop="detail" label="详情" min-width="160" / empty-text="暂无符合条件的数据">
       </el-table>
       <el-pagination
         v-model:current-page="logPage"

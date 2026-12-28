@@ -428,17 +428,17 @@ const CANCEL_STATUS_LABELS: Record<string, string> = {
             >
           </el-form-item>
         </el-form>
-        <el-table :data="realOrders" border data-testid="omp-ops-cancel-table">
-          <el-table-column prop="code" label="入库单号" width="150" />
-          <el-table-column prop="customerCode" label="客户" width="110" />
-          <el-table-column prop="warehouseCode" label="仓库" width="130" />
-          <el-table-column prop="trackingNo" label="跟踪号" min-width="170" />
-          <el-table-column label="状态" width="100">
+        <el-table :data="realOrders" border data-testid="omp-ops-cancel-table" empty-text="暂无符合条件的数据">
+          <el-table-column prop="code" label="入库单号" width="150" / empty-text="暂无符合条件的数据">
+          <el-table-column prop="customerCode" label="客户" width="110" / empty-text="暂无符合条件的数据">
+          <el-table-column prop="warehouseCode" label="仓库" width="130" / empty-text="暂无符合条件的数据">
+          <el-table-column prop="trackingNo" label="跟踪号" min-width="170" / empty-text="暂无符合条件的数据">
+          <el-table-column label="状态" width="100" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               {{ CANCEL_STATUS_LABELS[row.status] ?? row.status }}
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="120">
+          <el-table-column label="操作" width="120" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <el-button
                 size="small"
@@ -462,17 +462,17 @@ const CANCEL_STATUS_LABELS: Record<string, string> = {
           处置成功后自动重拉清单）。
         </p>
       </template>
-      <el-table v-else :data="mockOrders" border data-testid="omp-ops-cancel-table">
-        <el-table-column prop="code" label="入库单号" width="150" />
-        <el-table-column prop="customerCode" label="客户" width="110" />
-        <el-table-column prop="warehouseCode" label="仓库" width="130" />
-        <el-table-column prop="trackingNo" label="跟踪号" min-width="170" />
-        <el-table-column label="状态" width="100">
+      <el-table v-else :data="mockOrders" border data-testid="omp-ops-cancel-table" empty-text="暂无符合条件的数据">
+        <el-table-column prop="code" label="入库单号" width="150" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="customerCode" label="客户" width="110" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="warehouseCode" label="仓库" width="130" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="trackingNo" label="跟踪号" min-width="170" / empty-text="暂无符合条件的数据">
+        <el-table-column label="状态" width="100" empty-text="暂无符合条件的数据">
           <template #default="{ row }">
             {{ CANCEL_STATUS_LABELS[row.status] ?? row.status }}
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="120">
+        <el-table-column label="操作" width="120" empty-text="暂无符合条件的数据">
           <template #default="{ row }">
             <el-button
               size="small"

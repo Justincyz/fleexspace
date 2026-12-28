@@ -527,3 +527,37 @@
 ::-webkit-scrollbar-thumb { background: rgb(65 105 143 / 30%); border-radius: 99px; }
 ::-webkit-scrollbar-thumb:hover { background: rgb(65 105 143 / 50%); }
 ::-webkit-scrollbar-track { background: transparent; }
+
+/* ================================================================
+   OMP UX 模板层（2026-12-28，Justin：把 UX 整体完成）
+   预警（未发生）黄 / 异常（已发生）红分开；骨架、无权限、空状态呈现。
+   ================================================================ */
+.el-tag.fs-early-warning {
+  background: var(--fs-early-warning-bg); color: var(--fs-early-warning-text);
+  border-color: #fedf89;
+}
+.el-alert.fs-early-warning {
+  background: var(--fs-early-warning-bg); color: var(--fs-early-warning-text);
+  border: 1px solid #fedf89;
+}
+.el-alert.fs-early-warning .el-alert__title { color: var(--fs-early-warning-text); }
+.el-alert.fs-no-permission {
+  background: var(--fs-tag-exception-bg); color: var(--fs-exception);
+  border: 1px solid #fecdca; border-radius: var(--fs-radius-panel);
+  padding: 18px 20px;
+}
+.fs-page-skeleton {
+  background: var(--fs-surface); border: 1px solid var(--fs-glass-border);
+  border-radius: var(--fs-radius-card); padding: 24px; margin-bottom: 16px;
+  box-shadow: var(--fs-glass-shadow);
+}
+.el-table__empty-text { color: var(--fs-text-secondary); font-size: 14px; }
+.el-empty { padding: 36px 0; }
+.el-empty__description p { color: var(--fs-text-secondary); }
+/* 表单错误就近呈现：字段下红字 + 输入红边（异常红） */
+.el-form-item.is-error .el-input__wrapper,
+.el-form-item.is-error .el-select__wrapper,
+.el-form-item.is-error .el-textarea__inner {
+  box-shadow: 0 0 0 1px var(--fs-exception) inset;
+}
+.el-form-item__error { font-weight: 600; line-height: 1.5; }

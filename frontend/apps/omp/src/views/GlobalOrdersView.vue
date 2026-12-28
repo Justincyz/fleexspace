@@ -473,21 +473,21 @@ watch(
         data-testid="omp-claims-error"
         class="load-error"
       />
-      <el-table :data="claimRows" border data-testid="omp-claims-table">
-        <el-table-column prop="code" label="认领单号" min-width="160" />
-        <el-table-column prop="trackingNo" label="跟踪号" min-width="180" />
-        <el-table-column prop="opType" label="操作类型" width="100" />
-        <el-table-column label="客户" width="120">
+      <el-table :data="claimRows" border data-testid="omp-claims-table" empty-text="暂无符合条件的数据">
+        <el-table-column prop="code" label="认领单号" min-width="160" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="trackingNo" label="跟踪号" min-width="180" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="opType" label="操作类型" width="100" / empty-text="暂无符合条件的数据">
+        <el-table-column label="客户" width="120" empty-text="暂无符合条件的数据">
           <template #default="{ row }">{{ row.customerCode ?? '（未认领）' }}</template>
         </el-table-column>
-        <el-table-column prop="warehouseCode" label="仓库" width="130" />
-        <el-table-column prop="stagingLocationCode" label="暂存库位" width="140" />
-        <el-table-column prop="expiryDate" label="失效日期" width="120" />
-        <el-table-column label="状态" width="100">
+        <el-table-column prop="warehouseCode" label="仓库" width="130" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="stagingLocationCode" label="暂存库位" width="140" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="expiryDate" label="失效日期" width="120" / empty-text="暂无符合条件的数据">
+        <el-table-column label="状态" width="100" empty-text="暂无符合条件的数据">
           <template #default="{ row }">{{ claimStatusLabel(row.status) }}</template>
         </el-table-column>
-        <el-table-column prop="createdDate" label="创建日期" width="120" />
-        <el-table-column label="操作" width="100">
+        <el-table-column prop="createdDate" label="创建日期" width="120" / empty-text="暂无符合条件的数据">
+        <el-table-column label="操作" width="100" empty-text="暂无符合条件的数据">
           <template #default="{ row }">
             <el-button
               size="small"
@@ -657,17 +657,16 @@ watch(
         data-testid="omp-global-orders-error"
         class="load-error"
       />
-      <el-table :data="rows" border data-testid="omp-global-orders-table">
-        <el-table-column prop="code" label="单号" min-width="180" />
+      <el-table :data="rows" border data-testid="omp-global-orders-table" empty-text="暂无符合条件的数据">
+        <el-table-column prop="code" label="单号" min-width="180" / empty-text="暂无符合条件的数据">
         <el-table-column
           :label="props.tab === 'workorders' ? '关联单号' : '跟踪号'"
-          min-width="160"
-        >
+          min-width="160" empty-text="暂无符合条件的数据">
           <template #default="{ row }">{{ row.trackingNo || '—' }}</template>
         </el-table-column>
-        <el-table-column prop="customerCode" label="客户" width="130" />
-        <el-table-column prop="warehouseCode" label="仓库" width="140" />
-        <el-table-column label="状态" width="190">
+        <el-table-column prop="customerCode" label="客户" width="130" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="warehouseCode" label="仓库" width="140" / empty-text="暂无符合条件的数据">
+        <el-table-column label="状态" width="190" empty-text="暂无符合条件的数据">
           <template #default="{ row }">
             {{ row.statusLabel
             }}<span v-if="row.secondaryStatusLabel"
@@ -677,8 +676,8 @@ watch(
             >
           </template>
         </el-table-column>
-        <el-table-column prop="createdAtIso" label="创建时间" min-width="180" />
-        <el-table-column label="操作" width="100">
+        <el-table-column prop="createdAtIso" label="创建时间" min-width="180" / empty-text="暂无符合条件的数据">
+        <el-table-column label="操作" width="100" empty-text="暂无符合条件的数据">
           <template #default="{ row }">
             <el-button
               size="small"

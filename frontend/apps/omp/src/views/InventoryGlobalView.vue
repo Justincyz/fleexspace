@@ -236,18 +236,18 @@ onMounted(() => {
     />
 
     <template v-if="isBoxes">
-      <el-table :data="boxes" border data-testid="omp-inventory-boxes-table">
-        <el-table-column prop="sku" label="SKU / 产品" min-width="170" />
-        <el-table-column prop="boxBarcode" label="箱条码" min-width="160" />
-        <el-table-column prop="locationCode" label="库位" width="120" />
-        <el-table-column prop="batchNo" label="批次" width="120" />
-        <el-table-column prop="qtyBoxes" label="箱数" width="80" />
-        <el-table-column prop="qtyPerBox" label="每箱件数" width="100" />
-        <el-table-column label="折合件数" width="100">
+      <el-table :data="boxes" border data-testid="omp-inventory-boxes-table" empty-text="暂无符合条件的数据">
+        <el-table-column prop="sku" label="SKU / 产品" min-width="170" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="boxBarcode" label="箱条码" min-width="160" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="locationCode" label="库位" width="120" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="batchNo" label="批次" width="120" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="qtyBoxes" label="箱数" width="80" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="qtyPerBox" label="每箱件数" width="100" / empty-text="暂无符合条件的数据">
+        <el-table-column label="折合件数" width="100" empty-text="暂无符合条件的数据">
           <template #default="{ row }">{{ row.qtyBoxes * row.qtyPerBox }}</template>
         </el-table-column>
-        <el-table-column prop="customerCode" label="客户" width="100" />
-        <el-table-column prop="warehouseCode" label="仓库" width="120" />
+        <el-table-column prop="customerCode" label="客户" width="100" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="warehouseCode" label="仓库" width="120" / empty-text="暂无符合条件的数据">
       </el-table>
       <el-empty v-if="boxes.length === 0" description="暂无箱库存（请选择客户与产品查询）" />
       <p class="note">
@@ -256,15 +256,15 @@ onMounted(() => {
     </template>
 
     <template v-else>
-      <el-table :data="returns" border data-testid="omp-inventory-returns-table">
-        <el-table-column prop="sku" label="SKU / 产品" min-width="170" />
-        <el-table-column prop="locationCode" label="库位" width="120" />
-        <el-table-column prop="batchNo" label="批次" width="120" />
-        <el-table-column prop="qtyTotal" label="次品总量" width="100" />
-        <el-table-column prop="qtyAvailable" label="次品可用" width="100" />
-        <el-table-column prop="qtyLocked" label="次品锁定" width="100" />
-        <el-table-column prop="customerCode" label="客户" width="100" />
-        <el-table-column prop="warehouseCode" label="仓库" width="120" />
+      <el-table :data="returns" border data-testid="omp-inventory-returns-table" empty-text="暂无符合条件的数据">
+        <el-table-column prop="sku" label="SKU / 产品" min-width="170" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="locationCode" label="库位" width="120" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="batchNo" label="批次" width="120" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="qtyTotal" label="次品总量" width="100" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="qtyAvailable" label="次品可用" width="100" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="qtyLocked" label="次品锁定" width="100" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="customerCode" label="客户" width="100" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="warehouseCode" label="仓库" width="120" / empty-text="暂无符合条件的数据">
       </el-table>
       <el-empty v-if="returns.length === 0" description="暂无退货库存（请选择客户与产品查询）" />
       <p class="note">

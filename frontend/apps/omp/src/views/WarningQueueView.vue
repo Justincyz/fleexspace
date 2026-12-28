@@ -445,23 +445,23 @@ const JOB_TIME_FIELDS: { key: keyof WarningMessageDto; label: string }[] = [
       data-testid="omp-warning-queue-error"
     />
 
-    <el-table :data="records" border data-testid="omp-warning-queue-table">
-      <el-table-column label="预警时间" width="170">
+    <el-table :data="records" border data-testid="omp-warning-queue-table" empty-text="暂无符合条件的数据">
+      <el-table-column label="预警时间" width="170" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ fmtTime(row.warnedAt) }}</template>
       </el-table-column>
-      <el-table-column label="类型" min-width="150">
+      <el-table-column label="类型" min-width="150" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ warningConditionLabel(row.warningType) }}</template>
       </el-table-column>
-      <el-table-column label="单据号" min-width="170">
+      <el-table-column label="单据号" min-width="170" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <span class="doc-no">{{ row.docNo }}</span>
           <span class="doc-type">{{ WARNING_DOC_TYPE_LABELS[row.docType] ?? row.docType }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="仓库" min-width="120">
+      <el-table-column label="仓库" min-width="120" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ row.warehouseCode ?? '—' }}</template>
       </el-table-column>
-      <el-table-column label="客户" min-width="120">
+      <el-table-column label="客户" min-width="120" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <template v-if="row.docType === 'WAVE_ORDER'">
             —
@@ -470,18 +470,18 @@ const JOB_TIME_FIELDS: { key: keyof WarningMessageDto; label: string }[] = [
           <template v-else>{{ row.customerCode ?? '—' }}</template>
         </template>
       </el-table-column>
-      <el-table-column label="规则" min-width="150">
+      <el-table-column label="规则" min-width="150" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ row.ruleName ?? `规则 #${row.ruleId}` }}</template>
       </el-table-column>
-      <el-table-column prop="summary" label="摘要" min-width="240" show-overflow-tooltip />
-      <el-table-column label="状态" width="90">
+      <el-table-column prop="summary" label="摘要" min-width="240" show-overflow-tooltip / empty-text="暂无符合条件的数据">
+      <el-table-column label="状态" width="90" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <el-tag :type="row.status === 'HANDLED' ? 'success' : 'warning'" size="small">
             {{ WARNING_MESSAGE_STATUS_LABELS[row.status] }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="推送状态" width="100">
+      <el-table-column label="推送状态" width="100" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <el-tag
             :type="
@@ -497,13 +497,13 @@ const JOB_TIME_FIELDS: { key: keyof WarningMessageDto; label: string }[] = [
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="处理人" min-width="130">
+      <el-table-column label="处理人" min-width="130" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           {{ row.handlerName ?? '—' }}
           <span v-if="row.handledAt" class="handled-at">{{ fmtTime(row.handledAt) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="210" fixed="right">
+      <el-table-column label="操作" width="210" fixed="right" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <el-button
             size="small"

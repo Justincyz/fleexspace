@@ -172,21 +172,21 @@ onMounted(() => {
       class="load-error"
       data-testid="omp-warnings-error"
     />
-    <el-table :data="warnings" border data-testid="omp-warnings-table">
-      <el-table-column prop="warningType" label="类型" width="140" />
-      <el-table-column prop="customerCode" label="客户" width="110">
+    <el-table :data="warnings" border data-testid="omp-warnings-table" empty-text="暂无符合条件的数据">
+      <el-table-column prop="warningType" label="类型" width="140" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="customerCode" label="客户" width="110" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ row.customerCode ?? '—' }}</template>
       </el-table-column>
-      <el-table-column prop="message" label="消息" min-width="380" />
-      <el-table-column prop="createdAtIso" label="时间" min-width="180" />
-      <el-table-column label="状态" width="100">
+      <el-table-column prop="message" label="消息" min-width="380" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="createdAtIso" label="时间" min-width="180" / empty-text="暂无符合条件的数据">
+      <el-table-column label="状态" width="100" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <el-tag :type="row.handled ? 'info' : 'danger'">
             {{ row.handled ? '已处理' : '未处理' }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="110">
+      <el-table-column label="操作" width="110" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <el-button
             size="small"

@@ -267,10 +267,10 @@ async function saveRole() {
             :data="roles"
             border
             highlight-current-row
-            @row-click="(r: PlatformRole) => selectRole(r.id)"
+            @row-click="(r: PlatformRole) = empty-text="暂无符合条件的数据"> selectRole(r.id)"
           >
-            <el-table-column prop="name" label="角色名称" min-width="110" />
-            <el-table-column label="权限节点" min-width="130">
+            <el-table-column prop="name" label="角色名称" min-width="110" / empty-text="暂无符合条件的数据">
+            <el-table-column label="权限节点" min-width="130" empty-text="暂无符合条件的数据">
               <template #default="{ row }">{{ permissionCount(row) }}</template>
             </el-table-column>
           </el-table>

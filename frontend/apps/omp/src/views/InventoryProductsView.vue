@@ -195,20 +195,20 @@ onMounted(() => {
       data-testid="omp-inventory-error"
       class="load-error"
     />
-    <el-table :data="summaries" border data-testid="omp-inventory-products-table">
-      <el-table-column prop="sku" label="SKU / 产品" min-width="170" />
-      <el-table-column prop="customerCode" label="客户" width="100" />
-      <el-table-column prop="warehouseCode" label="仓库" width="120" />
-      <el-table-column prop="positiveTotal" label="正品总量" width="90" />
-      <el-table-column prop="positiveAvailable" label="正品可用（可出库）" width="140" />
-      <el-table-column prop="positiveLocked" label="正品锁定" width="90" />
-      <el-table-column prop="defectiveTotal" label="次品总量" width="90" />
-      <el-table-column prop="defectiveAvailable" label="次品可用" width="90" />
-      <el-table-column prop="defectiveLocked" label="次品锁定" width="90" />
-      <el-table-column prop="total" label="全量总量" width="90" />
-      <el-table-column prop="available" label="全量可用" width="90" />
-      <el-table-column prop="locked" label="全量锁定" width="90" />
-      <el-table-column prop="inTransit" label="在途" width="80" />
+    <el-table :data="summaries" border data-testid="omp-inventory-products-table" empty-text="暂无符合条件的数据">
+      <el-table-column prop="sku" label="SKU / 产品" min-width="170" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="customerCode" label="客户" width="100" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="warehouseCode" label="仓库" width="120" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="positiveTotal" label="正品总量" width="90" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="positiveAvailable" label="正品可用（可出库）" width="140" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="positiveLocked" label="正品锁定" width="90" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="defectiveTotal" label="次品总量" width="90" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="defectiveAvailable" label="次品可用" width="90" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="defectiveLocked" label="次品锁定" width="90" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="total" label="全量总量" width="90" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="available" label="全量可用" width="90" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="locked" label="全量锁定" width="90" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="inTransit" label="在途" width="80" / empty-text="暂无符合条件的数据">
     </el-table>
     <el-empty v-if="summaries.length === 0" description="暂无库存汇总（请选择客户与产品查询）" />
     <p class="note">

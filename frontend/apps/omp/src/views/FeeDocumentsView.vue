@@ -623,34 +623,34 @@ async function runRecalculate(doc: FeeDocumentRecord) {
       </el-select>
     </div>
 
-    <el-table :data="filtered" border data-testid="omp-fee-documents-table">
-      <el-table-column prop="docNo" label="费用单号" min-width="170" />
-      <el-table-column prop="sourceDocNo" label="来源单号" min-width="150" />
-      <el-table-column prop="customerCode" label="客户" width="100" />
-      <el-table-column prop="businessDate" label="业务日期" width="110" />
-      <el-table-column label="状态" width="90">
+    <el-table :data="filtered" border data-testid="omp-fee-documents-table" empty-text="暂无符合条件的数据">
+      <el-table-column prop="docNo" label="费用单号" min-width="170" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="sourceDocNo" label="来源单号" min-width="150" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="customerCode" label="客户" width="100" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="businessDate" label="业务日期" width="110" / empty-text="暂无符合条件的数据">
+      <el-table-column label="状态" width="90" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <el-tag>{{
             FEE_DOCUMENT_STATUS_LABELS[row.status as keyof typeof FEE_DOCUMENT_STATUS_LABELS]
           }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="应收金额" width="120" align="right">
+      <el-table-column label="应收金额" width="120" align="right" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <span v-if="row.settlementAmount === null" class="unbilled">未计费</span>
           <span v-else>{{ formatMoney(feeDocumentReceivableTotal(row)) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="成本" width="110">
+      <el-table-column label="成本" width="110" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
-          <el-tag v-if="row.costStatus === 'NOT_CALCULATED'" type="warning">未计成本</el-tag>
+          <el-tag v-if="row.costStatus === 'NOT_CALCULATED'" type="warning" class="fs-early-warning">未计成本</el-tag>
           <span v-else>{{ formatMoney(feeDocumentCostTotal(row)) }}</span>
         </template>
       </el-table-column>
-      <el-table-column prop="billDocNo" label="账单号" min-width="130">
+      <el-table-column prop="billDocNo" label="账单号" min-width="130" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ row.billDocNo ?? '—' }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="240" fixed="right">
+      <el-table-column label="操作" width="240" fixed="right" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <el-button
             size="small"
@@ -690,7 +690,7 @@ async function runRecalculate(doc: FeeDocumentRecord) {
       <el-alert
         v-if="!canViewGenericFee"
         title="无查看通用费用记录权限（OMP-10.1.1 搜索）"
-        type="warning"
+        type="error" class="fs-no-permission"
         :closable="false"
         data-testid="omp-generic-fee-forbidden"
       />
@@ -749,17 +749,17 @@ async function runRecalculate(doc: FeeDocumentRecord) {
             创建补入费用
           </el-button>
         </div>
-        <el-table :data="gfRecords" border data-testid="omp-generic-fee-table">
-          <el-table-column prop="docNo" label="记录单号" min-width="170" />
-          <el-table-column prop="customerCode" label="客户" width="100" />
-          <el-table-column label="金额" width="130" align="right">
+        <el-table :data="gfRecords" border data-testid="omp-generic-fee-table" empty-text="暂无符合条件的数据">
+          <el-table-column prop="docNo" label="记录单号" min-width="170" / empty-text="暂无符合条件的数据">
+          <el-table-column prop="customerCode" label="客户" width="100" / empty-text="暂无符合条件的数据">
+          <el-table-column label="金额" width="130" align="right" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ formatMoney(row.amount) }} {{ row.currency }}</template>
           </el-table-column>
-          <el-table-column prop="businessDate" label="业务日期" width="110" />
-          <el-table-column label="备注" min-width="180">
+          <el-table-column prop="businessDate" label="业务日期" width="110" / empty-text="暂无符合条件的数据">
+          <el-table-column label="备注" min-width="180" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ row.remark ?? '—' }}</template>
           </el-table-column>
-          <el-table-column label="关联单据" min-width="170">
+          <el-table-column label="关联单据" min-width="170" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <span v-if="row.relatedDocType">
                 {{
@@ -772,7 +772,7 @@ async function runRecalculate(doc: FeeDocumentRecord) {
               <span v-else>—</span>
             </template>
           </el-table-column>
-          <el-table-column label="状态" width="90">
+          <el-table-column label="状态" width="90" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <el-tag
                 :type="
@@ -783,10 +783,10 @@ async function runRecalculate(doc: FeeDocumentRecord) {
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="所属账单" min-width="140">
+          <el-table-column label="所属账单" min-width="140" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ row.billDocNo ?? '—' }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="170" fixed="right">
+          <el-table-column label="操作" width="170" fixed="right" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <el-button
                 size="small"
@@ -1004,15 +1004,14 @@ async function runRecalculate(doc: FeeDocumentRecord) {
               :data="receivableLines"
               border
               size="small"
-              data-testid="omp-fee-documents-receivable-table"
-            >
-              <el-table-column prop="feeItemName" label="费用项" min-width="200" />
-              <el-table-column prop="qty" label="数量" width="70" />
-              <el-table-column label="金额" width="110" align="right">
+              data-testid="omp-fee-documents-receivable-table" empty-text="暂无符合条件的数据">
+              <el-table-column prop="feeItemName" label="费用项" min-width="200" / empty-text="暂无符合条件的数据">
+              <el-table-column prop="qty" label="数量" width="70" / empty-text="暂无符合条件的数据">
+              <el-table-column label="金额" width="110" align="right" empty-text="暂无符合条件的数据">
                 <template #default="{ row }">{{ formatMoney(row.amount) }}</template>
               </el-table-column>
-              <el-table-column prop="calcTrace" label="计算留痕" min-width="220" />
-              <el-table-column label="调整行" width="80">
+              <el-table-column prop="calcTrace" label="计算留痕" min-width="220" / empty-text="暂无符合条件的数据">
+              <el-table-column label="调整行" width="80" empty-text="暂无符合条件的数据">
                 <template #default="{ row }">{{ row.adjustment ? '是' : '' }}</template>
               </el-table-column>
             </el-table>
@@ -1024,7 +1023,7 @@ async function runRecalculate(doc: FeeDocumentRecord) {
           <el-tab-pane label="成本详情" name="cost" data-testid="omp-fee-documents-tab-cost">
             <el-alert
               v-if="detail.costStatus === 'NOT_CALCULATED'"
-              type="warning"
+              type="warning" class="fs-early-warning"
               :closable="false"
               :title="detail.costNote ?? '未计成本'"
               style="margin-bottom: 12px"
@@ -1033,14 +1032,13 @@ async function runRecalculate(doc: FeeDocumentRecord) {
               :data="costLines"
               border
               size="small"
-              data-testid="omp-fee-documents-cost-table"
-            >
-              <el-table-column prop="feeItemName" label="成本项" min-width="200" />
-              <el-table-column prop="qty" label="数量" width="70" />
-              <el-table-column label="金额" width="110" align="right">
+              data-testid="omp-fee-documents-cost-table" empty-text="暂无符合条件的数据">
+              <el-table-column prop="feeItemName" label="成本项" min-width="200" / empty-text="暂无符合条件的数据">
+              <el-table-column prop="qty" label="数量" width="70" / empty-text="暂无符合条件的数据">
+              <el-table-column label="金额" width="110" align="right" empty-text="暂无符合条件的数据">
                 <template #default="{ row }">{{ formatMoney(row.amount) }}</template>
               </el-table-column>
-              <el-table-column prop="calcTrace" label="计算留痕" min-width="220" />
+              <el-table-column prop="calcTrace" label="计算留痕" min-width="220" / empty-text="暂无符合条件的数据">
             </el-table>
             <p v-if="profitOf(detail) !== null">
               利润 {{ formatMoney(profitOf(detail) ?? '0') }} · 利润率 {{ profitRateOf(detail) }}

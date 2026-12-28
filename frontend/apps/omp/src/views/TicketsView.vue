@@ -346,9 +346,10 @@ onMounted(() => {
     <h2 class="page-title">工单监管</h2>
     <template v-if="!canAccess">
       <el-alert
-        type="warning"
+        type="error"
         show-icon
         :closable="false"
+        class="fs-no-permission"
         data-testid="omp-tickets-forbidden"
         title="当前账号角色无「工单」权限：本页不可见（菜单未装配，直链同样收口）。"
       />
@@ -428,29 +429,29 @@ onMounted(() => {
           </el-button>
         </el-form-item>
       </el-form>
-      <el-table :data="rows" border data-testid="omp-tickets-table">
-        <el-table-column prop="docNo" label="工单号" min-width="150" />
-        <el-table-column prop="title" label="标题" min-width="220" />
-        <el-table-column label="客户" width="120">
+      <el-table :data="rows" border data-testid="omp-tickets-table" empty-text="暂无符合条件的数据">
+        <el-table-column prop="docNo" label="工单号" min-width="150" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="title" label="标题" min-width="220" / empty-text="暂无符合条件的数据">
+        <el-table-column label="客户" width="120" empty-text="暂无符合条件的数据">
           <template #default="{ row }">{{ customerLabel(row) }}</template>
         </el-table-column>
-        <el-table-column label="仓库" width="130">
+        <el-table-column label="仓库" width="130" empty-text="暂无符合条件的数据">
           <template #default="{ row }">{{ warehouseLabel(row) }}</template>
         </el-table-column>
-        <el-table-column label="类别" width="90">
+        <el-table-column label="类别" width="90" empty-text="暂无符合条件的数据">
           <template #default="{ row }">{{ workTicketCategoryLabel(row.category) }}</template>
         </el-table-column>
-        <el-table-column label="优先级" width="90">
+        <el-table-column label="优先级" width="90" empty-text="暂无符合条件的数据">
           <template #default="{ row }">{{ workTicketPriorityLabel(row.priority) }}</template>
         </el-table-column>
-        <el-table-column label="状态" width="120">
+        <el-table-column label="状态" width="120" empty-text="暂无符合条件的数据">
           <template #default="{ row }">{{ workTicketStatusLabel(row.status) }}</template>
         </el-table-column>
-        <el-table-column label="处理人" width="110">
+        <el-table-column label="处理人" width="110" empty-text="暂无符合条件的数据">
           <template #default="{ row }">{{ row.assignee || '—' }}</template>
         </el-table-column>
-        <el-table-column prop="createdAt" label="创建时间" min-width="180" />
-        <el-table-column label="操作" width="100">
+        <el-table-column prop="createdAt" label="创建时间" min-width="180" / empty-text="暂无符合条件的数据">
+        <el-table-column label="操作" width="100" empty-text="暂无符合条件的数据">
           <template #default="{ row }">
             <el-button
               size="small"

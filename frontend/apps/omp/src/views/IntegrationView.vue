@@ -1795,41 +1795,41 @@ onMounted(loadAll)
             刷新
           </el-button>
         </div>
-        <el-table :data="visibleConnections" data-testid="omp-integration-connection-table">
-          <el-table-column prop="sourceSystemCode" label="来源系统" min-width="140" />
-          <el-table-column label="客户" min-width="160">
+        <el-table :data="visibleConnections" data-testid="omp-integration-connection-table" empty-text="暂无符合条件的数据">
+          <el-table-column prop="sourceSystemCode" label="来源系统" min-width="140" / empty-text="暂无符合条件的数据">
+          <el-table-column label="客户" min-width="160" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ customerLabel(row.customerId) }}</template>
           </el-table-column>
-          <el-table-column label="环境" width="90">
+          <el-table-column label="环境" width="90" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               {{ integrationLabel(INTEGRATION_ENVIRONMENT_LABELS, row.environment) }}
             </template>
           </el-table-column>
-          <el-table-column label="状态" width="100">
+          <el-table-column label="状态" width="100" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               {{ integrationLabel(INTEGRATION_CONNECTION_STATUS_LABELS, row.status) }}
             </template>
           </el-table-column>
-          <el-table-column label="AppKey" min-width="170">
+          <el-table-column label="AppKey" min-width="170" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ row.appKey ?? '未签发' }}</template>
           </el-table-column>
-          <el-table-column label="仓库范围" min-width="140">
+          <el-table-column label="仓库范围" min-width="140" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               {{ row.warehouseIds.map((id: number) => warehouseLabel(id)).join('、') }}
             </template>
           </el-table-column>
-          <el-table-column label="直通" width="80">
+          <el-table-column label="直通" width="80" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ row.directRelease ? '是' : '否' }}</template>
           </el-table-column>
-          <el-table-column label="回调地址" min-width="180">
+          <el-table-column label="回调地址" min-width="180" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ row.callbackUrl ?? '未配置（走状态回查）' }}</template>
           </el-table-column>
-          <el-table-column label="开通人/时间" min-width="170">
+          <el-table-column label="开通人/时间" min-width="170" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               {{ row.approvedBy ?? '—' }} / {{ fmtTime(row.approvedAtIso) }}
             </template>
           </el-table-column>
-          <el-table-column label="操作" min-width="360" fixed="right">
+          <el-table-column label="操作" min-width="360" fixed="right" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <el-button
                 v-if="row.status === 'PENDING_REVIEW'"
@@ -1934,29 +1934,29 @@ onMounted(loadAll)
             {{ platformPatrolResult.markedAuthExpired }}
           </span>
         </div>
-        <el-table :data="visiblePlatformConnections" data-testid="omp-platform-table">
-          <el-table-column label="平台" min-width="110">
+        <el-table :data="visiblePlatformConnections" data-testid="omp-platform-table" empty-text="暂无符合条件的数据">
+          <el-table-column label="平台" min-width="110" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               {{ integrationLabel(PLATFORM_CODE_LABELS, row.platformCode) }}
             </template>
           </el-table-column>
-          <el-table-column label="店铺" min-width="200">
+          <el-table-column label="店铺" min-width="200" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <div>{{ row.shopCode }}</div>
               <div v-if="row.shopName" class="form-note">{{ row.shopName }}</div>
             </template>
           </el-table-column>
-          <el-table-column label="客户" min-width="160">
+          <el-table-column label="客户" min-width="160" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ customerLabel(row.customerId) }}</template>
           </el-table-column>
-          <el-table-column label="状态" min-width="110">
+          <el-table-column label="状态" min-width="110" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <el-tag :data-testid="`omp-platform-status-${row.id}`">
                 {{ integrationLabel(PLATFORM_CONNECTION_STATUS_LABELS, row.status) }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="接入方式" min-width="150">
+          <el-table-column label="接入方式" min-width="150" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <span :data-testid="`omp-platform-auth-method-${row.id}`">
                 {{ integrationLabel(PLATFORM_AUTH_METHOD_LABELS, row.authMethod) }}
@@ -1964,10 +1964,10 @@ onMounted(loadAll)
               </span>
             </template>
           </el-table-column>
-          <el-table-column label="授权到期" min-width="160">
+          <el-table-column label="授权到期" min-width="160" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ fmtTime(row.tokenExpiresAtIso) }}</template>
           </el-table-column>
-          <el-table-column label="健康" min-width="130">
+          <el-table-column label="健康" min-width="130" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <el-tag
                 v-if="platformHealthById.get(row.id)"
@@ -1981,7 +1981,7 @@ onMounted(loadAll)
               <span v-else>—</span>
             </template>
           </el-table-column>
-          <el-table-column label="令牌到期" min-width="220">
+          <el-table-column label="令牌到期" min-width="220" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <div :data-testid="`omp-platform-health-expiry-${row.id}`">
                 <div>
@@ -2001,17 +2001,17 @@ onMounted(loadAll)
               </div>
             </template>
           </el-table-column>
-          <el-table-column label="处置指引" min-width="220">
+          <el-table-column label="处置指引" min-width="220" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <span :data-testid="`omp-platform-health-action-${row.id}`">
                 {{ platformHealthById.get(row.id)?.action ?? '—' }}
               </span>
             </template>
           </el-table-column>
-          <el-table-column label="拉单水位" min-width="160">
+          <el-table-column label="拉单水位" min-width="160" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ fmtTime(row.orderWatermarkIso) }}</template>
           </el-table-column>
-          <el-table-column label="库存回写" min-width="150">
+          <el-table-column label="库存回写" min-width="150" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               {{
                 row.inventorySyncEnabled
@@ -2020,7 +2020,7 @@ onMounted(loadAll)
               }}
             </template>
           </el-table-column>
-          <el-table-column label="操作" min-width="520" fixed="right">
+          <el-table-column label="操作" min-width="520" fixed="right" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <el-button
                 size="small"
@@ -2135,24 +2135,23 @@ onMounted(loadAll)
         <el-table
           :data="poolRows"
           data-testid="omp-integration-pool-table"
-          @selection-change="poolSelection = $event"
-        >
-          <el-table-column type="selection" width="48" />
-          <el-table-column prop="docNo" label="池单号" min-width="150" />
-          <el-table-column prop="externalOrderNo" label="外部单号" min-width="150" />
-          <el-table-column prop="businessIdentityKey" label="业务身份键" min-width="180" />
-          <el-table-column label="客户" min-width="150">
+          @selection-change="poolSelection = $event" empty-text="暂无符合条件的数据">
+          <el-table-column type="selection" width="48" / empty-text="暂无符合条件的数据">
+          <el-table-column prop="docNo" label="池单号" min-width="150" / empty-text="暂无符合条件的数据">
+          <el-table-column prop="externalOrderNo" label="外部单号" min-width="150" / empty-text="暂无符合条件的数据">
+          <el-table-column prop="businessIdentityKey" label="业务身份键" min-width="180" / empty-text="暂无符合条件的数据">
+          <el-table-column label="客户" min-width="150" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ customerLabel(row.customerId) }}</template>
           </el-table-column>
-          <el-table-column label="仓库" width="110">
+          <el-table-column label="仓库" width="110" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ warehouseLabel(row.warehouseId) }}</template>
           </el-table-column>
-          <el-table-column label="状态" width="100">
+          <el-table-column label="状态" width="100" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               {{ integrationLabel(ORDER_POOL_STATUS_LABELS, row.status) }}
             </template>
           </el-table-column>
-          <el-table-column label="挂起/受阻/拒绝原因" min-width="240">
+          <el-table-column label="挂起/受阻/拒绝原因" min-width="240" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <el-tag
                 v-if="orderPoolRejectKindLabel(row)"
@@ -2165,13 +2164,13 @@ onMounted(loadAll)
               {{ row.holdReason ?? '—' }}
             </template>
           </el-table-column>
-          <el-table-column label="出库单号" min-width="140">
+          <el-table-column label="出库单号" min-width="140" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ row.outboundDocNo ?? '—' }}</template>
           </el-table-column>
-          <el-table-column label="创建时间" min-width="160">
+          <el-table-column label="创建时间" min-width="160" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ fmtTime(row.createdAtIso) }}</template>
           </el-table-column>
-          <el-table-column label="操作" min-width="200" fixed="right">
+          <el-table-column label="操作" min-width="200" fixed="right" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <el-button
                 link
@@ -2241,27 +2240,27 @@ onMounted(loadAll)
             刷新
           </el-button>
         </div>
-        <el-table :data="forecastRows" data-testid="omp-integration-forecast-table">
-          <el-table-column prop="docNo" label="池单号" min-width="160" />
-          <el-table-column label="预报类型" width="100">
+        <el-table :data="forecastRows" data-testid="omp-integration-forecast-table" empty-text="暂无符合条件的数据">
+          <el-table-column prop="docNo" label="池单号" min-width="160" / empty-text="暂无符合条件的数据">
+          <el-table-column label="预报类型" width="100" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               {{ integrationLabel(FORECAST_TYPE_LABELS, row.forecastType) }}
             </template>
           </el-table-column>
-          <el-table-column prop="externalForecastNo" label="外部预报号" min-width="160" />
-          <el-table-column prop="businessIdentityKey" label="业务身份键" min-width="190" />
-          <el-table-column label="客户" min-width="150">
+          <el-table-column prop="externalForecastNo" label="外部预报号" min-width="160" / empty-text="暂无符合条件的数据">
+          <el-table-column prop="businessIdentityKey" label="业务身份键" min-width="190" / empty-text="暂无符合条件的数据">
+          <el-table-column label="客户" min-width="150" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ customerLabel(row.customerId) }}</template>
           </el-table-column>
-          <el-table-column label="仓库" width="110">
+          <el-table-column label="仓库" width="110" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ warehouseLabel(row.warehouseId) }}</template>
           </el-table-column>
-          <el-table-column label="状态" width="100">
+          <el-table-column label="状态" width="100" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               {{ integrationLabel(FORECAST_POOL_STATUS_LABELS, row.status) }}
             </template>
           </el-table-column>
-          <el-table-column label="挂起/受阻/拒绝原因" min-width="240">
+          <el-table-column label="挂起/受阻/拒绝原因" min-width="240" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <el-tag
                 v-if="forecastPoolRejectKindLabel(row)"
@@ -2274,13 +2273,13 @@ onMounted(loadAll)
               {{ row.holdReason ?? '—' }}
             </template>
           </el-table-column>
-          <el-table-column label="核心单据号" min-width="140">
+          <el-table-column label="核心单据号" min-width="140" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ row.documentDocNo ?? '—' }}</template>
           </el-table-column>
-          <el-table-column label="创建时间" min-width="160">
+          <el-table-column label="创建时间" min-width="160" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ fmtTime(row.createdAtIso) }}</template>
           </el-table-column>
-          <el-table-column label="操作" min-width="200" fixed="right">
+          <el-table-column label="操作" min-width="200" fixed="right" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <el-button
                 link
@@ -2350,19 +2349,18 @@ onMounted(loadAll)
         <el-table
           :data="exceptionRows"
           data-testid="omp-integration-exception-table"
-          @selection-change="exceptionSelection = $event"
-        >
-          <el-table-column type="selection" width="48" />
-          <el-table-column label="类型" width="120">
+          @selection-change="exceptionSelection = $event" empty-text="暂无符合条件的数据">
+          <el-table-column type="selection" width="48" / empty-text="暂无符合条件的数据">
+          <el-table-column label="类型" width="120" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               {{ integrationLabel(INTEGRATION_EXCEPTION_TYPE_LABELS, row.type) }}
             </template>
           </el-table-column>
-          <el-table-column prop="reason" label="原因" min-width="320" />
-          <el-table-column label="连接" width="90">
+          <el-table-column prop="reason" label="原因" min-width="320" / empty-text="暂无符合条件的数据">
+          <el-table-column label="连接" width="90" empty-text="暂无符合条件的数据">
             <template #default="{ row }">#{{ row.connectionId }}</template>
           </el-table-column>
-          <el-table-column label="落点池单" min-width="130">
+          <el-table-column label="落点池单" min-width="130" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               {{
                 row.poolEntryId
@@ -2373,21 +2371,21 @@ onMounted(loadAll)
               }}
             </template>
           </el-table-column>
-          <el-table-column label="责任人" width="110">
+          <el-table-column label="责任人" width="110" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ row.ownerAccount ?? '—' }}</template>
           </el-table-column>
-          <el-table-column label="状态" width="90">
+          <el-table-column label="状态" width="90" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               {{ integrationLabel(INTEGRATION_EXCEPTION_STATUS_LABELS, row.status) }}
             </template>
           </el-table-column>
-          <el-table-column label="出清说明" min-width="180">
+          <el-table-column label="出清说明" min-width="180" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ row.resolution ?? '—' }}</template>
           </el-table-column>
-          <el-table-column label="创建时间" min-width="160">
+          <el-table-column label="创建时间" min-width="160" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ fmtTime(row.createdAtIso) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="100" fixed="right">
+          <el-table-column label="操作" width="100" fixed="right" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <el-button
                 v-if="row.status === 'OPEN'"
@@ -2437,25 +2435,24 @@ onMounted(loadAll)
         <el-table
           :data="messageRows"
           data-testid="omp-integration-message-table"
-          @selection-change="messageSelection = $event"
-        >
-          <el-table-column type="selection" width="48" />
-          <el-table-column label="方向" width="100">
+          @selection-change="messageSelection = $event" empty-text="暂无符合条件的数据">
+          <el-table-column type="selection" width="48" / empty-text="暂无符合条件的数据">
+          <el-table-column label="方向" width="100" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               {{ integrationLabel(INTEGRATION_MESSAGE_DIRECTION_LABELS, row.direction) }}
             </template>
           </el-table-column>
-          <el-table-column prop="messageType" label="消息类型" min-width="160" />
-          <el-table-column label="外部引用" min-width="150">
+          <el-table-column prop="messageType" label="消息类型" min-width="160" / empty-text="暂无符合条件的数据">
+          <el-table-column label="外部引用" min-width="150" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ row.externalRef ?? '—' }}</template>
           </el-table-column>
-          <el-table-column label="状态" width="130">
+          <el-table-column label="状态" width="130" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               {{ integrationLabel(INTEGRATION_MESSAGE_STATUS_LABELS, row.status) }}
             </template>
           </el-table-column>
-          <el-table-column prop="attempts" label="尝试次数" width="100" />
-          <el-table-column label="认领（发送中）" min-width="230">
+          <el-table-column prop="attempts" label="尝试次数" width="100" / empty-text="暂无符合条件的数据">
+          <el-table-column label="认领（发送中）" min-width="230" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <span :data-testid="`omp-integration-message-claimed-by-${row.id}`">
                 {{
@@ -2468,16 +2465,16 @@ onMounted(loadAll)
               </span>
             </template>
           </el-table-column>
-          <el-table-column label="最近错误" min-width="220">
+          <el-table-column label="最近错误" min-width="220" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ row.lastError ?? '—' }}</template>
           </el-table-column>
-          <el-table-column label="责任人" width="110">
+          <el-table-column label="责任人" width="110" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ row.ownerAccount ?? '—' }}</template>
           </el-table-column>
-          <el-table-column label="创建时间" min-width="160">
+          <el-table-column label="创建时间" min-width="160" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ fmtTime(row.createdAtIso) }}</template>
           </el-table-column>
-          <el-table-column label="操作" min-width="160" fixed="right">
+          <el-table-column label="操作" min-width="160" fixed="right" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <el-button
                 v-if="
@@ -2767,17 +2764,17 @@ onMounted(loadAll)
           </el-button>
         </el-form-item>
       </el-form>
-      <el-table :data="pairings" data-testid="omp-integration-pairing-table">
-        <el-table-column label="类型" width="90">
+      <el-table :data="pairings" data-testid="omp-integration-pairing-table" empty-text="暂无符合条件的数据">
+        <el-table-column label="类型" width="90" empty-text="暂无符合条件的数据">
           <template #default="{ row }">
             {{ integrationLabel(INTEGRATION_PAIRING_TYPE_LABELS, row.pairingType) }}
           </template>
         </el-table-column>
-        <el-table-column prop="externalCode" label="对方标识" min-width="160" />
-        <el-table-column label="我方编码" min-width="160">
+        <el-table-column prop="externalCode" label="对方标识" min-width="160" / empty-text="暂无符合条件的数据">
+        <el-table-column label="我方编码" min-width="160" empty-text="暂无符合条件的数据">
           <template #default="{ row }">{{ row.internalCode ?? '—' }}</template>
         </el-table-column>
-        <el-table-column label="状态" width="100">
+        <el-table-column label="状态" width="100" empty-text="暂无符合条件的数据">
           <template #default="{ row }">
             {{ integrationLabel(INTEGRATION_PAIRING_STATUS_LABELS, row.status) }}
           </template>
@@ -2853,13 +2850,13 @@ onMounted(loadAll)
           {{ poolDetailEntry.holdReason ?? '—' }}
         </el-descriptions-item>
       </el-descriptions>
-      <el-table :data="poolDetailLines" data-testid="omp-integration-pool-lines-table">
-        <el-table-column prop="externalSku" label="对方 SKU" min-width="160" />
-        <el-table-column label="系统 SKU" min-width="160">
+      <el-table :data="poolDetailLines" data-testid="omp-integration-pool-lines-table" empty-text="暂无符合条件的数据">
+        <el-table-column prop="externalSku" label="对方 SKU" min-width="160" / empty-text="暂无符合条件的数据">
+        <el-table-column label="系统 SKU" min-width="160" empty-text="暂无符合条件的数据">
           <template #default="{ row }">{{ row.systemSku ?? '—' }}</template>
         </el-table-column>
-        <el-table-column prop="qty" label="数量" width="80" />
-        <el-table-column prop="skuStatus" label="SKU 解析状态" min-width="140" />
+        <el-table-column prop="qty" label="数量" width="80" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="skuStatus" label="SKU 解析状态" min-width="140" / empty-text="暂无符合条件的数据">
       </el-table>
       <div v-if="poolDetailEntry" class="drawer-actions">
         <el-button
@@ -2995,13 +2992,13 @@ onMounted(loadAll)
           {{ forecastDetailEntry.holdReason ?? '—' }}
         </el-descriptions-item>
       </el-descriptions>
-      <el-table :data="forecastDetailLines" data-testid="omp-integration-forecast-lines-table">
-        <el-table-column prop="externalSku" label="对方 SKU" min-width="160" />
-        <el-table-column label="系统 SKU" min-width="160">
+      <el-table :data="forecastDetailLines" data-testid="omp-integration-forecast-lines-table" empty-text="暂无符合条件的数据">
+        <el-table-column prop="externalSku" label="对方 SKU" min-width="160" / empty-text="暂无符合条件的数据">
+        <el-table-column label="系统 SKU" min-width="160" empty-text="暂无符合条件的数据">
           <template #default="{ row }">{{ row.systemSku ?? '—' }}</template>
         </el-table-column>
-        <el-table-column prop="qty" label="数量" width="80" />
-        <el-table-column prop="skuStatus" label="SKU 解析状态" min-width="140" />
+        <el-table-column prop="qty" label="数量" width="80" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="skuStatus" label="SKU 解析状态" min-width="140" / empty-text="暂无符合条件的数据">
       </el-table>
       <div v-if="forecastDetailEntry" class="drawer-actions">
         <el-button
@@ -3171,12 +3168,12 @@ onMounted(loadAll)
           共 {{ batchResult.total }} 条：成功 {{ batchResult.succeeded }}，失败
           {{ batchResult.failed }}（部分失败不回滚已成功单）
         </p>
-        <el-table :data="batchResult.items" data-testid="omp-integration-batch-result-table">
-          <el-table-column prop="id" label="ID" width="90" />
-          <el-table-column label="结果" width="90">
+        <el-table :data="batchResult.items" data-testid="omp-integration-batch-result-table" empty-text="暂无符合条件的数据">
+          <el-table-column prop="id" label="ID" width="90" / empty-text="暂无符合条件的数据">
+          <el-table-column label="结果" width="90" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ row.success ? '成功' : '失败' }}</template>
           </el-table-column>
-          <el-table-column label="状态/错误" min-width="320">
+          <el-table-column label="状态/错误" min-width="320" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               {{ row.success ? row.status : `[${row.errorCode}] ${row.message}` }}
             </template>
@@ -3531,11 +3528,11 @@ onMounted(loadAll)
         data-testid="omp-platform-mappings-error"
       />
       <h4>SKU 映射</h4>
-      <el-table :data="platformSkuMappings" data-testid="omp-platform-sku-mapping-table">
-        <el-table-column prop="platformSku" label="平台 SKU" min-width="140" />
-        <el-table-column prop="systemSku" label="系统 SKU" min-width="140" />
-        <el-table-column prop="productId" label="产品 ID" min-width="90" />
-        <el-table-column label="状态" min-width="90">
+      <el-table :data="platformSkuMappings" data-testid="omp-platform-sku-mapping-table" empty-text="暂无符合条件的数据">
+        <el-table-column prop="platformSku" label="平台 SKU" min-width="140" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="systemSku" label="系统 SKU" min-width="140" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="productId" label="产品 ID" min-width="90" / empty-text="暂无符合条件的数据">
+        <el-table-column label="状态" min-width="90" empty-text="暂无符合条件的数据">
           <template #default="{ row }">
             {{ integrationLabel(PLATFORM_MAPPING_STATUS_LABELS, row.status) }}
           </template>
@@ -3578,13 +3575,13 @@ onMounted(loadAll)
         </el-button>
       </el-form>
       <h4>位置映射（平台位置 ↔ 系统仓）</h4>
-      <el-table :data="platformLocationMappings" data-testid="omp-platform-location-mapping-table">
-        <el-table-column prop="platformLocationId" label="平台位置标识" min-width="220" />
-        <el-table-column prop="platformLocationCode" label="位置编码" min-width="140" />
-        <el-table-column label="系统仓" min-width="140">
+      <el-table :data="platformLocationMappings" data-testid="omp-platform-location-mapping-table" empty-text="暂无符合条件的数据">
+        <el-table-column prop="platformLocationId" label="平台位置标识" min-width="220" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="platformLocationCode" label="位置编码" min-width="140" / empty-text="暂无符合条件的数据">
+        <el-table-column label="系统仓" min-width="140" empty-text="暂无符合条件的数据">
           <template #default="{ row }">{{ warehouseLabel(row.warehouseId) }}</template>
         </el-table-column>
-        <el-table-column label="状态" min-width="90">
+        <el-table-column label="状态" min-width="90" empty-text="暂无符合条件的数据">
           <template #default="{ row }">
             {{ integrationLabel(PLATFORM_MAPPING_STATUS_LABELS, row.status) }}
           </template>
@@ -3644,27 +3641,27 @@ onMounted(loadAll)
       width="900px"
       data-testid="omp-platform-runs-dialog"
     >
-      <el-table :data="platformSyncRuns" data-testid="omp-platform-runs-table">
-        <el-table-column label="类型" min-width="100">
+      <el-table :data="platformSyncRuns" data-testid="omp-platform-runs-table" empty-text="暂无符合条件的数据">
+        <el-table-column label="类型" min-width="100" empty-text="暂无符合条件的数据">
           <template #default="{ row }">
             {{ integrationLabel(PLATFORM_SYNC_RUN_TYPE_LABELS, row.runType) }}
           </template>
         </el-table-column>
-        <el-table-column label="状态" min-width="100">
+        <el-table-column label="状态" min-width="100" empty-text="暂无符合条件的数据">
           <template #default="{ row }">
             {{ integrationLabel(PLATFORM_SYNC_RUN_STATUS_LABELS, row.status) }}
           </template>
         </el-table-column>
-        <el-table-column prop="fetched" label="拉取" min-width="70" />
-        <el-table-column prop="accepted" label="接受" min-width="70" />
-        <el-table-column prop="duplicates" label="重复" min-width="70" />
-        <el-table-column prop="held" label="挂起" min-width="70" />
-        <el-table-column prop="rejected" label="拒绝" min-width="70" />
-        <el-table-column prop="excluded" label="排除" min-width="70" />
-        <el-table-column label="开始时间" min-width="160">
+        <el-table-column prop="fetched" label="拉取" min-width="70" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="accepted" label="接受" min-width="70" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="duplicates" label="重复" min-width="70" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="held" label="挂起" min-width="70" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="rejected" label="拒绝" min-width="70" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="excluded" label="排除" min-width="70" / empty-text="暂无符合条件的数据">
+        <el-table-column label="开始时间" min-width="160" empty-text="暂无符合条件的数据">
           <template #default="{ row }">{{ fmtTime(row.startedAtIso) }}</template>
         </el-table-column>
-        <el-table-column prop="errorMessage" label="说明" min-width="180" />
+        <el-table-column prop="errorMessage" label="说明" min-width="180" / empty-text="暂无符合条件的数据">
       </el-table>
       <template #footer>
         <el-button data-testid="omp-platform-runs-refresh" @click="manualRefresh(loadPlatformRuns)"

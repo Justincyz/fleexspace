@@ -337,18 +337,18 @@ async function runRetention(dryRun: boolean) {
       </div>
     </el-card>
     <h3>待审核</h3>
-    <el-table :data="pending" border data-testid="omp-recharge-audit-pending-table">
-      <el-table-column prop="docNo" label="充值单号" min-width="140" />
-      <el-table-column prop="customerCode" label="客户" width="100" />
-      <el-table-column label="币种" width="80">
+    <el-table :data="pending" border data-testid="omp-recharge-audit-pending-table" empty-text="暂无符合条件的数据">
+      <el-table-column prop="docNo" label="充值单号" min-width="140" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="customerCode" label="客户" width="100" / empty-text="暂无符合条件的数据">
+      <el-table-column label="币种" width="80" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ row.currency }}</template>
       </el-table-column>
-      <el-table-column label="金额" width="120" align="right">
+      <el-table-column label="金额" width="120" align="right" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ formatMoney(row.amount) }}</template>
       </el-table-column>
-      <el-table-column prop="serialNo" label="流水号" min-width="200" />
-      <el-table-column prop="createdAtIso" label="提交时间" min-width="180" />
-      <el-table-column label="操作" width="310" fixed="right">
+      <el-table-column prop="serialNo" label="流水号" min-width="200" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="createdAtIso" label="提交时间" min-width="180" / empty-text="暂无符合条件的数据">
+      <el-table-column label="操作" width="310" fixed="right" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <el-button
             size="small"
@@ -382,13 +382,13 @@ async function runRetention(dryRun: boolean) {
     <el-empty v-if="pending.length === 0" description="暂无待审核充值" />
 
     <h3 style="margin-top: 24px">已处理</h3>
-    <el-table :data="processed" border data-testid="omp-recharge-audit-processed-table">
-      <el-table-column prop="docNo" label="充值单号" min-width="140" />
-      <el-table-column prop="customerCode" label="客户" width="100" />
-      <el-table-column label="金额" width="120" align="right">
+    <el-table :data="processed" border data-testid="omp-recharge-audit-processed-table" empty-text="暂无符合条件的数据">
+      <el-table-column prop="docNo" label="充值单号" min-width="140" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="customerCode" label="客户" width="100" / empty-text="暂无符合条件的数据">
+      <el-table-column label="金额" width="120" align="right" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ formatMoney(row.amount) }}</template>
       </el-table-column>
-      <el-table-column label="状态" width="110">
+      <el-table-column label="状态" width="110" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <el-tag :type="row.status === 'APPROVED' ? 'success' : 'danger'">
             {{ RECHARGE_STATUS_LABELS[row.status as keyof typeof RECHARGE_STATUS_LABELS] }}
@@ -396,9 +396,9 @@ async function runRetention(dryRun: boolean) {
           <span v-if="row.status === 'REJECTED'">（未入账）</span>
         </template>
       </el-table-column>
-      <el-table-column prop="auditedBy" label="审核人" width="120" />
-      <el-table-column prop="auditNote" label="审核备注" min-width="200" />
-      <el-table-column label="操作" width="100" fixed="right">
+      <el-table-column prop="auditedBy" label="审核人" width="120" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="auditNote" label="审核备注" min-width="200" / empty-text="暂无符合条件的数据">
+      <el-table-column label="操作" width="100" fixed="right" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <el-button
             size="small"
@@ -488,12 +488,12 @@ async function runRetention(dryRun: boolean) {
         :title="voucherError"
         style="margin-bottom: 12px"
       />
-      <el-table :data="vouchers" border data-testid="omp-recharge-audit-voucher-table">
-        <el-table-column prop="fileName" label="文件名" min-width="180" />
-        <el-table-column label="大小" width="100">
+      <el-table :data="vouchers" border data-testid="omp-recharge-audit-voucher-table" empty-text="暂无符合条件的数据">
+        <el-table-column prop="fileName" label="文件名" min-width="180" / empty-text="暂无符合条件的数据">
+        <el-table-column label="大小" width="100" empty-text="暂无符合条件的数据">
           <template #default="{ row }">{{ formatAttachmentSize(row.sizeBytes) }}</template>
         </el-table-column>
-        <el-table-column label="状态" width="150">
+        <el-table-column label="状态" width="150" empty-text="暂无符合条件的数据">
           <template #default="{ row }">
             <el-tag
               :type="
@@ -521,7 +521,7 @@ async function runRetention(dryRun: boolean) {
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="90">
+        <el-table-column label="操作" width="90" empty-text="暂无符合条件的数据">
           <template #default="{ row }">
             <el-button
               v-if="row.downloadable"

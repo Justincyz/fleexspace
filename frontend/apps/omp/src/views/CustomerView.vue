@@ -1196,17 +1196,17 @@ async function saveCustomerInner() {
       @close="ssoNotice = null"
     />
 
-    <el-table :data="pagedRows" border data-testid="omp-customer-table">
-      <el-table-column prop="code" label="客户代码" width="100" />
-      <el-table-column prop="name" label="客户名称" min-width="150" />
-      <el-table-column prop="adminAccount" label="管理员账号" width="130" />
-      <el-table-column label="负责员工" min-width="150">
+    <el-table :data="pagedRows" border data-testid="omp-customer-table" empty-text="暂无符合条件的数据">
+      <el-table-column prop="code" label="客户代码" width="100" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="name" label="客户名称" min-width="150" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="adminAccount" label="管理员账号" width="130" / empty-text="暂无符合条件的数据">
+      <el-table-column label="负责员工" min-width="150" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <template v-if="bindingsLoaded">
             <span v-if="bindingOf(row)?.employeeId">
               {{ bindingOf(row)?.employeeName }}（{{ bindingOf(row)?.employeeAccount }}）
             </span>
-            <el-tag v-else type="warning">未绑定</el-tag>
+            <el-tag v-else type="warning" class="fs-early-warning">未绑定</el-tag>
             <span
               v-if="(bindingOf(row)?.warnings.length ?? 0) > 0"
               class="binding-warning"
@@ -1217,30 +1217,30 @@ async function saveCustomerInner() {
           <span v-else>—</span>
         </template>
       </el-table-column>
-      <el-table-column label="状态" width="90">
+      <el-table-column label="状态" width="90" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <el-tag :type="statusTagType(row.status)">{{ row.status }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="余额" min-width="150">
+      <el-table-column label="余额" min-width="150" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ balanceText(row) }}</template>
       </el-table-column>
-      <el-table-column label="授信额度" width="110">
+      <el-table-column label="授信额度" width="110" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ formatMoney(row.creditLimit) }}</template>
       </el-table-column>
-      <el-table-column label="预警余额" width="110">
+      <el-table-column label="预警余额" width="110" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ formatMoney(row.warningBalance) }}</template>
       </el-table-column>
-      <el-table-column label="限制下单" width="110">
+      <el-table-column label="限制下单" width="110" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ formatMoney(row.orderLimitAmount) }}</template>
       </el-table-column>
-      <el-table-column label="产品免审" width="90">
+      <el-table-column label="产品免审" width="90" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <el-tag v-if="row.productReviewExempt" type="success">免审</el-tag>
           <span v-else>-</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="510" fixed="right">
+      <el-table-column label="操作" width="510" fixed="right" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <el-button
             link
@@ -1515,12 +1515,12 @@ async function saveCustomerInner() {
         </el-form-item>
       </el-form>
       <h4 class="section-title">授信额度（客户 × 币种，D0006）</h4>
-      <el-table :data="creditRows" border data-testid="omp-customer-billing-credit-table">
-        <el-table-column prop="currency" label="币种" width="90" />
-        <el-table-column label="授信额度" width="140">
+      <el-table :data="creditRows" border data-testid="omp-customer-billing-credit-table" empty-text="暂无符合条件的数据">
+        <el-table-column prop="currency" label="币种" width="90" / empty-text="暂无符合条件的数据">
+        <el-table-column label="授信额度" width="140" empty-text="暂无符合条件的数据">
           <template #default="{ row }">{{ formatMoney(row.limitAmount) }}</template>
         </el-table-column>
-        <el-table-column label="到期日" min-width="140">
+        <el-table-column label="到期日" min-width="140" empty-text="暂无符合条件的数据">
           <template #default="{ row }">{{ row.expiryDate ?? '无到期日（长期有效）' }}</template>
         </el-table-column>
       </el-table>
@@ -1719,13 +1719,13 @@ async function saveCustomerInner() {
   flex-wrap: wrap;
 }
 .binding-warning {
-  color: #e6a23c;
+  color: var(--fs-early-warning-text);
   margin-left: 4px;
 }
 .binding-warnings {
   margin: 0;
   padding-left: 18px;
-  color: #e6a23c;
+  color: var(--fs-early-warning-text);
   font-size: 13px;
   line-height: 1.6;
 }

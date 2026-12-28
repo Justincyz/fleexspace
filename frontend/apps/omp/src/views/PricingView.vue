@@ -1238,23 +1238,23 @@ onMounted(() => {
             >新建方案</el-button
           >
         </div>
-        <el-table :data="filteredPlans" border data-testid="omp-pricing-plans-table">
-          <el-table-column prop="code" label="方案编号" width="130" />
-          <el-table-column prop="name" label="方案名称" min-width="190" />
-          <el-table-column prop="type" label="类型" width="70" />
-          <el-table-column prop="customerCode" label="客户" width="100" />
-          <el-table-column prop="warehouseCode" label="仓库" width="120" />
-          <el-table-column label="有效期" width="200">
+        <el-table :data="filteredPlans" border data-testid="omp-pricing-plans-table" empty-text="暂无符合条件的数据">
+          <el-table-column prop="code" label="方案编号" width="130" / empty-text="暂无符合条件的数据">
+          <el-table-column prop="name" label="方案名称" min-width="190" / empty-text="暂无符合条件的数据">
+          <el-table-column prop="type" label="类型" width="70" / empty-text="暂无符合条件的数据">
+          <el-table-column prop="customerCode" label="客户" width="100" / empty-text="暂无符合条件的数据">
+          <el-table-column prop="warehouseCode" label="仓库" width="120" / empty-text="暂无符合条件的数据">
+          <el-table-column label="有效期" width="200" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ row.validFrom }} ~ {{ row.validTo }}</template>
           </el-table-column>
-          <el-table-column label="状态" width="90">
+          <el-table-column label="状态" width="90" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <el-tag :type="planEffectiveStatus(row, today) === '已过期' ? 'danger' : 'info'">
                 {{ planEffectiveStatus(row, today) }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="220">
+          <el-table-column label="操作" width="220" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <el-button
                 link
@@ -1314,20 +1314,20 @@ onMounted(() => {
           data-testid="omp-pricing-fee-load-error"
           class="load-error"
         />
-        <el-table :data="feeItems" border data-testid="omp-pricing-fees-table">
-          <el-table-column prop="name" label="费用项名称" min-width="210" />
-          <el-table-column prop="category" label="分类" width="110" />
-          <el-table-column prop="billingVariable" label="计费变量" width="130" />
-          <el-table-column label="计费动作标识" width="140">
+        <el-table :data="feeItems" border data-testid="omp-pricing-fees-table" empty-text="暂无符合条件的数据">
+          <el-table-column prop="name" label="费用项名称" min-width="210" / empty-text="暂无符合条件的数据">
+          <el-table-column prop="category" label="分类" width="110" / empty-text="暂无符合条件的数据">
+          <el-table-column prop="billingVariable" label="计费变量" width="130" / empty-text="暂无符合条件的数据">
+          <el-table-column label="计费动作标识" width="140" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ row.dispositionAction ?? '—' }}</template>
           </el-table-column>
-          <el-table-column label="规则/分档" min-width="260">
+          <el-table-column label="规则/分档" min-width="260" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ feeRulesText(row) }}</template>
           </el-table-column>
-          <el-table-column label="适用渠道" min-width="180">
+          <el-table-column label="适用渠道" min-width="180" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ feeScopeText(row) }}</template>
           </el-table-column>
-          <el-table-column label="启用" width="80">
+          <el-table-column label="启用" width="80" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <el-switch
                 v-model="row.enabled"
@@ -1336,7 +1336,7 @@ onMounted(() => {
               />
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="90">
+          <el-table-column label="操作" width="90" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <el-button
                 link
@@ -1365,23 +1365,23 @@ onMounted(() => {
           title="物流费已接通服务端：编辑配置/一键同步/计费重管线保存走服务端，同步状态以服务端判定为准。"
           data-testid="omp-pricing-freight-real-note"
         />
-        <el-table :data="freights" border data-testid="omp-pricing-freight-table">
-          <el-table-column prop="name" label="物流费名称" min-width="220" />
-          <el-table-column label="渠道" min-width="170">
+        <el-table :data="freights" border data-testid="omp-pricing-freight-table" empty-text="暂无符合条件的数据">
+          <el-table-column prop="name" label="物流费名称" min-width="220" / empty-text="暂无符合条件的数据">
+          <el-table-column label="渠道" min-width="170" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ channelName(row.channelCode) }}</template>
           </el-table-column>
-          <el-table-column prop="method" label="计费方式" width="90" />
-          <el-table-column label="单位/除数" width="110">
+          <el-table-column prop="method" label="计费方式" width="90" / empty-text="暂无符合条件的数据">
+          <el-table-column label="单位/除数" width="110" empty-text="暂无符合条件的数据">
             <template #default="{ row }">{{ row.unit }} / {{ row.divisor }}</template>
           </el-table-column>
-          <el-table-column label="模板同步状态" width="150">
+          <el-table-column label="模板同步状态" width="150" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <el-tag :type="syncStatusOf(row) === '已同步' ? 'success' : 'warning'">
                 {{ syncStatusOf(row) }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="170">
+          <el-table-column label="操作" width="170" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <el-button
                 link
@@ -1465,7 +1465,7 @@ onMounted(() => {
           :title="rentNotConfigured"
           type="warning"
           show-icon
-          class="load-error"
+          class="load-error fs-early-warning"
           data-testid="omp-pricing-rent-not-configured"
           @close="rentNotConfigured = ''"
         />
@@ -1483,14 +1483,13 @@ onMounted(() => {
           v-if="rentLoaded"
           :data="rentLoaded.tiers"
           border
-          data-testid="omp-pricing-rent-table"
-        >
-          <el-table-column label="库龄档（天）" width="130">
+          data-testid="omp-pricing-rent-table" empty-text="暂无符合条件的数据">
+          <el-table-column label="库龄档（天）" width="130" empty-text="暂无符合条件的数据">
             <template #default="{ row }"
               >{{ row.fromAgeDays }} ~ {{ row.toAgeDays ?? '∞' }}</template
             >
           </el-table-column>
-          <el-table-column v-for="month in 12" :key="month" :label="`${month}月`" width="76">
+          <el-table-column v-for="month in 12" :key="month" :label="`${month}月`" width="76" empty-text="暂无符合条件的数据">
             <template #default="{ row }">
               <span v-if="row.monthlyRates[month] !== undefined">{{
                 row.monthlyRates[month]
@@ -2178,7 +2177,7 @@ onMounted(() => {
   min-width: 150px;
 }
 .adj-note {
-  color: #e6a23c;
+  color: var(--fs-early-warning-text);
   font-size: 13px;
 }
 .sep {

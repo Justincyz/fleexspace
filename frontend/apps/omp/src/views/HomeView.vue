@@ -175,9 +175,9 @@ onMounted(async () => {
     />
     <el-alert
       v-if="forbidden"
-      type="warning"
+      type="error"
       show-icon
-      class="warning"
+      class="fs-no-permission"
       title="无首页看板权限：当前账号未授予首页节点，数据面已由服务端拦截（403）。请联系管理员授予权限。"
       data-testid="omp-home-forbidden"
     />

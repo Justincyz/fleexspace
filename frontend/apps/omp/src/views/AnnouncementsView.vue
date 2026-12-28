@@ -830,16 +830,16 @@ function statusTagType(status: AnnouncementStatusCode): 'info' | 'success' | 'wa
       data-testid="omp-announcements-error"
     />
 
-    <el-table :data="rows" border data-testid="omp-announcements-table">
-      <el-table-column prop="title" label="公告名称" min-width="200" />
-      <el-table-column label="状态" width="100">
+    <el-table :data="rows" border data-testid="omp-announcements-table" empty-text="暂无符合条件的数据">
+      <el-table-column prop="title" label="公告名称" min-width="200" / empty-text="暂无符合条件的数据">
+      <el-table-column label="状态" width="100" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <el-tag :type="statusTagType(row.status)">{{
             ANNOUNCEMENT_STATUS_LABELS[row.status as AnnouncementStatusCode]
           }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="受众" min-width="140">
+      <el-table-column label="受众" min-width="140" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           {{
             row.audience === 'SPECIFIC'
@@ -848,20 +848,20 @@ function statusTagType(status: AnnouncementStatusCode): 'info' | 'success' | 'wa
           }}
         </template>
       </el-table-column>
-      <el-table-column label="永久展示" width="90">
+      <el-table-column label="永久展示" width="90" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ row.permanent ? '是' : '否' }}</template>
       </el-table-column>
-      <el-table-column label="附件" width="70">
+      <el-table-column label="附件" width="70" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ row.attachments.length }}</template>
       </el-table-column>
-      <el-table-column prop="createdBy" label="创建人" width="120" />
-      <el-table-column label="创建时间" width="170">
+      <el-table-column prop="createdBy" label="创建人" width="120" / empty-text="暂无符合条件的数据">
+      <el-table-column label="创建时间" width="170" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ fmtTime(row.createdAtIso) }}</template>
       </el-table-column>
-      <el-table-column label="发布时间" width="170">
+      <el-table-column label="发布时间" width="170" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ fmtTime(row.publishedAtIso) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="230" fixed="right">
+      <el-table-column label="操作" width="230" fixed="right" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           <el-button
             size="small"

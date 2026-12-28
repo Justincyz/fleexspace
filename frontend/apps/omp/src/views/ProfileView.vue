@@ -10,7 +10,8 @@ const text = (v: string | undefined) => (v?.trim() ? v : '—')
 <template>
   <div>
     <h2 class="page-title">个人中心</h2>
-    <el-card class="card" data-testid="omp-profile-card">
+    <el-empty v-if="!profile" description="暂无个人资料，请重新登录后查看" />
+    <el-card v-else class="card" data-testid="omp-profile-card">
       <el-descriptions :column="1" border>
         <el-descriptions-item label="账号">{{ text(profile?.account) }}</el-descriptions-item>
         <el-descriptions-item label="姓名">{{ text(profile?.displayName) }}</el-descriptions-item>

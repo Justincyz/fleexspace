@@ -148,21 +148,21 @@ onMounted(async () => {
       :title="flowsError"
       data-testid="omp-balance-flows-error"
     />
-    <el-table :data="flows" border data-testid="omp-balance-flows-table">
-      <el-table-column label="类型" width="120">
+    <el-table :data="flows" border data-testid="omp-balance-flows-table" empty-text="暂无符合条件的数据">
+      <el-table-column label="类型" width="120" empty-text="暂无符合条件的数据">
         <template #default="{ row }">
           {{ BALANCE_FLOW_TYPE_LABELS[row.type as keyof typeof BALANCE_FLOW_TYPE_LABELS] }}
         </template>
       </el-table-column>
-      <el-table-column label="金额" width="130" align="right">
+      <el-table-column label="金额" width="130" align="right" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ formatMoney(row.amount) }}</template>
       </el-table-column>
-      <el-table-column label="变动后余额" width="140" align="right">
+      <el-table-column label="变动后余额" width="140" align="right" empty-text="暂无符合条件的数据">
         <template #default="{ row }">{{ formatMoney(row.balanceAfter) }}</template>
       </el-table-column>
-      <el-table-column prop="refDocNo" label="关联单号" min-width="170" />
-      <el-table-column prop="note" label="备注" min-width="260" />
-      <el-table-column prop="createdAtIso" label="时间" min-width="180" />
+      <el-table-column prop="refDocNo" label="关联单号" min-width="170" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="note" label="备注" min-width="260" / empty-text="暂无符合条件的数据">
+      <el-table-column prop="createdAtIso" label="时间" min-width="180" / empty-text="暂无符合条件的数据">
     </el-table>
     <el-pagination
       v-model:current-page="currentPage"
