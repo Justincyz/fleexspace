@@ -12,6 +12,8 @@ import com.fleexspace.inbound.domain.FeeDocumentLine;
 import com.fleexspace.inbound.repo.FeeDocumentRepository;
 import com.fleexspace.platform.service.AuditService;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -40,6 +42,7 @@ public class FeeDocumentRecalculationService {
     private final BalanceLedgerService ledgerService;
     private final TaskCenterService taskCenterService;
     private final AuditService auditService;
+    private final TransactionTemplate txTemplate;
 
     public FeeDocumentRecalculationService(FeeDocumentRepository feeDocumentRepository,
                                            PricingPlanService planService,
@@ -48,7 +51,8 @@ public class FeeDocumentRecalculationService {
                                            BillingFeeDocumentEnricher enricher,
                                            BalanceLedgerService ledgerService,
                                            TaskCenterService taskCenterService,
-                                           AuditService auditService) {
+                                           AuditService auditService,
+                                           PlatformTransactionManager transactionManager) {
         this.feeDocumentRepository = feeDocumentRepository;
         this.planService = planService;
         this.calculationService = calculationService;
@@ -57,10 +61,40 @@ public class FeeDocumentRecalculationService {
         this.ledgerService = ledgerService;
         this.taskCenterService = taskCenterService;
         this.auditService = auditService;
+        this.txTemplate = new TransactionTemplate(transactionManager);
     }
 
-    @Transactional
+    /**
+     * 深挖四十三轮（§149 登记重算意外异常不落任务中心）：此前意外异常整事务
+     * 回滚、无任务记录、运营无落点。现外层非事务捕获：内层事务执行重算，
+     * 意外异常回滚内层后在新事务落 FAILED 任务记录（与账单导出同口径）；
+     * 费用单不存在的 NOT_FOUND 维持抛出（调用方 404 语义不变）。
+     */
     public AsyncTask recalculate(Long tenantId, Long feeDocId, String operator) {
+        try {
+            return txTemplate.execute(status -> recalculateInTx(tenantId, feeDocId, operator));
+        } catch (BizException e) {
+            if (e.errorCode() == ErrorCode.NOT_FOUND) {
+                throw e;
+            }
+            return recordUnexpectedFailure(tenantId, feeDocId, operator, e);
+        } catch (RuntimeException e) {
+            return recordUnexpectedFailure(tenantId, feeDocId, operator, e);
+        }
+    }
+
+    private AsyncTask recordUnexpectedFailure(Long tenantId, Long feeDocId, String operator,
+                                              RuntimeException cause) {
+        String reason = cause.getClass().getSimpleName()
+                + (cause.getMessage() == null ? "" : ": " + cause.getMessage());
+        if (reason.length() > 500) {
+            reason = reason.substring(0, 500);
+        }
+        return failed(tenantId, "费用单重新计费 feeDocId=" + feeDocId,
+                "重新计费意外失败（原费用单未变更）: " + reason, operator);
+    }
+
+    private AsyncTask recalculateInTx(Long tenantId, Long feeDocId, String operator) {
         FeeDocument doc = feeDocumentRepository.findByTenantIdAndIdForUpdate(tenantId, feeDocId) // 深挖十轮：费用单行锁，调整/重算 vs 出账串行化
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "费用单不存在: " + feeDocId));
         String source = "费用单重新计费 " + doc.getDocNo();

@@ -9,6 +9,9 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+import java.time.Instant;
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 
 public interface WorkTicketRepository extends JpaRepository<WorkTicket, Long> {
@@ -20,6 +23,10 @@ public interface WorkTicketRepository extends JpaRepository<WorkTicket, Long> {
     @Query("select t from WorkTicket t where t.tenantId = :tenantId and t.id = :id")
     Optional<WorkTicket> findByTenantIdAndIdLocked(@Param("tenantId") Long tenantId,
                                                    @Param("id") Long id);
+
+    /** 工单 SLA 超时扫描候选（深挖三十七轮）：指定状态集且最近状态时间早于界。 */
+    List<WorkTicket> findByTenantIdAndStatusInAndUpdatedAtBefore(
+            Long tenantId, Collection<WorkTicket.Status> statuses, Instant cutoff);
 
     @Query("select t from WorkTicket t where t.tenantId = :tenantId"
             + " and (:status is null or t.status = :status)"

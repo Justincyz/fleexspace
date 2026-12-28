@@ -1,8 +1,17 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · WMS 仓库作业端 API
-  version: 1.0.33
+  version: 1.0.35
   description: |
+    变更记录：1.0.35（2026-12-27，深挖三十八轮，backend/README
+    §158）新增 1 个操作（132 → 133）：GET /api/wms/tickets/{id}/
+    attachments/summary 工单附件容量汇总（本仓定界，count/
+    totalSizeBytes/maxCount/maxFileSizeBytes/remainingCount）。
+    需知会 Frontend 与 QA。
+    变更记录：1.0.34（2026-12-26，深挖三十七轮，backend/README
+    §157）新增 3 个操作（129 → 132）：本仓工单附件 POST/GET
+    /api/wms/tickets/{id}/attachments + GET .../{attachmentId}/
+    download（他仓 404、同公告附件口径）。需知会 Frontend 与 QA。
     变更记录：1.0.33（2026-12-26，深挖三十六轮，backend/README
     §156）新增 5 个操作（124 → 129）：本仓工单 GET
     /api/wms/tickets + GET /{id} + POST /{id}/replies +
@@ -466,6 +475,56 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+  /api/wms/tickets/{id}/attachments:
+    post:
+      tags: [work-tickets]
+      summary: 工单附件上传（本仓非终态工单；multipart 单文件 ≤10MB + 文件头校验 + ClamAV fail-closed，命中 QUARANTINED 不可下载；单单最多 10 份；v1.0.34 新增，深挖三十七轮）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: {type: object, required: [file], properties: {file: {type: string, format: binary}}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [work-tickets]
+      summary: 工单附件清单（READY/QUARANTINED 状态明示，storage_key 不下发；v1.0.34 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/wms/tickets/{id}/attachments/summary:
+    get:
+      tags: [work-tickets]
+      summary: 工单附件容量汇总（本仓定界他仓 404，count/totalSizeBytes/maxCount/maxFileSizeBytes/remainingCount；v1.0.35 新增，深挖三十八轮）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/wms/tickets/{id}/attachments/{attachmentId}/download:
+    get:
+      tags: [work-tickets]
+      summary: 工单附件下载代理（仅 READY，隔离/越界统一 404；v1.0.34 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: true, schema: {type: integer, format: int64}}
+        - $ref: '#/components/parameters/Id'
+        - {name: attachmentId, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {description: 文件体流}
+        '404': {$ref: '#/components/responses/Error'}
   /api/wms/return-orders/{id}/process-defective-lines:
     post:
       tags: [returns]

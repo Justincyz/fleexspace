@@ -23,6 +23,10 @@ import {
   isRealApiMode,
   listOmpPendingRecharges,
   listOmpRechargeVouchers,
+  getOmpRechargeVoucherSummary,
+  mockRechargeVoucherSummary,
+  rechargeVoucherSummaryText,
+  type RechargeVoucherSummary,
   listRechargeVouchersLocal,
   rejectOmpRecharge,
   rejectRecharge,
@@ -202,16 +206,23 @@ const voucherVisible = ref(false)
 const voucherTarget = ref<RechargeRecord | null>(null)
 const vouchers = ref<RechargeVoucherAttachment[]>([])
 const voucherError = ref('')
+// 深挖四十轮：凭证 summary 容量呈现（契约 OMP v1.0.65，maxCount=5）
+const voucherSummary = ref<RechargeVoucherSummary | null>(null)
 
 async function openVouchers(row: RechargeRecord) {
   voucherTarget.value = row
   voucherVisible.value = true
   voucherError.value = ''
   vouchers.value = []
+  voucherSummary.value = null
   try {
     vouchers.value = realMode
       ? await listOmpRechargeVouchers(getApiClient(), row.id)
       : listRechargeVouchersLocal(voucherStore, row.id)
+    if (voucherTarget.value?.id !== row.id || !voucherVisible.value) return
+    voucherSummary.value = realMode
+      ? await getOmpRechargeVoucherSummary(getApiClient(), row.id)
+      : mockRechargeVoucherSummary(vouchers.value)
   } catch (error) {
     voucherError.value = `凭证清单加载失败：${pageErrorText(error)}`
   }
@@ -488,6 +499,9 @@ async function runRetention(dryRun: boolean) {
         :title="voucherError"
         style="margin-bottom: 12px"
       />
+      <p v-if="voucherSummary" data-testid="omp-recharge-audit-voucher-summary">
+        {{ rechargeVoucherSummaryText(voucherSummary) }}
+      </p>
       <el-table :data="vouchers" border data-testid="omp-recharge-audit-voucher-table">
         <el-table-column prop="fileName" label="文件名" min-width="180" />
         <el-table-column label="大小" width="100">

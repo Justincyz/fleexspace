@@ -1,7 +1,6 @@
 package com.fleexspace.inbound.service;
 
-import com.fleexspace.masterdata.domain.SequenceCounter;
-import com.fleexspace.masterdata.repo.SequenceCounterRepository;
+import com.fleexspace.masterdata.service.SequenceAllocator;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -15,26 +14,15 @@ import java.time.format.DateTimeFormatter;
 @Component
 public class InboundDocNoGenerator {
 
-    private final SequenceCounterRepository sequenceRepository;
+    private final SequenceAllocator sequenceAllocator;
 
-    public InboundDocNoGenerator(SequenceCounterRepository sequenceRepository) {
-        this.sequenceRepository = sequenceRepository;
+    public InboundDocNoGenerator(SequenceAllocator sequenceAllocator) {
+        this.sequenceAllocator = sequenceAllocator;
     }
 
     @Transactional
     public long next(Long tenantId, String seqName) {
-        SequenceCounter counter = sequenceRepository.findForUpdate(tenantId, seqName)
-                .orElseGet(() -> {
-                    SequenceCounter created = new SequenceCounter();
-                    created.setTenantId(tenantId);
-                    created.setSeqName(seqName);
-                    created.setCurrentValue(0L);
-                    return sequenceRepository.save(created);
-                });
-        long value = counter.getCurrentValue() + 1;
-        counter.setCurrentValue(value);
-        sequenceRepository.save(counter);
-        return value;
+        return sequenceAllocator.next(tenantId, seqName);
     }
 
     @Transactional

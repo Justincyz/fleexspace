@@ -210,6 +210,33 @@ public class RechargeVoucherService {
         return voucherRepository.findByTenantIdAndRechargeOrderIdOrderByIdAsc(tenantId, rechargeId);
     }
 
+    /** 凭证容量汇总（深挖四十轮，与公告/工单附件 summary 同形）：前端呈现
+     * 剩余名额不再臆造上限，上限取本服务 MAX_COUNT 与公告附件字节上限。 */
+    public record Summary(long count, long totalSizeBytes, int maxCount,
+                          long maxFileSizeBytes, int remainingCount) {
+    }
+
+    @Transactional(readOnly = true)
+    public Summary summaryForOms(Long tenantId, String account, Long rechargeId) {
+        ownOrder(tenantId, account, rechargeId);
+        return summarize(tenantId, rechargeId);
+    }
+
+    @Transactional(readOnly = true)
+    public Summary summaryForOmp(Long tenantId, Long rechargeId) {
+        getOrder(tenantId, rechargeId);
+        return summarize(tenantId, rechargeId);
+    }
+
+    private Summary summarize(Long tenantId, Long rechargeId) {
+        var attachments = voucherRepository
+                .findByTenantIdAndRechargeOrderIdOrderByIdAsc(tenantId, rechargeId);
+        long total = attachments.stream().mapToLong(RechargeVoucherAttachment::getSizeBytes).sum();
+        int remaining = Math.max(0, MAX_COUNT - attachments.size());
+        return new Summary(attachments.size(), total, MAX_COUNT,
+                AnnouncementService.ATTACHMENT_MAX_BYTES, remaining);
+    }
+
     /** OMS 下载：本客户 + READY，他客户/隔离统一 404。 */
     public Download downloadForOms(Long tenantId, String account, Long rechargeId,
                                    Long attachmentId) {

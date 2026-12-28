@@ -63,7 +63,7 @@ class MenuCatalogBaselineTest extends AbstractIntegrationTest {
     @Test
     void menuCatalog_matchesFrontendBaselineRowByRow() throws Exception {
         List<FixtureRow> fixture = loadFixture();
-        assertThat(fixture).hasSize(165);
+        assertThat(fixture).hasSize(166);
         assertThat(menuCatalog.totalCount()).isEqualTo(fixture.size());
 
         for (FixtureRow row : fixture) {
@@ -80,8 +80,8 @@ class MenuCatalogBaselineTest extends AbstractIntegrationTest {
             assertThat(node.sortOrder()).as("%s sortOrder", row.code()).isEqualTo(row.sortOrder());
         }
 
-        // 逐端计数：菜单节点 OMP 62 / WMS 55 / OMS 45，页内入口键 3（均属 OMP）
-        assertThat(menuCatalog.all(PermissionCatalog.Tree.OMP)).hasSize(65);
+        // 逐端计数：菜单节点 OMP 63 / WMS 55 / OMS 45，页内入口键 3（均属 OMP）
+        assertThat(menuCatalog.all(PermissionCatalog.Tree.OMP)).hasSize(66);
         assertThat(menuCatalog.all(PermissionCatalog.Tree.WMS)).hasSize(55);
         assertThat(menuCatalog.all(PermissionCatalog.Tree.OMS)).hasSize(45);
         assertThat(menuCatalog.pageEntries(PermissionCatalog.Tree.OMP))

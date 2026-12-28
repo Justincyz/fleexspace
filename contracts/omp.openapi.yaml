@@ -1,9 +1,43 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMP 管理后台 API
-  version: 1.0.61
+  version: 1.0.66
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.66（2026-12-27，深挖四十一轮，backend/README
+    §161）新增 1 个操作（266 → 267）：POST /api/omp/pda/bind-tokens/
+    cleanup 绑定令牌过期件清理（dryRun 默认开、retentionDays 默认 30、
+    只删终态过期件、活跃永不删、审计计数）；预报池 REJECTED 原地重评
+    为既有摄入面语义补齐（回执 outcome 自由字符串，无操作增减）。
+    需知会 Frontend 与 QA。
+    变更记录：1.0.65（2026-12-27，深挖四十轮，backend/README
+    §160）新增 1 个操作（265 → 266，机械计数；§159 登记 266 差 1 以实测为准）：GET /api/omp/recharges/
+    {id}/voucher/summary 充值凭证容量汇总（与公告/工单附件同形，
+    maxCount=5）；attachment-capacity status 补 breakdownBytes
+    分项（announcement/voucher/ticket，分项和=usedBytes）。
+    需知会 Frontend 与 QA。
+    变更记录：1.0.64（2026-12-27，深挖三十九轮，backend/README
+    §159）新增 1 个操作（265 → 266）：GET /api/omp/announcements/
+    {id}/attachments/summary 公告附件容量汇总（与工单附件同形）；
+    menu-catalog 补 PDA设备管理菜单行（omp.system.pda-devices ↔
+    OMP-7.12，基线 165 → 166）。需知会 Frontend 与 QA。
+    变更记录：1.0.63（2026-12-27，深挖三十八轮，backend/README
+    §158）新增 3 个操作（262 → 265）：GET /api/omp/pda/bind-tokens
+    绑定令牌列表（默认 ACTIVE 未过期未使用，status 可选
+    CONSUMED/REVOKED/EXPIRED，只下发元数据不回显明文/哈希）+
+    POST /api/omp/pda/bind-tokens/{id}/revoke 撤销（撤销即失效、
+    已撤销幂等、已消费/已过期明示拒绝、审计）；GET /api/omp/
+    tickets/{id}/attachments/summary 工单附件容量汇总（count/
+    totalSizeBytes/maxCount/maxFileSizeBytes/remainingCount）。
+    PDA 权限节点增量 OMP-7.12 PDA设备管理（+7，合计 1,282）。
+    迁移第五十一支草案。需知会 Frontend 与 QA。
+    变更记录：1.0.62（2026-12-26，深挖三十七轮，backend/README
+    §157）新增 3 个操作（258 → 261）：工单附件 POST/GET
+    /api/omp/tickets/{id}/attachments + GET .../{attachmentId}/
+    download（监管面、同公告附件口径）；预警条件新增
+    WORK_TICKET_SLA_TIMEOUT（阈值型，OPEN/IN_PROGRESS 停留
+    超时、等客户不计，扫描接入）。迁移第五十支草案。需知会
+    Frontend（附件面/预警条件目录）与 QA。
     变更记录：1.0.61（2026-12-26，深挖三十六轮，backend/README
     §156，承接 §155 工单无实体登记）新增 6 个操作（252 → 258）：
     工单监管 GET/POST /api/omp/tickets + GET /{id}（含回复线程）+
@@ -1770,6 +1804,52 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+  /api/omp/tickets/{id}/attachments:
+    post:
+      tags: [work-tickets]
+      summary: 工单附件上传（监管面非终态工单；multipart 单文件 ≤10MB + 文件头校验 + ClamAV fail-closed，命中 QUARANTINED 不可下载；单单最多 10 份；v1.0.62 新增，深挖三十七轮）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: {type: object, required: [file], properties: {file: {type: string, format: binary}}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [work-tickets]
+      summary: 工单附件清单（READY/QUARANTINED 状态明示，storage_key 不下发；v1.0.62 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/tickets/{id}/attachments/summary:
+    get:
+      tags: [work-tickets]
+      summary: 工单附件容量汇总（count/totalSizeBytes/maxCount=10/maxFileSizeBytes/remainingCount，上传进度与容量呈现字段；v1.0.63 新增，深挖三十八轮）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/omp/tickets/{id}/attachments/{attachmentId}/download:
+    get:
+      tags: [work-tickets]
+      summary: 工单附件下载代理（仅 READY，隔离/越界统一 404；v1.0.62 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+        - {name: attachmentId, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {description: 文件体流}
+        '404': {$ref: '#/components/responses/Error'}
   /api/omp/warehouse-routing/config:
     get:
       tags: [outbound]
@@ -2829,6 +2909,14 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '404': {$ref: '#/components/responses/Error'}
+  /api/omp/recharges/{id}/voucher/summary:
+    get:
+      tags: [billing]
+      summary: 审核面充值凭证容量汇总（count/totalSizeBytes/maxCount=5/maxFileSizeBytes/remainingCount，他租户 404）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/omp/recharges/{id}/voucher/{attachmentId}/download:
     get:
       tags: [billing]
@@ -3030,6 +3118,16 @@ paths:
         '403': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
         '409': {$ref: '#/components/responses/Error'}
+  /api/omp/announcements/{id}/attachments/summary:
+    get:
+      tags: [announcements]
+      summary: 公告附件容量汇总（count/totalSizeBytes/maxCount=10/maxFileSizeBytes/remainingCount；v1.0.64 新增，深挖三十九轮）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/omp/announcements/{id}/attachments/{attachmentId}:
     delete:
       tags: [platform]
@@ -3845,6 +3943,44 @@ paths:
               required: [warehouseId]
               properties:
                 warehouseId: {type: integer, format: int64}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [pda]
+      summary: PDA 绑定令牌列表（默认 ACTIVE 未过期未使用未撤销，status=CONSUMED/REVOKED/EXPIRED 可回查，warehouseId 可选，分页 {items,total,page,size}，只下发元数据不回显明文/哈希；v1.0.63 新增，深挖三十八轮）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: warehouseId, in: query, required: false, schema: {type: integer, format: int64}}
+        - {name: status, in: query, required: false, schema: {type: string, enum: [ACTIVE, CONSUMED, REVOKED, EXPIRED]}}
+        - {name: page, in: query, required: false, schema: {type: integer, default: 0}}
+        - {name: size, in: query, required: false, schema: {type: integer, default: 50}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/pda/bind-tokens/cleanup:
+    post:
+      tags: [pda]
+      summary: 清理 PDA 绑定令牌过期件（只删终态已消费/已撤销/已过期且终态时刻早于保留期者，活跃永不删；dryRun 默认 true 只报候选，retentionDays 默认 30；v1.0.66 新增，深挖四十一轮）
+      parameters: [$ref: '#/components/parameters/TenantId']
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                dryRun: {type: boolean, default: true}
+                retentionDays: {type: integer, default: 30, minimum: 0, maximum: 36500}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+  /api/omp/pda/bind-tokens/{id}/revoke:
+    post:
+      tags: [pda]
+      summary: 撤销 PDA 绑定令牌（撤销即失效注册拒绝，已撤销幂等回 REVOKED，已消费/已过期明示拒绝，他租户 404，审计留痕；v1.0.63 新增）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Id']
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}

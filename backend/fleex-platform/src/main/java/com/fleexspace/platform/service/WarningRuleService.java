@@ -2,6 +2,7 @@ package com.fleexspace.platform.service;
 
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.common.security.OutboundUrlGuard;
 import com.fleexspace.platform.domain.WarningCondition;
 import com.fleexspace.platform.domain.WarningConditionSpec;
 import com.fleexspace.platform.domain.WarningMessage;
@@ -216,6 +217,8 @@ throw new BizException(ErrorCode.VALIDATION_FAILED, "外部群聊推送须填写
 if (!target.startsWith("https://")) {
 throw new BizException(ErrorCode.VALIDATION_FAILED, "webhook 地址格式不合法（须为 https 地址）");
 }
+// 深挖四十三轮（§149 登记 webhook SSRF）：https 前缀不防内网目标，保存期拒私网字面目标
+OutboundUrlGuard.assertConfigurable(target, "webhook 地址");
 }
 return new Validated(name.trim(), remindType, target, conditions);
 }

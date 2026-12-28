@@ -2,6 +2,7 @@ package com.fleexspace.integration.service;
 
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.common.security.OutboundUrlGuard;
 import com.fleexspace.integration.canonical.IntegrationCanonical;
 import com.fleexspace.integration.domain.IntegrationConnection;
 import com.fleexspace.integration.domain.IntegrationExceptionRecord;
@@ -52,6 +53,8 @@ public class IntegrationOutboxService {
 
         @Override
         public int send(String url, Map<String, String> headers, String body) {
+            // 深挖四十三轮：发送期 DNS 复检防 rebinding（存量连接亦覆盖）
+            OutboundUrlGuard.assertResolvablePublic(url, "callbackUrl");
             try {
                 HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(url))
                         .timeout(Duration.ofSeconds(10))

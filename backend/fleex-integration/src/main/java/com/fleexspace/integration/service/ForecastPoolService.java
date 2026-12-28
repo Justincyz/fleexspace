@@ -259,6 +259,10 @@ public class ForecastPoolService {
                     .findByTenantIdAndConnectionIdAndForecastTypeAndExternalForecastNo(
                             tenantId, conn.getId(), cmd.type(), externalNo);
             if (existing.isPresent()) {
+                if (errors.isEmpty() && isIngestRejected(existing.get())) {
+                    return reevaluate(conn, cmd, rawBody, fingerprint, inbox,
+                            existing.get(), operator);
+                }
                 return duplicateReceipt(conn, existing.get(), fingerprint, operator,
                         "同连接重复推单，返回原单");
             }
@@ -270,6 +274,11 @@ public class ForecastPoolService {
                             tenantId, conn.getCustomerId(), cmd.type(),
                             cmd.businessIdentityKey().trim());
             if (existing.isPresent()) {
+                if (errors.isEmpty() && isIngestRejected(existing.get())
+                        && existing.get().getConnectionId().equals(conn.getId())) {
+                    return reevaluate(conn, cmd, rawBody, fingerprint, inbox,
+                            existing.get(), operator);
+                }
                 return duplicateReceipt(conn, existing.get(), fingerprint, operator,
                         "业务身份键已存在（双通道同预报去重），返回原单");
             }
@@ -326,6 +335,78 @@ public class ForecastPoolService {
         pool.setCreatedBy(operator);
         pool.setUpdatedBy(operator);
         pool = poolRepository.save(pool);
+        return evaluate(conn, cmd, pool, inbox, operator, false);
+    }
+
+    /**
+     * 深挖四十一轮预报池 REJECTED 原地重评（§149 登记，订单池 §146 同口径）：
+     * 落池型摄入拒绝（仓库配对缺失/不在范围/已停用）配对修复后重推同单
+     * 此前被判重吞掉永久丢失。行锁后原地重评（保留 docNo 与双键，更新
+     * 仓/行/状态/指纹），成功出清名下 OPEN 异常，仍拒绝更新原因。运营拒绝
+     * （holdReason 前缀「运营拒绝:」）与 CANCELLED 为终态维持 duplicate。
+     */
+    private static boolean isIngestRejected(ForecastPoolEntry pool) {
+        return pool.getStatus() == ForecastPoolEntry.Status.REJECTED
+                && (pool.getHoldReason() == null
+                        || !pool.getHoldReason().startsWith("运营拒绝:"));
+    }
+
+    private ForecastReceipt reevaluate(IntegrationConnection conn, Normalized cmd,
+                                       String rawBody, String fingerprint,
+                                       IntegrationMessage inbox, ForecastPoolEntry existing,
+                                       String operator) {
+        Long tenantId = conn.getTenantId();
+        ForecastPoolEntry pool = poolRepository.findByTenantIdAndIdLocked(tenantId, existing.getId())
+                .orElseThrow();
+        if (!isIngestRejected(pool)) {
+            return duplicateReceipt(conn, pool, fingerprint, operator,
+                    "同连接重复推单，返回原单");
+        }
+        for (ForecastPoolLine old : lineRepository
+                .findByTenantIdAndForecastPoolEntryIdOrderByIdAsc(tenantId, pool.getId())) {
+            lineRepository.delete(old);
+        }
+        lineRepository.flush();
+        pool.setExternalWarehouseCode(cmd.externalWarehouseCode());
+        pool.setTrackingNo(blankToNull(cmd.trackingNo()));
+        pool.setArrivalType(blankToNull(cmd.arrivalType()));
+        pool.setExpectedArrivalDate(cmd.expectedArrivalDate() == null
+                || cmd.expectedArrivalDate().isBlank() ? null
+                : java.time.LocalDate.parse(cmd.expectedArrivalDate().trim()));
+        pool.setLoadingType(blankToNull(cmd.loadingType()));
+        pool.setReturnType(blankToNull(cmd.returnType()));
+        pool.setRemovalOrderNo(blankToNull(cmd.removalOrderNo()));
+        pool.setFba(cmd.fba());
+        pool.setPayloadFingerprint(fingerprint);
+        pool.setPayloadJson(truncate(rawBody));
+        pool.setHoldReason(null);
+        pool.setUpdatedBy(operator);
+        pool = poolRepository.save(pool);
+        auditService.record(tenantId, "INTEGRATION", operator,
+                "INTEGRATION_FORECAST_REEVALUATED", "ForecastPoolEntry",
+                String.valueOf(pool.getId()),
+                "poolDocNo=" + pool.getDocNo() + " external=" + pool.getExternalForecastNo());
+        return evaluate(conn, cmd, pool, inbox, operator, true);
+    }
+
+    private ForecastReceipt evaluate(IntegrationConnection conn, Normalized cmd,
+                                     ForecastPoolEntry pool, IntegrationMessage inbox,
+                                     String operator, boolean reevaluated) {
+        Long tenantId = conn.getTenantId();
+        // 仓库解析：配对优先，其次我方仓码直达；须在连接仓库范围内且启用
+        Warehouse warehouse = resolveWarehouse(conn, cmd.externalWarehouseCode());
+        List<String> rejectReasons = new ArrayList<>();
+        if (warehouse == null) {
+            rejectReasons.add("仓库配对缺失或仓库不存在: " + cmd.externalWarehouseCode());
+        } else if (!connectionService.warehouseInScope(tenantId, conn.getId(), warehouse.getId())) {
+            rejectReasons.add("仓库不在连接范围内: " + warehouse.getCode());
+        } else if (!warehouse.isEnabled()) {
+            rejectReasons.add("仓库已停用，不可新建业务单据: " + warehouse.getCode());
+        }
+
+        pool.setWarehouseId(warehouse == null ? null : warehouse.getId());
+        pool.setUpdatedBy(operator);
+        pool = poolRepository.save(pool);
 
         boolean skuHeld = false;
         List<String> skuNotes = new ArrayList<>();
@@ -346,7 +427,7 @@ public class ForecastPoolService {
             supportService.raiseForForecast(tenantId, conn.getId(), pool.getId(),
                     pool.getWarehouseId(),
                     IntegrationExceptionRecord.Type.PAIRING_MISSING,
-                    "预报推单拦截（" + externalNo + "）: " + pool.getHoldReason(),
+                    "预报推单拦截（" + cmd.externalForecastNo() + "）: " + pool.getHoldReason(),
                     ownerOf(conn, operator));
             finishInbox(inbox, pool, "REJECTED", operator);
             enqueuePoolEvent(conn, pool,
@@ -362,9 +443,13 @@ public class ForecastPoolService {
             supportService.raiseForForecast(tenantId, conn.getId(), pool.getId(),
                     pool.getWarehouseId(),
                     IntegrationExceptionRecord.Type.SKU_PENDING_REVIEW,
-                    "未知/待审 SKU 挂起（" + externalNo + "）: " + pool.getHoldReason()
+                    "未知/待审 SKU 挂起（" + cmd.externalForecastNo() + "）: " + pool.getHoldReason()
                             + "；出清：产品审核通过后放行",
                     ownerOf(conn, operator));
+            if (reevaluated) {
+                supportService.resolveOpenForForecastEntry(tenantId, pool.getId(),
+                        "摄入拒绝重评后转挂起出清", operator);
+            }
             finishInbox(inbox, pool, "HELD_SKU_REVIEW", operator);
             enqueuePoolEvent(conn, pool,
                     IntegrationCanonical.IntegrationEventType.FORECAST_HELD, operator);
@@ -374,13 +459,17 @@ public class ForecastPoolService {
         pool.setStatus(ForecastPoolEntry.Status.PENDING_RELEASE);
         pool.setUpdatedBy(operator);
         pool = poolRepository.save(pool);
+        if (reevaluated) {
+            supportService.resolveOpenForForecastEntry(tenantId, pool.getId(),
+                    "摄入拒绝重评后进池出清", operator);
+        }
         finishInbox(inbox, pool, "ACCEPTED_TO_POOL", operator);
         enqueuePoolEvent(conn, pool,
                 IntegrationCanonical.IntegrationEventType.FORECAST_ACCEPTED_TO_POOL, operator);
         auditService.record(tenantId, "INTEGRATION", operator,
                 "INTEGRATION_FORECAST_PUSHED", "ForecastPoolEntry", String.valueOf(pool.getId()),
                 "poolDocNo=" + pool.getDocNo() + " type=" + pool.getForecastType()
-                        + " external=" + externalNo);
+                        + " external=" + cmd.externalForecastNo());
         return receiptOf(pool, "ACCEPTED", false, List.of());
     }
 

@@ -48,6 +48,27 @@ public class PdaDeviceService {
         }
     }
     public record DevicePage(java.util.List<DeviceView> items, long total, int page, int size) {}
+    /**
+     * OMP 绑定令牌列表视图（深挖三十八轮）：只下发元数据，永不回显明文/哈希；
+     * status 为派生值 ACTIVE/CONSUMED/REVOKED/EXPIRED。
+     */
+    public record BindTokenView(Long id, Long warehouseId, String status, Instant expiresAt,
+                                Instant consumedAt, Long consumedDeviceId,
+                                Instant revokedAt, String revokedBy,
+                                String issuedBy, Instant createdAt) {
+        static BindTokenView of(PdaBindToken t, Instant now) {
+            String status = t.getConsumedAt() != null ? "CONSUMED"
+                    : t.getRevokedAt() != null ? "REVOKED"
+                    : t.getExpiresAt().isAfter(now) ? "ACTIVE" : "EXPIRED";
+            return new BindTokenView(t.getId(), t.getWarehouseId(), status, t.getExpiresAt(),
+                    t.getConsumedAt(), t.getConsumedDeviceId(), t.getRevokedAt(),
+                    t.getRevokedBy(), t.getCreatedBy(), t.getCreatedAt());
+        }
+    }
+    public record BindTokenPage(java.util.List<BindTokenView> items, long total, int page, int size) {}
+
+    public record BindTokenCleanupResult(boolean dryRun, int retentionDays,
+                                         long candidates, long deleted) {}
 
     private static final Duration BIND_TOKEN_TTL = Duration.ofHours(24);
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -58,19 +79,27 @@ public class PdaDeviceService {
     private final AuditService auditService;
     private final String latestVersion;
     private final String minVersion;
+    private final int cleanupRetentionDays;
+    private final boolean cleanupDryRun;
 
     public PdaDeviceService(PdaDeviceRepository deviceRepository,
                             PdaBindTokenRepository bindTokenRepository,
                             WarehouseRepository warehouseRepository,
                             AuditService auditService,
                             @Value("${fleex.pda.latest-version:1.0.0}") String latestVersion,
-                            @Value("${fleex.pda.min-version:1.0.0}") String minVersion) {
+                            @Value("${fleex.pda.min-version:1.0.0}") String minVersion,
+                            @Value("${fleex.pda.bind-token.cleanup-retention-days:30}")
+                            int cleanupRetentionDays,
+                            @Value("${fleex.pda.bind-token.cleanup-dry-run:true}")
+                            boolean cleanupDryRun) {
         this.deviceRepository = deviceRepository;
         this.bindTokenRepository = bindTokenRepository;
         this.warehouseRepository = warehouseRepository;
         this.auditService = auditService;
         this.latestVersion = latestVersion;
         this.minVersion = minVersion;
+        this.cleanupRetentionDays = cleanupRetentionDays;
+        this.cleanupDryRun = cleanupDryRun;
     }
 
     /** 签发一次性绑定令牌（明文只回一次；OMP 端点走 issueBindTokenDetail 带过期时间）。 */
@@ -97,6 +126,94 @@ public class PdaDeviceService {
                 "PDA_BIND_TOKEN", String.valueOf(token.getId()),
                 "warehouseId=" + warehouseId + " expiresAt=" + token.getExpiresAt());
         return new BindTokenResult(plain, warehouseId, token.getExpiresAt());
+    }
+
+    /**
+     * OMP 绑定令牌列表（深挖三十八轮）：默认只列 ACTIVE（未过期未使用未撤销），
+     * status 可选 CONSUMED/REVOKED/EXPIRED 回查；非法 status 明示拒绝。
+     * 只下发元数据，明文仅签发时回一次、哈希永不下发。
+     */
+    @Transactional(readOnly = true)
+    public BindTokenPage listBindTokens(Long tenantId, Long warehouseId, String status,
+                                        int page, int size) {
+        String s = status == null || status.isBlank() ? "ACTIVE" : status.trim().toUpperCase();
+        if (!java.util.Set.of("ACTIVE", "CONSUMED", "REVOKED", "EXPIRED").contains(s)) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "绑定令牌状态非法: " + status + "（ACTIVE/CONSUMED/REVOKED/EXPIRED）");
+        }
+        int p = Math.max(page, 0);
+        int sz = Math.min(Math.max(size, 1), 200);
+        Instant now = Instant.now();
+        var result = bindTokenRepository.pageByStatus(tenantId, warehouseId, s, now,
+                PageRequest.of(p, sz, Sort.by(Sort.Direction.DESC, "id")));
+        return new BindTokenPage(result.getContent().stream()
+                .map(t -> BindTokenView.of(t, now)).toList(), result.getTotalElements(), p, sz);
+    }
+
+    /**
+     * OMP 撤销绑定令牌（深挖三十八轮）：行锁与注册消费串行化，撤销即失效
+     * （register 拒绝）；已撤销幂等回 REVOKED；已消费/已过期明示拒绝；
+     * 他租户 id 404。审计 PDA_BIND_TOKEN_REVOKED，不记明文/哈希。
+     */
+    @Transactional
+    public BindTokenView revokeBindToken(Long tenantId, Long tokenId, String operator) {
+        PdaBindToken token = bindTokenRepository.findByTenantIdAndIdLocked(tenantId, tokenId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "绑定令牌不存在: " + tokenId));
+        Instant now = Instant.now();
+        if (token.getRevokedAt() != null) {
+            return BindTokenView.of(token, now);
+        }
+        if (token.getConsumedAt() != null) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "绑定令牌已使用，不可撤销");
+        }
+        if (!token.getExpiresAt().isAfter(now)) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "绑定令牌已过期，不可撤销");
+        }
+        token.setRevokedAt(now);
+        token.setRevokedBy(operator);
+        token.setUpdatedBy(operator);
+        token = bindTokenRepository.save(token);
+        auditService.record(tenantId, "EMPLOYEE", operator, "PDA_BIND_TOKEN_REVOKED",
+                "PDA_BIND_TOKEN", String.valueOf(token.getId()),
+                "warehouseId=" + token.getWarehouseId() + " expiresAt=" + token.getExpiresAt());
+        return BindTokenView.of(token, now);
+    }
+
+    /**
+     * OMP bind-token 过期件清理（深挖四十一轮，§158 登记）：只删终态
+     * （已消费/已撤销/已过期）且终态时刻早于保留期 cutoff 的令牌行，
+     * 活跃令牌永不删；dryRun 默认开只报候选数不删。审计记计数不记哈希。
+     */
+    @Transactional
+    public BindTokenCleanupResult cleanupBindTokens(Long tenantId, Boolean dryRun,
+                                                    Integer retentionDays, String operator) {
+        boolean dry = dryRun == null || dryRun;
+        int days = retentionDays == null ? 30 : retentionDays;
+        if (days < 0 || days > 36500) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "retentionDays 须在 0~36500: " + days);
+        }
+        Instant cutoff = Instant.now().minusSeconds(days * 86400L);
+        var candidates = bindTokenRepository.findCleanupCandidates(tenantId, cutoff);
+        long deleted = 0;
+        if (!dry) {
+            bindTokenRepository.deleteAll(candidates);
+            deleted = candidates.size();
+        }
+        auditService.record(tenantId, "EMPLOYEE", operator, "PDA_BIND_TOKEN_CLEANUP",
+                "PDA_BIND_TOKEN", String.valueOf(tenantId),
+                "dryRun=" + dry + " retentionDays=" + days
+                        + " candidates=" + candidates.size() + " deleted=" + deleted);
+        return new BindTokenCleanupResult(dry, days, candidates.size(), deleted);
+    }
+
+    /**
+     * 调度入口（深挖四十二轮，§161 登记）：按配置保留期/dry-run 逐租户
+     * 清理，与手动面同源同审计；dry-run 默认开，真删须显式关
+     * fleex.pda.bind-token.cleanup-dry-run，调度主开关仍默认关（D0020）。
+     */
+    public BindTokenCleanupResult cleanupConfigured(Long tenantId, String operator) {
+        return cleanupBindTokens(tenantId, cleanupDryRun, cleanupRetentionDays, operator);
     }
 
     /** OMP 设备列表（仓库/启停筛选，size 1~200 钳制同其他查询面）。 */
@@ -145,8 +262,9 @@ public class PdaDeviceService {
         // 深挖二十九轮：锁令牌行后再查消费态，并发同令牌注册恰一成功（防双花）
         PdaBindToken token = bindTokenRepository.findByTenantIdAndTokenHashLocked(tenantId, sha256(bindToken))
                 .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "绑定令牌无效"));
-        if (token.getConsumedAt() != null || token.getExpiresAt().isBefore(Instant.now())) {
-            throw new BizException(ErrorCode.VALIDATION_FAILED, "绑定令牌已使用或已过期");
+        if (token.getConsumedAt() != null || token.getRevokedAt() != null
+                || token.getExpiresAt().isBefore(Instant.now())) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED, "绑定令牌已使用、已撤销或已过期");
         }
         var existing = deviceRepository.findByTenantIdAndDeviceSerial(tenantId, deviceSerial);
         if (existing.isPresent() && !existing.get().getWarehouseId().equals(token.getWarehouseId())) {

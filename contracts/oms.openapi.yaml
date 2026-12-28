@@ -1,9 +1,31 @@
 openapi: 3.0.3
 info:
   title: 飞思博物流管理体系 · OMS 客户端 API
-  version: 1.0.42
+  version: 1.0.46
   description: |
     WP-10 契约轮次首个正式版（v1.0.0）：与后端实现一一对齐（实现为准）。
+    变更记录：1.0.46（2026-12-27，深挖四十轮，backend/README
+    §160）新增 1 个操作（119 → 120）：GET /api/oms/billing/
+    recharges/{id}/voucher/summary 充值凭证容量汇总（本客户定界，
+    与公告/工单附件同形，maxCount=5，他客户 404）。
+    需知会 Frontend 与 QA。
+    变更记录：1.0.45（2026-12-27，深挖三十九轮，backend/README
+    §159）新增 1 个操作（118 → 119）：GET /api/oms/announcements/
+    {id}/attachments/summary 公告附件容量汇总（定界同下载，
+    不可见统一 404）。需知会 Frontend 与 QA。
+    变更记录：1.0.44（2026-12-27，深挖三十八轮，backend/README
+    §158）新增 1 个操作（117 → 118）：GET /api/oms/tickets/{id}/
+    attachments/summary 工单附件容量汇总（本客户定界，count/
+    totalSizeBytes/maxCount/maxFileSizeBytes/remainingCount）。
+    需知会 Frontend 与 QA。
+    变更记录：1.0.43（2026-12-26，深挖三十七轮，backend/README
+    §157，承接 §156 工单附件/评价/SLA 登记）新增 4 个操作
+    （113 → 117）：工单附件 POST/GET /api/oms/tickets/{id}/
+    attachments + GET .../{attachmentId}/download（本客户定界、
+    同公告附件存储/扫描/容量口径）+ POST /{id}/rating 满意度
+    评价（已解决/已关闭一次 1~5 分定版）。工单响应增
+    satisfactionScore/Comment、ratedAt/By。迁移第五十支草案。
+    需知会 Frontend（附件/评价面）与 QA。
     变更记录：1.0.42（2026-12-26，深挖三十六轮，backend/README
     §156）新增 5 个操作（108 → 113）：客户工单 POST/GET
     /api/oms/tickets（account 定归属）+ GET /{id} 详情含回复
@@ -571,6 +593,73 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '400': {$ref: '#/components/responses/Error'}
+  /api/oms/tickets/{id}/rating:
+    post:
+      tags: [work-tickets]
+      summary: 满意度评价（已解决/已关闭工单一次评价 1~5 分定版不可改；未解决拒绝、他人单 404；v1.0.43 新增，深挖三十七轮）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: account, in: query, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [score], properties: {score: {type: integer, minimum: 1, maximum: 5}, comment: {type: string}}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/tickets/{id}/attachments:
+    post:
+      tags: [work-tickets]
+      summary: 工单附件上传（本客户非终态工单；multipart 单文件 ≤10MB + 文件头校验 + ClamAV fail-closed，命中 QUARANTINED 不可下载；单单最多 10 份；v1.0.43 新增，深挖三十七轮）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: account, in: query, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema: {type: object, required: [file], properties: {file: {type: string, format: binary}}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+    get:
+      tags: [work-tickets]
+      summary: 工单附件清单（READY/QUARANTINED 状态明示，storage_key 不下发；v1.0.43 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: account, in: query, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/tickets/{id}/attachments/summary:
+    get:
+      tags: [work-tickets]
+      summary: 工单附件容量汇总（本客户定界他客户 404，count/totalSizeBytes/maxCount/maxFileSizeBytes/remainingCount；v1.0.44 新增，深挖三十八轮）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - $ref: '#/components/parameters/Id'
+        - {name: account, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/tickets/{id}/attachments/{attachmentId}/download:
+    get:
+      tags: [work-tickets]
+      summary: 工单附件下载代理（仅 READY，隔离/越界统一 404；v1.0.43 新增）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: account, in: query, required: true, schema: {type: string}}
+        - $ref: '#/components/parameters/Id'
+        - {name: attachmentId, in: path, required: true, schema: {type: integer, format: int64}}
+      responses:
+        '200': {description: 文件体流}
+        '404': {$ref: '#/components/responses/Error'}
   /api/oms/profile:
     get:
       tags: [auth]
@@ -1124,6 +1213,17 @@ paths:
       responses:
         '200': {$ref: '#/components/responses/Ok'}
         '404': {$ref: '#/components/responses/Error'}
+  /api/oms/announcements/{id}/attachments/summary:
+    get:
+      tags: [platform]
+      summary: 公告附件容量汇总（count/totalSizeBytes/maxCount/maxFileSizeBytes/remainingCount，定界同下载不可见 404；v1.0.45 新增，深挖三十九轮）
+      parameters:
+        - $ref: '#/components/parameters/TenantId'
+        - {name: id, in: path, required: true, schema: {type: integer, format: int64}}
+        - $ref: '#/components/parameters/Account'
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
   /api/oms/announcements/{id}/attachments/{attachmentId}/download:
     get:
       tags: [platform]
@@ -1556,6 +1656,14 @@ paths:
     get:
       tags: [billing]
       summary: 本客户充值单凭证清单（READY/QUARANTINED 状态明示）
+      parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Account', $ref: '#/components/parameters/Id']
+      responses:
+        '200': {$ref: '#/components/responses/Ok'}
+        '404': {$ref: '#/components/responses/Error'}
+  /api/oms/billing/recharges/{id}/voucher/summary:
+    get:
+      tags: [billing]
+      summary: 本客户充值凭证容量汇总（count/totalSizeBytes/maxCount=5/maxFileSizeBytes/remainingCount，他客户 404）
       parameters: [$ref: '#/components/parameters/TenantId', $ref: '#/components/parameters/Account', $ref: '#/components/parameters/Id']
       responses:
         '200': {$ref: '#/components/responses/Ok'}

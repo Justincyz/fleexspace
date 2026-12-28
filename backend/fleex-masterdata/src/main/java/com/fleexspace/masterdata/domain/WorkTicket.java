@@ -74,6 +74,19 @@ public class WorkTicket extends BaseEntity {
     @Column(name = "closed_at")
     private Instant closedAt;
 
+    /** 满意度评价（深挖三十七轮）：解决后客户一次评价 1~5 分，定版不可改。 */
+    @Column(name = "satisfaction_score")
+    private Integer satisfactionScore;
+
+    @Column(name = "satisfaction_comment", length = 1000)
+    private String satisfactionComment;
+
+    @Column(name = "rated_at")
+    private Instant ratedAt;
+
+    @Column(name = "rated_by", length = 64)
+    private String ratedBy;
+
     public boolean isTerminal() {
         return status == Status.CLOSED || status == Status.CANCELLED;
     }
@@ -106,4 +119,12 @@ public class WorkTicket extends BaseEntity {
     public void setResolvedAt(Instant v) { this.resolvedAt = v; }
     public Instant getClosedAt() { return closedAt; }
     public void setClosedAt(Instant v) { this.closedAt = v; }
+    public Integer getSatisfactionScore() { return satisfactionScore; }
+    public void setSatisfactionScore(Integer v) { this.satisfactionScore = v; }
+    public String getSatisfactionComment() { return satisfactionComment; }
+    public void setSatisfactionComment(String v) { this.satisfactionComment = v; }
+    public Instant getRatedAt() { return ratedAt; }
+    public void setRatedAt(Instant v) { this.ratedAt = v; }
+    public String getRatedBy() { return ratedBy; }
+    public void setRatedBy(String v) { this.ratedBy = v; }
 }

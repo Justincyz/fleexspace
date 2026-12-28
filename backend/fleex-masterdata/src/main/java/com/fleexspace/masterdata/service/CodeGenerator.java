@@ -1,7 +1,5 @@
 package com.fleexspace.masterdata.service;
 
-import com.fleexspace.masterdata.domain.SequenceCounter;
-import com.fleexspace.masterdata.repo.SequenceCounterRepository;
 import com.fleexspace.platform.repo.TenantRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -12,27 +10,17 @@ public class CodeGenerator {
 
     public static final String CUSTOMER_SEQ = "CUSTOMER";
 
-    private final SequenceCounterRepository counterRepository;
+    private final SequenceAllocator sequenceAllocator;
     private final TenantRepository tenantRepository;
 
-    public CodeGenerator(SequenceCounterRepository counterRepository, TenantRepository tenantRepository) {
-        this.counterRepository = counterRepository;
+    public CodeGenerator(SequenceAllocator sequenceAllocator, TenantRepository tenantRepository) {
+        this.sequenceAllocator = sequenceAllocator;
         this.tenantRepository = tenantRepository;
     }
 
     @Transactional
     public String nextCustomerCode(Long tenantId) {
-        SequenceCounter counter = counterRepository.findForUpdate(tenantId, CUSTOMER_SEQ)
-                .orElseGet(() -> {
-                    SequenceCounter c = new SequenceCounter();
-                    c.setTenantId(tenantId);
-                    c.setSeqName(CUSTOMER_SEQ);
-                    c.setCurrentValue(0);
-                    return counterRepository.saveAndFlush(c);
-                });
-        long next = counter.getCurrentValue() + 1;
-        counter.setCurrentValue(next);
-        counterRepository.save(counter);
+        long next = sequenceAllocator.next(tenantId, CUSTOMER_SEQ);
         String prefix = tenantRepository.findById(tenantId)
                 .map(t -> t.getCustomerCodePrefix())
                 .orElse("5PAE");

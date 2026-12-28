@@ -1,6 +1,8 @@
 package com.fleexspace.billing.service;
 
 import com.fleexspace.inbound.domain.InboundOrder;
+import com.fleexspace.masterdata.domain.WorkTicket;
+import com.fleexspace.masterdata.repo.WorkTicketRepository;
 import com.fleexspace.inbound.repo.InboundOrderRepository;
 import com.fleexspace.outbound.domain.OutboundOrder;
 import com.fleexspace.outbound.domain.TransshipmentOrder;
@@ -69,19 +71,22 @@ public class WarningTimeoutScanService {
     private final OutboundOrderRepository outboundOrderRepository;
     private final TransshipmentOrderRepository transshipmentOrderRepository;
     private final WaveOrderRepository waveOrderRepository;
+    private final WorkTicketRepository ticketRepository;
 
     public WarningTimeoutScanService(WarningRuleRepository ruleRepository,
                                      WarningEvaluationService evaluationService,
                                      InboundOrderRepository inboundOrderRepository,
                                      OutboundOrderRepository outboundOrderRepository,
                                      TransshipmentOrderRepository transshipmentOrderRepository,
-                                     WaveOrderRepository waveOrderRepository) {
+                                     WaveOrderRepository waveOrderRepository,
+                                     WorkTicketRepository ticketRepository) {
         this.ruleRepository = ruleRepository;
         this.evaluationService = evaluationService;
         this.inboundOrderRepository = inboundOrderRepository;
         this.outboundOrderRepository = outboundOrderRepository;
         this.transshipmentOrderRepository = transshipmentOrderRepository;
         this.waveOrderRepository = waveOrderRepository;
+        this.ticketRepository = ticketRepository;
     }
 
     /**
@@ -169,6 +174,18 @@ public class WarningTimeoutScanService {
                             condition, o.getDocNo(), "TRANSSHIPMENT_ORDER", o.getWarehouseId(), o.getCustomerId(),
                             WarningEvaluationService.JobTimestamps.empty(), o.getUpdatedAt()),
                             OPERATOR);
+                }
+                yield n;
+            }
+            case WORK_TICKET_SLA_TIMEOUT -> {
+                int n = 0;
+                for (WorkTicket t : ticketRepository.findByTenantIdAndStatusInAndUpdatedAtBefore(
+                        tenantId, List.of(WorkTicket.Status.OPEN,
+                                WorkTicket.Status.IN_PROGRESS), cutoff)) {
+                    n += evaluationService.evaluate(tenantId, new WarningEvaluationService.Fact(
+                            condition, t.getDocNo(), "WORK_TICKET", t.getWarehouseId(),
+                            t.getCustomerId(), WarningEvaluationService.JobTimestamps.empty(),
+                            t.getUpdatedAt()), OPERATOR);
                 }
                 yield n;
             }

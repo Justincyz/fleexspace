@@ -27,6 +27,18 @@ import {
   WORK_TICKET_PRIORITY_OPTIONS,
   WORK_TICKET_STATUS_OPTIONS,
   WORK_TICKET_TRANSITIONS,
+  downloadOmpTicketAttachment,
+  getOmpTicketAttachmentSummary,
+  listMockTicketAttachments,
+  mockTicketAttachmentSummary,
+  ticketAttachmentSummaryText,
+  listOmpTicketAttachments,
+  saveBlobAsDownload,
+  uploadMockTicketAttachment,
+  uploadOmpTicketAttachment,
+  workTicketAttachmentStatusLabel,
+  type WorkTicketAttachment,
+  type WorkTicketAttachmentSummary,
   type MockWorkTicket,
   type WorkTicketCategory,
   type WorkTicketDetailDto,
@@ -248,6 +260,7 @@ const transitionOptions = computed(() =>
 async function openDetail(row: WorkTicketDto) {
   const isCurrent = detailSeq.begin()
   detailVisible.value = true
+  void loadAttachments(row.id)
   replyContent.value = ''
   assignee.value = row.assignee ?? ''
   targetStatus.value = ''
@@ -266,6 +279,67 @@ async function openDetail(row: WorkTicketDto) {
   } catch (e) {
     if (!isCurrent()) return
     error.value = `工单详情回读失败：${pageErrorText(e)}`
+  }
+}
+
+// --- 工单附件（深挖三十七轮）：仅 READY 可下载、QUARANTINED 明示不可下、
+// 终态禁上传、越界/隔离 404 原文透传；mock 本地集同语义 ---
+const attachments = ref<WorkTicketAttachment[]>([])
+// 深挖三十八轮：附件容量汇总呈现（count/总量/上限/剩余，后端 summary 字段不臆造）
+const attachmentSummary = ref<WorkTicketAttachmentSummary | null>(null)
+const attachmentError = ref('')
+const attachmentBusy = ref(false)
+const attachmentFileInput = ref<HTMLInputElement | null>(null)
+async function loadAttachments(ticketId: number) {
+  attachmentError.value = ''
+  attachments.value = []
+  attachmentSummary.value = null
+  try {
+    attachments.value = realMode
+      ? await listOmpTicketAttachments(getApiClient(), ticketId)
+      : listMockTicketAttachments(ticketId)
+    attachmentSummary.value = realMode
+      ? await getOmpTicketAttachmentSummary(getApiClient(), ticketId)
+      : mockTicketAttachmentSummary(ticketId)
+  } catch (e) {
+    attachmentError.value = `工单附件回读失败：${pageErrorText(e)}`
+  }
+}
+async function onAttachmentFileChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || !detail.value || attachmentBusy.value) return
+  if (file.size > 10 * 1024 * 1024) {
+    attachmentError.value = '工单附件超过 10MB 上限'
+    return
+  }
+  attachmentBusy.value = true
+  try {
+    if (realMode) {
+      await uploadOmpTicketAttachment(getApiClient(), detail.value.ticket.id, file)
+    } else {
+      uploadMockTicketAttachment(detail.value.ticket.id, file, 'OMP', operator.value)
+    }
+    attachmentError.value = ''
+    ElMessage.success('附件已上传')
+    await loadAttachments(detail.value.ticket.id)
+  } catch (e) {
+    attachmentError.value = `附件上传失败：${pageErrorText(e)}`
+  } finally {
+    attachmentBusy.value = false
+  }
+}
+async function downloadAttachment(att: WorkTicketAttachment) {
+  if (!detail.value || !att.downloadable) return
+  try {
+    if (realMode) {
+      saveBlobAsDownload(await downloadOmpTicketAttachment(getApiClient(), detail.value.ticket.id, att.id))
+    } else {
+      attachmentError.value = '演示模式附件无文件体，真实环境经鉴权代理下载'
+    }
+  } catch (e) {
+    attachmentError.value = `附件下载失败：${pageErrorText(e)}`
   }
 }
 async function refreshDetail() {
@@ -617,7 +691,83 @@ onMounted(() => {
             <el-descriptions-item v-if="detail.ticket.resolution" label="解决结论" :span="2">
               {{ detail.ticket.resolution }}
             </el-descriptions-item>
-          </el-descriptions>
+                      <el-descriptions-item
+              v-if="detail.ticket.satisfactionScore != null"
+              label="满意度"
+              :span="2"
+            >
+              <span data-testid="omp-tickets-satisfaction">
+                {{ detail.ticket.satisfactionScore }} 分
+                <span v-if="detail.ticket.satisfactionComment">
+                  · {{ detail.ticket.satisfactionComment }}
+                </span>
+              </span>
+            </el-descriptions-item>
+</el-descriptions>
+          <div class="attachments" data-testid="omp-tickets-attachments">
+            <p class="attachments-head">
+              附件（单文件 ≤10MB、最多 10 份，仅扫描通过可下载）
+              <el-button
+                v-if="!isWorkTicketTerminal(detail.ticket.status)"
+                size="small"
+                data-testid="omp-tickets-attachment-upload"
+                :loading="attachmentBusy"
+                :disabled="attachmentBusy"
+                @click="attachmentFileInput?.click()"
+              >
+                上传附件
+              </el-button>
+              <span v-else class="note" data-testid="omp-tickets-attachment-terminal">
+                工单已终态，不可上传附件
+              </span>
+            </p>
+            <p
+              v-if="attachmentSummary"
+              class="note"
+              data-testid="omp-tickets-attachment-summary"
+            >
+              {{ ticketAttachmentSummaryText(attachmentSummary) }}
+            </p>
+            <input
+              ref="attachmentFileInput"
+              type="file"
+              hidden
+              data-testid="omp-tickets-attachment-file"
+              @change="onAttachmentFileChange"
+            />
+            <el-alert
+              v-if="attachmentError"
+              type="error"
+              :closable="false"
+              :title="attachmentError"
+              data-testid="omp-tickets-attachment-error"
+            />
+            <p v-if="attachments.length === 0" class="note">暂无附件</p>
+            <div
+              v-for="att in attachments"
+              :key="att.id"
+              class="attachment-row"
+              :data-testid="`omp-tickets-attachment-${att.id}`"
+            >
+              <span>{{ att.fileName }}（{{ att.sizeBytes }} 字节）</span>
+              <span>{{ workTicketAttachmentStatusLabel(att.status) }}</span>
+              <el-button
+                v-if="att.downloadable"
+                size="small"
+                :data-testid="`omp-tickets-attachment-download-${att.id}`"
+                @click="downloadAttachment(att)"
+              >
+                下载
+              </el-button>
+              <span
+                v-else
+                class="note"
+                :data-testid="`omp-tickets-attachment-blocked-${att.id}`"
+              >
+                不可下载
+              </span>
+            </div>
+          </div>
           <div class="replies" data-testid="omp-tickets-replies">
             <p v-if="detail.replies.length === 0" class="note">暂无回复</p>
             <div v-for="reply in detail.replies" :key="reply.id" class="reply">
@@ -723,6 +873,25 @@ onMounted(() => {
 }
 .note {
   color: #8492a6;
+  font-size: 13px;
+}
+.attachments {
+  margin: 14px 0;
+}
+.attachments-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+.attachment-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid #ebeef5;
+  border-radius: 4px;
+  padding: 6px 12px;
+  margin-bottom: 6px;
   font-size: 13px;
 }
 .replies {

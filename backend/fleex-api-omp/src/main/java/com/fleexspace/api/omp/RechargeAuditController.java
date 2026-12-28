@@ -136,6 +136,13 @@ public class RechargeAuditController {
                 .stream().map(VoucherDto::of).toList());
     }
 
+    /** OMP 审核面凭证容量汇总（深挖四十轮，与公告附件 summary 同形）。 */
+    @GetMapping("/{id}/voucher/summary")
+    public ApiResponse<RechargeVoucherService.Summary> voucherSummary(
+            @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id) {
+        return ApiResponse.ok(rechargeVoucherService.summaryForOmp(tenantId, id));
+    }
+
     /** OMP 审核面凭证下载代理：仅 READY，隔离 404。 */
     @GetMapping("/{id}/voucher/{attachmentId}/download")
     public ResponseEntity<InputStreamResource> downloadVoucher(

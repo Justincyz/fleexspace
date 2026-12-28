@@ -203,6 +203,17 @@ public class AnnouncementController {
         return ApiResponse.ok(AttachmentDto.of(saved));
     }
 
+    /** 附件容量汇总（深挖三十九轮，与工单附件 summary 同形）：count/总字节/上限/剩余。 */
+    @GetMapping("/{id}/attachments/summary")
+    public ApiResponse<AnnouncementAttachmentService.Summary> attachmentSummary(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable Long id) {
+        OmpActorResolver.Actor actor = actorResolver.resolve(tenantId, authorization);
+        actor.require(actor.covers("OMP-7.2.1"), "无公告详情权限，不可查看附件汇总");
+        return ApiResponse.ok(attachmentService.summaryForOmp(tenantId, id));
+    }
+
     /** 草稿附件移除：行留痕 REMOVED + 文件体删除；已发布/已废弃不可移除。 */
     @DeleteMapping("/{id}/attachments/{attachmentId}")
     public ApiResponse<AttachmentDto> removeAttachment(

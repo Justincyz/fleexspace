@@ -87,12 +87,16 @@ public int evaluate(Long tenantId, Fact fact, String operator) {
 // 落点校验按条件类型分流：客户必填是通则，波次单拣货超时是唯一例外（类注释裁定）。
 boolean customerRequired = fact == null
 || fact.condition() != WarningCondition.WAVE_PICKING_TIMEOUT;
+// 深挖三十七轮：工单 SLA 超时落点为工单单据 + 客户，工单可不绑仓，仓库可空
+// （仅此条件类型；其余条件仓库必填不变）。
+boolean warehouseRequired = fact == null
+|| fact.condition() != WarningCondition.WORK_TICKET_SLA_TIMEOUT;
 if (fact == null || fact.condition() == null
 || fact.docNo() == null || fact.docNo().isBlank()
-|| fact.warehouseId() == null
+|| (warehouseRequired && fact.warehouseId() == null)
 || (customerRequired && fact.customerId() == null)) {
 throw new BizException(ErrorCode.VALIDATION_FAILED,
-"预警事实缺落点（条件/单据号/仓库必填，客户除波次单拣货超时外必填），不落消息");
+"预警事实缺落点（条件/单据号必填，仓库除工单SLA超时外必填，客户除波次单拣货超时外必填），不落消息");
 }
 List<WarningRule> rules = ruleRepository.findByTenantIdAndEnabledTrueOrderByIdAsc(tenantId);
 if (rules.isEmpty()) {

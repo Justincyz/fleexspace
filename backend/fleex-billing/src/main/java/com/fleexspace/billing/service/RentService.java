@@ -309,7 +309,16 @@ public class RentService {
                                     .isPresent()) {
                         continue; // 并发同源对方已落单：已结跳过
                     }
-                    recordRentFailure(tenantId, plan, rentDate, sourceRef, e);
+                    try {
+                        recordRentFailure(tenantId, plan, rentDate, sourceRef, e);
+                    } catch (RuntimeException landingFailure) {
+                        // 深挖四十三轮（§149 登记仓租失败落点抛错中断整轮）：
+                        // 预警落点本身失败不得连坐其余户日结；本户未出单，
+                        // 次日/重跑 sourceRef 幂等补结，落点失败随调度日志可见
+                        org.slf4j.LoggerFactory.getLogger(RentService.class)
+                                .error("仓租日结失败落点写入失败 tenantId={} sourceRef={}",
+                                        tenantId, sourceRef, landingFailure);
+                    }
                 }
             }
         }

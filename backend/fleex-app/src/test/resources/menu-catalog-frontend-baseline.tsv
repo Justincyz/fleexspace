@@ -59,6 +59,7 @@ OMP	MENU	omp.system.alert-settings	omp.system	预警设置	/system/alert-setting
 OMP	MENU	omp.system.alert-messages	omp.system	预警消息	/system/alert-messages			OMP-7.8
 OMP	MENU	omp.system.payment-accounts	omp.system	收款账号	/system/payment-accounts			OMP-7.10
 OMP	MENU	omp.system.exchange-rates	omp.system	汇率管理	/system/exchange-rates			OMP-7.11
+OMP	MENU	omp.system.pda-devices	omp.system	PDA设备管理	/tools/pda-devices			OMP-7.12
 OMP	MENU	omp.tools		工具模块				OMP-11
 OMP	MENU	omp.tools.trial	omp.tools	费用试算	/tools/trial			OMP-11.2
 OMP	MENU	omp.tools.push-records	omp.tools	接口推送记录	/tools/push-records			OMP-11.7

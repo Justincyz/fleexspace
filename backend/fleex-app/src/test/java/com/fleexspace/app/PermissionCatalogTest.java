@@ -16,7 +16,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * TC-WP01-001：权限树以领星实测清单（权限树完整清单.md）为准入种子——
- * OMP 418 / WMS 509 / OMS 348 = 1,275 节点，三级计数逐项对齐；
+ * 领星实测基线 OMP 418 / WMS 509 / OMS 348 = 1,275 节点；深挖三十八轮
+ * OMP PDA设备管理增量 +7（尾插不 renumber）→ OMP 425、合计 1,282；
  * 角色授权按「选中节点 + 全部子孙」级联展开；三棵树互不串扰。
  */
 class PermissionCatalogTest extends AbstractIntegrationTest {
@@ -32,14 +33,14 @@ class PermissionCatalogTest extends AbstractIntegrationTest {
 
     @Test
     void catalogCounts_matchMeasuredPermissionTrees() {
-        assertThat(catalog.count(PermissionCatalog.Tree.OMP)).isEqualTo(418);
+        assertThat(catalog.count(PermissionCatalog.Tree.OMP)).isEqualTo(425);
         assertThat(catalog.count(PermissionCatalog.Tree.WMS)).isEqualTo(509);
         assertThat(catalog.count(PermissionCatalog.Tree.OMS)).isEqualTo(348);
-        assertThat(catalog.totalCount()).isEqualTo(1275);
+        assertThat(catalog.totalCount()).isEqualTo(1282);
 
         assertThat(catalog.count(PermissionCatalog.Tree.OMP, 1)).isEqualTo(15);
-        assertThat(catalog.count(PermissionCatalog.Tree.OMP, 2)).isEqualTo(58);
-        assertThat(catalog.count(PermissionCatalog.Tree.OMP, 3)).isEqualTo(345);
+        assertThat(catalog.count(PermissionCatalog.Tree.OMP, 2)).isEqualTo(59);
+        assertThat(catalog.count(PermissionCatalog.Tree.OMP, 3)).isEqualTo(351);
         assertThat(catalog.count(PermissionCatalog.Tree.WMS, 1)).isEqualTo(14);
         assertThat(catalog.count(PermissionCatalog.Tree.WMS, 2)).isEqualTo(75);
         assertThat(catalog.count(PermissionCatalog.Tree.WMS, 3)).isEqualTo(420);

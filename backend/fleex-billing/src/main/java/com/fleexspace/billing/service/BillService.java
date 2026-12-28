@@ -420,11 +420,14 @@ public class BillService {
             Customer customer = customerRepository.findByTenantIdAndId(tenantId, bill.getCustomerId())
                     .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "客户不存在: " + bill.getCustomerId()));
             List<FeeDocument> docs = billDocuments(tenantId, billId);
-            byte[] content = BillXlsxWriter.write(bill, customer, docs);
+            // 深挖四十二轮（§149 登记）：通用费用计入总额，导出须含其明细行
+            List<GenericFeeRecord> records = billGenericFeeRecords(tenantId, billId);
+            byte[] content = BillXlsxWriter.write(bill, customer, docs, records);
             String fileName = "Bill_" + customer.getCode() + "_" + bill.getPeriodStart() + "~"
                     + bill.getPeriodEnd() + "_" + LocalDateTime.now().format(TS) + ".xlsx";
             return taskCenterService.record(tenantId, AsyncTask.Type.BILL_EXPORT, AsyncTask.Status.SUCCESS,
-                    "账单导出 " + bill.getDocNo(), docs.size(), docs.size(), 0, null,
+                    "账单导出 " + bill.getDocNo(), docs.size() + records.size(),
+                    docs.size() + records.size(), 0, null,
                     fileName, content, operator);
         } catch (RuntimeException e) {
             return taskCenterService.record(tenantId, AsyncTask.Type.BILL_EXPORT, AsyncTask.Status.FAILED,

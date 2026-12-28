@@ -2,11 +2,9 @@ package com.fleexspace.masterdata.service;
 
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
-import com.fleexspace.masterdata.domain.SequenceCounter;
 import com.fleexspace.masterdata.domain.WorkTicket;
 import com.fleexspace.masterdata.domain.WorkTicketReply;
 import com.fleexspace.masterdata.repo.CustomerRepository;
-import com.fleexspace.masterdata.repo.SequenceCounterRepository;
 import com.fleexspace.masterdata.repo.WarehouseRepository;
 import com.fleexspace.masterdata.repo.WorkTicketReplyRepository;
 import com.fleexspace.masterdata.repo.WorkTicketRepository;
@@ -61,7 +59,7 @@ public class WorkTicketService {
     private final WorkTicketReplyRepository replyRepository;
     private final CustomerRepository customerRepository;
     private final WarehouseRepository warehouseRepository;
-    private final SequenceCounterRepository sequenceRepository;
+    private final SequenceAllocator sequenceAllocator;
     private final OmsAccountService omsAccountService;
     private final AuditService auditService;
 
@@ -69,14 +67,14 @@ public class WorkTicketService {
                              WorkTicketReplyRepository replyRepository,
                              CustomerRepository customerRepository,
                              WarehouseRepository warehouseRepository,
-                             SequenceCounterRepository sequenceRepository,
+                             SequenceAllocator sequenceAllocator,
                              OmsAccountService omsAccountService,
                              AuditService auditService) {
         this.ticketRepository = ticketRepository;
         this.replyRepository = replyRepository;
         this.customerRepository = customerRepository;
         this.warehouseRepository = warehouseRepository;
-        this.sequenceRepository = sequenceRepository;
+        this.sequenceAllocator = sequenceAllocator;
         this.omsAccountService = omsAccountService;
         this.auditService = auditService;
     }
@@ -275,6 +273,45 @@ public class WorkTicketService {
         return transition(tenantId, ticketId, WorkTicket.Status.CLOSED, null, "OMS", account);
     }
 
+    /**
+     * 满意度评价（深挖三十七轮）：客户对已解决/已关闭工单一次评价 1~5 分，
+     * 定版不可改（重复评价明示拒绝）；未解决不可评价，他人单 404。行锁串行化
+     * 防并发双评；评价落审计（分数入 detail，评语不入审计）。
+     */
+    @Transactional
+    public WorkTicket rateForCustomer(Long tenantId, String account, Long ticketId,
+                                      Integer score, String comment) {
+        if (score == null || score < 1 || score > 5) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "满意度评分须在 1~5 之间");
+        }
+        OmsAccount acc = omsAccountService.getAccount(tenantId, account);
+        WorkTicket ticket = requireLocked(tenantId, ticketId);
+        if (!ticket.getCustomerId().equals(acc.getCustomerId())) {
+            throw notFound(ticketId);
+        }
+        if (ticket.getStatus() != WorkTicket.Status.RESOLVED
+                && ticket.getStatus() != WorkTicket.Status.CLOSED) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "工单未解决（" + ticket.getStatus() + "），不可评价");
+        }
+        if (ticket.getSatisfactionScore() != null) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "工单已评价（" + ticket.getSatisfactionScore() + " 分），评价定版不可改");
+        }
+        ticket.setSatisfactionScore(score);
+        ticket.setSatisfactionComment(comment == null || comment.isBlank()
+                ? null : comment.trim());
+        ticket.setRatedAt(Instant.now());
+        ticket.setRatedBy(account);
+        ticket.setUpdatedBy(account);
+        ticket = ticketRepository.save(ticket);
+        auditService.record(tenantId, "OMS", account, "WORK_TICKET_RATED",
+                "WORK_TICKET", String.valueOf(ticketId),
+                ticket.getDocNo() + " score=" + score);
+        return ticket;
+    }
+
     private WorkTicket require(Long tenantId, Long ticketId) {
         return ticketRepository.findByTenantIdAndId(tenantId, ticketId)
                 .orElseThrow(() -> notFound(ticketId));
@@ -297,18 +334,7 @@ public class WorkTicketService {
     }
 
     private String nextDocNo(Long tenantId) {
-        SequenceCounter counter = sequenceRepository.findForUpdate(tenantId, "WORK_TICKET")
-                .orElseGet(() -> {
-                    SequenceCounter created = new SequenceCounter();
-                    created.setTenantId(tenantId);
-                    created.setSeqName("WORK_TICKET");
-                    created.setCurrentValue(0L);
-                    return sequenceRepository.save(created);
-                });
-        long value = counter.getCurrentValue() + 1;
-        counter.setCurrentValue(value);
-        sequenceRepository.save(counter);
-        return "WO" + String.format("%08d", value);
+        return "WO" + String.format("%08d", sequenceAllocator.next(tenantId, "WORK_TICKET"));
     }
 
     private String escapeLike(String s) {

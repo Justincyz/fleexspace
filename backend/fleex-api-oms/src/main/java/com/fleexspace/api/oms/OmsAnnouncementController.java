@@ -93,6 +93,14 @@ public class OmsAnnouncementController {
         return ApiResponse.ok(new AckView(ack.getAnnouncementId(), ack.getAccount(), ack.getConfirmedAt()));
     }
 
+    /** 附件容量汇总（深挖三十九轮）：定界同下载，不可见统一 404。 */
+    @GetMapping("/{id}/attachments/summary")
+    public ApiResponse<AnnouncementAttachmentService.Summary> attachmentSummary(
+            @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+            @RequestParam String account) {
+        return ApiResponse.ok(attachmentService.summaryForOms(tenantId, account, id));
+    }
+
     /** 附件下载：后端鉴权代理，账号归属客户复检（已发布 + 受众可见 + READY）。 */
     @GetMapping("/{id}/attachments/{attachmentId}/download")
     public ResponseEntity<InputStreamResource> downloadAttachment(

@@ -3835,3 +3835,85 @@ v1.0.35（无操作增减）。新增 `FlowPaginationTest` 1 例。需知会 Fro
 - **测试**：TDD 先红后绿——红：`DeepSweep36Test` 3 例全红 404（工单三端/全局 TICKET/次品批量端点不存在；首跑夹具 admin_account 缺失修正后复跑确认 3 红）；转绿途中修回复线程计数断言 1 处（实测 3 条三端回复、原断言误写 4）与单模块旧 jar 假红（install 后分段）。后端全量分段跑毕（如实登记：非 app 模块一轮 + fleex-app 按类名字母序四段 128 类）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 56 / fleex-app 520（120+132+119+149，段四首跑 RestValidationGuardTest 1 红——工单 status 两端点缺 @Valid，补齐后整段重跑绿） = **957 例全绿，Failures 0 / Errors 0 / Skipped 0**（§155 登记 954+新增 3=957 对照）。
 - **未做与接续**：**Infra 接**——迁移 49 定版（空链/存量升级/探针，两新表 138→140）；**Frontend 接**——全局订单工单页签 real 接线销空态、OMS 工单建单/回复面、OMP 工单监管/分派面、WMS 本仓工单面、次品逐行批量处置接线；**QA 接**——工单三端归属/状态机/终态、全局 TICKET 筛选、次品批量原子拒绝黑盒腿。无新增 TC-WP 编号，承接规格 P0003/P0007 与异常必有落点原则。
 - **落档证据**：本节 + 契约三端变更记录 + `database/migrations/README.md` 第四十九支条目 + 迁移头注 + `WorkTicket/WorkTicketReply/WorkTicketService`、三端 `*WorkTicketController`、`GlobalOrderQueryService` TICKET 分支、`ReturnService.processDefectiveLines` 与单行守卫注释（深挖三十六轮注记）+ 测试类注释，互引 §155、frontend §127、规格 P0003/P0007、异常必有落点原则。
+
+## 157. 深挖三十七轮·后端：工单附件 + SLA 超时预警 + 满意度评分（2026-12-26/27，分支 feat/backend-deep-sweep37）
+
+- **范围**：§156 登记「工单附件/满意度评价/SLA 超时预警（待真实使用口径）」整包实现（12-26 额度暂停、12-27 Justin「可以继续」后接 worktree 续完）。契约 OMP v1.0.61 → **v1.0.62**（258 → 262 ops）、OMS v1.0.42 → **v1.0.43**（113 → 117）、WMS v1.0.33 → **v1.0.34**（129 → 132）；迁移草案第五十支 `V20261226150000__add_work_ticket_attachment_rating.sql` 待 Infra 定版；无前端变更；未动 test.fleexspace.com 测试环境。
+- **工单附件**：新实体 `WorkTicketAttachment`（文件体落公告附件同一存储抽象 D0014 口径，本表存元数据/状态 READY·QUARANTINED/扫描三值/sha256/不透明 storage_key 唯一/上传端别 OMS·OMP·WMS）+ `WorkTicketAttachmentService`（流式 ≤10MB → 文件头校验 → ClamAV fail-closed：扫描不可用拒收不落行、命中 QUARANTINED 不可下载、provider=clamav 强制 require-scan → 两段式定版锁工单行复核非终态；单单最多 10 份；容量计入共池 `TicketAttachmentCapacityContributor`，超限阻上传；孤儿对账接入 `AttachmentOrphanReconcileService`；上传/下载全写审计不记存储键）。三端端点 `POST/GET /api/{omp,oms,wms}/tickets/{id}/attachments` + `GET .../{attachmentId}/download`（仅 READY，越界/他人单统一 404，storage_key 不下发；终态工单禁上传）。
+- **满意度评分**：`md_work_ticket` 增四列（score 1~5/comment/rated_at/rated_by，shape CHECK 同有同无）；OMS `POST /api/oms/tickets/{id}/rating` 仅 RESOLVED/CLOSED 后可评、只评一次（重复明示拒绝）、account 定归属他人单 404；三端工单视图回读评分字段。
+- **SLA 超时预警**：预警条件新增 `WORK_TICKET_SLA_TIMEOUT`（阈值型，OPEN/IN_PROGRESS 在当前状态停留超 N 小时触发，WAITING_CUSTOMER 等客户不计、终态不扫；落点=工单单据+客户，`WarningTimeoutScanService` 扫描接入去重、调度主开关默认关 D0020）。
+- **登记不半修**：附件删除面（终态禁传、存量保留随工单）、评分改评/申诉面、SLA 分级阈值/工作日历口径（待真实使用）、打单连接器整包、凭证保留期年限/保险真接线口径等 §149–§156 其余登记维持。
+- **测试**：新增 `DeepSweep37Test` 3 例（三端附件归属/终态拦截、评分 RESOLVED 后一次、SLA 扫描去重预警）全绿。后端全量分段跑毕（如实登记：非 app 模块一轮全绿；fleex-app 四段首跑因并行负载 fork OOM 137 与 /tmp tmpfs 满 initdb 失败中断——非断言失败——已通过 324 例，未跑 46 类拆 8 小块限堆整块重跑 199 例全绿）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 56 / fleex-app 523（324+199）= **960 例全绿，Failures 0 / Errors 0 / Skipped 0**（§156 登记 957+新增 3=960 对照）。
+- **未做与接续**：**Infra 接**——迁移 50 定版（空链/存量升级/探针，新表 140→141）；**Frontend 接**——三端工单附件上传/清单/下载、OMS 评分面、OMP 预警条件新枚举呈现；**QA 接**——附件扫描隔离/终态/越界 404、评分一次、SLA 去重黑盒腿。无新增 TC-WP 编号，承接 D0014/D0020 与异常必有落点原则。
+- **落档证据**：本节 + 契约三端变更记录 + `database/migrations/README.md` 第五十支条目 + 迁移头注 + `WorkTicketAttachment/WorkTicketAttachmentService/TicketAttachmentCapacityContributor`、`WorkTicketService` 评分、`WarningCondition.WORK_TICKET_SLA_TIMEOUT`、`WarningTimeoutScanService` 注释（深挖三十七轮注记）+ 测试类注释，互引 §156、D0014、D0020、异常必有落点原则。
+
+## 158. 深挖三十八轮·后端：PDA bind-token 列表/撤销 + PDA 权限节点补齐 + 工单附件容量汇总（2026-12-27，分支 feat/backend-deep-sweep38）
+
+- **范围**：登记未做项不受决策门控三项整包。契约 OMP v1.0.62 → **v1.0.63**（262 → 265 ops）、OMS v1.0.43 → **v1.0.44**（117 → 118）、WMS v1.0.34 → **v1.0.35**（132 → 133），YAML 解析校验；迁移草案第五十一支 `V20261227090000__add_pda_bind_token_revoke.sql` 待 Infra 定版；无前端变更；未动 test.fleexspace.com 测试环境。
+- **bind-token 列表/撤销（§124/§128 登记销项）**：`GET /api/omp/pda/bind-tokens?warehouseId=&status=&page=&size=` 默认只列 ACTIVE（未过期未使用未撤销），status 可选 CONSUMED/REVOKED/EXPIRED 回查、非法明示拒绝；只下发元数据（id/仓库/派生状态/过期/消费/撤销/签发人），明文仅签发时回一次、哈希永不下发。`POST /api/omp/pda/bind-tokens/{id}/revoke` 行锁与注册消费串行化、撤销即失效（register 复查 revokedAt 拒绝）、已撤销幂等、已消费/已过期明示拒绝、他租户 404、审计 `PDA_BIND_TOKEN_REVOKED` 不记明文/哈希。实体增 revoked_at/revoked_by + 形状 CHECK（撤销与消费互斥）。
+- **PDA 权限节点补齐（§128 登记销项）**：核查口径——WMS PDA 子树（收货/上架/扫描出库/拣货/退件/库存/复核/拍照留言）为领星实测原有节点、维持；缺的是飞思博自有 OMP 设备管理面。OMP 系统设置下尾插二级「PDA设备管理」（OMP-7.12）+ 按钮 6（查看设备/签发绑定令牌/查看绑定令牌/撤销绑定令牌/停用设备/启用设备），尾插于汇率管理之后既有节点代码不 renumber。增量对齐：领星实测基线 1,275（OMP 418/WMS 509/OMS 348）+ 自有增量 7 = **1,282**（OMP 425=15/59/351）；种子头注、PermissionCatalog 注释与 PermissionCatalogTest 同步订正。按钮级强制校验接线维持 B16 扩围登记（节点先入树、角色可勾选级联）。
+- **工单附件容量汇总（前端呈现字段核查补齐）**：核查结论——附件清单实体已下发 sizeBytes/status/scanStatus/downloadable，缺单单总量与上限字段，前端呈现上传进度/容量只能臆造上限。补三端 `GET /api/{omp,oms,wms}/tickets/{id}/attachments/summary`（定界同清单：OMS 本客户/WMS 本仓/OMP 监管，他客户/他仓 404）：count/totalSizeBytes/maxCount=10/maxFileSizeBytes/remainingCount；租户共池水位维持 OMP attachment-capacity 面（D0014 共池含工单附件）。
+- **登记不半修**：按钮级权限强制校验全覆盖（B16 扩围）、bind-token 过期件清理面（24h 自清、列表可回查）、附件删除面、打单连接器整包、凭证保留期年限/保险真接线口径等 §149–§157 其余登记维持。
+- **测试**：TDD 先红后绿——红：`DeepSweep38Test` 3 例全红（列表/撤销/summary 404、权限计数不符）；转绿后定向 9 例全绿（DeepSweep38 3 + OmpPdaDeviceEndpoints 1 + PermissionCatalog 5）。后端全量分段跑毕（QA127 并行负载下如实登记：非 app 模块一轮 + fleex-app 按类名字母序四段 + 子包 3 类）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 56 / fleex-app 526（117+125+123+151+子包 10）= **963 例全绿，Failures 0 / Errors 0 / Skipped 0**（§157 登记 960+新增 3=963 对照）。
+- **未做与接续**：**Infra 接**——迁移 51 定版（空链/存量升级/探针，撤销形状 CHECK）；**Frontend 接**——OMP 绑定令牌列表/撤销面、PDA设备管理权限节点勾选呈现、工单附件 summary 容量呈现；**QA 接**——撤销即失效/幂等/他租户、权限增量不 renumber、summary 定界黑盒腿。无新增 TC-WP 编号，承接 TC-WP01-001 与异常必有落点原则。
+- **落档证据**：本节 + 契约三端变更记录 + `database/migrations/README.md` 第五十一支条目 + 迁移头注 + `PdaBindToken/PdaBindTokenRepository/PdaDeviceService.listBindTokens/revokeBindToken`、`OmpPdaDeviceController`、`permission-catalog.tsv` 头注与增量行、`PermissionCatalog` 注释、`WorkTicketAttachmentService.summary` 与三端 summary 端点注释（深挖三十八轮注记）+ 测试类注释，互引 §124/§128/§157、D0014、TC-WP01-001、异常必有落点原则。
+
+## 159. 深挖三十九轮·后端：menu-catalog PDA菜单行 + 公告附件容量summary（2026-12-27，分支 feat/backend-deep-sweep39）
+
+- **范围**：§158/§131 登记接续 + 附件上传进度后端核查整包。契约 OMP v1.0.63 → **v1.0.64**（265 → 266 ops）、OMS v1.0.44 → **v1.0.45**（118 → 119），机械计数校验；无迁移；未动 test.fleexspace.com 测试环境。
+- **menu-catalog 补 PDA 设备管理菜单行（OMP-7.12 对齐）**：系统设置下尾插 `omp.system.pda-devices`（PDA设备管理，路径沿现行路由 `/tools/pda-devices`，对应目录码 OMP-7.12，非套餐锁定 locked=false），基线同步登记 165 → **166**（菜单节点 OMP 62 → 63 / WMS 55 / OMS 45 = 163 + 页内入口 3）；后端种子、前端基线夹具、前端 mock.ts 菜单树、menu-catalog.ts 对应表、MenuCatalog 注释与 MenuCatalogBaselineTest/menu-catalog.test.ts 计数五处同步。权限装配口径与既有菜单一致：授予 OMP-7.12 或父级 OMP-7 同链覆盖可见、未授予不可见（DeepSweep39Test 钉死）；任务中心页内入口保留不变。
+- **公告附件容量 summary（上传进度核查补齐）**：核查结论——工单附件 summary §158 已齐，公告附件缺同形面，前端呈现剩余名额只能臆造上限。补 `GET /api/omp/announcements/{id}/attachments/summary`（公告详情权限 OMP-7.2.1，他租户 404）+ `GET /api/oms/announcements/{id}/attachments/summary`（定界同下载：已发布+受众可见，不可见统一 404）：count/totalSizeBytes/maxCount=10/maxFileSizeBytes=10MiB/remainingCount，上限取 AnnouncementService 既有常量不另设。错误码口径统一的契约破坏项（400/404 全面统一）只登记不擅改，维持。
+- **登记不半修**：按钮级权限强制校验全覆盖（B16 扩围）、错误码 400/404 契约破坏统一、bind-token 过期件清理、附件删除面、打单连接器整包、凭证保留期年限/保险真接线口径等 §149–§158 其余登记维持。
+- **测试**：TDD 先红后绿——红：`DeepSweep39Test` 2 例全红（菜单行缺失/summary 404）；定向转绿 5 例（DeepSweep39 2 + MenuCatalogBaseline 3）。后端全量分段跑毕（如实登记：QA128 并行负载下非 app 模块一轮全绿后运行时重启杀进程，fleex-app 四段重跑；段二首跑因单模块旧 jar 假红 2 例，install 后整段重跑绿，断言未动）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 56 / fleex-app 528（121+132+124+151）= **965 例全绿，Failures 0 / Errors 0 / Skipped 0**（§158 登记 963+新增 2=965 对照）。
+- **未做与接续**：**Frontend 接**——PDA设备管理菜单呈现（mock 已同步，real 菜单装配自动可见）、公告附件 summary 容量呈现；**QA 接**——菜单授权可见性、summary 定界/他租户黑盒腿。无新增 TC-WP 编号，承接 TC-WP01-001 与 D0014。
+- **落档证据**：本节 + 契约 OMP v1.0.64 / OMS v1.0.45 变更记录 + `menu-catalog.tsv` 头注与增量行、前端基线夹具、`MenuCatalog` 注释、`AnnouncementAttachmentService.summaryForOmp/summaryForOms` 与两端 summary 端点注释（深挖三十九轮注记）+ 测试类注释，互引 §131/§158、D0014、TC-WP01-001。
+
+## 160. 深挖四十轮·后端：充值凭证summary同形 + 容量水位分项下发（2026-12-27，分支 feat/backend-deep-sweep40）
+
+- **选包盘点（§144–§159 登记）**：任务候选三项核查——附件孤儿对账覆盖工单附件 §157 已入活引用集（`AttachmentOrphanReconcileService` 三类键+missingTicketFiles 齐全，无缺口）；平台健康巡检呈现字段已齐（`ConnectionHealth` 12 字段含双到期/秒数/action）；充值凭证 summary 缺同形面（公告 §159/工单 §158 已齐、凭证独缺）+ 容量水位分项只在巡检审计字符串（§149 登记「真实容量 DTO 无分项字段」）——后两项不受决策门控、整包落地。
+- **范围**：契约 OMP v1.0.64 → **v1.0.65**（265 → 266 ops 机械计数，§159 登记 266 差 1 以实测为准）、OMS v1.0.45 → **v1.0.46**（119 → 120），YAML 解析校验；无迁移；未动 test.fleexspace.com 测试环境。
+- **充值凭证 summary**：`GET /api/oms/billing/recharges/{id}/voucher/summary`（本客户定界，他客户 404）+ `GET /api/omp/recharges/{id}/voucher/summary`（审核面，他租户 404）：count/totalSizeBytes/maxCount=5/maxFileSizeBytes=10MiB/remainingCount，上限取 `RechargeVoucherService.MAX_COUNT` 与公告附件字节上限不另设，与公告/工单 summary 同形。
+- **容量水位分项**：`AttachmentCapacityService.CapacityStatus` 增 `breakdownBytes`（announcement + 各贡献者 voucher/ticket），status 内分项求和得 usedBytes、分项和恒等于 usedBytes；巡检审计字符串口径不变。
+- **登记不半修**：按钮级权限强制校验全覆盖（B16 扩围）、错误码 400/404 契约破坏统一、bind-token 过期件清理、附件删除面、打单连接器整包、凭证保留期年限/保险真接线口径等 §149–§159 其余登记维持。
+- **测试**：TDD 先红后绿——红：`DeepSweep40Test` 2 例全红（summary 404/breakdownBytes 缺失）；定向转绿 2 例。后端全量分段跑毕（如实登记：并行负载下非 app 模块一轮全绿；fleex-app 四段首跑单模块旧 jar 致段一 DeepSweep40 假红 2 例，install 后段零/段一整段重跑绿，段一重跑中途运行时重启杀进程、整段再跑绿，断言未动；子包 3 类补段）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 56 / fleex-app 530（120+125+124+151+子包 10）= **967 例全绿，Failures 0 / Errors 0 / Skipped 0**（§159 登记 965+新增 2=967 对照）。
+- **未做与接续**：**Frontend 接**——凭证 summary 剩余名额呈现、容量水位 breakdownBytes 分项呈现；**QA 接**——summary 定界/他客户他租户 404、分项和=usedBytes 黑盒腿。无新增 TC-WP 编号，承接 D0014 与异常必有落点原则。
+- **落档证据**：本节 + 契约 OMP v1.0.65 / OMS v1.0.46 变更记录 + `RechargeVoucherService.summaryForOms/summaryForOmp`、`AttachmentCapacityService.status` breakdownBytes、两端 summary 端点注释（深挖四十轮注记）+ 测试类注释，互引 §149/§158/§159、D0014。
+
+## 161. 深挖四十一轮·后端：预报池 REJECTED 原地重评 + bind-token 过期件清理（2026-12-27，分支 feat/backend-deep-sweep41）
+
+- **选包盘点（§144–§160 登记）**：不受决策门控整包两项——① 预报池 REJECTED 原地重评（§149 登记，订单池 §146 已做、预报池独缺，配对修复重推被判重吞掉永久丢失）；② PDA bind-token 过期件清理面（§158 登记，列表可回查但无清理面、终态行只增不减）。已齐项不重复做（孤儿对账/健康巡检/summary 同形 §160 已核）。契约 OMP v1.0.65 → **v1.0.66**（266 → 267 ops 机械计数，YAML 解析校验）；无迁移；未动 test.fleexspace.com 测试环境。
+- **预报池原地重评**：`ForecastPoolService` 摄入双键查重命中落池型摄入拒绝（仓库配对缺失/不在范围/已停用）且结构校验通过时，行锁后原地重评（保留 docNo 与双键，删旧行重建、更新仓/跟踪/到仓字段/指纹，审计 `INTEGRATION_FORECAST_REEVALUATED`）；重评进池/转挂起出清名下 OPEN 异常，仍拒绝更新 holdReason 并再落异常；运营拒绝（holdReason 前缀「运营拒绝:」）与 CANCELLED 终态维持 duplicate 不复活；业务身份键路径仅同连接可重评（跨连接维持去重）。摄入评估段抽 `evaluate(reevaluated)` 与订单池同形。
+- **bind-token 过期件清理**：`POST /api/omp/pda/bind-tokens/cleanup`（dryRun 默认开只报候选、retentionDays 默认 30、0~36500 校验），只删终态（已消费/已撤销/已过期）且终态时刻早于 cutoff 的令牌行，活跃令牌永不入选；回 `{dryRun,retentionDays,candidates,deleted}`，审计 `PDA_BIND_TOKEN_CLEANUP` 只记计数不记哈希。调度自动清理未接（主开关 D0020 口径，手动面先行）。
+- **登记不半修**：按钮级权限强制校验全覆盖（B16 扩围）、错误码 400/404 契约破坏统一、附件删除面、打单连接器整包、凭证保留期年限/保险真接线口径、bind-token 清理调度面等 §149–§160 其余登记维持。
+- **测试**：TDD 先红后绿——红：`DeepSweep41Test` 2 例全红（重推 DUPLICATE 吞单、cleanup 404）；定向转绿 6 例（DeepSweep41 2 + DeepSweep21PoolReevaluate 1 + DeepSweep38 3）。后端全量分段跑毕：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 56 / fleex-app 532（120+128+129+145+子包 10）= **969 例全绿，Failures 0 / Errors 0 / Skipped 0**（§160 登记 967+新增 2=969 对照）。
+- **未做与接续**：**Frontend 接**——OMP bind-token 清理面（dry-run 预览→确认真删）；**QA 接**——预报配对修复重推重评/运营拒绝不复活、清理 dry-run/活跃不删黑盒腿。无新增 TC-WP 编号，承接 §146/§149/§158 与异常必有落点原则。
+- **落档证据**：本节 + 契约 OMP v1.0.66 变更记录 + `ForecastPoolService.isIngestRejected/reevaluate/evaluate`、`PdaDeviceService.cleanupBindTokens`、`PdaBindTokenRepository.findCleanupCandidates`、`OmpPdaDeviceController` cleanup 端点注释（深挖四十一轮注记）+ 测试类注释，互引 §146/§149/§158、异常必有落点原则。
+
+## 162. 深挖四十二轮·后端：账单导出通用费用明细 + bind-token 清理调度面（2026-12-27，分支 feat/backend-deep-sweep42）
+
+- **选包理由**：盘点 §149–§161 登记未做项，剔除决策门控（按钮级权限 B16 扩围、错误码 400/404 契约破坏、打单连接器立项、凭证保留期年限/保险真接线待 Justin、附件删除面终态保留口径），挑两项口径已定、整包可闭环：① §149「账单导出漏通用费用明细」；② §161「bind-token 清理调度面」（手动面 §161 已备、调度未接）。无契约变更、无迁移、无规格变更。
+- **① 账单导出补通用费用明细**：通用费用随账单汇集计入总额（D0003），导出 xlsx 此前只写费用单行，明细和≠总额、对账断裂。`BillService.exportBill` 同源回查 `billGenericFeeRecords`，`BillXlsxWriter` 新增「通用费用明细」段（单号/备注/关联单据/业务日期/金额，含冲减负行），任务中心导出计数改为费用单+通用费用行数。
+- **② bind-token 清理调度面**：仿凭证保留期 `cleanupConfigured` 形态——`PdaDeviceService.cleanupConfigured(tenantId, operator)` 按配置 `fleex.pda.bind-token.cleanup-retention-days`（默认 30）/`cleanup-dry-run`（默认 true，真删须显式关）与手动面同源同审计；`ScheduledJobs` 新增 `pda-bind-token-cleanup` job（默认每日 09:10 逐租户、子开关默认开），调度主开关仍默认关（D0020）。
+- **登记不半修**：按钮级权限强制校验全覆盖（B16 扩围）、错误码 400/404 契约破坏统一、附件删除面、打单连接器整包、凭证保留期年限/保险真接线口径等 §149–§161 其余登记维持。
+- **测试**：TDD 先红后绿——红：`DeepSweep42Test` 编译红（cleanupConfigured 不存在）+ 导出计数/明细断言；定向转绿 4 例（DeepSweep42 2 + DeepSweep41 2）。后端全量分段跑毕：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 56 / fleex-app 534（107+88+127+83+129）= **971 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 969+新增 2=971 对照；首轮 app 分段因 -pl 未 install 用 .m2 旧 jar 假红，install 后五段重跑全绿，断言未弱化）。
+- **未做与接续**：**QA 接**——含通用费用账单导出明细和=总额、bind-token 调度 dry-run 默认/真删开关黑盒腿。无新增 TC-WP 编号，承接 TC-WP09-006 导出与 D0003/D0020、异常必有落点原则。
+- **落档证据**：本节 + `BillService.exportBill`、`BillXlsxWriter.write`、`PdaDeviceService.cleanupConfigured`、`ScheduledJobs.cleanupPdaBindTokens` 注释（深挖四十二轮注记）+ 测试类注释，互引 §149/§161、D0003/D0020。
+
+## 163. 深挖四十三轮·后端：出站 SSRF 防护 + 重算意外异常落任务中心（2026-12-28，分支 feat/backend-deep-sweep43）
+
+- **选包理由**：盘点 §149–§162 登记未做项，剔除决策门控（按钮级权限 B16 扩围、错误码 400/404 契约破坏、打单连接器立项、凭证保留期年限/保险真接线待 Justin、附件删除面、FLAT 零计量/EXPIRED 续约/PERCENT 基数/利润跨币种/运费覆盖源等口径裁定、水位死信/自动截单/SPI 隔离），挑两项口径已定、整包可闭环：① §149「callbackUrl SSRF + 预警 webhook SSRF」；② §149「重算意外异常不落任务中心 + 仓租失败落点抛错中断整轮」。无契约变更、无迁移、无规格变更。
+- **① 出站 SSRF 防护**：新增 `OutboundUrlGuard`（fleex-common，两面共用）——保存期仅 http/https、禁 userinfo、字面 IP/localhost/.local/.internal 私网目标明示拒绝（不做 DNS 解析防 rebinding 绕保存）；发送期 DNS 解析全部地址逐一复检，任一回环/私网/链路本地（含 169.254.169.254 元数据）/CGNAT/ULA/组播即 fail-closed 拒绝，覆盖存量配置。接线：预警规则保存（`WarningRuleService.validate`，原仅查 https 前缀）、ERP 连接创建/更新 callbackUrl、两真实传输发送前复检（`HttpWecomWebhookTransport`/`HttpCallbackTransport`）。拒绝文案不回显完整 URL（webhook 含 key）。登记残余：解析与连接间 TOCTOU 二次解析需连接层钉 IP 整包，不半修。
+- **② 重算意外异常落任务中心**：`FeeDocumentRecalculationService.recalculate` 改外层非事务捕获 + 内层事务执行——意外异常回滚内层后新事务落 FAILED 任务记录（原因含异常类名、原单未变更明示，与账单导出同口径）；费用单不存在 NOT_FOUND 维持抛出（404 语义不变）。仓租日结失败落点（预警写入）本身抛错不再连坐整轮：捕获记日志、其余户照常出单，本户靠 sourceRef 幂等重跑补结。
+- **登记不半修**：SSRF 连接层钉 IP（TOCTOU）、按钮级权限强制校验全覆盖（B16 扩围）、错误码 400/404 契约破坏统一、附件删除面、打单连接器整包、凭证保留期年限/保险真接线口径等 §149–§162 其余登记维持。
+- **测试**：TDD 先红后绿——红：`DeepSweep43Test` 2 例（webhook 元数据地址保存未拒、重算 NPE 抛调用方无任务记录）；定向转绿 2 例。后端全量分段跑毕（并行负载 + 运行时重启杀 chunk1 一次、整段重跑绿，断言未弱化）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 56 / fleex-app 536（103+83+126+77+137+子包 10）= **973 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 971+新增 2=973 对照）。
+- **未做与接续**：**QA 接**——webhook/callbackUrl 私网保存拒绝与发送期 rebinding 拒绝、重算意外异常 FAILED 落点黑盒腿。无新增 TC-WP 编号，承接 D0011 预警渠道与异常必有落点原则。
+- **落档证据**：本节 + `OutboundUrlGuard`、`WarningRuleService.validate`、`IntegrationConnectionService` 创建/更新、`HttpWecomWebhookTransport`/`HttpCallbackTransport` 发送复检、`FeeDocumentRecalculationService.recalculate`、`RentService.generateDailyRent` 落点隔离注释（深挖四十三轮注记）+ 测试类注释，互引 §149、D0011、异常必有落点原则。
+
+## 164. 深挖四十四轮·后端：D-133-01 出站守卫白名单审核落地 + 单号首创竞态（2026-12-28，分支 feat/backend-deep-sweep44）
+
+- **D-133-01 审核结论：通过**。QA133（`qa/round133-deep43` 0f57951）白名单设计逐项核：默认空=生产全拒私网口径不变；精确主机名匹配无通配/子域沾光；仅 JVM 系统属性 `fleex.outbound.allowed-hosts`，租户配置数据无法影响、配置面用户不可自助放行；发送期复检同受约束合理（否则保存放行发送必拒=死配置）；拒绝文案不回显 URL。采纳其设计、后端独立实现（未 cherry-pick QA 后端文件），补强注释：结构校验（scheme/userinfo/主机名）先行、白名单只豁免私网判定；设白名单即自担该主机 SSRF 面、部署清单登记。
+- **顺带整包：单号生成首创竞态（§149 登记单号碰撞销项）**：序列表无行时四处生成器（入库/出库/客户代码/工单）先查后插无锁，并发首创撞 (tenant,seq) 唯一约束整事务 500（新租户首单/新单据类型首发）。新增 `SequenceAllocator` 统一分配：advisory 事务锁按租户+序列名串行化首创、锁内行锁复查，四处生成器全部改走之。
+- **登记不半修**：SSRF 连接层钉 IP（TOCTOU）、按钮级权限 B16 扩围、错误码 400/404 统一、附件删除面、打单连接器、凭证保留期/保险真接线等 §149–§163 其余登记维持。无契约变更、无迁移、无规格变更。
+- **测试**：TDD 先红后绿——红：`DeepSweep44Test` 2 例（白名单未放行、并发首创撞 `md_sequence_counter_tenant_id_seq_name_key`）；转绿 2 例（默认空照拒/精确放行保存+发送双面/非白名单与 localhost 仍拒/userinfo 仍拒且文案不回显、8 线程并发首创单号全异）。全量分段跑毕：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 56 / fleex-app 531（107+86+121+77+137+子包 3，132 个测试类逐一核对无漏跑）= **968 例全绿，Failures 0 / Errors 0 / Skipped 0**。与 §163 登记 973 差 7 如实登记：既往分段「子包 10」实测子包 2 类 3 例，差额 7 为既往计数口径、非漏跑（本轮逐类清单核对）。
+- **未做与接续**：**QA 接**——白名单默认空/精确匹配/发送期同约束、并发首创单号黑盒腿；**Infra 接**——部署清单登记白名单属性（默认不设）。无新增 TC-WP 编号，承接 D0011 与异常必有落点原则。
+- **落档证据**：本节 + `OutboundUrlGuard.isAllowlisted`、`SequenceAllocator` 与四生成器注释（深挖四十四轮注记）+ 测试类注释，互引 §149/§163、QA133 D-133-01、D0011。

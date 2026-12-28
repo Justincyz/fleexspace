@@ -1,8 +1,10 @@
 # 菜单目录种子：三端菜单树 + 菜单↔权限目录对应（权威源，前端本地 menu-catalog.ts 自此退役为消费方）。
 # 基线 = 2026-12-09 自前端 packages/shared/src/mock.ts（OMP_MENUS/OMS_MENUS/WMS_MENUS）与
-# menu-catalog.ts（MENU_CATALOG_CODES）机械提取逐项对齐：菜单节点 OMP 62 / WMS 55 / OMS 45 = 162，
-# 页内入口键 3（均属 OMP），合计 165 条；与前端基线的逐项比对由 fleex-app 测试
+# menu-catalog.ts（MENU_CATALOG_CODES）机械提取逐项对齐：菜单节点 OMP 63 / WMS 55 / OMS 45 = 163，
+# 页内入口键 3（均属 OMP），合计 166 条；与前端基线的逐项比对由 fleex-app 测试
 # MenuCatalogBaselineTest 以夹具 menu-catalog-frontend-baseline.tsv 固化（任一侧变更须同步另一侧）。
+# 深挖三十九轮增量：OMP 系统设置尾插 PDA设备管理菜单行（omp.system.pda-devices ↔ OMP-7.12，
+# 路径沿现行路由 /tools/pda-devices，非套餐锁定；前端 mock.ts/menu-catalog.ts 同步）。
 # 格式：end<TAB>kind<TAB>menuCode<TAB>parentMenuCode<TAB>title<TAB>path<TAB>placement<TAB>locked<TAB>catalogCode
 #   kind：MENU = 菜单节点（parentMenuCode 空 = 一级）；PAGE_ENTRY = 页内入口型页面键（非菜单节点，无 title/path）。
 #   placement：空 = 左侧菜单（缺省）；topbar = 顶栏入口（WMS 设置）。
@@ -67,6 +69,7 @@ OMP	MENU	omp.system.alert-settings	omp.system	预警设置	/system/alert-setting
 OMP	MENU	omp.system.alert-messages	omp.system	预警消息	/system/alert-messages			OMP-7.8
 OMP	MENU	omp.system.payment-accounts	omp.system	收款账号	/system/payment-accounts			OMP-7.10
 OMP	MENU	omp.system.exchange-rates	omp.system	汇率管理	/system/exchange-rates			OMP-7.11
+OMP	MENU	omp.system.pda-devices	omp.system	PDA设备管理	/tools/pda-devices			OMP-7.12
 OMP	MENU	omp.tools		工具模块				OMP-11
 OMP	MENU	omp.tools.trial	omp.tools	费用试算	/tools/trial			OMP-11.2
 OMP	MENU	omp.tools.push-records	omp.tools	接口推送记录	/tools/push-records			OMP-11.7

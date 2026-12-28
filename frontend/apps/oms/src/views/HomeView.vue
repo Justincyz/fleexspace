@@ -5,6 +5,10 @@ import {
   ApiError,
   balanceWarningState,
   sharedLocalAnnouncementStore,
+  announcementAttachmentSummaryText,
+  getOmsAnnouncementAttachmentSummary,
+  mockAnnouncementAttachmentSummary,
+  type AnnouncementAttachmentSummary,
   downloadOmsAnnouncementAttachment,
   downloadOmsAnnouncementAttachmentLocal,
   balanceWarningStateForRows,
@@ -215,6 +219,8 @@ function resetRange() {
 const announcements = ref<OmsAnnouncementRecord[]>([])
 const announcementsError = ref('')
 const announcementAttachmentError = ref('')
+// 深挖三十九轮：公告附件 summary 容量呈现（契约 OMS v1.0.45，account 定界）
+const announcementAttachmentSummaries = ref<Record<number, AnnouncementAttachmentSummary>>({})
 // mock 公告仓单例（深挖三十轮）：与壳层弹窗同仓；跨 SPA 不可见为 mock 限制
 const mockAnnouncementStore = sharedLocalAnnouncementStore()
 const mockAttachmentStore = mockAnnouncementStore.attachments
@@ -234,6 +240,20 @@ async function loadAnnouncements() {
         customerId == null ? [] : listOmsAnnouncementsLocal(mockAnnouncementStore.rows, customerId)
     }
     if (!isCurrentLoadAnnouncements()) return
+    // 附件容量汇总：仅有附件的公告回读（real 定界同下载，失败原文落附件错误区）
+    const summaries: Record<number, AnnouncementAttachmentSummary> = {}
+    for (const item of announcements.value) {
+      if (!item.attachments.length) continue
+      summaries[item.id] = realMode
+        ? await getOmsAnnouncementAttachmentSummary(
+            getApiClient(),
+            session.result?.profile.account ?? '',
+            item.id,
+          )
+        : mockAnnouncementAttachmentSummary(item.attachments)
+    }
+    if (!isCurrentLoadAnnouncements()) return
+    announcementAttachmentSummaries.value = summaries
   } catch (error) {
     if (!isCurrentLoadAnnouncements()) return
     announcementsError.value = pageErrorText(error)
@@ -537,6 +557,13 @@ watch(
         <!-- 公告正文为运营录入的富文本 HTML，按原文呈现（OmsAnnouncementView 展示字段） -->
         <!-- eslint-disable-next-line vue/no-v-html -- D0019 B13：正文经白名单消毒后渲染 -->
         <div class="announcement-content" v-html="sanitizeAnnouncementHtml(item.contentHtml)" />
+        <p
+          v-if="announcementAttachmentSummaries[item.id]"
+          class="note"
+          :data-testid="`oms-home-announcement-attachment-summary-${item.id}`"
+        >
+          {{ announcementAttachmentSummaryText(announcementAttachmentSummaries[item.id]) }}
+        </p>
         <ul v-if="item.attachments.length" class="announcement-attachments">
           <li v-for="att in item.attachments" :key="att.id" class="announcement-attachment-item">
             <span>附件：{{ att.fileName }}（{{ formatAttachmentSize(att.sizeBytes) }}）</span>

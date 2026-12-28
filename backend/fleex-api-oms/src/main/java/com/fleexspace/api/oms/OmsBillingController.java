@@ -210,6 +210,14 @@ public class OmsBillingController {
                 .stream().map(VoucherDto::of).toList());
     }
 
+    /** OMS 凭证容量汇总（深挖四十轮，与公告附件 summary 同形，他客户 404）。 */
+    @GetMapping("/recharges/{id}/voucher/summary")
+    public ApiResponse<RechargeVoucherService.Summary> voucherSummary(
+            @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+            @RequestParam String account) {
+        return ApiResponse.ok(rechargeVoucherService.summaryForOms(tenantId, account, id));
+    }
+
     /** OMS 凭证下载代理：本客户 + READY，他客户/隔离统一 404。 */
     @GetMapping("/recharges/{id}/voucher/{attachmentId}/download")
     public ResponseEntity<InputStreamResource> downloadVoucher(

@@ -158,6 +158,38 @@ public class AnnouncementAttachmentService {
                 .collect(Collectors.groupingBy(AnnouncementAttachment::getAnnouncementId));
     }
 
+    /** 附件容量汇总（深挖三十九轮，与工单附件 summary 同形）：前端呈现
+     * 上传进度/剩余名额的真实上限来源，不臆造。 */
+    public record Summary(long count, long totalSizeBytes, int maxCount,
+                          long maxFileSizeBytes, int remainingCount) {
+    }
+
+    private Summary summarize(List<AnnouncementAttachment> attachments) {
+        long total = attachments.stream().mapToLong(AnnouncementAttachment::getSizeBytes).sum();
+        int remaining = Math.max(0, AnnouncementService.ATTACHMENT_MAX_COUNT - attachments.size());
+        return new Summary(attachments.size(), total, AnnouncementService.ATTACHMENT_MAX_COUNT,
+                AnnouncementService.ATTACHMENT_MAX_BYTES, remaining);
+    }
+
+    /** OMP 汇总：公告须属本租户（他租户统一 404），口径同 OMP 清单。 */
+    @Transactional(readOnly = true)
+    public Summary summaryForOmp(Long tenantId, Long announcementId) {
+        getAnnouncement(tenantId, announcementId);
+        return summarize(listForOmp(tenantId, announcementId));
+    }
+
+    /** OMS 汇总：已发布 + 受众可见才可见，不可见统一 404（同下载定界）。 */
+    @Transactional(readOnly = true)
+    public Summary summaryForOms(Long tenantId, String account, Long announcementId) {
+        OmsAccount acc = omsAccountService.getAccount(tenantId, account);
+        announcementRepository.findByTenantIdAndId(tenantId, announcementId)
+                .filter(a -> a.getStatus() == Announcement.Status.PUBLISHED
+                        && (a.getAudience() == Announcement.Audience.ALL
+                        || a.getTargetCustomerIds().contains(acc.getCustomerId())))
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "公告不存在: " + announcementId));
+        return summarize(listForOms(tenantId, announcementId));
+    }
+
     // ---------- 上传 / 移除（草稿期） ----------
 
     /**

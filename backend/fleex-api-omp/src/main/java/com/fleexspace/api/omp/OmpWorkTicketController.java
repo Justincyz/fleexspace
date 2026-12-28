@@ -4,6 +4,8 @@ import com.fleexspace.api.omp.service.OmpActorResolver;
 import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.masterdata.domain.WorkTicket;
 import com.fleexspace.masterdata.domain.WorkTicketReply;
+import com.fleexspace.masterdata.domain.WorkTicketAttachment;
+import com.fleexspace.masterdata.service.WorkTicketAttachmentService;
 import com.fleexspace.masterdata.service.WorkTicketService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -25,11 +27,14 @@ import org.springframework.web.bind.annotation.RestController;
 public class OmpWorkTicketController {
 
     private final WorkTicketService ticketService;
+    private final WorkTicketAttachmentService attachmentService;
     private final OmpActorResolver actorResolver;
 
     public OmpWorkTicketController(WorkTicketService ticketService,
+                                   WorkTicketAttachmentService attachmentService,
                                    OmpActorResolver actorResolver) {
         this.ticketService = ticketService;
+        this.attachmentService = attachmentService;
         this.actorResolver = actorResolver;
     }
 
@@ -106,5 +111,70 @@ public class OmpWorkTicketController {
         String operator = actorResolver.resolve(tenantId, authorization).account();
         return ApiResponse.ok(ticketService.transition(tenantId, id, req.status(),
                 req.resolution(), "OMP", operator));
+    }
+
+    /** 工单附件上传（深挖三十七轮）：监管面，非终态工单，同公告附件口径。 */
+    @PostMapping(value = "/{id}/attachments",
+            consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<WorkTicketAttachment> uploadAttachment(
+            @RequestHeader("X-Tenant-Id") Long tenantId,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @PathVariable Long id,
+            @org.springframework.web.bind.annotation.RequestPart("file")
+            org.springframework.web.multipart.MultipartFile file) throws java.io.IOException {
+        if (file == null || file.isEmpty()) {
+            throw new com.fleexspace.common.error.BizException(
+                    com.fleexspace.common.error.ErrorCode.VALIDATION_FAILED, "工单附件文件为空");
+        }
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return ApiResponse.ok(attachmentService.upload(tenantId,
+                WorkTicketAttachmentService.Scope.OMP, operator, null, id,
+                file.getOriginalFilename(), file.getInputStream()));
+    }
+
+    @GetMapping("/{id}/attachments")
+    public ApiResponse<java.util.List<WorkTicketAttachment>> attachments(
+            @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id) {
+        return ApiResponse.ok(attachmentService.list(tenantId,
+                WorkTicketAttachmentService.Scope.OMP, null, null, id));
+    }
+
+    /** 工单附件容量汇总（深挖三十八轮）：份数/总字节/上限/剩余，呈现不臆造。 */
+    @GetMapping("/{id}/attachments/summary")
+    public ApiResponse<WorkTicketAttachmentService.Summary> attachmentSummary(
+            @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id) {
+        return ApiResponse.ok(attachmentService.summary(tenantId,
+                WorkTicketAttachmentService.Scope.OMP, null, null, id));
+    }
+
+    /** 工单附件下载代理：监管面 + READY，隔离 404。 */
+    @GetMapping("/{id}/attachments/{attachmentId}/download")
+    public org.springframework.http.ResponseEntity<org.springframework.core.io.InputStreamResource>
+    downloadAttachment(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+                       @PathVariable Long attachmentId,
+                       @RequestHeader(value = "Authorization", required = false)
+                       String authorization) {
+        String operator = actorResolver.resolve(tenantId, authorization).account();
+        return attachmentDownloadResponse(attachmentService.download(tenantId,
+                WorkTicketAttachmentService.Scope.OMP, operator, null, id, attachmentId));
+    }
+
+    static org.springframework.http.ResponseEntity<org.springframework.core.io.InputStreamResource>
+    attachmentDownloadResponse(WorkTicketAttachmentService.Download download) {
+        org.springframework.http.ContentDisposition disposition =
+                org.springframework.http.ContentDisposition.attachment()
+                        .filename(download.fileName(), java.nio.charset.StandardCharsets.UTF_8)
+                        .build();
+        return org.springframework.http.ResponseEntity.ok()
+                .header(org.springframework.http.HttpHeaders.CONTENT_DISPOSITION,
+                        disposition.toString())
+                .header("X-Content-Type-Options", "nosniff")
+                .header(org.springframework.http.HttpHeaders.CACHE_CONTROL, "private, no-store")
+                .contentType(org.springframework.http.MediaType.parseMediaType(
+                        download.contentType() == null
+                                ? org.springframework.http.MediaType.APPLICATION_OCTET_STREAM_VALUE
+                                : download.contentType()))
+                .contentLength(download.sizeBytes())
+                .body(new org.springframework.core.io.InputStreamResource(download.body()));
     }
 }

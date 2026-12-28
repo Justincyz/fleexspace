@@ -2,6 +2,7 @@ package com.fleexspace.integration.service;
 
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.common.security.OutboundUrlGuard;
 import com.fleexspace.integration.canonical.IntegrationCanonical;
 import com.fleexspace.integration.domain.IntegrationConnection;
 import com.fleexspace.integration.domain.IntegrationConnectionWarehouse;
@@ -96,6 +97,8 @@ public class IntegrationConnectionService {
         conn.setSourceSystemCode(cmd.sourceSystemCode().trim());
         conn.setEnvironment(env);
         conn.setDirectRelease(cmd.directRelease());
+        // 深挖四十三轮（§149 登记 callbackUrl SSRF）：保存期拒私网字面目标，发送期 DNS 复检
+        OutboundUrlGuard.assertConfigurable(cmd.callbackUrl(), "callbackUrl");
         conn.setCallbackUrl(blankToNull(cmd.callbackUrl()));
         conn.setRemark(cmd.remark());
         conn.setCapabilityJson(capabilityJson());
@@ -267,6 +270,7 @@ public class IntegrationConnectionService {
             conn.setDirectRelease(directRelease);
         }
         if (callbackUrl != null) {
+            OutboundUrlGuard.assertConfigurable(callbackUrl, "callbackUrl");
             conn.setCallbackUrl(blankToNull(callbackUrl));
         }
         if (warehouseIds != null) {

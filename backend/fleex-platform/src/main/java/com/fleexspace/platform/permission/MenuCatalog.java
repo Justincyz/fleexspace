@@ -20,9 +20,9 @@ import java.util.Set;
  * <p>背景：前端此前以本地 {@code menu-catalog.ts} 维护对应表（MENU_CATALOG_CODES），
  * 靠完备性断言与权限树清单人工对齐；本目录把映射收归后端权威——种子文件
  * {@code menu-catalog.tsv} 由前端基线（mock.ts 三端菜单树 + menu-catalog.ts 对应表）
- * 于 2026-12-09 机械提取逐项对齐：菜单节点 OMP 62 / WMS 55 / OMS 45 = 162，
+ * 于 2026-12-09 机械提取逐项对齐：菜单节点 OMP 63 / WMS 55 / OMS 45 = 163（深挖三十九轮尾插 PDA设备管理 ↔ OMP-7.12），
  * 页内入口键 3（均属 OMP：审计日志 / 预警消息队列 / 来源平台维护，非菜单节点、
- * 经页内入口进入），合计 165 条。与前端基线的逐项比对由 fleex-app 测试
+ * 经页内入口进入），合计 166 条。与前端基线的逐项比对由 fleex-app 测试
  * {@code MenuCatalogBaselineTest} 以夹具固化，任一侧变更须同步另一侧。
  *
  * <p>节点字段以前端现行目录为准绳：菜单码（语义码，如 {@code omp.customer.list}）、

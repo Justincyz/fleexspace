@@ -37,7 +37,8 @@ public class AttachmentCapacityService {
 
     public record CapacityStatus(long tenantId, long usedBytes, long limitBytes,
                                  long warnBytes, double usageRatio, String level,
-                                 boolean uploadBlocked) {
+                                 boolean uploadBlocked,
+                                 java.util.Map<String, Long> breakdownBytes) {
     }
 
     public record PatrolResult(long tenantId, long usedBytes, long limitBytes,
@@ -72,9 +73,17 @@ public class AttachmentCapacityService {
 
     @Transactional(readOnly = true)
     public CapacityStatus status(Long tenantId) {
-        long used = usedBytes(tenantId);
+        // 深挖四十轮：分项下发（announcement + 各贡献者），分项和恒等于
+        // usedBytes——运营呈现不再只能解析巡检审计字符串。
+        java.util.Map<String, Long> breakdown = new java.util.LinkedHashMap<>();
+        Long sum = attachmentRepository.sumStoredBytesByTenantId(tenantId);
+        breakdown.put("announcement", sum == null ? 0 : sum);
+        for (AttachmentCapacityContributor contributor : contributors) {
+            breakdown.put(contributor.name(), contributor.usedBytes(tenantId));
+        }
+        long used = breakdown.values().stream().mapToLong(Long::longValue).sum();
         return new CapacityStatus(tenantId, used, limitBytes, warnBytes(),
-                ratio(used), levelOf(used).name(), used >= limitBytes);
+                ratio(used), levelOf(used).name(), used >= limitBytes, breakdown);
     }
 
     /** 上传预检：已达上限直接拒收，不落对象。 */

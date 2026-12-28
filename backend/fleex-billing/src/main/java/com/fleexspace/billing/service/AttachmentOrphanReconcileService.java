@@ -1,6 +1,7 @@
 package com.fleexspace.billing.service;
 
 import com.fleexspace.billing.repo.RechargeVoucherAttachmentRepository;
+import com.fleexspace.masterdata.repo.WorkTicketAttachmentRepository;
 import com.fleexspace.platform.repo.AnnouncementAttachmentRepository;
 import com.fleexspace.platform.service.attachment.AnnouncementAttachmentStorage;
 import org.slf4j.Logger;
@@ -20,7 +21,7 @@ import java.util.Set;
 /**
  * 附件卷孤儿文件对账清理（深挖二十三轮，§146 登记「凭证孤儿文件对账」）。
  *
- * <p>两类附件（公告/充值凭证）共用同一存储根、键空间全局，故对账是全局
+ * <p>三类附件（公告/充值凭证/工单，深挖三十七轮工单附件入活引用集）共用同一存储根、键空间全局，故对账是全局
  * 任务而非逐租户巡检（逐租户视角会把别租户文件误判孤儿）；容量巡检只算
  * DB 字节，孤儿文件填满盘时仍报 NORMAL，本服务补文件系统侧对账。
  * 放 fleex-billing 因其同时可见公告附件表（platform）与凭证表（billing）。
@@ -44,11 +45,13 @@ public class AttachmentOrphanReconcileService {
     public record Result(boolean dryRun, long scannedObjects, long orphanObjects,
                          long orphanBytes, long freshOrphansKept, long deletedObjects,
                          long deletedBytes, long missingAnnouncementFiles,
-                         long missingVoucherFiles, long unknownObjects) {
+                         long missingVoucherFiles, long missingTicketFiles,
+                         long unknownObjects) {
     }
 
     private final AnnouncementAttachmentRepository announcementAttachmentRepository;
     private final RechargeVoucherAttachmentRepository voucherRepository;
+    private final WorkTicketAttachmentRepository ticketAttachmentRepository;
     private final AnnouncementAttachmentStorage storage;
     private final boolean configuredDryRun;
     private final Duration configuredGrace;
@@ -57,6 +60,7 @@ public class AttachmentOrphanReconcileService {
     public AttachmentOrphanReconcileService(
             AnnouncementAttachmentRepository announcementAttachmentRepository,
             RechargeVoucherAttachmentRepository voucherRepository,
+            WorkTicketAttachmentRepository ticketAttachmentRepository,
             AnnouncementAttachmentStorage storage,
             @Value("${fleex.announcement.attachment.orphan-reconcile.dry-run:true}")
             boolean dryRun,
@@ -66,6 +70,7 @@ public class AttachmentOrphanReconcileService {
             int maxDeletesPerRun) {
         this.announcementAttachmentRepository = announcementAttachmentRepository;
         this.voucherRepository = voucherRepository;
+        this.ticketAttachmentRepository = ticketAttachmentRepository;
         this.storage = storage;
         this.configuredDryRun = dryRun;
         this.configuredGrace = Duration.ofHours(Math.max(1, graceHours));
@@ -88,8 +93,10 @@ public class AttachmentOrphanReconcileService {
         Set<String> announcementKeys =
                 new HashSet<>(announcementAttachmentRepository.findLiveStorageKeys());
         Set<String> voucherKeys = new HashSet<>(voucherRepository.findLiveStorageKeys());
+        Set<String> ticketKeys = new HashSet<>(ticketAttachmentRepository.findLiveStorageKeys());
         Set<String> liveKeys = new HashSet<>(announcementKeys);
         liveKeys.addAll(voucherKeys);
+        liveKeys.addAll(ticketKeys);
 
         Instant cutoff = Instant.now().minus(grace);
         Set<String> presentKeys = new HashSet<>();
@@ -129,6 +136,8 @@ public class AttachmentOrphanReconcileService {
                 .filter(k -> !presentKeys.contains(k)).count();
         long missingVoucher = voucherKeys.stream()
                 .filter(k -> !presentKeys.contains(k)).count();
+        long missingTicket = ticketKeys.stream()
+                .filter(k -> !presentKeys.contains(k)).count();
 
         long deleted = 0;
         long deletedBytes = 0;
@@ -137,6 +146,7 @@ public class AttachmentOrphanReconcileService {
             Set<String> liveNow = new HashSet<>(
                     announcementAttachmentRepository.findLiveStorageKeys());
             liveNow.addAll(voucherRepository.findLiveStorageKeys());
+            liveNow.addAll(ticketAttachmentRepository.findLiveStorageKeys());
             for (var obj : deletable) {
                 if (deleted >= maxDeletesPerRun) {
                     break;
@@ -155,12 +165,12 @@ public class AttachmentOrphanReconcileService {
             }
         }
         Result result = new Result(dryRun, objects.size(), orphanObjects, orphanBytes,
-                freshKept, deleted, deletedBytes, missingAnnouncement, missingVoucher, unknown);
+                freshKept, deleted, deletedBytes, missingAnnouncement, missingVoucher, missingTicket, unknown);
         log.info("附件孤儿对账 operator={} dryRun={} scanned={} orphans={} orphanBytes={} "
                         + "freshKept={} deleted={} deletedBytes={} missingAnnouncement={} "
-                        + "missingVoucher={} unknown={}",
+                        + "missingVoucher={} missingTicket={} unknown={}",
                 operator, dryRun, result.scannedObjects(), orphanObjects, orphanBytes,
-                freshKept, deleted, deletedBytes, missingAnnouncement, missingVoucher, unknown);
+                freshKept, deleted, deletedBytes, missingAnnouncement, missingVoucher, missingTicket, unknown);
         return result;
     }
 }

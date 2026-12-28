@@ -1,5 +1,6 @@
 package com.fleexspace.platform.service;
 
+import com.fleexspace.common.security.OutboundUrlGuard;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -23,6 +24,8 @@ public class HttpWecomWebhookTransport implements WecomWebhookTransport {
 
     @Override
     public String post(String webhookUrl, String jsonBody) {
+        // 深挖四十三轮：发送期 DNS 复检防 rebinding（存量规则亦覆盖）
+        OutboundUrlGuard.assertResolvablePublic(webhookUrl, "webhook 地址");
         HttpRequest request = HttpRequest.newBuilder(URI.create(webhookUrl))
                 .timeout(Duration.ofSeconds(10))
                 .header("Content-Type", "application/json; charset=utf-8")

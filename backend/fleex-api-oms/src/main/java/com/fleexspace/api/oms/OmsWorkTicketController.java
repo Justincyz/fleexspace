@@ -2,6 +2,8 @@ package com.fleexspace.api.oms;
 
 import com.fleexspace.common.api.ApiResponse;
 import com.fleexspace.masterdata.domain.WorkTicket;
+import com.fleexspace.masterdata.domain.WorkTicketAttachment;
+import com.fleexspace.masterdata.service.WorkTicketAttachmentService;
 import com.fleexspace.masterdata.service.WorkTicketService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -23,9 +25,12 @@ import org.springframework.web.bind.annotation.RestController;
 public class OmsWorkTicketController {
 
     private final WorkTicketService ticketService;
+    private final WorkTicketAttachmentService attachmentService;
 
-    public OmsWorkTicketController(WorkTicketService ticketService) {
+    public OmsWorkTicketController(WorkTicketService ticketService,
+                                   WorkTicketAttachmentService attachmentService) {
         this.ticketService = ticketService;
+        this.attachmentService = attachmentService;
     }
 
     public record CreateTicketRequest(Long warehouseId, WorkTicket.Category category,
@@ -70,9 +75,84 @@ public class OmsWorkTicketController {
         return ApiResponse.ok(ticketService.replyForCustomer(tenantId, account, id, req.content()));
     }
 
+    public record RatingRequest(Integer score, String comment) {
+    }
+
+    /** 满意度评价（深挖三十七轮）：已解决/已关闭工单一次评价 1~5 分，定版不可改。 */
+    @PostMapping("/{id}/rating")
+    public ApiResponse<WorkTicket> rating(@RequestHeader("X-Tenant-Id") Long tenantId,
+                                          @RequestParam String account, @PathVariable Long id,
+                                          @Valid @RequestBody RatingRequest req) {
+        return ApiResponse.ok(ticketService.rateForCustomer(tenantId, account, id,
+                req.score(), req.comment()));
+    }
+
+    /** 工单附件上传（深挖三十七轮，同公告附件口径）：本客户非终态工单，multipart
+     * 单文件流式 ≤10MB + 文件头校验 + ClamAV fail-closed；他客户单 404。单单最多 10 份。 */
+    @PostMapping(value = "/{id}/attachments",
+            consumes = org.springframework.http.MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<WorkTicketAttachment> uploadAttachment(
+            @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+            @RequestParam String account,
+            @org.springframework.web.bind.annotation.RequestPart("file")
+            org.springframework.web.multipart.MultipartFile file) throws java.io.IOException {
+        if (file == null || file.isEmpty()) {
+            throw new com.fleexspace.common.error.BizException(
+                    com.fleexspace.common.error.ErrorCode.VALIDATION_FAILED, "工单附件文件为空");
+        }
+        return ApiResponse.ok(attachmentService.upload(tenantId,
+                WorkTicketAttachmentService.Scope.OMS, account, null, id,
+                file.getOriginalFilename(), file.getInputStream()));
+    }
+
+    @GetMapping("/{id}/attachments")
+    public ApiResponse<java.util.List<WorkTicketAttachment>> attachments(
+            @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+            @RequestParam String account) {
+        return ApiResponse.ok(attachmentService.list(tenantId,
+                WorkTicketAttachmentService.Scope.OMS, account, null, id));
+    }
+
+    /** 工单附件容量汇总（深挖三十八轮）：本客户定界，他客户 404。 */
+    @GetMapping("/{id}/attachments/summary")
+    public ApiResponse<WorkTicketAttachmentService.Summary> attachmentSummary(
+            @RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+            @RequestParam String account) {
+        return ApiResponse.ok(attachmentService.summary(tenantId,
+                WorkTicketAttachmentService.Scope.OMS, account, null, id));
+    }
+
+    /** 工单附件下载代理：本客户 + READY，他客户/隔离统一 404。 */
+    @GetMapping("/{id}/attachments/{attachmentId}/download")
+    public org.springframework.http.ResponseEntity<org.springframework.core.io.InputStreamResource>
+    downloadAttachment(@RequestHeader("X-Tenant-Id") Long tenantId, @PathVariable Long id,
+                       @PathVariable Long attachmentId, @RequestParam String account) {
+        return attachmentDownloadResponse(attachmentService.download(tenantId,
+                WorkTicketAttachmentService.Scope.OMS, account, null, id, attachmentId));
+    }
+
     @PostMapping("/{id}/close")
     public ApiResponse<WorkTicket> close(@RequestHeader("X-Tenant-Id") Long tenantId,
                                          @RequestParam String account, @PathVariable Long id) {
         return ApiResponse.ok(ticketService.closeForCustomer(tenantId, account, id));
+    }
+
+    static org.springframework.http.ResponseEntity<org.springframework.core.io.InputStreamResource>
+    attachmentDownloadResponse(WorkTicketAttachmentService.Download download) {
+        org.springframework.http.ContentDisposition disposition =
+                org.springframework.http.ContentDisposition.attachment()
+                        .filename(download.fileName(), java.nio.charset.StandardCharsets.UTF_8)
+                        .build();
+        return org.springframework.http.ResponseEntity.ok()
+                .header(org.springframework.http.HttpHeaders.CONTENT_DISPOSITION,
+                        disposition.toString())
+                .header("X-Content-Type-Options", "nosniff")
+                .header(org.springframework.http.HttpHeaders.CACHE_CONTROL, "private, no-store")
+                .contentType(org.springframework.http.MediaType.parseMediaType(
+                        download.contentType() == null
+                                ? org.springframework.http.MediaType.APPLICATION_OCTET_STREAM_VALUE
+                                : download.contentType()))
+                .contentLength(download.sizeBytes())
+                .body(new org.springframework.core.io.InputStreamResource(download.body()));
     }
 }

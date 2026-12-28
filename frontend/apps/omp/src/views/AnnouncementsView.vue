@@ -11,6 +11,10 @@ import {
   ATTACHMENT_CAPACITY_LEVEL_LABELS,
   ATTACHMENT_CAPACITY_LEVEL_TAG_TYPES,
   announcementAttachmentFromDto,
+  announcementAttachmentSummaryText,
+  getOmpAnnouncementAttachmentSummary,
+  mockAnnouncementAttachmentSummary,
+  type AnnouncementAttachmentSummary,
   attachmentCapacityErrorHint,
   attachmentCapacityLocal,
   sharedLocalRechargeVoucherStore,
@@ -236,7 +240,16 @@ async function loadCapacity() {
     return
   }
   try {
-    capacity.value = await getOmpAttachmentCapacity(getApiClient())
+    const dto = await getOmpAttachmentCapacity(getApiClient())
+    // 深挖四十轮：breakdownBytes 分项映射（公告/凭证/工单，和=usedBytes）
+    capacity.value = dto.breakdownBytes
+      ? {
+          ...dto,
+          announcementBytes: dto.breakdownBytes.announcement,
+          voucherBytes: dto.breakdownBytes.voucher,
+          ticketBytes: dto.breakdownBytes.ticket,
+        }
+      : dto
     if (!isCurrentLoadCapacity()) return
   } catch (error) {
     if (!isCurrentLoadCapacity()) return
@@ -290,15 +303,25 @@ onMounted(() => {
 const detailVisible = ref(false)
 const detailRow = ref<AnnouncementRecord | null>(null)
 const detailError = ref('')
+// 深挖三十九轮：公告附件 summary 容量呈现（契约 OMP v1.0.64）
+const detailAttachmentSummary = ref<AnnouncementAttachmentSummary | null>(null)
 
 async function openDetail(row: AnnouncementRecord) {
   const isCurrentOpenDetail = openDetailSeq.begin() // 深挖三十一轮序号：后发使先发失效，迟到响应不回写
   detailError.value = ''
   detailRow.value = row
+  detailAttachmentSummary.value = realMode
+    ? null
+    : mockAnnouncementAttachmentSummary(row.attachments)
   detailVisible.value = true
   if (!realMode) return
   try {
     detailRow.value = announcementFromDto(await getOmpAnnouncement(getApiClient(), row.id))
+    if (!isCurrentOpenDetail()) return
+    detailAttachmentSummary.value = await getOmpAnnouncementAttachmentSummary(
+      getApiClient(),
+      row.id,
+    )
     if (!isCurrentOpenDetail()) return
   } catch (error) {
     if (!isCurrentOpenDetail()) return
@@ -727,7 +750,7 @@ function statusTagType(status: AnnouncementStatusCode): 'info' | 'success' | 'wa
     </header>
 
     <div v-if="capacity" class="capacity-panel" data-testid="omp-announcements-capacity">
-      <span class="capacity-title">附件卷容量（公告附件 + 充值凭证共池）</span>
+      <span class="capacity-title">附件卷容量（公告附件 + 充值凭证 + 工单附件共池）</span>
       <el-tag
         :type="ATTACHMENT_CAPACITY_LEVEL_TAG_TYPES[capacity.level]"
         data-testid="omp-announcements-capacity-level"
@@ -761,7 +784,10 @@ function statusTagType(status: AnnouncementStatusCode): 'info' | 'success' | 'wa
         data-testid="omp-announcements-capacity-breakdown"
       >
         其中公告附件 {{ formatCapacitySize(capacity.announcementBytes) }}、充值凭证
-        {{ formatCapacitySize(capacity.voucherBytes) }}
+        {{ formatCapacitySize(capacity.voucherBytes)
+        }}<span v-if="capacity.ticketBytes != null" data-testid="omp-announcements-capacity-ticket">
+          、工单附件 {{ formatCapacitySize(capacity.ticketBytes) }}</span
+        >
       </span>
       <span v-if="capacity.uploadBlocked" data-testid="omp-announcements-capacity-blocked">
         已达容量上限，新公告附件与充值凭证上传均将被拒收；请扩容调阈值或处置存量附件/凭证
@@ -950,6 +976,13 @@ function statusTagType(status: AnnouncementStatusCode): 'info' | 'success' | 'wa
           v-html="sanitizeAnnouncementHtml(detailRow.contentHtml)"
         />
         <h4 class="detail-subhead">附件</h4>
+        <p
+          v-if="detailAttachmentSummary"
+          class="note"
+          data-testid="omp-announcements-detail-attachment-summary"
+        >
+          {{ announcementAttachmentSummaryText(detailAttachmentSummary) }}
+        </p>
         <div data-testid="omp-announcements-detail-attachments">
           <p v-if="!detailRow.attachments.length" class="note">无附件。</p>
           <ul v-else class="attachment-list">

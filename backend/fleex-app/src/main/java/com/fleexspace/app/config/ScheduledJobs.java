@@ -5,6 +5,7 @@ import com.fleexspace.billing.service.CustomerCreditService;
 import com.fleexspace.billing.service.PricingPlanService;
 import com.fleexspace.billing.service.RentService;
 import com.fleexspace.billing.service.VoucherRetentionService;
+import com.fleexspace.masterdata.service.PdaDeviceService;
 import com.fleexspace.billing.service.WarningTimeoutScanService;
 import com.fleexspace.inbound.service.ClaimService;
 import com.fleexspace.integration.service.IntegrationOutboxService;
@@ -61,6 +62,7 @@ public class ScheduledJobs {
     private final AttachmentCapacityService attachmentCapacityService;
     private final AttachmentOrphanReconcileService attachmentOrphanReconcileService;
     private final VoucherRetentionService voucherRetentionService;
+    private final PdaDeviceService pdaDeviceService;
 
     @Value("${fleex.scheduling.jobs.claim-expiry.enabled:true}")
     private boolean claimExpiryEnabled;
@@ -86,6 +88,8 @@ public class ScheduledJobs {
     private boolean platformOrderRulesEnabled;
     @Value("${fleex.scheduling.jobs.voucher-retention.enabled:true}")
     private boolean voucherRetentionEnabled;
+    @Value("${fleex.scheduling.jobs.pda-bind-token-cleanup.enabled:true}")
+    private boolean pdaBindTokenCleanupEnabled;
 
     public ScheduledJobs(TenantRepository tenantRepository,
                          ClaimService claimService,
@@ -103,7 +107,8 @@ public class ScheduledJobs {
                          PlatformHealthService platformHealthService,
                          AttachmentCapacityService attachmentCapacityService,
                          AttachmentOrphanReconcileService attachmentOrphanReconcileService,
-                         VoucherRetentionService voucherRetentionService) {
+                         VoucherRetentionService voucherRetentionService,
+                         PdaDeviceService pdaDeviceService) {
         this.tenantRepository = tenantRepository;
         this.claimService = claimService;
         this.pricingPlanService = pricingPlanService;
@@ -121,6 +126,7 @@ public class ScheduledJobs {
         this.attachmentCapacityService = attachmentCapacityService;
         this.attachmentOrphanReconcileService = attachmentOrphanReconcileService;
         this.voucherRetentionService = voucherRetentionService;
+        this.pdaDeviceService = pdaDeviceService;
     }
 
     /** 认领单到期（创建 +30 天，WP-04 接续点）：每日 03:10 逐租户过期处理。 */
@@ -265,6 +271,20 @@ public class ScheduledJobs {
         } catch (RuntimeException e) {
             log.warn("凭证保留期清理失败", e);
         }
+    }
+
+    /**
+     * PDA bind-token 过期件清理（深挖四十二轮，§161 登记）：默认每日
+     * 09:10 逐租户；dry-run 默认开（配置见 PdaDeviceService），调度
+     * 主开关仍默认关（D0020）。
+     */
+    @Scheduled(cron = "${fleex.scheduling.jobs.pda-bind-token-cleanup.cron:0 10 9 * * *}")
+    public void cleanupPdaBindTokens() {
+        if (!pdaBindTokenCleanupEnabled) {
+            return;
+        }
+        runPerTenant("pda-bind-token-cleanup", tenantId ->
+                (int) pdaDeviceService.cleanupConfigured(tenantId, OPERATOR).deleted());
     }
 
     /** 延时订单规则到期应用（TC-WP10-012）：默认每 10 分钟逐租户运行到期规则。 */

@@ -1,6 +1,7 @@
 package com.fleexspace.billing.service;
 
 import com.fleexspace.billing.domain.Bill;
+import com.fleexspace.billing.domain.GenericFeeRecord;
 import com.fleexspace.inbound.domain.FeeDocument;
 import com.fleexspace.masterdata.domain.Customer;
 
@@ -14,7 +15,8 @@ import java.util.zip.ZipOutputStream;
 
 /**
  * 账单导出 xlsx 写出（规格 §9.1 异步导出，WP-09）：生成真实可打开的 OOXML 工作簿
- * （最小部件集 + 内联字符串，无第三方依赖）——账单头 + 费用单明细逐行。
+ * （最小部件集 + 内联字符串，无第三方依赖）——账单头 + 费用单明细 + 通用费用明细逐行
+ * （深挖四十二轮 §149 登记：通用费用计入账单总额，导出漏行则明细和≠总额）。
  * 文件名口径由 BillService 按 Bill_&lt;客户代码&gt;_&lt;账期起~止&gt;_&lt;时间戳&gt;.xlsx 组装（批次 M1 实测）。
  */
 final class BillXlsxWriter {
@@ -22,7 +24,8 @@ final class BillXlsxWriter {
     private BillXlsxWriter() {
     }
 
-    static byte[] write(Bill bill, Customer customer, List<FeeDocument> docs) {
+    static byte[] write(Bill bill, Customer customer, List<FeeDocument> docs,
+                        List<GenericFeeRecord> records) {
         StringBuilder sheet = new StringBuilder();
         sheet.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
                 .append("<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>");
@@ -41,6 +44,19 @@ final class BillXlsxWriter {
                     doc.getSourceDocNo() == null ? "" : doc.getSourceDocNo(),
                     doc.getBusinessDate() == null ? "" : doc.getBusinessDate().toString(),
                     doc.getTotalAmount().toPlainString());
+        }
+        if (records != null && !records.isEmpty()) {
+            r++;
+            r = row(sheet, r, "通用费用单号", "备注", "关联单据", "业务日期", "金额");
+            for (GenericFeeRecord rec : records) {
+                String related = rec.getRelatedDocType() == null ? ""
+                        : rec.getRelatedDocType().name() + ":"
+                                + (rec.getRelatedDocNo() == null ? "" : rec.getRelatedDocNo());
+                r = row(sheet, r, rec.getDocNo(),
+                        rec.getRemark() == null ? "" : rec.getRemark(), related,
+                        rec.getBusinessDate() == null ? "" : rec.getBusinessDate().toString(),
+                        rec.getAmount().toPlainString());
+            }
         }
         sheet.append("</sheetData></worksheet>");
 

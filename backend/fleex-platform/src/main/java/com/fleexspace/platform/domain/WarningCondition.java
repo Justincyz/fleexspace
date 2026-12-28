@@ -55,7 +55,16 @@ public enum WarningCondition {
     SHIPMENT_FAILURE_TRANSFER("发货失败（备货中转）", false),
     ORDER_CANCEL_FAILURE("订单取消失败", false),
     /** 物流渠道审核超时：批次X 归异常类复选组、无小时阈值字段，按事件型登记。 */
-    CHANNEL_AUDIT_TIMEOUT("物流渠道审核超时", false);
+    CHANNEL_AUDIT_TIMEOUT("物流渠道审核超时", false),
+
+    // ---- 工单类（深挖三十七轮，§156 登记销项） ----
+    /**
+     * 工单 SLA 超时（阈值型）：OPEN/IN_PROGRESS 工单在当前状态停留超 N 小时
+     * （起算 = 最近状态时间 updatedAt，同超时类暂行口径）；WAITING_CUSTOMER
+     * 等客户不计 SLA、CANCELLED/RESOLVED/CLOSED 不扫。落点 = 工单单据 + 客户，
+     * 仓库可空（工单可不绑仓，评估侧按条件类型分流，见 WarningEvaluationService）。
+     */
+    WORK_TICKET_SLA_TIMEOUT("工单SLA超时", true);
 
     private final String label;
     private final boolean thresholdRequired;

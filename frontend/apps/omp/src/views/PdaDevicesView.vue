@@ -3,6 +3,8 @@ import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   MOCK_PDA_WAREHOUSES,
+  cleanupBindTokensLocal,
+  cleanupOmpPdaBindTokens,
   sharedLocalPdaDeviceStore,
   disableOmpPdaDevice,
   enableOmpPdaDevice,
@@ -10,11 +12,19 @@ import {
   getApiClient,
   isRealApiMode,
   issueOmpPdaBindToken,
+  listBindTokensLocal,
+  listOmpPdaBindTokens,
   listOmpPdaDevices,
   listOmpWarehouses,
   listPdaDevicesLocal,
   pageErrorText,
+  pdaBindTokenStatusLabel,
+  revokeBindTokenLocal,
+  revokeOmpPdaBindToken,
+  type PdaBindTokenCleanupResult,
+  type PdaBindTokenMeta,
   type PdaBindTokenResult,
+  type PdaBindTokenStatus,
   type PdaDeviceRecord,
   type WarehouseDto,
 } from '@fleex/shared'
@@ -109,6 +119,7 @@ async function issueToken() {
       ? await issueOmpPdaBindToken(getApiClient(), issueWarehouseId.value)
       : store.issueBindToken(issueWarehouseId.value)
     tokenDialogVisible.value = true
+    void loadTokens()
   } catch (e) {
     error.value = `绑定令牌签发失败：${pageErrorText(e)}`
   } finally {
@@ -161,6 +172,125 @@ async function toggleEnabled(row: PdaDeviceRecord) {
   }
 }
 
+// --- 绑定令牌列表/撤销（深挖三十八轮）-----------------------------------
+const tokenStatus = ref<PdaBindTokenStatus>('ACTIVE')
+const tokens = ref<PdaBindTokenMeta[]>([])
+const tokenTotal = ref(0)
+const tokenPage = ref(1)
+const tokenPageSize = ref(20)
+const tokenError = ref('')
+const loadTokensSeq = useRequestSeq()
+
+async function loadTokens() {
+  const isCurrent = loadTokensSeq.begin()
+  tokenError.value = ''
+  const filter = { warehouseId: filterWarehouseId.value, status: tokenStatus.value }
+  try {
+    const page = realMode
+      ? await listOmpPdaBindTokens(getApiClient(), filter, tokenPage.value - 1, tokenPageSize.value)
+      : listBindTokensLocal(store, filter, tokenPage.value - 1, tokenPageSize.value)
+    if (!isCurrent()) return
+    tokens.value = page.items
+    tokenTotal.value = page.total
+  } catch (e) {
+    if (!isCurrent()) return
+    tokenError.value = `绑定令牌列表加载失败：${pageErrorText(e)}`
+    tokens.value = []
+    tokenTotal.value = 0
+  }
+}
+
+function applyTokenFilters() {
+  tokenPage.value = 1
+  void loadTokens()
+}
+
+async function revokeToken(row: PdaBindTokenMeta) {
+  try {
+    await confirmBox(
+      `撤销绑定令牌 #${row.id}（${warehouseLabel(row.warehouseId)}）？撤销后该令牌立即失效，PDA 扫码绑定将被拒绝；已撤销重复操作幂等。`,
+      '撤销绑定令牌',
+      { type: 'warning', testId: 'omp-pda-devices-token-revoke-dialog' },
+    )
+  } catch {
+    return
+  }
+  tokenError.value = ''
+  try {
+    if (realMode) await revokeOmpPdaBindToken(getApiClient(), row.id)
+    else revokeBindTokenLocal(store, row.id, 'ops01')
+    ElMessage.success('绑定令牌已撤销')
+    await loadTokens()
+  } catch (e) {
+    tokenError.value = `绑定令牌撤销失败：${pageErrorText(e)}`
+  }
+}
+
+/**
+ * 绑定令牌过期件清理面（深挖四十一轮，契约 OMP v1.0.66）：保留天数
+ * 默认 30（后端默认明示预填，可改 0~36500，0=终态即清）；先 dry-run
+ * 预览候选，天数与预览一致且候选>0 才可真清，真清二次确认；
+ * 只删终态超期件，活跃令牌永不删。
+ */
+const cleanupDaysInput = ref('30')
+const cleanupPreview = ref<PdaBindTokenCleanupResult | null>(null)
+const cleanupPreviewDays = ref<number | null>(null)
+const cleanupResult = ref('')
+const cleanupBusy = ref(false)
+const cleanupCanRun = computed(
+  () =>
+    cleanupPreview.value !== null &&
+    cleanupPreviewDays.value !== null &&
+    Number(cleanupDaysInput.value) === cleanupPreviewDays.value &&
+    cleanupPreview.value.candidates > 0,
+)
+
+async function runCleanup(dryRun: boolean) {
+  if (cleanupBusy.value) return
+  const days = Number(cleanupDaysInput.value)
+  if (!Number.isInteger(days) || days < 0 || days > 36500) {
+    ElMessage.error('绑定令牌清理保留天数须为 0~36500 的整数')
+    return
+  }
+  if (!dryRun) {
+    try {
+      await confirmBox(
+        `确认真清保留 ${days} 天以外的终态绑定令牌？候选 ${cleanupPreview.value?.candidates ?? 0} 枚，删除不可恢复；活跃令牌永不删。`,
+        '绑定令牌清理真清确认',
+        {
+          type: 'warning',
+          testId: 'omp-pda-devices-token-cleanup-dialog',
+          confirmButtonText: '确认真清',
+        },
+      )
+    } catch {
+      return
+    }
+  }
+  cleanupBusy.value = true
+  tokenError.value = ''
+  try {
+    const r = realMode
+      ? await cleanupOmpPdaBindTokens(getApiClient(), days, dryRun)
+      : cleanupBindTokensLocal(store, days, dryRun)
+    if (dryRun) {
+      cleanupPreview.value = r
+      cleanupPreviewDays.value = days
+      cleanupResult.value = `预览（dry-run，未删除）：保留 ${r.retentionDays} 天，候选 ${r.candidates} 枚`
+    } else {
+      cleanupPreview.value = null
+      cleanupPreviewDays.value = null
+      cleanupResult.value = `真清完成：候选 ${r.candidates} 枚，已删除 ${r.deleted} 枚`
+      ElMessage.success('绑定令牌过期件清理完成')
+      await loadTokens()
+    }
+  } catch (e) {
+    tokenError.value = `绑定令牌清理失败：${pageErrorText(e)}`
+  } finally {
+    cleanupBusy.value = false
+  }
+}
+
 onMounted(async () => {
   if (realMode) {
     try {
@@ -171,6 +301,7 @@ onMounted(async () => {
   }
   issueWarehouseId.value = warehouseOptions.value[0]?.id
   await loadDevices()
+  await loadTokens()
 })
 </script>
 
@@ -297,6 +428,130 @@ onMounted(async () => {
       data-testid="omp-pda-devices-pagination"
       @current-change="loadDevices"
       @size-change="applyFilters"
+    />
+    <h3 style="margin-top: 24px">绑定令牌</h3>
+    <el-card shadow="never" style="margin-bottom: 16px" data-testid="omp-pda-devices-token-cleanup">
+      <template #header>
+        过期件清理（只删终态超保留期令牌，活跃永不删；先预览后真清）
+      </template>
+      <div style="display: flex; gap: 12px; align-items: center; flex-wrap: wrap">
+        <el-input
+          v-model="cleanupDaysInput"
+          placeholder="保留天数（默认 30）"
+          style="width: 200px"
+          data-testid="omp-pda-devices-token-cleanup-days"
+        />
+        <el-button
+          :loading="cleanupBusy"
+          data-testid="omp-pda-devices-token-cleanup-dry-run"
+          @click="runCleanup(true)"
+        >
+          预览候选（dry-run）
+        </el-button>
+        <el-button
+          type="danger"
+          :loading="cleanupBusy"
+          :disabled="!cleanupCanRun"
+          data-testid="omp-pda-devices-token-cleanup-run"
+          @click="runCleanup(false)"
+        >
+          真清
+        </el-button>
+        <span v-if="cleanupResult" data-testid="omp-pda-devices-token-cleanup-result">
+          {{ cleanupResult }}
+        </span>
+      </div>
+    </el-card>
+    <el-form inline>
+      <el-form-item label="状态">
+        <el-select
+          v-model="tokenStatus"
+          style="width: 160px"
+          data-testid="omp-pda-devices-token-status-select"
+          @change="applyTokenFilters"
+        >
+          <el-option label="有效" value="ACTIVE" />
+          <el-option label="已消费" value="CONSUMED" />
+          <el-option label="已撤销" value="REVOKED" />
+          <el-option label="已过期" value="EXPIRED" />
+        </el-select>
+      </el-form-item>
+      <el-form-item>
+        <el-button data-testid="omp-pda-devices-token-query" @click="applyTokenFilters">
+          查询
+        </el-button>
+      </el-form-item>
+    </el-form>
+    <el-alert
+      v-if="tokenError"
+      type="error"
+      :closable="false"
+      style="margin-bottom: 12px"
+      :title="tokenError"
+      data-testid="omp-pda-devices-token-error"
+    />
+    <p v-if="tokens.length === 0" data-testid="omp-pda-devices-token-empty">
+      当前状态下暂无绑定令牌（明文仅签发时呈现一次，列表只呈现元数据）
+    </p>
+    <el-table :data="tokens" border data-testid="omp-pda-devices-token-table">
+      <el-table-column prop="id" label="令牌编号" width="100" />
+      <el-table-column label="仓库" min-width="200">
+        <template #default="{ row }">{{ warehouseLabel(row.warehouseId) }}</template>
+      </el-table-column>
+      <el-table-column label="状态" width="100">
+        <template #default="{ row }">
+          <el-tag
+            :type="row.status === 'ACTIVE' ? 'success' : row.status === 'REVOKED' ? 'danger' : 'info'"
+          >
+            {{ pdaBindTokenStatusLabel(row.status) }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="签发人" width="110">
+        <template #default="{ row }">{{ row.issuedBy ?? '—' }}</template>
+      </el-table-column>
+      <el-table-column label="签发时间" min-width="180">
+        <template #default="{ row }">{{ row.createdAt ?? '—' }}</template>
+      </el-table-column>
+      <el-table-column label="有效期至" min-width="180">
+        <template #default="{ row }">{{ row.expiresAt }}</template>
+      </el-table-column>
+      <el-table-column label="消费 / 撤销" min-width="220">
+        <template #default="{ row }">
+          {{
+            row.consumedAt
+              ? `已消费 ${row.consumedAt}${row.consumedDeviceId ? `（设备 ${row.consumedDeviceId}）` : ''}`
+              : row.revokedAt
+                ? `已撤销 ${row.revokedAt}${row.revokedBy ? `（${row.revokedBy}）` : ''}`
+                : '—'
+          }}
+        </template>
+      </el-table-column>
+      <el-table-column label="操作" width="110">
+        <template #default="{ row }">
+          <el-button
+            v-if="row.status === 'ACTIVE'"
+            size="small"
+            type="danger"
+            :data-testid="`omp-pda-devices-token-row-revoke-${row.id}`"
+            @click="revokeToken(row)"
+          >
+            撤销
+          </el-button>
+          <span v-else>—</span>
+        </template>
+      </el-table-column>
+    </el-table>
+    <el-pagination
+      v-model:current-page="tokenPage"
+      v-model:page-size="tokenPageSize"
+      :total="tokenTotal"
+      :page-sizes="[10, 20, 50, 100, 200]"
+      layout="total, sizes, prev, pager, next"
+      style="margin-top: 12px"
+      data-testid="omp-pda-devices-token-pagination"
+      @current-change="loadTokens"
+      @size-change="applyTokenFilters"
     />
     <el-dialog
       v-model="tokenDialogVisible"
