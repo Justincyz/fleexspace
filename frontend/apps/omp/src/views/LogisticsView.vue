@@ -556,7 +556,7 @@ onMounted(() => {
             >新建物流商</el-button
           >
         </div>
-        <el-table :data="carriers" border data-testid="omp-logistics-carriers-table">
+        <el-table :data="carriers" border data-testid="omp-logistics-carriers-table" empty-text="暂无符合条件的数据">
           <el-table-column prop="code" label="物流商编码" width="140" />
           <el-table-column prop="name" label="物流商名称" min-width="200" />
           <el-table-column prop="kind" label="类型" width="130" />
@@ -589,7 +589,7 @@ onMounted(() => {
             >新建渠道</el-button
           >
         </div>
-        <el-table :data="channels" border data-testid="omp-logistics-channels-table">
+        <el-table :data="channels" border data-testid="omp-logistics-channels-table" empty-text="暂无符合条件的数据">
           <el-table-column prop="name" label="渠道名称" min-width="220" />
           <el-table-column label="物流商" min-width="150">
             <template #default="{ row }">{{ carrierName(row.carrierCode) }}</template>
@@ -725,7 +725,7 @@ onMounted(() => {
           </el-select>
           <el-button data-testid="omp-routing-zone-refresh" @click="loadZones">查询</el-button>
         </div>
-        <el-table :data="zoneRows" border data-testid="omp-routing-zone-table">
+        <el-table :data="zoneRows" border data-testid="omp-routing-zone-table" empty-text="暂无符合条件的数据">
           <el-table-column prop="zipFrom" label="邮编起" min-width="140" />
           <el-table-column prop="zipTo" label="邮编止" min-width="140" />
           <el-table-column prop="zone" label="Zone" width="100" />
@@ -885,7 +885,7 @@ onMounted(() => {
       </el-form>
       <el-alert
         v-if="unboundHint.length"
-        type="warning"
+        type="warning" class="fs-early-warning"
         :closable="false"
         :title="`以下费用项尚未绑定到新渠道，走该渠道的订单将不计这些费用：${unboundHint.map((i) => i.name).join('、')}`"
       />
@@ -917,8 +917,16 @@ onMounted(() => {
   margin-bottom: 12px;
 }
 .note {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
   margin-top: 10px;
 }
+
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 </style>

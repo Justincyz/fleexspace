@@ -365,7 +365,7 @@ function runTrial() {
     />
     <div v-if="realMode && realInboundResult" class="result" data-testid="omp-trial-real-inbound-result">
       <h3 class="section-title">入库试算构成（服务端，与上架实扣同源）</h3>
-      <el-table :data="realInboundResult.lines" border>
+      <el-table :data="realInboundResult.lines" border empty-text="暂无符合条件的数据">
         <el-table-column prop="label" label="费用行" min-width="240" />
         <el-table-column label="金额" width="140">
           <template #default="{ row }">{{ formatMoney(String(row.amount)) }}</template>
@@ -385,7 +385,7 @@ function runTrial() {
         :title="w"
       />
       <h3 class="section-title">试算构成（服务端，与实扣同源）</h3>
-      <el-table :data="realResult.lines" border>
+      <el-table :data="realResult.lines" border empty-text="暂无符合条件的数据">
         <el-table-column prop="label" label="费用行" min-width="240" />
         <el-table-column label="金额" width="140">
           <template #default="{ row }">{{ formatMoney(String(row.amount)) }}</template>
@@ -402,7 +402,7 @@ function runTrial() {
 
     <div v-if="inboundLines" class="result" data-testid="omp-trial-inbound-result">
       <h3 class="section-title">入库试算构成（只算入库操作费）</h3>
-      <el-table :data="inboundLines" border data-testid="omp-trial-inbound-table">
+      <el-table :data="inboundLines" border data-testid="omp-trial-inbound-table" empty-text="暂无符合条件的数据">
         <el-table-column prop="label" label="费用行" min-width="240" />
         <el-table-column label="金额" width="140">
           <template #default="{ row }">{{ formatMoney(row.amount) }}</template>
@@ -424,7 +424,7 @@ function runTrial() {
           · 匹配方式 {{ result.matchType }} · 命中值 {{ result.matchedValue ?? '—' }}</template
         >）
       </h3>
-      <el-table :data="result.lines" border data-testid="omp-trial-freight-table">
+      <el-table :data="result.lines" border data-testid="omp-trial-freight-table" empty-text="暂无符合条件的数据">
         <el-table-column prop="label" label="费用行" min-width="240" />
         <el-table-column label="金额" width="140">
           <template #default="{ row }">{{ formatMoney(row.amount) }}</template>
@@ -437,7 +437,7 @@ function runTrial() {
         }}
       </p>
       <h3 class="section-title">操作费构成</h3>
-      <el-table :data="opLines" border data-testid="omp-trial-operation-table">
+      <el-table :data="opLines" border data-testid="omp-trial-operation-table" empty-text="暂无符合条件的数据">
         <el-table-column prop="label" label="费用行" min-width="240" />
         <el-table-column label="金额" width="140">
           <template #default="{ row }">{{ formatMoney(row.amount) }}</template>
@@ -470,7 +470,7 @@ function runTrial() {
   margin: 18px 0 10px;
 }
 .muted {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
   margin-left: 8px;
 }
@@ -478,7 +478,7 @@ function runTrial() {
   margin: 0 4px;
 }
 .note {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
   margin-top: 10px;
 }
@@ -486,7 +486,7 @@ function runTrial() {
   margin-top: 12px;
 }
 .step {
-  color: #606266;
+  color: var(--fs-text-secondary);
   font-size: 13px;
   margin: 2px 0;
 }
@@ -494,4 +494,12 @@ function runTrial() {
   font-size: 15px;
   margin-top: 14px;
 }
+
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 </style>

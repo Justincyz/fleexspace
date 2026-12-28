@@ -1795,7 +1795,7 @@ onMounted(loadAll)
             刷新
           </el-button>
         </div>
-        <el-table :data="visibleConnections" data-testid="omp-integration-connection-table">
+        <el-table :data="visibleConnections" data-testid="omp-integration-connection-table" empty-text="暂无符合条件的数据">
           <el-table-column prop="sourceSystemCode" label="来源系统" min-width="140" />
           <el-table-column label="客户" min-width="160">
             <template #default="{ row }">{{ customerLabel(row.customerId) }}</template>
@@ -1934,7 +1934,7 @@ onMounted(loadAll)
             {{ platformPatrolResult.markedAuthExpired }}
           </span>
         </div>
-        <el-table :data="visiblePlatformConnections" data-testid="omp-platform-table">
+        <el-table :data="visiblePlatformConnections" data-testid="omp-platform-table" empty-text="暂无符合条件的数据">
           <el-table-column label="平台" min-width="110">
             <template #default="{ row }">
               {{ integrationLabel(PLATFORM_CODE_LABELS, row.platformCode) }}
@@ -2135,8 +2135,7 @@ onMounted(loadAll)
         <el-table
           :data="poolRows"
           data-testid="omp-integration-pool-table"
-          @selection-change="poolSelection = $event"
-        >
+          @selection-change="poolSelection = $event" empty-text="暂无符合条件的数据">
           <el-table-column type="selection" width="48" />
           <el-table-column prop="docNo" label="池单号" min-width="150" />
           <el-table-column prop="externalOrderNo" label="外部单号" min-width="150" />
@@ -2241,7 +2240,7 @@ onMounted(loadAll)
             刷新
           </el-button>
         </div>
-        <el-table :data="forecastRows" data-testid="omp-integration-forecast-table">
+        <el-table :data="forecastRows" data-testid="omp-integration-forecast-table" empty-text="暂无符合条件的数据">
           <el-table-column prop="docNo" label="池单号" min-width="160" />
           <el-table-column label="预报类型" width="100">
             <template #default="{ row }">
@@ -2350,8 +2349,7 @@ onMounted(loadAll)
         <el-table
           :data="exceptionRows"
           data-testid="omp-integration-exception-table"
-          @selection-change="exceptionSelection = $event"
-        >
+          @selection-change="exceptionSelection = $event" empty-text="暂无符合条件的数据">
           <el-table-column type="selection" width="48" />
           <el-table-column label="类型" width="120">
             <template #default="{ row }">
@@ -2437,8 +2435,7 @@ onMounted(loadAll)
         <el-table
           :data="messageRows"
           data-testid="omp-integration-message-table"
-          @selection-change="messageSelection = $event"
-        >
+          @selection-change="messageSelection = $event" empty-text="暂无符合条件的数据">
           <el-table-column type="selection" width="48" />
           <el-table-column label="方向" width="100">
             <template #default="{ row }">
@@ -2767,7 +2764,7 @@ onMounted(loadAll)
           </el-button>
         </el-form-item>
       </el-form>
-      <el-table :data="pairings" data-testid="omp-integration-pairing-table">
+      <el-table :data="pairings" data-testid="omp-integration-pairing-table" empty-text="暂无符合条件的数据">
         <el-table-column label="类型" width="90">
           <template #default="{ row }">
             {{ integrationLabel(INTEGRATION_PAIRING_TYPE_LABELS, row.pairingType) }}
@@ -2853,7 +2850,7 @@ onMounted(loadAll)
           {{ poolDetailEntry.holdReason ?? '—' }}
         </el-descriptions-item>
       </el-descriptions>
-      <el-table :data="poolDetailLines" data-testid="omp-integration-pool-lines-table">
+      <el-table :data="poolDetailLines" data-testid="omp-integration-pool-lines-table" empty-text="暂无符合条件的数据">
         <el-table-column prop="externalSku" label="对方 SKU" min-width="160" />
         <el-table-column label="系统 SKU" min-width="160">
           <template #default="{ row }">{{ row.systemSku ?? '—' }}</template>
@@ -2995,7 +2992,7 @@ onMounted(loadAll)
           {{ forecastDetailEntry.holdReason ?? '—' }}
         </el-descriptions-item>
       </el-descriptions>
-      <el-table :data="forecastDetailLines" data-testid="omp-integration-forecast-lines-table">
+      <el-table :data="forecastDetailLines" data-testid="omp-integration-forecast-lines-table" empty-text="暂无符合条件的数据">
         <el-table-column prop="externalSku" label="对方 SKU" min-width="160" />
         <el-table-column label="系统 SKU" min-width="160">
           <template #default="{ row }">{{ row.systemSku ?? '—' }}</template>
@@ -3171,7 +3168,7 @@ onMounted(loadAll)
           共 {{ batchResult.total }} 条：成功 {{ batchResult.succeeded }}，失败
           {{ batchResult.failed }}（部分失败不回滚已成功单）
         </p>
-        <el-table :data="batchResult.items" data-testid="omp-integration-batch-result-table">
+        <el-table :data="batchResult.items" data-testid="omp-integration-batch-result-table" empty-text="暂无符合条件的数据">
           <el-table-column prop="id" label="ID" width="90" />
           <el-table-column label="结果" width="90">
             <template #default="{ row }">{{ row.success ? '成功' : '失败' }}</template>
@@ -3531,7 +3528,7 @@ onMounted(loadAll)
         data-testid="omp-platform-mappings-error"
       />
       <h4>SKU 映射</h4>
-      <el-table :data="platformSkuMappings" data-testid="omp-platform-sku-mapping-table">
+      <el-table :data="platformSkuMappings" data-testid="omp-platform-sku-mapping-table" empty-text="暂无符合条件的数据">
         <el-table-column prop="platformSku" label="平台 SKU" min-width="140" />
         <el-table-column prop="systemSku" label="系统 SKU" min-width="140" />
         <el-table-column prop="productId" label="产品 ID" min-width="90" />
@@ -3578,7 +3575,7 @@ onMounted(loadAll)
         </el-button>
       </el-form>
       <h4>位置映射（平台位置 ↔ 系统仓）</h4>
-      <el-table :data="platformLocationMappings" data-testid="omp-platform-location-mapping-table">
+      <el-table :data="platformLocationMappings" data-testid="omp-platform-location-mapping-table" empty-text="暂无符合条件的数据">
         <el-table-column prop="platformLocationId" label="平台位置标识" min-width="220" />
         <el-table-column prop="platformLocationCode" label="位置编码" min-width="140" />
         <el-table-column label="系统仓" min-width="140">
@@ -3644,7 +3641,7 @@ onMounted(loadAll)
       width="900px"
       data-testid="omp-platform-runs-dialog"
     >
-      <el-table :data="platformSyncRuns" data-testid="omp-platform-runs-table">
+      <el-table :data="platformSyncRuns" data-testid="omp-platform-runs-table" empty-text="暂无符合条件的数据">
         <el-table-column label="类型" min-width="100">
           <template #default="{ row }">
             {{ integrationLabel(PLATFORM_SYNC_RUN_TYPE_LABELS, row.runType) }}
@@ -3786,4 +3783,12 @@ onMounted(loadAll)
 .resolve-reason {
   margin: 0 0 12px;
 }
+
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 </style>

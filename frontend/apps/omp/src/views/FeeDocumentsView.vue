@@ -623,7 +623,7 @@ async function runRecalculate(doc: FeeDocumentRecord) {
       </el-select>
     </div>
 
-    <el-table :data="filtered" border data-testid="omp-fee-documents-table">
+    <el-table :data="filtered" border data-testid="omp-fee-documents-table" empty-text="暂无符合条件的数据">
       <el-table-column prop="docNo" label="费用单号" min-width="170" />
       <el-table-column prop="sourceDocNo" label="来源单号" min-width="150" />
       <el-table-column prop="customerCode" label="客户" width="100" />
@@ -643,7 +643,7 @@ async function runRecalculate(doc: FeeDocumentRecord) {
       </el-table-column>
       <el-table-column label="成本" width="110">
         <template #default="{ row }">
-          <el-tag v-if="row.costStatus === 'NOT_CALCULATED'" type="warning">未计成本</el-tag>
+          <el-tag v-if="row.costStatus === 'NOT_CALCULATED'" type="warning" class="fs-early-warning">未计成本</el-tag>
           <span v-else>{{ formatMoney(feeDocumentCostTotal(row)) }}</span>
         </template>
       </el-table-column>
@@ -690,7 +690,7 @@ async function runRecalculate(doc: FeeDocumentRecord) {
       <el-alert
         v-if="!canViewGenericFee"
         title="无查看通用费用记录权限（OMP-10.1.1 搜索）"
-        type="warning"
+        type="error" class="fs-no-permission"
         :closable="false"
         data-testid="omp-generic-fee-forbidden"
       />
@@ -749,7 +749,7 @@ async function runRecalculate(doc: FeeDocumentRecord) {
             创建补入费用
           </el-button>
         </div>
-        <el-table :data="gfRecords" border data-testid="omp-generic-fee-table">
+        <el-table :data="gfRecords" border data-testid="omp-generic-fee-table" empty-text="暂无符合条件的数据">
           <el-table-column prop="docNo" label="记录单号" min-width="170" />
           <el-table-column prop="customerCode" label="客户" width="100" />
           <el-table-column label="金额" width="130" align="right">
@@ -1004,8 +1004,7 @@ async function runRecalculate(doc: FeeDocumentRecord) {
               :data="receivableLines"
               border
               size="small"
-              data-testid="omp-fee-documents-receivable-table"
-            >
+              data-testid="omp-fee-documents-receivable-table" empty-text="暂无符合条件的数据">
               <el-table-column prop="feeItemName" label="费用项" min-width="200" />
               <el-table-column prop="qty" label="数量" width="70" />
               <el-table-column label="金额" width="110" align="right">
@@ -1024,7 +1023,7 @@ async function runRecalculate(doc: FeeDocumentRecord) {
           <el-tab-pane label="成本详情" name="cost" data-testid="omp-fee-documents-tab-cost">
             <el-alert
               v-if="detail.costStatus === 'NOT_CALCULATED'"
-              type="warning"
+              type="warning" class="fs-early-warning"
               :closable="false"
               :title="detail.costNote ?? '未计成本'"
               style="margin-bottom: 12px"
@@ -1033,8 +1032,7 @@ async function runRecalculate(doc: FeeDocumentRecord) {
               :data="costLines"
               border
               size="small"
-              data-testid="omp-fee-documents-cost-table"
-            >
+              data-testid="omp-fee-documents-cost-table" empty-text="暂无符合条件的数据">
               <el-table-column prop="feeItemName" label="成本项" min-width="200" />
               <el-table-column prop="qty" label="数量" width="70" />
               <el-table-column label="金额" width="110" align="right">
@@ -1122,4 +1120,12 @@ async function runRecalculate(doc: FeeDocumentRecord) {
   color: var(--el-color-warning);
   font-weight: 600;
 }
+
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 </style>

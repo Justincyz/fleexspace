@@ -420,9 +420,10 @@ onMounted(() => {
     <h2 class="page-title">工单监管</h2>
     <template v-if="!canAccess">
       <el-alert
-        type="warning"
+        type="error"
         show-icon
         :closable="false"
+        class="fs-no-permission"
         data-testid="omp-tickets-forbidden"
         title="当前账号角色无「工单」权限：本页不可见（菜单未装配，直链同样收口）。"
       />
@@ -502,7 +503,7 @@ onMounted(() => {
           </el-button>
         </el-form-item>
       </el-form>
-      <el-table :data="rows" border data-testid="omp-tickets-table">
+      <el-table :data="rows" border data-testid="omp-tickets-table" empty-text="暂无符合条件的数据">
         <el-table-column prop="docNo" label="工单号" min-width="150" />
         <el-table-column prop="title" label="标题" min-width="220" />
         <el-table-column label="客户" width="120">
@@ -872,7 +873,7 @@ onMounted(() => {
   margin-top: 12px;
 }
 .note {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
 }
 .attachments {
@@ -898,13 +899,13 @@ onMounted(() => {
   margin: 14px 0;
 }
 .reply {
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--fs-divider);
   border-radius: 4px;
   padding: 8px 12px;
   margin-bottom: 8px;
 }
 .reply-head {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 12px;
   margin: 0 0 4px;
 }
@@ -916,4 +917,12 @@ onMounted(() => {
 .action-form {
   margin-top: 10px;
 }
+
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 </style>

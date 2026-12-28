@@ -7,6 +7,8 @@ import com.fleexspace.inbound.domain.FeeDocument;
 import com.fleexspace.inbound.repo.DefectiveDisposalRepository;
 import com.fleexspace.inventory.domain.Inventory;
 import com.fleexspace.inventory.service.InventoryService;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -28,6 +30,9 @@ public class DefectiveDisposalService {
     private final InventoryService inventoryService;
     private final FeeDocumentService feeDocumentService;
     private final InboundDocNoGenerator docNoGenerator;
+
+    @PersistenceContext
+    private EntityManager entityManager;
 
     public DefectiveDisposalService(DefectiveDisposalRepository disposalRepository,
                                     InventoryService inventoryService,
@@ -61,6 +66,12 @@ public class DefectiveDisposalService {
         }
         Inventory row = inventoryService.getRow(tenantId, inventoryId);
         requireDefectiveRow(row, qty);
+        // 深挖四十七轮（§149 次品弃置双申请销项）：先查后插无锁时并发同行申请
+        // 双落 PENDING_APPROVAL，审批可两次出仓/双费用单。advisory 事务锁按
+        // 租户+库存行串行化复查（同认领单/公告确认手法），输家命中既有申请返回。
+        entityManager.createNativeQuery("select pg_advisory_xact_lock(hashtextextended(:k, 0))")
+                .setParameter("k", "defective-disposal:" + tenantId + ":" + inventoryId)
+                .getSingleResult();
         return disposalRepository
                 .findByTenantIdAndInventoryIdAndStatus(tenantId, inventoryId, DefectiveDisposal.Status.PENDING_APPROVAL)
                 .stream().findFirst()

@@ -402,7 +402,7 @@ function targetCellText(row: WarningRuleViewDto): string {
       data-testid="omp-warning-rules-test-result"
     />
 
-    <el-table :data="rules" border data-testid="omp-warning-rules-table">
+    <el-table :data="rules" border data-testid="omp-warning-rules-table" empty-text="暂无符合条件的数据">
       <el-table-column prop="name" label="规则名称" min-width="160" />
       <el-table-column label="提醒方式" width="190">
         <template #default="{ row }">{{
@@ -621,4 +621,12 @@ function targetCellText(row: WarningRuleViewDto): string {
   color: var(--el-text-color-regular);
   font-size: 13px;
 }
+
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 </style>

@@ -11,9 +11,11 @@ import com.fleexspace.inbound.repo.ReturnOrderRepository;
 import com.fleexspace.inventory.domain.Inventory;
 import com.fleexspace.inventory.service.InventoryService;
 import com.fleexspace.masterdata.domain.Location;
+import com.fleexspace.masterdata.domain.Product;
 import com.fleexspace.masterdata.domain.Warehouse;
 import com.fleexspace.masterdata.domain.Zone;
 import com.fleexspace.masterdata.repo.LocationRepository;
+import com.fleexspace.masterdata.repo.ProductRepository;
 import com.fleexspace.masterdata.repo.ZoneRepository;
 import com.fleexspace.masterdata.repo.WarehouseRepository;
 import com.fleexspace.platform.domain.OmsAccount;
@@ -53,13 +55,15 @@ public class ReturnService {
     private final RelabelWorkService relabelWorkService;
     private final ZoneRepository zoneRepository;
     private final LocationRepository locationRepository;
+    private final ProductRepository productRepository;
 
     public ReturnService(ReturnOrderRepository orderRepository, ReturnLineRepository lineRepository,
                          DestructionAuditRepository auditRepository, InventoryService inventoryService,
                          FeeDocumentService feeDocumentService, WarehouseRepository warehouseRepository,
                          InboundDocNoGenerator docNoGenerator, DispositionStateService dispositionStateService,
                          OmsAccountService omsAccountService, RelabelWorkService relabelWorkService,
-                         ZoneRepository zoneRepository, LocationRepository locationRepository) {
+                         ZoneRepository zoneRepository, LocationRepository locationRepository,
+                         ProductRepository productRepository) {
         this.orderRepository = orderRepository;
         this.lineRepository = lineRepository;
         this.auditRepository = auditRepository;
@@ -72,6 +76,7 @@ public class ReturnService {
         this.relabelWorkService = relabelWorkService;
         this.zoneRepository = zoneRepository;
         this.locationRepository = locationRepository;
+        this.productRepository = productRepository;
     }
 
     // ---------------------------------------------------------------- 建单
@@ -130,6 +135,15 @@ public class ReturnService {
             for (LineSpec spec : cmd.lines()) {
                 if (spec.forecastQty() <= 0) {
                     throw new BizException(ErrorCode.VALIDATION_FAILED, "预报数量必须为正: " + spec.forecastQty());
+                }
+                // 深挖四十六轮（§149 登记销项）：退件行产品归属校验（同入库口径）——
+                // 他客户/幽灵产品挂行会使处置上架与计费归属错位，建单期明示拒绝。
+                Product product = productRepository.findByTenantIdAndId(tenantId, spec.productId())
+                        .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                                "产品不存在: " + spec.productId()));
+                if (cmd.customerId() != null && !product.getCustomerId().equals(cmd.customerId())) {
+                    throw new BizException(ErrorCode.VALIDATION_FAILED,
+                            "产品 " + product.getSku() + " 不属于该客户");
                 }
                 ReturnLine line = new ReturnLine();
                 line.setTenantId(tenantId);
@@ -214,7 +228,11 @@ public class ReturnService {
         }
         order.setStatus(ReturnOrder.Status.COUNTED);
         order.setUpdatedBy(operator);
-        return orderRepository.save(order);
+        orderRepository.save(order);
+        // 深挖四十六轮（§149 登记销项）：空行/清点全零无处置入口可触发完成判定，
+        // 此前永久卡 COUNTED 且费用单不生成；结束清点即跑完成判定（allMatch 空真）。
+        maybeComplete(tenantId, order, operator);
+        return order;
     }
 
     /** 退货库存（暂存量）：已清点、未处置的件数（正品未上架 + 次品未处置）。 */

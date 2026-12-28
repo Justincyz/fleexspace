@@ -1103,16 +1103,21 @@ When(
 );
 
 Then(
-  '等待夹具波次的预警消息出现并推送成功',
+  '等待夹具波次的预警消息首轮部分推送成功部分留待推送',
   { timeout: 90_000 },
   async function (this: FleexWorld) {
-    await waitMessages(
+    // 深挖四十七轮口径：聚合超 4096 只带装得下的前缀，溢出留
+    // PENDING 待下轮冲刷——此前全文截断后全部标 SENT（假成功），
+    // 本腿按新口径断言（R137-02 另验冲刷后全量真实送达）。
+    const msgs = await waitMessages(
       this,
       { warningType: 'WAVE_PICKING_TIMEOUT', ruleId: this.warnLastRule.id },
-      (m) => m.length >= 12 && m.every((x) => x.pushStatus === 'SENT'),
+      (m) => m.length >= 12 && m.some((x) => x.pushStatus === 'SENT')
+        && m.some((x) => x.pushStatus === 'PENDING'),
       60_000,
-      '夹具波次消息全量 SENT',
+      '夹具波次消息首轮部分 SENT 部分 PENDING',
     );
+    (this as any).warnFixtureMsgs = msgs;
   },
 );
 
@@ -1120,12 +1125,18 @@ Then('假端点 {string} 恰收到 {int} 次聚合推送', async function (this:
   assert.equal(stubRequestsTo(hookPath).length, count);
 });
 
-Then('聚合内容 UTF-8 字节数不超过 4096 且以省略号收尾', async function (this: FleexWorld) {
+Then('聚合内容 UTF-8 字节数不超过 4096 且溢出单号不在内容中', async function (this: FleexWorld) {
   const reqs = stubRequestsTo('/ok');
   const content = JSON.parse(reqs[0].body).markdown.content as string;
   const bytes = Buffer.byteLength(content, 'utf8');
   assert.ok(bytes <= 4096, `聚合内容 ${bytes} 字节，超过 4096 上限`);
-  assert.ok(content.endsWith('…'), `截断后应以省略号收尾，实际尾部：${content.slice(-20)}`);
+  const msgs = (this as any).warnFixtureMsgs as any[];
+  for (const m of msgs.filter((x) => x.pushStatus === 'SENT')) {
+    assert.ok(content.includes(m.docNo), `已 SENT 的 ${m.docNo} 应在聚合内容中`);
+  }
+  for (const m of msgs.filter((x) => x.pushStatus === 'PENDING')) {
+    assert.ok(!content.includes(m.docNo), `溢出 ${m.docNo} 未送达不得标 SENT`);
+  }
 });
 
 // ---------------------------------------------------------- 第 31 轮补转

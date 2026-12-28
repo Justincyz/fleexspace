@@ -3927,3 +3927,23 @@ v1.0.35（无操作增减）。新增 `FlowPaginationTest` 1 例。需知会 Fro
 - **测试**：TDD 先红后绿——红：`DeepSweep45Test` 2 例（8 线程并发确认撞唯一约束 DataIntegrityViolation、幽灵/跨租户角色未拒）；转绿 2 例，定向连带 AnnouncementEndpoints/EmployeeDataScope 8 例全绿。全量分段跑毕（如实登记：首跑运行时重启杀进程于 fleex-app chunk01、/tmp 日志清，chunk00 与非 app 段结果已核后只补跑 chunk01–03，断言未弱化）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 56 / fleex-app 540（134+122+130+154，137 个测试类清单分四段）= **977 例全绿，Failures 0 / Errors 0 / Skipped 0**。与 §164 登记 968+新增 2=970 差 7，如实登记：本轮按类清单分段含子包类，与 §164 注记差额 7 同源计数口径、非漏跑/非新增。
 - **未做与接续**：**QA 接**——并发确认幂等只落一条、幽灵/跨租户角色建员工拒绝黑盒腿。无新增 TC-WP 编号，承接 P0010 公告确认幂等与异常必有落点原则。
 - **落档证据**：本节 + `AnnouncementService.acknowledge` advisory 锁、`EmployeeService.createEmployee` 角色校验注释（深挖四十五轮注记）+ 测试类注释，互引 §149、P0010。
+
+## 166. 深挖四十六轮·后端：退货/异常包裹产品归属校验 + 退货空行卡 COUNTED（2026-12-28，分支 feat/backend-deep-sweep46）
+
+- **选包理由**：盘点 §149–§165 登记未做项，剔除决策门控（按钮级权限 B16 扩围、错误码 400/404 契约破坏、打单连接器立项、凭证保留期年限/保险真接线待 Justin、附件删除面、FLAT 零计量/EXPIRED 续约/PERCENT 基数/利润跨币种/运费覆盖源等口径裁定、SSRF 钉 IP 整包、初始密码强制改密牵动登录链），挑两项口径已定、整包可闭环：① §149「退货/异常包裹产品归属未校验」；② §149「退货空行卡 COUNTED」。无契约变更、无迁移、无规格变更。
+- **① 产品归属校验（同入库口径）**：`ReturnService.doCreate` 退件行产品须同租户真实存在（幽灵 NOT_FOUND）、挂客户时须属该客户（他客户 VALIDATION_FAILED 明示 SKU）；`ExceptionParcelService.register` 同口径——挂产品验存在、同时挂客户验归属，无客户归属的现场件仍可挂产品（归属待认领）只验存在。此前他客户/幽灵产品可挂行落库，处置上架与计费归属错位。
+- **② 空行/零清点完成判定**：`ReturnService.closeCounting` 落 COUNTED 后即跑 `maybeComplete`——无行（allMatch 空真）/清点全零此前无处置入口可触发完成判定，永久卡 COUNTED 且费用单不生成；现结束清点直接 PROCESSED 并生成费用单（幂等同既有口径）。
+- **登记不半修**：初始密码强制改密、SSRF 钉 IP、B16、400/404 统一、附件删除面、打单连接器、凭证保留期/保险真接线等 §149–§165 其余登记维持。
+- **测试**：TDD 先红后绿——红：`DeepSweep46Test` 2 例（他客户产品建退件未拒、空行结束清点停 COUNTED）；转绿 2 例。全量分段跑毕：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 56 / fleex-app 542（140+153+118+131，138 个测试类清单分四段）= **979 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 977+新增 2=979 对照）。
+- **未做与接续**：**QA 接**——他客户/幽灵产品建退件与登记异常件拒绝、空行/零清点退件结束清点直达 PROCESSED 黑盒腿。无新增 TC-WP 编号，承接异常必有落点原则。
+- **落档证据**：本节 + `ReturnService.doCreate/closeCounting`、`ExceptionParcelService.register` 注释（深挖四十六轮注记）+ 测试类注释，互引 §149。
+
+## 167. 深挖四十七轮·后端：次品弃置双申请 + 预警聚合截断标 SENT（2026-12-28，分支 feat/backend-deep-sweep47）
+
+- **选包理由**：盘点 §149–§166 登记未做项，剔除决策门控（按钮级权限 B16 扩围、错误码 400/404 契约破坏、打单连接器立项、凭证保留期年限/保险真接线待 Justin、附件删除面、FLAT 零计量/EXPIRED 续约/PERCENT 基数/利润跨币种/运费覆盖源等口径裁定、SSRF 钉 IP 整包、初始密码强制改密、预警 FAILED 不自动重推为既定口径），挑两项口径已定、整包可闭环：① §149「次品弃置双申请」；② §149「预警截断标 SENT」。无契约变更、无迁移、无规格变更。
+- **① 弃置申请串行化**：`DefectiveDisposalService.requestDisposal` 先查后插无锁，并发同行申请双落 PENDING_APPROVAL（实测 8 并发 8 单），审批可两次出仓/双费用单。advisory 事务锁按租户+库存行串行化复查（同认领单/公告确认手法），输家命中既有申请返回同一单。
+- **② 聚合只带装得下的前缀**：`WarningPushService.pushPendingForRule` 聚合内容超 4096 字节截断后全部标 SENT，被截消息未送达却假成功。现 `fittingPrefix` 只带出装得下的最长前缀（至少一条，单条超长截断兜底），溢出留 PENDING 下轮冲刷；FAILED 同样只落本批。附带：`buildAggregatedContent` 不再内截断（截断移发送点），否则截断后长度恒 ≤4096 使前缀判定失效。
+- **登记不半修**：初始密码强制改密、SSRF 钉 IP、B16、400/404 统一、附件删除面、打单连接器、凭证保留期/保险真接线、预警 FAILED 人工重推口径等 §149–§166 其余登记维持。
+- **测试**：TDD 先红后绿——红：`DeepSweep47Test` 2 例（8 并发弃置申请 8 单、30 条预警聚合全标 SENT）；转绿 2 例，定向连带 WarningEvaluation/DefectiveDisposalEndpoints 全绿。全量分段跑毕（如实登记：并行负载下分段耗时长、/tmp 被运行时重启清后 chunk 清单重建续跑，断言未弱化）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 56 / fleex-app 544（124+130+127+163，139 个测试类清单分四段）= **981 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 979+新增 2=981 对照）。
+- **未做与接续**：**QA 接**——并发弃置申请只落一单、预警聚合溢出留 PENDING 黑盒腿。无新增 TC-WP 编号，承接异常必有落点原则。
+- **落档证据**：本节 + `DefectiveDisposalService.requestDisposal`、`WarningPushService.pushPendingForRule/fittingPrefix` 注释（深挖四十七轮注记）+ 测试类注释，互引 §149。

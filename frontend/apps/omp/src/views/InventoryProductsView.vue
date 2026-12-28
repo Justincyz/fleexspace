@@ -195,7 +195,7 @@ onMounted(() => {
       data-testid="omp-inventory-error"
       class="load-error"
     />
-    <el-table :data="summaries" border data-testid="omp-inventory-products-table">
+    <el-table :data="summaries" border data-testid="omp-inventory-products-table" empty-text="暂无符合条件的数据">
       <el-table-column prop="sku" label="SKU / 产品" min-width="170" />
       <el-table-column prop="customerCode" label="客户" width="100" />
       <el-table-column prop="warehouseCode" label="仓库" width="120" />
@@ -224,7 +224,7 @@ onMounted(() => {
   font-size: 20px;
 }
 .note {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
   margin-top: 10px;
 }
@@ -238,4 +238,12 @@ onMounted(() => {
 .load-error {
   margin-bottom: 12px;
 }
+
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 </style>

@@ -119,7 +119,7 @@ const totals = computed(() => ({
       style="margin-bottom: 12px"
       :title="`汇总仅含已计成本单据 ${calculated.length} 张：应收 ${formatMoney(totals.receivable)} / 成本 ${formatMoney(totals.cost)} / 利润 ${formatMoney(totals.profit)}；未计成本单据不入利润汇总`"
     />
-    <el-table :data="docs" border data-testid="omp-cost-reconcile-table">
+    <el-table :data="docs" border data-testid="omp-cost-reconcile-table" empty-text="暂无符合条件的数据">
       <el-table-column prop="docNo" label="费用单号" min-width="170" />
       <el-table-column prop="customerCode" label="客户" width="100" />
       <el-table-column label="应收" width="120" align="right">
@@ -127,7 +127,7 @@ const totals = computed(() => ({
       </el-table-column>
       <el-table-column label="成本" width="120" align="right">
         <template #default="{ row }">
-          <el-tag v-if="row.costStatus === 'NOT_CALCULATED'" type="warning">未计成本</el-tag>
+          <el-tag v-if="row.costStatus === 'NOT_CALCULATED'" type="warning" class="fs-early-warning">未计成本</el-tag>
           <span v-else>{{ formatMoney(feeDocumentCostTotal(row)) }}</span>
         </template>
       </el-table-column>
@@ -155,10 +155,18 @@ const totals = computed(() => ({
   margin-bottom: 12px;
 }
 .muted {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
 }
 .na {
   color: var(--el-text-color-secondary);
 }
+
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 </style>

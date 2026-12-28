@@ -348,7 +348,7 @@ async function runRetention(dryRun: boolean) {
       </div>
     </el-card>
     <h3>待审核</h3>
-    <el-table :data="pending" border data-testid="omp-recharge-audit-pending-table">
+    <el-table :data="pending" border data-testid="omp-recharge-audit-pending-table" empty-text="暂无符合条件的数据">
       <el-table-column prop="docNo" label="充值单号" min-width="140" />
       <el-table-column prop="customerCode" label="客户" width="100" />
       <el-table-column label="币种" width="80">
@@ -393,7 +393,7 @@ async function runRetention(dryRun: boolean) {
     <el-empty v-if="pending.length === 0" description="暂无待审核充值" />
 
     <h3 style="margin-top: 24px">已处理</h3>
-    <el-table :data="processed" border data-testid="omp-recharge-audit-processed-table">
+    <el-table :data="processed" border data-testid="omp-recharge-audit-processed-table" empty-text="暂无符合条件的数据">
       <el-table-column prop="docNo" label="充值单号" min-width="140" />
       <el-table-column prop="customerCode" label="客户" width="100" />
       <el-table-column label="金额" width="120" align="right">
@@ -502,7 +502,7 @@ async function runRetention(dryRun: boolean) {
       <p v-if="voucherSummary" data-testid="omp-recharge-audit-voucher-summary">
         {{ rechargeVoucherSummaryText(voucherSummary) }}
       </p>
-      <el-table :data="vouchers" border data-testid="omp-recharge-audit-voucher-table">
+      <el-table :data="vouchers" border data-testid="omp-recharge-audit-voucher-table" empty-text="暂无符合条件的数据">
         <el-table-column prop="fileName" label="文件名" min-width="180" />
         <el-table-column label="大小" width="100">
           <template #default="{ row }">{{ formatAttachmentSize(row.sizeBytes) }}</template>
@@ -559,3 +559,12 @@ async function runRetention(dryRun: boolean) {
     </el-dialog>
   </div>
 </template>
+<style scoped>
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
+</style>

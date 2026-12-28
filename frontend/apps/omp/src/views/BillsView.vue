@@ -558,8 +558,7 @@ async function openDetail(bill: BillRecord) {
         border
         size="small"
         data-testid="omp-bill-billable-table"
-        @selection-change="onSelectionChange"
-      >
+        @selection-change="onSelectionChange" empty-text="暂无符合条件的数据">
         <el-table-column type="selection" width="45" />
         <el-table-column prop="docNo" label="费用单号" min-width="170" />
         <el-table-column prop="businessDate" label="业务日期" width="110" />
@@ -573,8 +572,7 @@ async function openDetail(bill: BillRecord) {
         border
         size="small"
         data-testid="omp-bill-generic-fee-table"
-        @selection-change="onGenericFeeSelectionChange"
-      >
+        @selection-change="onGenericFeeSelectionChange" empty-text="暂无符合条件的数据">
         <el-table-column type="selection" width="45" />
         <el-table-column prop="docNo" label="记录单号" min-width="170" />
         <el-table-column prop="businessDate" label="业务日期" width="110" />
@@ -587,7 +585,7 @@ async function openDetail(bill: BillRecord) {
       </el-table>
     </el-card>
 
-    <el-table :data="bills" border data-testid="omp-bill-table">
+    <el-table :data="bills" border data-testid="omp-bill-table" empty-text="暂无符合条件的数据">
       <el-table-column prop="docNo" label="账单号" min-width="170" />
       <el-table-column prop="customerCode" label="客户" width="100" />
       <el-table-column label="账期" min-width="180">
@@ -687,7 +685,7 @@ async function openDetail(bill: BillRecord) {
         <p>汇集费用单：{{ detail.feeDocNos.join('、') || '（无）' }}</p>
         <div data-testid="omp-bill-detail-generic-fees">
           <p>汇集通用费用记录：</p>
-          <el-table v-if="detailGenericFees.length" :data="detailGenericFees" border size="small">
+          <el-table v-if="detailGenericFees.length" :data="detailGenericFees" border size="small" empty-text="暂无符合条件的数据">
             <el-table-column prop="docNo" label="记录单号" min-width="170" />
             <el-table-column prop="businessDate" label="业务日期" width="110" />
             <el-table-column label="备注" min-width="160">
@@ -748,3 +746,12 @@ async function openDetail(bill: BillRecord) {
     </el-dialog>
   </div>
 </template>
+<style scoped>
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
+</style>

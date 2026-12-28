@@ -1238,7 +1238,7 @@ onMounted(() => {
             >新建方案</el-button
           >
         </div>
-        <el-table :data="filteredPlans" border data-testid="omp-pricing-plans-table">
+        <el-table :data="filteredPlans" border data-testid="omp-pricing-plans-table" empty-text="暂无符合条件的数据">
           <el-table-column prop="code" label="方案编号" width="130" />
           <el-table-column prop="name" label="方案名称" min-width="190" />
           <el-table-column prop="type" label="类型" width="70" />
@@ -1314,7 +1314,7 @@ onMounted(() => {
           data-testid="omp-pricing-fee-load-error"
           class="load-error"
         />
-        <el-table :data="feeItems" border data-testid="omp-pricing-fees-table">
+        <el-table :data="feeItems" border data-testid="omp-pricing-fees-table" empty-text="暂无符合条件的数据">
           <el-table-column prop="name" label="费用项名称" min-width="210" />
           <el-table-column prop="category" label="分类" width="110" />
           <el-table-column prop="billingVariable" label="计费变量" width="130" />
@@ -1365,7 +1365,7 @@ onMounted(() => {
           title="物流费已接通服务端：编辑配置/一键同步/计费重管线保存走服务端，同步状态以服务端判定为准。"
           data-testid="omp-pricing-freight-real-note"
         />
-        <el-table :data="freights" border data-testid="omp-pricing-freight-table">
+        <el-table :data="freights" border data-testid="omp-pricing-freight-table" empty-text="暂无符合条件的数据">
           <el-table-column prop="name" label="物流费名称" min-width="220" />
           <el-table-column label="渠道" min-width="170">
             <template #default="{ row }">{{ channelName(row.channelCode) }}</template>
@@ -1465,7 +1465,7 @@ onMounted(() => {
           :title="rentNotConfigured"
           type="warning"
           show-icon
-          class="load-error"
+          class="load-error fs-early-warning"
           data-testid="omp-pricing-rent-not-configured"
           @close="rentNotConfigured = ''"
         />
@@ -1483,8 +1483,7 @@ onMounted(() => {
           v-if="rentLoaded"
           :data="rentLoaded.tiers"
           border
-          data-testid="omp-pricing-rent-table"
-        >
+          data-testid="omp-pricing-rent-table" empty-text="暂无符合条件的数据">
           <el-table-column label="库龄档（天）" width="130">
             <template #default="{ row }"
               >{{ row.fromAgeDays }} ~ {{ row.toAgeDays ?? '∞' }}</template
@@ -2095,12 +2094,12 @@ onMounted(() => {
   margin-bottom: 12px;
 }
 .note {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
   margin-top: 10px;
 }
 .muted {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
 }
 .warn {
@@ -2123,7 +2122,7 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   font-size: 13px;
-  color: #606266;
+  color: var(--fs-text-secondary);
   margin-bottom: 6px;
 }
 .section-title {
@@ -2137,7 +2136,7 @@ onMounted(() => {
   margin-bottom: 12px;
 }
 .hint {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 12px;
   margin-left: 8px;
 }
@@ -2154,12 +2153,12 @@ onMounted(() => {
   width: 76px;
 }
 .rent-tier-editor {
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--fs-divider);
   padding: 10px 12px 2px;
   margin-bottom: 10px;
 }
 .missing-rate {
-  color: #f56c6c;
+  color: var(--fs-exception);
 }
 .settings-form {
   max-width: 860px;
@@ -2178,10 +2177,18 @@ onMounted(() => {
   min-width: 150px;
 }
 .adj-note {
-  color: #e6a23c;
+  color: var(--fs-early-warning-text);
   font-size: 13px;
 }
 .sep {
   margin: 0 6px;
 }
+
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 </style>

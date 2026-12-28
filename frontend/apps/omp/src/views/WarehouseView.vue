@@ -481,7 +481,7 @@ async function deleteLocation(row: LocationRecord) {
             >新建仓库</el-button
           >
         </div>
-        <el-table :data="warehouses" border data-testid="omp-warehouse-table">
+        <el-table :data="warehouses" border data-testid="omp-warehouse-table" empty-text="暂无符合条件的数据">
           <el-table-column prop="code" label="仓库编码" width="150" />
           <el-table-column prop="name" label="仓库名称" min-width="170" />
           <el-table-column prop="type" label="类型" width="90" />
@@ -546,7 +546,7 @@ async function deleteLocation(row: LocationRecord) {
           data-testid="omp-warehouse-zone-location-real-note"
         />
         <h3 class="section-title">库区</h3>
-        <el-table :data="zones" border data-testid="omp-warehouse-zones-table">
+        <el-table :data="zones" border data-testid="omp-warehouse-zones-table" empty-text="暂无符合条件的数据">
           <el-table-column prop="code" label="库区编码" width="170" />
           <el-table-column prop="name" label="库区名称" min-width="160" />
           <el-table-column prop="type" label="类型" width="100" />
@@ -578,7 +578,7 @@ async function deleteLocation(row: LocationRecord) {
           </el-table-column>
         </el-table>
         <h3 class="section-title">库位</h3>
-        <el-table :data="locations" border data-testid="omp-warehouse-locations-table">
+        <el-table :data="locations" border data-testid="omp-warehouse-locations-table" empty-text="暂无符合条件的数据">
           <el-table-column prop="code" label="库位编码" width="190" />
           <el-table-column prop="zoneCode" label="所属库区" width="170" />
           <el-table-column label="标记" width="110">
@@ -795,12 +795,20 @@ async function deleteLocation(row: LocationRecord) {
   margin: 18px 0 10px;
 }
 .note {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
   margin-top: 10px;
 }
 .muted {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
 }
+
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 </style>

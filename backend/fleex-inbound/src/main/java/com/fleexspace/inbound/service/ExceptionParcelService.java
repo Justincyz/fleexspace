@@ -16,9 +16,11 @@ import com.fleexspace.inbound.repo.InboundOrderRepository;
 import com.fleexspace.inventory.domain.Inventory;
 import com.fleexspace.inventory.service.InventoryService;
 import com.fleexspace.masterdata.domain.Location;
+import com.fleexspace.masterdata.domain.Product;
 import com.fleexspace.masterdata.domain.Warehouse;
 import com.fleexspace.masterdata.domain.Zone;
 import com.fleexspace.masterdata.repo.LocationRepository;
+import com.fleexspace.masterdata.repo.ProductRepository;
 import com.fleexspace.masterdata.repo.WarehouseRepository;
 import com.fleexspace.masterdata.repo.ZoneRepository;
 import org.springframework.stereotype.Service;
@@ -118,6 +120,7 @@ public class ExceptionParcelService {
     private final com.fleexspace.platform.service.WarningEvaluationService warningEvaluationService;
     private final DispositionStateService dispositionStateService;
     private final FeeDocumentService feeDocumentService;
+    private final ProductRepository productRepository;
 
     public ExceptionParcelService(ExceptionParcelRepository parcelRepository,
                                   ExceptionParcelActionRepository actionRepository,
@@ -132,7 +135,8 @@ public class ExceptionParcelService {
                                   InboundDocNoGenerator docNoGenerator,
                                   com.fleexspace.platform.service.WarningEvaluationService warningEvaluationService,
                                   DispositionStateService dispositionStateService,
-                                  FeeDocumentService feeDocumentService) {
+                                  FeeDocumentService feeDocumentService,
+                                  ProductRepository productRepository) {
         this.parcelRepository = parcelRepository;
         this.actionRepository = actionRepository;
         this.claimRepository = claimRepository;
@@ -147,6 +151,7 @@ public class ExceptionParcelService {
         this.warningEvaluationService = warningEvaluationService;
         this.dispositionStateService = dispositionStateService;
         this.feeDocumentService = feeDocumentService;
+        this.productRepository = productRepository;
     }
 
     // ---------------------------------------------------------------- 登记
@@ -162,6 +167,18 @@ public class ExceptionParcelService {
         }
         requireWarehouse(tenantId, cmd.warehouseId());
         requireLocationInWarehouse(tenantId, cmd.warehouseId(), cmd.locationId());
+        // 深挖四十六轮（§149 登记销项）：异常件产品归属校验（同入库/退件口径）——
+        // 挂产品须同租户真实存在；同时挂客户时产品须属该客户，防处置/计费归属错位。
+        // 无客户归属的现场件仍可挂产品（归属待认领），只验存在。
+        if (cmd.productId() != null) {
+            Product product = productRepository.findByTenantIdAndId(tenantId, cmd.productId())
+                    .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
+                            "产品不存在: " + cmd.productId()));
+            if (cmd.customerId() != null && !product.getCustomerId().equals(cmd.customerId())) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "产品 " + product.getSku() + " 不属于该客户");
+            }
+        }
         ExceptionParcel parcel = new ExceptionParcel();
         parcel.setTenantId(tenantId);
         parcel.setDocNo(docNoGenerator.docNo(tenantId, "EXCEPTION_PARCEL", "EX"));

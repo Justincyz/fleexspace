@@ -287,7 +287,7 @@ async function confirmApprove(row: ReviewRow) {
 
     <el-card v-if="reviewed.length" class="reviewed-card">
       <template #header>本次已处理</template>
-      <el-table :data="reviewed" border data-testid="omp-product-review-reviewed-table">
+      <el-table :data="reviewed" border data-testid="omp-product-review-reviewed-table" empty-text="暂无符合条件的数据">
         <el-table-column prop="sku" label="SKU" min-width="160" />
         <el-table-column label="结果" width="120">
           <template #default="{ row }">
@@ -345,7 +345,7 @@ async function confirmApprove(row: ReviewRow) {
   font-size: 20px;
 }
 .note {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
   margin-top: 10px;
 }
@@ -355,4 +355,12 @@ async function confirmApprove(row: ReviewRow) {
 .reviewed-card {
   margin-top: 16px;
 }
+
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 </style>

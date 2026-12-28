@@ -1196,7 +1196,7 @@ async function saveCustomerInner() {
       @close="ssoNotice = null"
     />
 
-    <el-table :data="pagedRows" border data-testid="omp-customer-table">
+    <el-table :data="pagedRows" border data-testid="omp-customer-table" empty-text="暂无符合条件的数据">
       <el-table-column prop="code" label="客户代码" width="100" />
       <el-table-column prop="name" label="客户名称" min-width="150" />
       <el-table-column prop="adminAccount" label="管理员账号" width="130" />
@@ -1206,7 +1206,7 @@ async function saveCustomerInner() {
             <span v-if="bindingOf(row)?.employeeId">
               {{ bindingOf(row)?.employeeName }}（{{ bindingOf(row)?.employeeAccount }}）
             </span>
-            <el-tag v-else type="warning">未绑定</el-tag>
+            <el-tag v-else type="warning" class="fs-early-warning">未绑定</el-tag>
             <span
               v-if="(bindingOf(row)?.warnings.length ?? 0) > 0"
               class="binding-warning"
@@ -1515,7 +1515,7 @@ async function saveCustomerInner() {
         </el-form-item>
       </el-form>
       <h4 class="section-title">授信额度（客户 × 币种，D0006）</h4>
-      <el-table :data="creditRows" border data-testid="omp-customer-billing-credit-table">
+      <el-table :data="creditRows" border data-testid="omp-customer-billing-credit-table" empty-text="暂无符合条件的数据">
         <el-table-column prop="currency" label="币种" width="90" />
         <el-table-column label="授信额度" width="140">
           <template #default="{ row }">{{ formatMoney(row.limitAmount) }}</template>
@@ -1719,13 +1719,13 @@ async function saveCustomerInner() {
   flex-wrap: wrap;
 }
 .binding-warning {
-  color: #e6a23c;
+  color: var(--fs-early-warning-text);
   margin-left: 4px;
 }
 .binding-warnings {
   margin: 0;
   padding-left: 18px;
-  color: #e6a23c;
+  color: var(--fs-early-warning-text);
   font-size: 13px;
   line-height: 1.6;
 }
@@ -1736,7 +1736,7 @@ async function saveCustomerInner() {
   width: 150px;
 }
 .note {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
   margin-top: 10px;
 }
@@ -1747,7 +1747,7 @@ async function saveCustomerInner() {
   margin-top: 12px;
 }
 .hint {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 12px;
   margin-left: 8px;
 }
@@ -1767,4 +1767,12 @@ async function saveCustomerInner() {
 .credit-form {
   margin-top: 12px;
 }
+
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 </style>

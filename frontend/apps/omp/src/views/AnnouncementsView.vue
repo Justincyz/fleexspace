@@ -856,7 +856,7 @@ function statusTagType(status: AnnouncementStatusCode): 'info' | 'success' | 'wa
       data-testid="omp-announcements-error"
     />
 
-    <el-table :data="rows" border data-testid="omp-announcements-table">
+    <el-table :data="rows" border data-testid="omp-announcements-table" empty-text="暂无符合条件的数据">
       <el-table-column prop="title" label="公告名称" min-width="200" />
       <el-table-column label="状态" width="100">
         <template #default="{ row }">
@@ -1351,8 +1351,16 @@ function statusTagType(status: AnnouncementStatusCode): 'info' | 'success' | 'wa
   line-height: 1.8;
 }
 .note {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
   margin-top: 10px;
 }
+
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 </style>

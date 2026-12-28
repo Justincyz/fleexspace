@@ -391,7 +391,7 @@ function resetLogFilters() {
       data-testid="omp-exchange-rates-error"
     />
 
-    <el-table :data="rows" border data-testid="omp-exchange-rates-table">
+    <el-table :data="rows" border data-testid="omp-exchange-rates-table" empty-text="暂无符合条件的数据">
       <el-table-column label="币种对" min-width="180">
         <template #default="{ row }">{{ row.fromCurrency }} → {{ row.toCurrency }}</template>
       </el-table-column>
@@ -551,7 +551,7 @@ function resetLogFilters() {
         @close="logError = ''"
       />
 
-      <el-table :data="logRows" border data-testid="omp-exchange-rates-logs-table">
+      <el-table :data="logRows" border data-testid="omp-exchange-rates-logs-table" empty-text="暂无符合条件的数据">
         <el-table-column prop="id" label="ID" width="70" />
         <el-table-column label="时刻" width="170">
           <template #default="{ row }">{{ fmtTime(row.createdAtIso) }}</template>
@@ -639,13 +639,21 @@ function resetLogFilters() {
   margin-top: 12px;
 }
 .note {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
   margin-top: 10px;
 }
 .actor-type {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 12px;
   margin-left: 6px;
 }
+
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 </style>

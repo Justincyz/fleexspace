@@ -128,10 +128,14 @@ tenantId, ruleId, WarningMessage.PushStatus.PENDING);
 if (pending.isEmpty()) {
 return 0;
 }
-String content = buildAggregatedContent(rule, pending);
+// 深挖四十七轮（§149 预警聚合截断标 SENT 销项）：聚合超 4096 字节时只带出
+// 装得下的前缀，被截消息留 PENDING 下轮冲刷——此前全文截断后全部标 SENT，
+// 被截掉的消息未实际送达却假成功。
+List<WarningMessage> batch = fittingPrefix(rule, pending);
+String content = truncateUtf8(buildAggregatedContent(rule, batch), MARKDOWN_MAX_BYTES);
 WebhookSendResult result = sendMarkdown(rule.getRemindTarget(), content);
 if (result.success()) {
-for (WarningMessage m: pending) {
+for (WarningMessage m: batch) {
 m.setPushStatus(WarningMessage.PushStatus.SENT);
 m.setPushError(null);
 m.setPushedAt(now);
@@ -139,10 +143,10 @@ messageRepository.save(m);
 }
 rule.setLastPushAt(now);
 ruleRepository.save(rule);
-return pending.size();
+return batch.size();
 }
 String error = truncate("errcode=" + result.errcode() + ": " + result.errmsg(), 512);
-for (WarningMessage m: pending) {
+for (WarningMessage m: batch) {
 m.setPushStatus(WarningMessage.PushStatus.FAILED);
 m.setPushError(error);
 m.setPushedAt(now);
@@ -206,6 +210,20 @@ return new WebhookSendResult(false, null, "webhook 响应不可解析: " + trunc
 }
 }
 
+/** 聚合内容装得下的最长前缀（至少一条，单条超长靠截断兜底送达摘要头）。 */
+private List<WarningMessage> fittingPrefix(WarningRule rule, List<WarningMessage> pending) {
+List<WarningMessage> batch = new java.util.ArrayList<>();
+for (WarningMessage m : pending) {
+batch.add(m);
+if (buildAggregatedContent(rule, batch).getBytes(StandardCharsets.UTF_8).length
+> MARKDOWN_MAX_BYTES && batch.size() > 1) {
+batch.remove(batch.size() - 1);
+break;
+}
+}
+return batch;
+}
+
 private String buildAggregatedContent(WarningRule rule, List<WarningMessage> messages) {
 StringBuilder sb = new StringBuilder();
 sb.append("规则「").append(rule.getName()).append("」共 ")
@@ -213,7 +231,7 @@ sb.append("规则「").append(rule.getName()).append("」共 ")
 for (WarningMessage m: messages) {
 sb.append("\n- ").append(m.getSummary());
 }
-return truncateUtf8(sb.toString(), MARKDOWN_MAX_BYTES);
+return sb.toString();
 }
 
 /** 按 UTF-8 字节上限截断（不切坏多字节字符），截断时尾加省略号。 */

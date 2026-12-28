@@ -71,7 +71,9 @@ async function registerOne(
     type,
     trackingNo: `${world.r37ExcPrefix}-${world.r37ExcIds.length + 1}`,
     ...(customerId !== undefined ? { customerId } : {}),
-    productId: SKU_ID,
+    // 深挖四十六轮产品归属校验后：种子产品属客户一，客户二件不得挂他客户
+    // 产品（会被明示拒绝），改不挂产品造景；本卷断言不依赖产品字段。
+    ...(customerId === CID2 ? {} : { productId: SKU_ID }),
     qty,
     locationId,
     remark: '第 37 轮转化造景',

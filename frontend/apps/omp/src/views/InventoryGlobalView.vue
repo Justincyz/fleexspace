@@ -236,7 +236,7 @@ onMounted(() => {
     />
 
     <template v-if="isBoxes">
-      <el-table :data="boxes" border data-testid="omp-inventory-boxes-table">
+      <el-table :data="boxes" border data-testid="omp-inventory-boxes-table" empty-text="暂无符合条件的数据">
         <el-table-column prop="sku" label="SKU / 产品" min-width="170" />
         <el-table-column prop="boxBarcode" label="箱条码" min-width="160" />
         <el-table-column prop="locationCode" label="库位" width="120" />
@@ -256,7 +256,7 @@ onMounted(() => {
     </template>
 
     <template v-else>
-      <el-table :data="returns" border data-testid="omp-inventory-returns-table">
+      <el-table :data="returns" border data-testid="omp-inventory-returns-table" empty-text="暂无符合条件的数据">
         <el-table-column prop="sku" label="SKU / 产品" min-width="170" />
         <el-table-column prop="locationCode" label="库位" width="120" />
         <el-table-column prop="batchNo" label="批次" width="120" />
@@ -281,7 +281,7 @@ onMounted(() => {
   font-size: 20px;
 }
 .note {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
   margin-top: 10px;
 }
@@ -291,4 +291,12 @@ onMounted(() => {
 .load-error {
   margin-bottom: 12px;
 }
+
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 </style>

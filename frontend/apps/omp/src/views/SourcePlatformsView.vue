@@ -173,7 +173,7 @@ async function saveCreateInner() {
       class="load-error"
     />
 
-    <el-table :data="filtered" border data-testid="omp-source-platforms-table">
+    <el-table :data="filtered" border data-testid="omp-source-platforms-table" empty-text="暂无符合条件的数据">
       <el-table-column prop="code" label="来源代码" min-width="160" />
       <el-table-column prop="name" label="来源名称" min-width="160" />
       <el-table-column label="类型" width="100">
@@ -266,8 +266,16 @@ async function saveCreateInner() {
   margin-bottom: 12px;
 }
 .note {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
   margin-top: 10px;
 }
+
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 </style>

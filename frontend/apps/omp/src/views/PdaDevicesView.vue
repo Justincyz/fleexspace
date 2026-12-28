@@ -376,7 +376,7 @@ onMounted(async () => {
       :title="error"
       data-testid="omp-pda-devices-error"
     />
-    <el-table :data="devices" border data-testid="omp-pda-devices-table">
+    <el-table :data="devices" border data-testid="omp-pda-devices-table" empty-text="暂无符合条件的数据">
       <el-table-column prop="deviceSerial" label="设备序列号" min-width="180" />
       <el-table-column label="仓库" min-width="200">
         <template #default="{ row }">{{ warehouseLabel(row.warehouseId) }}</template>
@@ -589,3 +589,12 @@ onMounted(async () => {
     </el-dialog>
   </div>
 </template>
+<style scoped>
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
+</style>

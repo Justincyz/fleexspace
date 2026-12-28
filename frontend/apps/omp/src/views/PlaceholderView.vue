@@ -12,6 +12,7 @@ const notOpen = computed(() => isHiddenMenuPath(route.path))
   <div>
     <h2 class="page-title">{{ notOpen ? '功能未开放' : '功能建设中' }}</h2>
     <el-card>
+      <el-empty :description="notOpen ? '功能未开放' : '功能建设中'" />
       <p v-if="notOpen" data-testid="omp-placeholder-not-open">
         该功能尚未开放（菜单已锁藏，权限节点保留）；待真实需求与字段级证据就绪后再建页。
       </p>
@@ -29,7 +30,15 @@ const notOpen = computed(() => isHiddenMenuPath(route.path))
   font-size: 20px;
 }
 .muted {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
 }
+
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 </style>

@@ -1165,7 +1165,7 @@ onMounted(async () => {
       <span>
         兜底责任管理员：
         <strong v-if="fallback.employeeId"> {{ fallback.name }}（{{ fallback.account }}） </strong>
-        <el-tag v-else type="warning">未指定</el-tag>
+        <el-tag v-else type="warning" class="fs-early-warning">未指定</el-tag>
       </span>
       <el-select
         v-model="fallbackSelectId"
@@ -1276,8 +1276,7 @@ onMounted(async () => {
         row-key="id"
         highlight-current-row
         data-testid="omp-employees-real-table"
-        @row-click="(row: EmployeeDto) => selectRealEmployee(row.id)"
-      >
+        @row-click="(row: EmployeeDto) => selectRealEmployee(row.id)" empty-text="暂无符合条件的数据">
         <el-table-column prop="id" label="ID" width="60" />
         <el-table-column prop="account" label="账号" width="130" />
         <el-table-column prop="name" label="姓名" width="110" />
@@ -1286,7 +1285,7 @@ onMounted(async () => {
             <el-tag :type="row.status === 'ENABLED' ? 'success' : 'info'">
               {{ employeeStatusLabel(row.status) }}
             </el-tag>
-            <el-tag v-if="row.fallbackAdministrator" type="warning" class="fallback-tag"
+            <el-tag v-if="row.fallbackAdministrator" type="warning" class="fallback-tag fs-early-warning"
               >兜底</el-tag
             >
           </template>
@@ -1296,7 +1295,7 @@ onMounted(async () => {
             <span v-if="row.superiorAccount">
               {{ row.superiorName }}（{{ row.superiorAccount }}）
             </span>
-            <el-tag v-else type="warning">未设上级</el-tag>
+            <el-tag v-else type="warning" class="fs-early-warning">未设上级</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="绑定客户" width="80">
@@ -1364,7 +1363,7 @@ onMounted(async () => {
             <el-tag :type="realDetail.status === 'ENABLED' ? 'success' : 'info'">
               {{ employeeStatusLabel(realDetail.status) }}
             </el-tag>
-            <el-tag v-if="realDetail.fallbackAdministrator" type="warning" class="fallback-tag"
+            <el-tag v-if="realDetail.fallbackAdministrator" type="warning" class="fallback-tag fs-early-warning"
               >兜底责任管理员</el-tag
             >
           </el-descriptions-item>
@@ -1372,7 +1371,7 @@ onMounted(async () => {
             <span v-if="realDetail.superiorAccount">
               {{ realDetail.superiorName }}（{{ realDetail.superiorAccount }}）
             </span>
-            <el-tag v-else type="warning">未设上级</el-tag>
+            <el-tag v-else type="warning" class="fs-early-warning">未设上级</el-tag>
           </el-descriptions-item>
           <el-descriptions-item label="绑定客户数">
             {{ realDetail.boundCustomerCount ?? 0 }}
@@ -1631,7 +1630,7 @@ onMounted(async () => {
         >
         <el-button data-testid="omp-employees-reset" @click="resetMockFilters">重置</el-button>
       </div>
-      <el-table :data="mockPaged.items" border data-testid="omp-employees-table">
+      <el-table :data="mockPaged.items" border data-testid="omp-employees-table" empty-text="暂无符合条件的数据">
         <el-table-column prop="account" label="账号" width="130" />
         <el-table-column prop="name" label="姓名" width="110" />
         <el-table-column label="角色" width="110">
@@ -1642,7 +1641,7 @@ onMounted(async () => {
             <span v-if="row.superiorAccount"
               >{{ row.superiorName }}（{{ row.superiorAccount }}）</span
             >
-            <el-tag v-else type="warning">未设上级</el-tag>
+            <el-tag v-else type="warning" class="fs-early-warning">未设上级</el-tag>
           </template>
         </el-table-column>
         <el-table-column prop="boundCustomerCount" label="绑定客户" width="80" />
@@ -1659,7 +1658,7 @@ onMounted(async () => {
         <el-table-column label="状态" width="110">
           <template #default="{ row }">
             <el-tag :type="row.status === '启用' ? 'success' : 'info'">{{ row.status }}</el-tag>
-            <el-tag v-if="row.fallbackAdministrator" type="warning" class="fallback-tag"
+            <el-tag v-if="row.fallbackAdministrator" type="warning" class="fallback-tag fs-early-warning"
               >兜底</el-tag
             >
           </template>
@@ -1868,7 +1867,7 @@ onMounted(async () => {
       data-testid="omp-employees-vacuum-todos-error"
       @close="todoError = ''"
     />
-    <el-table :data="todos" border data-testid="omp-employees-vacuum-todos-table">
+    <el-table :data="todos" border data-testid="omp-employees-vacuum-todos-table" empty-text="暂无符合条件的数据">
       <el-table-column prop="id" label="ID" width="60" />
       <el-table-column label="责任人" width="130">
         <template #default="{ row }">{{ row.employeeAccount ?? `#${row.employeeId}` }}</template>
@@ -2004,8 +2003,7 @@ onMounted(async () => {
         <el-table
           :data="preview.transferCustomers"
           border
-          data-testid="omp-employees-disable-preview-customers-table"
-        >
+          data-testid="omp-employees-disable-preview-customers-table" empty-text="暂无符合条件的数据">
           <el-table-column prop="customerCode" label="客户代码" width="100" />
           <el-table-column prop="customerName" label="客户名称" min-width="140" />
           <el-table-column prop="inFlightDocumentCount" label="在途单据" width="90" />
@@ -2176,7 +2174,7 @@ onMounted(async () => {
   margin-left: 4px;
 }
 .note {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
   margin-top: 10px;
 }
@@ -2203,7 +2201,7 @@ onMounted(async () => {
   margin-top: 16px;
 }
 .hint {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 12px;
   margin-left: 8px;
 }
@@ -2213,7 +2211,7 @@ onMounted(async () => {
   margin: 0 0 10px;
 }
 .unreachable {
-  color: #f56c6c;
+  color: var(--fs-exception);
 }
 .issue-list {
   margin: 0 0 8px;
@@ -2222,12 +2220,20 @@ onMounted(async () => {
   line-height: 1.7;
 }
 .issue-list.blockers {
-  color: #f56c6c;
+  color: var(--fs-exception);
 }
 .issue-list.warnings {
-  color: #e6a23c;
+  color: var(--fs-early-warning-text);
 }
 .result-desc {
   margin-top: 12px;
 }
+
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 </style>

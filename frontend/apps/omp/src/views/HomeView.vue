@@ -175,9 +175,9 @@ onMounted(async () => {
     />
     <el-alert
       v-if="forbidden"
-      type="warning"
+      type="error"
       show-icon
-      class="warning"
+      class="fs-no-permission"
       title="无首页看板权限：当前账号未授予首页节点，数据面已由服务端拦截（403）。请联系管理员授予权限。"
       data-testid="omp-home-forbidden"
     />
@@ -374,13 +374,13 @@ onMounted(async () => {
 .stat-card { height: 100%; }
 .stat-label { color: var(--fs-text-secondary); font-size: 14px; font-weight: 700; }
 .stat-value { font-size: 34px; font-weight: 800; margin: 8px 0 4px; color: var(--fs-navy-950); }
-[data-testid='omp-home-pending-review-card'] .stat-value { color: #b45309; }
+[data-testid='omp-home-pending-review-card'] .stat-value { color: var(--fs-exception); }
 .muted { color: var(--fs-text-secondary); font-size: 13px; line-height: 1.65; }
 .range-controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 16px; }
 .range-controls :deep(.el-input__wrapper),
 .range-controls :deep(.el-select__wrapper) {
   border-radius: 99px; background: rgb(255 255 255 / 85%);
-  box-shadow: 0 0 0 1px #b9c9da inset;
+  box-shadow: 0 0 0 1px var(--fs-border-strong) inset;
 }
 .fee-caliber-select { width: 180px; }
 .range-values { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; font-size: 15px; }
@@ -392,4 +392,12 @@ onMounted(async () => {
 .range-values > div p { margin: 6px 0 0; font-weight: 700; }
 .range-fee-title { font-weight: 700; color: var(--fs-text-secondary); font-size: 14px; }
 .todo-list { margin: 0; padding-left: 18px; font-size: 14px; line-height: 2; }
+
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 </style>

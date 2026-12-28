@@ -683,7 +683,7 @@ async function appendFuelSegment() {
     />
     <el-tabs v-model="activeTab" data-testid="omp-freight-setup-tabs">
       <el-tab-pane label="燃油规则" name="fuel" data-testid="omp-freight-setup-tab-fuel">
-        <el-table :data="fuelRules" border data-testid="omp-freight-setup-fuel-table">
+        <el-table :data="fuelRules" border data-testid="omp-freight-setup-fuel-table" empty-text="暂无符合条件的数据">
           <el-table-column prop="name" label="规则名称" min-width="220" />
           <el-table-column prop="source" label="费率来源" width="110" />
           <el-table-column prop="base" label="燃油基数" width="140" />
@@ -786,8 +786,7 @@ async function appendFuelSegment() {
           v-if="selectedScheme"
           :data="selectedScheme.rows"
           border
-          data-testid="omp-freight-setup-zones-table"
-        >
+          data-testid="omp-freight-setup-zones-table" empty-text="暂无符合条件的数据">
           <el-table-column label="分区" width="110">
             <template #default="{ row, $index }">
               <el-input
@@ -903,7 +902,7 @@ async function appendFuelSegment() {
             />
           </el-select>
         </div>
-        <el-table :data="surcharges" border data-testid="omp-freight-setup-surcharges-table">
+        <el-table :data="surcharges" border data-testid="omp-freight-setup-surcharges-table" empty-text="暂无符合条件的数据">
           <el-table-column prop="name" label="附加费名称" min-width="200" />
           <el-table-column prop="category" label="类目" width="80" />
           <el-table-column prop="calcType" label="计算方式" width="110" />
@@ -968,8 +967,7 @@ async function appendFuelSegment() {
           v-if="selectedTemplate"
           :data="selectedTemplate.bands"
           border
-          data-testid="omp-freight-setup-template-table"
-        >
+          data-testid="omp-freight-setup-template-table" empty-text="暂无符合条件的数据">
           <el-table-column prop="zone" label="分区" width="90" />
           <el-table-column label="结束重量（随模板单位）" width="130">
             <template #default="{ row }">
@@ -1535,12 +1533,12 @@ async function appendFuelSegment() {
   width: 300px;
 }
 .note {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
   margin-top: 10px;
 }
 .muted {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
 }
 .warn {
@@ -1562,4 +1560,12 @@ async function appendFuelSegment() {
 .pipeline-form {
   max-width: 640px;
 }
+
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 </style>

@@ -156,7 +156,7 @@ async function download(task: AsyncTaskRecord) {
         data-testid="omp-tasks-tab-failed"
       />
     </el-tabs>
-    <el-table :data="current" border data-testid="omp-tasks-table">
+    <el-table :data="current" border data-testid="omp-tasks-table" empty-text="暂无符合条件的数据">
       <el-table-column prop="id" label="任务号" width="90" />
       <el-table-column label="类型" width="150">
         <template #default="{ row }">
@@ -198,8 +198,16 @@ async function download(task: AsyncTaskRecord) {
 
 <style scoped>
 .ops-entry {
-  color: #606266;
+  color: var(--fs-text-secondary);
   font-size: 14px;
   margin: 0 0 12px;
 }
+
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 </style>
