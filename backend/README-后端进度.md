@@ -3917,3 +3917,13 @@ v1.0.35（无操作增减）。新增 `FlowPaginationTest` 1 例。需知会 Fro
 - **测试**：TDD 先红后绿——红：`DeepSweep44Test` 2 例（白名单未放行、并发首创撞 `md_sequence_counter_tenant_id_seq_name_key`）；转绿 2 例（默认空照拒/精确放行保存+发送双面/非白名单与 localhost 仍拒/userinfo 仍拒且文案不回显、8 线程并发首创单号全异）。全量分段跑毕：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 56 / fleex-app 531（107+86+121+77+137+子包 3，132 个测试类逐一核对无漏跑）= **968 例全绿，Failures 0 / Errors 0 / Skipped 0**。与 §163 登记 973 差 7 如实登记：既往分段「子包 10」实测子包 2 类 3 例，差额 7 为既往计数口径、非漏跑（本轮逐类清单核对）。
 - **未做与接续**：**QA 接**——白名单默认空/精确匹配/发送期同约束、并发首创单号黑盒腿；**Infra 接**——部署清单登记白名单属性（默认不设）。无新增 TC-WP 编号，承接 D0011 与异常必有落点原则。
 - **落档证据**：本节 + `OutboundUrlGuard.isAllowlisted`、`SequenceAllocator` 与四生成器注释（深挖四十四轮注记）+ 测试类注释，互引 §149/§163、QA133 D-133-01、D0011。
+
+## 165. 深挖四十五轮·后端：公告确认并发幂等 + 建员工角色悬空引用拦截（2026-12-28，分支 feat/backend-deep-sweep45）
+
+- **选包理由**：盘点 §149–§164 登记未做项，剔除决策门控（按钮级权限 B16 扩围、错误码 400/404 契约破坏、打单连接器立项、凭证保留期年限/保险真接线待 Justin、附件删除面、FLAT 零计量/EXPIRED 续约/PERCENT 基数/利润跨币种/运费覆盖源等口径裁定、SSRF 钉 IP 整包、初始密码强制改密牵动登录链口径待裁定），挑两项口径已定、整包可闭环：① §149「公告确认并发唯一约束 500」；② §149「员工角色范围悬空引用」。无契约变更、无迁移、无规格变更。
+- **① 公告确认并发幂等**：`AnnouncementService.acknowledge` 先查后插无锁，并发同账号确认撞 `uq_platform_announcement_ack` 整事务 500、幂等语义被竞态打破。advisory 事务锁按租户+公告+账号串行化复查（同认领单/容量手法），输家等赢家提交后命中既有 ack 幂等返回、保留首次确认时刻、审计只落一次。
+- **② 建员工角色悬空引用拦截**：`EmployeeService.createEmployee` 的 roleId 此前不校验，不存在/他租户角色落库后权限装配无落点。非空角色须同租户真实存在（复用 `getRole`，同上级员工口径 NOT_FOUND 明示）；未绑角色维持可空。角色写入仅此一处路径（setRoleId 全仓核查）。
+- **登记不半修**：初始密码强制改密（牵动登录链与存量种子口径）、SSRF 钉 IP、B16、400/404 统一、附件删除面、打单连接器、凭证保留期/保险真接线等 §149–§164 其余登记维持。
+- **测试**：TDD 先红后绿——红：`DeepSweep45Test` 2 例（8 线程并发确认撞唯一约束 DataIntegrityViolation、幽灵/跨租户角色未拒）；转绿 2 例，定向连带 AnnouncementEndpoints/EmployeeDataScope 8 例全绿。全量分段跑毕（如实登记：首跑运行时重启杀进程于 fleex-app chunk01、/tmp 日志清，chunk00 与非 app 段结果已核后只补跑 chunk01–03，断言未弱化）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 56 / fleex-app 540（134+122+130+154，137 个测试类清单分四段）= **977 例全绿，Failures 0 / Errors 0 / Skipped 0**。与 §164 登记 968+新增 2=970 差 7，如实登记：本轮按类清单分段含子包类，与 §164 注记差额 7 同源计数口径、非漏跑/非新增。
+- **未做与接续**：**QA 接**——并发确认幂等只落一条、幽灵/跨租户角色建员工拒绝黑盒腿。无新增 TC-WP 编号，承接 P0010 公告确认幂等与异常必有落点原则。
+- **落档证据**：本节 + `AnnouncementService.acknowledge` advisory 锁、`EmployeeService.createEmployee` 角色校验注释（深挖四十五轮注记）+ 测试类注释，互引 §149、P0010。

@@ -59,6 +59,9 @@ public class AnnouncementService {
                               Set<Long> targetCustomerIds, boolean permanent) {
     }
 
+    @jakarta.persistence.PersistenceContext
+    private jakarta.persistence.EntityManager entityManager;
+
     private final AnnouncementRepository announcementRepository;
     private final AnnouncementAckRepository ackRepository;
     private final OmsAccountService omsAccountService;
@@ -214,6 +217,13 @@ public class AnnouncementService {
                 .filter(x -> x.getStatus() == Announcement.Status.PUBLISHED
                         && visibleTo(x, acc.getCustomerId()))
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "公告不存在: " + announcementId));
+        // 深挖四十五轮（§149 公告确认并发唯一约束 500 销项）：先查后插无锁时
+        // 并发同账号确认撞 uq_platform_announcement_ack 整事务 500，幂等被竞态
+        // 打破。advisory 事务锁按租户+公告+账号串行化复查（同认领单/容量手法），
+        // 输家等赢家提交后命中既有 ack 幂等返回、保留首次确认时刻。
+        entityManager.createNativeQuery("select pg_advisory_xact_lock(hashtextextended(:k, 0))")
+                .setParameter("k", "ann-ack:" + tenantId + ":" + a.getId() + ":" + account)
+                .getSingleResult();
         return ackRepository.findByTenantIdAndAnnouncementIdAndAccount(tenantId, a.getId(), account)
                 .orElseGet(() -> {
                     AnnouncementAck ack = new AnnouncementAck();

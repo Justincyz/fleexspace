@@ -180,6 +180,12 @@ public class EmployeeService {
         if (employeeRepository.existsByTenantIdAndAccount(tenantId, account)) {
             throw new BizException(ErrorCode.DUPLICATE_CODE, "员工账号已存在: " + account);
         }
+        // 深挖四十五轮（§149 员工角色范围悬空引用销项）：roleId 此前不校验，
+        // 不存在/他租户角色落库后权限装配无落点（菜单空转、串权隐患）。
+        // 非空角色须同租户真实存在（同上级员工口径）；未绑角色维持可空。
+        if (roleId != null) {
+            getRole(tenantId, roleId);
+        }
         if (superiorEmployeeId != null) {
             Employee superior = employeeRepository.findByTenantIdAndId(tenantId, superiorEmployeeId)
                     .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND,
