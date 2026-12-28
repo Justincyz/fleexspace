@@ -173,7 +173,7 @@ function onCommand(command: string) {
   border-right: none;
   background: transparent;
   --el-menu-bg-color: transparent;
-  --el-menu-text-color: #dcecf8;
+  --el-menu-text-color: var(--fs-menu-text-on-dark);
   --el-menu-hover-bg-color: rgb(193 232 255 / 16%);
   --el-menu-active-color: var(--fs-navy-950);
   padding: 0 12px 20px;
@@ -186,7 +186,7 @@ function onCommand(command: string) {
   font-size: var(--fs-sidebar-menu-font-size);
   border-radius: 14px;
   margin: 2px 0;
-  color: #dcecf8;
+  color: var(--fs-menu-text-on-dark);
 }
 .menu :deep(.el-sub-menu__title:hover),
 .menu :deep(.el-menu-item:hover) { background: rgb(193 232 255 / 16%); color: #ffffff; }
@@ -212,7 +212,7 @@ function onCommand(command: string) {
 .header-left { display: flex; align-items: center; gap: 10px; }
 .header-label { color: var(--fs-text-secondary); font-size: 13.5px; font-weight: 600; }
 .switcher { width: 230px; }
-.switcher :deep(.el-select__wrapper) { border-radius: 99px; background: rgb(255 255 255 / 82%); box-shadow: 0 0 0 1px #b9c9da inset; }
+.switcher :deep(.el-select__wrapper) { border-radius: 99px; background: rgb(255 255 255 / 82%); box-shadow: 0 0 0 1px var(--fs-border-strong) inset; }
 .user { cursor: pointer; color: var(--fs-navy-900); font-weight: 600; }
 .main { background: var(--fs-bg); padding: 26px 30px 34px; }
 .page-loading {

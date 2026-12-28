@@ -347,7 +347,7 @@ watch(
 .formula-note { line-height: 1.55; }
 .cat-block { margin-bottom: 14px; }
 .cat-title { font-weight: 700; margin-bottom: 6px; color: var(--fs-navy-900); }
-.draft-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px dashed #d7e1ec; }
+.draft-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px dashed var(--fs-divider); }
 .param-cell { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
 .param-select { width: 150px; }
 .param-number { width: 120px; }

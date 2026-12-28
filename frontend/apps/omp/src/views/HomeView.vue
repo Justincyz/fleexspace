@@ -380,7 +380,7 @@ onMounted(async () => {
 .range-controls :deep(.el-input__wrapper),
 .range-controls :deep(.el-select__wrapper) {
   border-radius: 99px; background: rgb(255 255 255 / 85%);
-  box-shadow: 0 0 0 1px #b9c9da inset;
+  box-shadow: 0 0 0 1px var(--fs-border-strong) inset;
 }
 .fee-caliber-select { width: 180px; }
 .range-values { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; font-size: 15px; }
