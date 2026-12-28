@@ -374,7 +374,7 @@ onMounted(async () => {
 .stat-card { height: 100%; }
 .stat-label { color: var(--fs-text-secondary); font-size: 14px; font-weight: 700; }
 .stat-value { font-size: 34px; font-weight: 800; margin: 8px 0 4px; color: var(--fs-navy-950); }
-[data-testid='omp-home-pending-review-card'] .stat-value { color: #b45309; }
+[data-testid='omp-home-pending-review-card'] .stat-value { color: var(--fs-exception); }
 .muted { color: var(--fs-text-secondary); font-size: 13px; line-height: 1.65; }
 .range-controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 16px; }
 .range-controls :deep(.el-input__wrapper),

@@ -11,14 +11,17 @@
   --fs-navy-300: #7da0ca;
   --fs-navy-100: #c1e8ff;
 
-  /* 状态色三档分开：预警（快出事）/ 警告（已异常）/ 危险（不可逆） */
+  /* 状态色：预警（快出事，黄）/ 异常（已发生，一律危险红，Justin 2026-12-28 定）/ 危险（不可逆，红） */
   --fs-success: #1e7a4c;
   --fs-early-warning-bg: #fef0c7;   /* 预警用状态标签色 */
   --fs-early-warning-text: #7a4a02;
-  --fs-warning: #f97316;            /* 警告橙黄，白字（Justin 定版，2.80:1） */
+  --fs-exception: #b42318;          /* 所有异常一律危险红标注（Justin 2026-12-28 定，取代警告橙 #f97316） */
+  --fs-warning: var(--fs-exception); /* 警告即异常，同红，不再橙色区分 */
   --fs-warning-text: #ffffff;
   --fs-danger: #b42318;
   --fs-info: #175cd3;
+  --fs-tag-exception-bg: #fef3f2;
+  --fs-tag-exception-text: var(--fs-exception);
   --fs-tag-warning-bg: var(--fs-early-warning-bg);
   --fs-tag-warning-text: var(--fs-early-warning-text);
 
