@@ -510,7 +510,7 @@ const CANCEL_STATUS_LABELS: Record<string, string> = {
   margin-bottom: 16px;
 }
 .note {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
   margin: 0 0 12px;
 }
@@ -519,7 +519,15 @@ const CANCEL_STATUS_LABELS: Record<string, string> = {
 }
 .result-text {
   margin: 12px 0 0;
-  color: #303133;
+  color: var(--fs-text-on-light);
   font-size: 14px;
 }
+
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 </style>

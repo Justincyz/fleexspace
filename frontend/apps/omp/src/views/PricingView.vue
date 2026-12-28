@@ -2095,12 +2095,12 @@ onMounted(() => {
   margin-bottom: 12px;
 }
 .note {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
   margin-top: 10px;
 }
 .muted {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
 }
 .warn {
@@ -2123,7 +2123,7 @@ onMounted(() => {
   align-items: center;
   justify-content: space-between;
   font-size: 13px;
-  color: #606266;
+  color: var(--fs-text-secondary);
   margin-bottom: 6px;
 }
 .section-title {
@@ -2137,7 +2137,7 @@ onMounted(() => {
   margin-bottom: 12px;
 }
 .hint {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 12px;
   margin-left: 8px;
 }
@@ -2154,12 +2154,12 @@ onMounted(() => {
   width: 76px;
 }
 .rent-tier-editor {
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--fs-divider);
   padding: 10px 12px 2px;
   margin-bottom: 10px;
 }
 .missing-rate {
-  color: #f56c6c;
+  color: var(--fs-exception);
 }
 .settings-form {
   max-width: 860px;
@@ -2184,4 +2184,12 @@ onMounted(() => {
 .sep {
   margin: 0 6px;
 }
+
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 </style>

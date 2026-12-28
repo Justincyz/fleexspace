@@ -2176,7 +2176,7 @@ onMounted(async () => {
   margin-left: 4px;
 }
 .note {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
   margin-top: 10px;
 }
@@ -2203,7 +2203,7 @@ onMounted(async () => {
   margin-top: 16px;
 }
 .hint {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 12px;
   margin-left: 8px;
 }
@@ -2213,7 +2213,7 @@ onMounted(async () => {
   margin: 0 0 10px;
 }
 .unreachable {
-  color: #f56c6c;
+  color: var(--fs-exception);
 }
 .issue-list {
   margin: 0 0 8px;
@@ -2222,7 +2222,7 @@ onMounted(async () => {
   line-height: 1.7;
 }
 .issue-list.blockers {
-  color: #f56c6c;
+  color: var(--fs-exception);
 }
 .issue-list.warnings {
   color: #e6a23c;
@@ -2230,4 +2230,12 @@ onMounted(async () => {
 .result-desc {
   margin-top: 12px;
 }
+
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 </style>

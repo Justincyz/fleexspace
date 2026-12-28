@@ -392,4 +392,12 @@ onMounted(async () => {
 .range-values > div p { margin: 6px 0 0; font-weight: 700; }
 .range-fee-title { font-weight: 700; color: var(--fs-text-secondary); font-size: 14px; }
 .todo-list { margin: 0; padding-left: 18px; font-size: 14px; line-height: 2; }
+
+/* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */
+.page-title { color: var(--fs-navy-900); font-weight: 800; letter-spacing: .01em; }
+.section-title { color: var(--fs-navy-900); font-weight: 700; }
+.note, .hint, .muted, .form-note, .field-note { color: var(--fs-text-secondary); }
+.toolbar { row-gap: 8px; }
+.stat-card { border-radius: var(--fs-radius-card); }
+.load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 </style>
