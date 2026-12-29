@@ -37,7 +37,10 @@ const MENU_ICONS: Array<[RegExp, string]> = [
   [/客户/, 'M12 12a5 5 0 1 0-5-5 5 5 0 0 0 5 5zm0 2c-4 0-8 2-8 5v2h16v-2c0-3-4-5-8-5z'],
   [/仓库|库区|库位|库存/, 'M12 2l9 5v10l-9 5-9-5V7zm0 2.3L5 8.2l7 3.9 7-3.9zM5 10.5v5.2l6 3.3v-5.2zm14 0l-6 3.8V19l6-3.3z'],
   [/订单/, 'M6 2h9l5 5v15H6zm8 1.5V8h4.5zM8 12h8v2H8zm0 4h8v2H8z'],
-  [/费用|账单|财务|充值|余额|汇率|报价|定价|运费/, 'M12 2a10 10 0 1 0 10 10A10 10 0 0 0 12 2zm1 15h-2v-2h2zm0-4h-2V7h2z'],
+  [/充值|余额|钱包/, 'M3 7a2 2 0 0 1 2-2h13a1 1 0 0 1 1 1v2h1a1 1 0 0 1 1 1v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zm14 6.5A1.5 1.5 0 1 0 18.5 12 1.5 1.5 0 0 0 17 13.5zM5 7v2h13V7z'],
+  [/运费|燃油|物流|运输|分区/, 'M2 5h12v11H2zm12 3h4l4 4v4h-8zM6.5 20a2.5 2.5 0 1 0-2.5-2.5A2.5 2.5 0 0 0 6.5 20zm11 0a2.5 2.5 0 1 0-2.5-2.5A2.5 2.5 0 0 0 17.5 20z'],
+  [/分类|序列号|编码/, 'M4 4h7v7H4zm9 0h7v7h-7zM4 13h7v7H4zm9 0h7v7h-7z'],
+  [/费用|账单|财务|汇率|报价|定价/, 'M11 2h2v3h4v2h-2.6L18 11H14v3h4v2h-4v6h-2v-6H8v-2h4v-3H8L11.6 7H9V5h2z'],
   [/员工|角色|权限/, 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zm-1 12l6-6-1.4-1.4L11 12.2 8.4 9.6 7 11z'],
   [/预警|异常|任务|工单/, 'M12 2L1 21h22zm1 14h-2v2h2zm0-7h-2v5h2z'],
   [/产品|审核/, 'M9 16.2l-3.5-3.5L4 14.2 9 19.2 20 8.2l-1.4-1.4z'],
@@ -230,11 +233,13 @@ function onCommand(command: string) {
   backdrop-filter: blur(var(--fs-glass-blur));
   border-bottom: 1px solid rgb(255 255 255 / 65%);
 }
-.header-left { display: flex; align-items: center; gap: 10px; }
+.header { gap: 16px; }
+.header-left { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+.header-label { flex: none; }
 .header-label { color: var(--fs-text-secondary); font-size: 13.5px; font-weight: 600; }
-.switcher { width: 230px; }
+.switcher { width: 290px; max-width: 34vw; flex: none; }
 .switcher :deep(.el-select__wrapper) { border-radius: 99px; background: rgb(255 255 255 / 82%); box-shadow: 0 0 0 1px var(--fs-border-strong) inset; }
-.user { cursor: pointer; color: var(--fs-navy-900); font-weight: 600; }
+.user { cursor: pointer; color: var(--fs-navy-900); font-weight: 600; white-space: nowrap; }
 .main { background: var(--fs-bg); padding: 26px 30px 34px; }
 .page-loading {
   position: fixed; top: 0; left: 0; right: 0; z-index: 3000;

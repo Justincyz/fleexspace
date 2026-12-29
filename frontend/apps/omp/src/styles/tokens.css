@@ -390,7 +390,26 @@
 .el-table .descending .sort-caret.descending { border-top-color: var(--fs-navy-600); }
 .el-table__empty-text { color: var(--fs-text-secondary); }
 .el-table__expand-icon { color: var(--fs-navy-600); }
-.el-table .el-button.is-text { padding: 4px 6px; }
+/* 真机修复 2026-12-28：固定列实底防透影（表格底透明时固定列下内容透出） */
+.el-table th.el-table-fixed-column--right, .el-table th.el-table-fixed-column--left,
+.el-table__fixed-right th.el-table__cell, .el-table__fixed th.el-table__cell {
+  background: #e4eef7 !important;
+}
+.el-table td.el-table-fixed-column--right, .el-table td.el-table-fixed-column--left,
+.el-table__fixed-right td.el-table__cell, .el-table__fixed td.el-table__cell {
+  background: #f7f9fb !important;
+}
+.el-table__body tr:hover > td.el-table-fixed-column--right,
+.el-table__body tr:hover > td.el-table-fixed-column--left { background: #eaf3fb !important; }
+.el-table__fixed-right-patch { background: #e4eef7 !important; }
+/* 操作列：文字/链接按钮不换行、紧凑间距，避免多按钮挤爆列宽两行重叠 */
+.el-table .cell { vertical-align: middle; }
+.el-table td.el-table__cell { vertical-align: middle; }
+.el-table .el-button.is-text, .el-table .el-button.is-link {
+  padding: 4px 5px; white-space: nowrap; line-height: 1.4;
+}
+.el-table .el-button + .el-button { margin-left: 2px; }
+.el-table .el-tag { white-space: nowrap; vertical-align: middle; }
 
 /* ---- 分页：胶囊页码 ---- */
 .el-pagination { --el-pagination-button-bg-color: var(--fs-surface); --el-pagination-hover-color: var(--fs-navy-900); font-weight: 600; }
