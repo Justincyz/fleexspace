@@ -267,14 +267,14 @@ async function saveRole() {
             :data="roles"
             border
             highlight-current-row
-            @row-click="(r: PlatformRole) = empty-text="暂无符合条件的数据"> selectRole(r.id)"
+            @row-click="(r: PlatformRole) => selectRole(r.id)"
           >
-            <el-table-column prop="name" label="角色名称" min-width="110" / empty-text="暂无符合条件的数据">
-            <el-table-column label="权限节点" min-width="130" empty-text="暂无符合条件的数据">
+            <el-table-column prop="name" label="角色名称" min-width="110" />
+            <el-table-column label="权限节点" min-width="130">
               <template #default="{ row }">{{ permissionCount(row) }}</template>
             </el-table-column>
           </el-table>
-          <p class="note">一角色可同时含 OMP 与 WMS 两端权限（规格 §4.1）。</p>
+          <p class="note">一角色可同时含 OMP 与 WMS 两端权限。</p>
         </el-card>
       </el-col>
       <el-col :span="17">
@@ -285,6 +285,8 @@ async function saveRole() {
               <h3 class="tree-title">OMP 权限树</h3>
               <el-tree
                 ref="ompTreeRef"
+                :key="`omp-${selectedId}`"
+                :default-checked-keys="ompChecked"
                 data-testid="omp-roles-omp-tree"
                 :data="OMP_PERMISSION_TREE"
                 node-key="code"
@@ -298,6 +300,8 @@ async function saveRole() {
               <h3 class="tree-title">WMS 权限树</h3>
               <el-tree
                 ref="wmsTreeRef"
+                :key="`wms-${selectedId}`"
+                :default-checked-keys="wmsChecked"
                 data-testid="omp-roles-wms-tree"
                 :data="WMS_PERMISSION_TREE"
                 node-key="code"

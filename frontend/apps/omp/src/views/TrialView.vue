@@ -205,7 +205,7 @@ function runTrial() {
     fuelRule,
     planFuelPercent: fuelRule ? null : p.fuelPercent,
   })
-  // 操作费与运费同源试算（规格 §7.6 复刻要求）：按方案费用项、按渠道绑定过滤
+  // 操作费与运费同源试算：按方案费用项、按渠道绑定过滤
   const items = MOCK_FEE_ITEMS.filter((i) => p.feeItemIds.includes(i.id))
   const weightKg = f.unit === 'kg' ? form.actualWeight : lbToKg(form.actualWeight)
   const dimsCm = {
@@ -366,11 +366,11 @@ function runTrial() {
     <div v-if="realMode && realInboundResult" class="result" data-testid="omp-trial-real-inbound-result">
       <h3 class="section-title">入库试算构成（服务端，与上架实扣同源）</h3>
       <el-table :data="realInboundResult.lines" border empty-text="暂无符合条件的数据">
-        <el-table-column prop="label" label="费用行" min-width="240" / empty-text="暂无符合条件的数据">
-        <el-table-column label="金额" width="140" empty-text="暂无符合条件的数据">
+        <el-table-column prop="label" label="费用行" min-width="240" />
+        <el-table-column label="金额" width="140">
           <template #default="{ row }">{{ formatMoney(String(row.amount)) }}</template>
         </el-table-column>
-        <el-table-column prop="note" label="口径" min-width="240" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="note" label="口径" min-width="240" />
       </el-table>
       <p class="total">
         入库试算总计 <strong>{{ formatMoney(String(realInboundResult.total)) }}</strong>
@@ -381,16 +381,17 @@ function runTrial() {
         v-for="(w, i) in realResult.warnings"
         :key="i"
         type="warning"
+        class="fs-early-warning"
         :closable="false"
         :title="w"
       />
       <h3 class="section-title">试算构成（服务端，与实扣同源）</h3>
       <el-table :data="realResult.lines" border empty-text="暂无符合条件的数据">
-        <el-table-column prop="label" label="费用行" min-width="240" / empty-text="暂无符合条件的数据">
-        <el-table-column label="金额" width="140" empty-text="暂无符合条件的数据">
+        <el-table-column prop="label" label="费用行" min-width="240" />
+        <el-table-column label="金额" width="140">
           <template #default="{ row }">{{ formatMoney(String(row.amount)) }}</template>
         </el-table-column>
-        <el-table-column prop="note" label="口径" min-width="240" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="note" label="口径" min-width="240" />
       </el-table>
       <p class="total">
         运费合计 {{ formatMoney(String(realResult.freightTotal)) }} + 操作费合计
@@ -403,11 +404,11 @@ function runTrial() {
     <div v-if="inboundLines" class="result" data-testid="omp-trial-inbound-result">
       <h3 class="section-title">入库试算构成（只算入库操作费）</h3>
       <el-table :data="inboundLines" border data-testid="omp-trial-inbound-table" empty-text="暂无符合条件的数据">
-        <el-table-column prop="label" label="费用行" min-width="240" / empty-text="暂无符合条件的数据">
-        <el-table-column label="金额" width="140" empty-text="暂无符合条件的数据">
+        <el-table-column prop="label" label="费用行" min-width="240" />
+        <el-table-column label="金额" width="140">
           <template #default="{ row }">{{ formatMoney(row.amount) }}</template>
         </el-table-column>
-        <el-table-column prop="note" label="口径" min-width="240" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="note" label="口径" min-width="240" />
       </el-table>
       <p class="total">
         运费 {{ formatMoney('0') }}（入库无尾程物流费）+ 入库操作费合计
@@ -425,11 +426,11 @@ function runTrial() {
         >）
       </h3>
       <el-table :data="result.lines" border data-testid="omp-trial-freight-table" empty-text="暂无符合条件的数据">
-        <el-table-column prop="label" label="费用行" min-width="240" / empty-text="暂无符合条件的数据">
-        <el-table-column label="金额" width="140" empty-text="暂无符合条件的数据">
+        <el-table-column prop="label" label="费用行" min-width="240" />
+        <el-table-column label="金额" width="140">
           <template #default="{ row }">{{ formatMoney(row.amount) }}</template>
         </el-table-column>
-        <el-table-column prop="note" label="口径" min-width="240" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="note" label="口径" min-width="240" />
       </el-table>
       <p v-if="result.dropped.length" class="note">
         互斥裁掉（留痕）：{{
@@ -438,11 +439,11 @@ function runTrial() {
       </p>
       <h3 class="section-title">操作费构成</h3>
       <el-table :data="opLines" border data-testid="omp-trial-operation-table" empty-text="暂无符合条件的数据">
-        <el-table-column prop="label" label="费用行" min-width="240" / empty-text="暂无符合条件的数据">
-        <el-table-column label="金额" width="140" empty-text="暂无符合条件的数据">
+        <el-table-column prop="label" label="费用行" min-width="240" />
+        <el-table-column label="金额" width="140">
           <template #default="{ row }">{{ formatMoney(row.amount) }}</template>
         </el-table-column>
-        <el-table-column prop="note" label="口径" min-width="240" / empty-text="暂无符合条件的数据">
+        <el-table-column prop="note" label="口径" min-width="240" />
       </el-table>
       <div class="steps">
         <p v-for="(s, i) in result.steps" :key="i" class="step">{{ s }}</p>
@@ -452,7 +453,7 @@ function runTrial() {
         <strong>试算总计 {{ formatMoney(grandTotal) }}</strong>
       </p>
       <p class="note">{{ TRIAL_RENT_NOTE }}</p>
-      <p class="note">试算不含包材费行：包材绑定仅作仓内耗材管理、本版不计费（规格 §7.2 F2）。</p>
+      <p class="note">试算不含包材费行：包材绑定仅作仓内耗材管理、本版不计费。</p>
     </div>
   </div>
 </template>

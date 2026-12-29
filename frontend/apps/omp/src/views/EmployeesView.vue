@@ -1276,12 +1276,12 @@ onMounted(async () => {
         row-key="id"
         highlight-current-row
         data-testid="omp-employees-real-table"
-        @row-click="(row: EmployeeDto) = empty-text="暂无符合条件的数据"> selectRealEmployee(row.id)"
+        @row-click="(row: EmployeeDto) => selectRealEmployee(row.id)"
       >
-        <el-table-column prop="id" label="ID" width="60" / empty-text="暂无符合条件的数据">
-        <el-table-column prop="account" label="账号" width="130" / empty-text="暂无符合条件的数据">
-        <el-table-column prop="name" label="姓名" width="110" / empty-text="暂无符合条件的数据">
-        <el-table-column label="状态" width="80" empty-text="暂无符合条件的数据">
+        <el-table-column prop="id" label="ID" width="60" />
+        <el-table-column prop="account" label="账号" width="130" />
+        <el-table-column prop="name" label="姓名" width="110" />
+        <el-table-column label="状态" width="80">
           <template #default="{ row }">
             <el-tag :type="row.status === 'ENABLED' ? 'success' : 'info'">
               {{ employeeStatusLabel(row.status) }}
@@ -1291,7 +1291,7 @@ onMounted(async () => {
             >
           </template>
         </el-table-column>
-        <el-table-column label="上级" min-width="140" empty-text="暂无符合条件的数据">
+        <el-table-column label="上级" min-width="140">
           <template #default="{ row }">
             <span v-if="row.superiorAccount">
               {{ row.superiorName }}（{{ row.superiorAccount }}）
@@ -1299,16 +1299,16 @@ onMounted(async () => {
             <el-tag v-else type="warning" class="fs-early-warning">未设上级</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="绑定客户" width="80" empty-text="暂无符合条件的数据">
+        <el-table-column label="绑定客户" width="80">
           <template #default="{ row }">{{ row.boundCustomerCount ?? 0 }}</template>
         </el-table-column>
-        <el-table-column label="直属下属" width="80" empty-text="暂无符合条件的数据">
+        <el-table-column label="直属下属" width="80">
           <template #default="{ row }">{{ row.directSubordinateCount ?? 0 }}</template>
         </el-table-column>
-        <el-table-column label="角色 ID" width="80" empty-text="暂无符合条件的数据">
+        <el-table-column label="角色 ID" width="80">
           <template #default="{ row }">{{ row.roleId ?? '—' }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="200" fixed="right" empty-text="暂无符合条件的数据">
+        <el-table-column label="操作" width="200" fixed="right">
           <template #default="{ row }">
             <el-button
               link
@@ -1632,12 +1632,12 @@ onMounted(async () => {
         <el-button data-testid="omp-employees-reset" @click="resetMockFilters">重置</el-button>
       </div>
       <el-table :data="mockPaged.items" border data-testid="omp-employees-table" empty-text="暂无符合条件的数据">
-        <el-table-column prop="account" label="账号" width="130" / empty-text="暂无符合条件的数据">
-        <el-table-column prop="name" label="姓名" width="110" / empty-text="暂无符合条件的数据">
-        <el-table-column label="角色" width="110" empty-text="暂无符合条件的数据">
+        <el-table-column prop="account" label="账号" width="130" />
+        <el-table-column prop="name" label="姓名" width="110" />
+        <el-table-column label="角色" width="110">
           <template #default="{ row }">{{ roleName(row.roleId) }}</template>
         </el-table-column>
-        <el-table-column label="上级" min-width="140" empty-text="暂无符合条件的数据">
+        <el-table-column label="上级" min-width="140">
           <template #default="{ row }">
             <span v-if="row.superiorAccount"
               >{{ row.superiorName }}（{{ row.superiorAccount }}）</span
@@ -1645,18 +1645,18 @@ onMounted(async () => {
             <el-tag v-else type="warning" class="fs-early-warning">未设上级</el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="boundCustomerCount" label="绑定客户" width="80" / empty-text="暂无符合条件的数据">
-        <el-table-column prop="directSubordinateCount" label="直属下属" width="80" / empty-text="暂无符合条件的数据">
-        <el-table-column label="WMS 可见仓" min-width="150" empty-text="暂无符合条件的数据">
+        <el-table-column prop="boundCustomerCount" label="绑定客户" width="80" />
+        <el-table-column prop="directSubordinateCount" label="直属下属" width="80" />
+        <el-table-column label="WMS 可见仓" min-width="150">
           <template #default="{ row }">{{ scopeText(row.visibleWarehousesWms) }}</template>
         </el-table-column>
-        <el-table-column label="OMP 可见仓" min-width="150" empty-text="暂无符合条件的数据">
+        <el-table-column label="OMP 可见仓" min-width="150">
           <template #default="{ row }">{{ scopeText(row.visibleWarehousesOmp) }}</template>
         </el-table-column>
-        <el-table-column label="可见客户" min-width="130" empty-text="暂无符合条件的数据">
+        <el-table-column label="可见客户" min-width="130">
           <template #default="{ row }">{{ scopeText(row.visibleCustomers) }}</template>
         </el-table-column>
-        <el-table-column label="状态" width="110" empty-text="暂无符合条件的数据">
+        <el-table-column label="状态" width="110">
           <template #default="{ row }">
             <el-tag :type="row.status === '启用' ? 'success' : 'info'">{{ row.status }}</el-tag>
             <el-tag v-if="row.fallbackAdministrator" type="warning" class="fallback-tag fs-early-warning"
@@ -1664,7 +1664,7 @@ onMounted(async () => {
             >
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="220" fixed="right" empty-text="暂无符合条件的数据">
+        <el-table-column label="操作" width="220" fixed="right">
           <template #default="{ row }">
             <el-button
               link
@@ -1713,7 +1713,7 @@ onMounted(async () => {
       />
       <p class="note">
         数据范围三维独立配置：WMS 可见仓（作业）/ OMP 可见仓（监管）/
-        可见客户，两端可见仓不得并成一套（规格 §8.2，复核 F10）。责任绑客户不绑单据（P0011）。
+        可见客户，两端可见仓不得并成一套。责任绑客户不绑单据（P0011）。
       </p>
 
       <el-dialog
@@ -1869,27 +1869,27 @@ onMounted(async () => {
       @close="todoError = ''"
     />
     <el-table :data="todos" border data-testid="omp-employees-vacuum-todos-table" empty-text="暂无符合条件的数据">
-      <el-table-column prop="id" label="ID" width="60" / empty-text="暂无符合条件的数据">
-      <el-table-column label="责任人" width="130" empty-text="暂无符合条件的数据">
+      <el-table-column prop="id" label="ID" width="60" />
+      <el-table-column label="责任人" width="130">
         <template #default="{ row }">{{ row.employeeAccount ?? `#${row.employeeId}` }}</template>
       </el-table-column>
-      <el-table-column label="维度" width="110" empty-text="暂无符合条件的数据">
+      <el-table-column label="维度" width="110">
         <template #default="{ row }">{{ dimensionLabel[row.dimension] ?? row.dimension }}</template>
       </el-table-column>
-      <el-table-column label="客户/仓库" width="110" empty-text="暂无符合条件的数据">
+      <el-table-column label="客户/仓库" width="110">
         <template #default="{ row }">
           {{ row.customerId !== null ? `客户 #${row.customerId}` : `仓库 #${row.warehouseId}` }}
         </template>
       </el-table-column>
-      <el-table-column prop="reason" label="原因" min-width="320" / empty-text="暂无符合条件的数据">
-      <el-table-column label="状态" width="90" empty-text="暂无符合条件的数据">
+      <el-table-column prop="reason" label="原因" min-width="320" />
+      <el-table-column label="状态" width="90">
         <template #default="{ row }">
           <el-tag :type="row.status === 'PENDING' ? 'warning' : 'success'">
             {{ row.status === 'PENDING' ? '待出清' : '已出清' }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="90" empty-text="暂无符合条件的数据">
+      <el-table-column label="操作" width="90">
         <template #default="{ row }">
           <el-button
             v-if="row.status === 'PENDING'"
@@ -1902,7 +1902,6 @@ onMounted(async () => {
         </template>
       </el-table-column>
     </el-table>
-    <el-empty v-if="todos.length === 0" description="暂无真空待办" />
 
     <!-- 停用预览弹窗（两步第一步 + 结果汇总） -->
     <el-dialog
@@ -2005,17 +2004,17 @@ onMounted(async () => {
           :data="preview.transferCustomers"
           border
           data-testid="omp-employees-disable-preview-customers-table" empty-text="暂无符合条件的数据">
-          <el-table-column prop="customerCode" label="客户代码" width="100" / empty-text="暂无符合条件的数据">
-          <el-table-column prop="customerName" label="客户名称" min-width="140" / empty-text="暂无符合条件的数据">
-          <el-table-column prop="inFlightDocumentCount" label="在途单据" width="90" / empty-text="暂无符合条件的数据">
-          <el-table-column label="目标可达" width="90" empty-text="暂无符合条件的数据">
+          <el-table-column prop="customerCode" label="客户代码" width="100" />
+          <el-table-column prop="customerName" label="客户名称" min-width="140" />
+          <el-table-column prop="inFlightDocumentCount" label="在途单据" width="90" />
+          <el-table-column label="目标可达" width="90">
             <template #default="{ row }">
               <el-tag :type="row.reachable ? 'success' : 'danger'">
                 {{ row.reachable ? '可达' : '不可达' }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="不可达原因" min-width="220" empty-text="暂无符合条件的数据">
+          <el-table-column label="不可达原因" min-width="220">
             <template #default="{ row }">
               <span class="unreachable">{{ row.unreachableReasons.join('；') }}</span>
             </template>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import {
@@ -14,10 +14,18 @@ import { isLockedMenuPath } from '@fleex/ui-shell'
 import { clearSession, session, updateContext } from '../session'
 
 const router = useRouter()
-// 五态深挖·加载态（§89）：请求在途计数驱动全局加载条，real 模式请求未回时明示加载中
+// 五态深挖·加载态：请求在途计数驱动全局加载条，real 模式请求未回时明示加载中
 const pageLoading = ref(false)
+const showSkeleton = ref(false)
+let skeletonTimer: ReturnType<typeof setTimeout> | undefined
+let routeChangedAt = Date.now()
 const offPageRequests = subscribePageRequests((count) => {
   pageLoading.value = count > 0
+  // 骨架只在切页初期且请求超过250ms时出现，避免与真实内容双渲染/筛选时整页跳动
+  clearTimeout(skeletonTimer)
+  if (count > 0 && Date.now() - routeChangedAt < 3000) {
+    skeletonTimer = setTimeout(() => { if (pageLoading.value) showSkeleton.value = true }, 250)
+  } else if (count === 0) showSkeleton.value = false
 })
 onBeforeUnmount(offPageRequests)
 const route = useRoute()
@@ -43,15 +51,21 @@ const MENU_ICONS: Array<[RegExp, string]> = [
   [/费用|账单|财务|汇率|报价|定价/, 'M11 2h2v3h4v2h-2.6L18 11H14v3h4v2h-4v6h-2v-6H8v-2h4v-3H8L11.6 7H9V5h2z'],
   [/员工|角色|权限/, 'M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6zm-1 12l6-6-1.4-1.4L11 12.2 8.4 9.6 7 11z'],
   [/预警|异常|任务|工单/, 'M12 2L1 21h22zm1 14h-2v2h2zm0-7h-2v5h2z'],
-  [/产品|审核/, 'M9 16.2l-3.5-3.5L4 14.2 9 19.2 20 8.2l-1.4-1.4z'],
+  [/审核/, 'M9 16.2l-3.5-3.5L4 14.2 9 19.2 20 8.2l-1.4-1.4z'],
+  [/产品/, 'M12 2l9 5v10l-9 5-9-5V7zm0 2.3L5 8.2l7 3.9 7-3.9z'],
   [/集成|平台|渠道|物流|设备|PDA/i, 'M7 7h4v4H7zm6 0h4v4h-4zM7 13h4v4H7zm6 0h4v4h-4z'],
   [/公告|日志|统计|分析|报表/, 'M4 20V10h3v10zm6.5 0V4h3v16zM17 20v-7h3v7z'],
 ]
 function menuIcon(title: string): string {
-  return MENU_ICONS.find(([re]) => re.test(title))?.[1] ?? 'M12 5a7 7 0 1 0 7 7 7 7 0 0 0-7-7z'
+  return MENU_ICONS.find(([re]) => re.test(title))?.[1] ?? 'M5 5h14v14H5z'
 }
 
 
+const mainRef = ref<{ $el?: HTMLElement } | null>(null)
+watch(() => route.path, async () => {
+  routeChangedAt = Date.now(); showSkeleton.value = false
+  await nextTick(); mainRef.value?.$el?.scrollTo({ top: 0 })
+})
 function onMenuSelect(path: string) {
   if (!path) return
   // 套餐锁定项：菜单可见但不可进入，点击弹升级提示（实测形态，批次 E）
@@ -82,6 +96,7 @@ function onCommand(command: string) {
         <div class="brand-sub">OMP 管理后台</div>
       </div>
       <el-menu
+        unique-opened
         :default-active="activePath"
         class="menu"
         data-testid="omp-shell-menu"
@@ -161,7 +176,7 @@ function onCommand(command: string) {
           </template>
         </el-dropdown>
       </el-header>
-      <el-main class="main">
+      <el-main ref="mainRef" class="main">
         <el-alert
           v-if="menuError"
           type="error"
@@ -171,10 +186,10 @@ function onCommand(command: string) {
           data-testid="omp-shell-menu-error"
           style="margin-bottom: 12px"
         />
-        <div v-if="pageLoading" class="fs-page-skeleton" aria-busy="true">
+        <div v-if="showSkeleton" class="fs-page-skeleton" aria-busy="true">
           <el-skeleton :rows="6" animated />
         </div>
-        <router-view :key="`${route.path}:${session.contextVersion}`" />
+        <div v-show="!showSkeleton"><router-view :key="`${route.path}:${session.contextVersion}`" /></div>
       </el-main>
     </el-container>
   </el-container>
@@ -184,12 +199,13 @@ function onCommand(command: string) {
 /* ui/redesign: B 版中蓝渐变侧栏 + 高级灰内容区（只改样式，见 styles/tokens.css） */
 .shell { min-height: 100vh; background: var(--fs-bg); }
 .aside {
+  position: sticky; top: 0; height: 100vh; overflow-y: auto; overflow-x: hidden;
   background: var(--fs-sidebar-gradient);
   border-right: none;
   box-shadow: 8px 0 32px rgb(2 16 36 / 14%);
   z-index: 2;
 }
-.brand { padding: 26px 22px 18px; }
+.brand { padding: 26px 22px 18px; position: sticky; top: 0; z-index: 3; background: var(--fs-navy-900); }
 .brand-name { font-size: 20px; font-weight: 700; color: var(--fs-text-on-dark); letter-spacing: .2px; }
 .brand-sub { color: var(--fs-navy-100); font-size: 12.5px; margin-top: 4px; }
 .menu {
@@ -239,13 +255,12 @@ function onCommand(command: string) {
 .header-label { color: var(--fs-text-secondary); font-size: 13.5px; font-weight: 600; }
 .switcher { width: 290px; max-width: 34vw; flex: none; }
 .switcher :deep(.el-select__wrapper) { border-radius: 99px; background: rgb(255 255 255 / 82%); box-shadow: 0 0 0 1px var(--fs-border-strong) inset; }
-.user { cursor: pointer; color: var(--fs-navy-900); font-weight: 600; white-space: nowrap; }
-.main { background: var(--fs-bg); padding: 26px 30px 34px; }
+.user { cursor: pointer; color: var(--fs-navy-900); font-weight: 600; white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; display: inline-block; vertical-align: middle; }
+.main { background: var(--fs-bg); padding: 26px 30px 34px; height: calc(100vh - 60px); overflow-y: auto; }
 .page-loading {
   position: fixed; top: 0; left: 0; right: 0; z-index: 3000;
-  padding: 5px 12px;
-  background: var(--fs-navy-600); color: #ffffff;
-  font-size: 13px; text-align: center;
+  height: 3px; padding: 0; font-size: 0; color: transparent;
+  background: linear-gradient(90deg, var(--fs-navy-600), var(--fs-navy-100));
 }
 
 /* OMP 全页面收敛（2026-12-28）：页标题/次级文字/工具栏统一 tokens，只改样式 */

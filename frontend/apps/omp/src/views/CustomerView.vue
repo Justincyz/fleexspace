@@ -465,6 +465,13 @@ function statusTagType(status: CustomerStatus): 'success' | 'info' | 'warning' {
   return 'warning'
 }
 
+function balanceClass(row: CustomerRecord): string {
+  const vals = Object.values(row.balances).map(Number)
+  if (vals.some((v) => v < 0)) return 'balance-negative'
+  const warn = Number(row.warningBalance)
+  if (warn > 0 && vals.some((v) => v < warn)) return 'balance-low'
+  return ''
+}
 function balanceText(row: CustomerRecord): string {
   const entries = Object.entries(row.balances)
   if (!entries.length) return '-'
@@ -1223,7 +1230,7 @@ async function saveCustomerInner() {
         </template>
       </el-table-column>
       <el-table-column label="余额" min-width="135">
-        <template #default="{ row }">{{ balanceText(row) }}</template>
+        <template #default="{ row }"><span :class="balanceClass(row)">{{ balanceText(row) }}</span></template>
       </el-table-column>
       <el-table-column label="授信额度" width="100">
         <template #default="{ row }">{{ formatMoney(row.creditLimit) }}</template>
@@ -1316,7 +1323,7 @@ async function saveCustomerInner() {
       data-testid="omp-customer-pagination"
     />
     <p class="note">
-      金额按内部未舍入值存储、展示 4 位小数（规格 §2.3）；停用不冻结 WMS 在途作业（§8.3）。
+      金额按内部未舍入值存储、展示 4 位小数；停用不冻结 WMS 在途作业。
     </p>
 
     <el-dialog
@@ -1524,7 +1531,6 @@ async function saveCustomerInner() {
           <template #default="{ row }">{{ row.expiryDate ?? '无到期日（长期有效）' }}</template>
         </el-table-column>
       </el-table>
-      <el-empty v-if="creditRows.length === 0" description="暂无授信行（无行币种授信按 0 计）" />
       <el-form inline class="credit-form">
         <el-form-item label="币种">
           <el-input
@@ -1775,4 +1781,6 @@ async function saveCustomerInner() {
 .toolbar { row-gap: 8px; }
 .stat-card { border-radius: var(--fs-radius-card); }
 .load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
+.balance-negative{color:var(--fs-exception);font-weight:700}
+.balance-low{color:var(--fs-early-warning-text);font-weight:700}
 </style>

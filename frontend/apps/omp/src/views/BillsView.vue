@@ -52,7 +52,7 @@ const loadRealCustomersSeq = useRequestSeq()
  * 全面接契约端点（客户目录 / 可出账费用单 / 账单列表 / 生成 / 审核 /
  * 核销 / 废弃 / 导出 / 账单内费用单），服务端错误原文落页内错误区，
  * 不回落演示数据；mock 模式保留 shared 本地规则同语义。
- * 生成日期面（规格 §9.1，TC-WP09-005）：日期选择器允许选今日（领星
+ * 生成日期面：日期选择器允许选今日（领星
  * 「只允许选过去日期」为实测 UI 怪癖、复刻勿学），文本填入真实更新
  * 内部值；未来日期拦截。生成日期随生成请求提交并持久化（契约 OMP
  * v1.0.29 generateDate，账单号/账期/总额仍服务端派生）——mock 落账单
@@ -559,10 +559,10 @@ async function openDetail(bill: BillRecord) {
         size="small"
         data-testid="omp-bill-billable-table"
         @selection-change="onSelectionChange" empty-text="暂无符合条件的数据">
-        <el-table-column type="selection" width="45" / empty-text="暂无符合条件的数据">
-        <el-table-column prop="docNo" label="费用单号" min-width="170" / empty-text="暂无符合条件的数据">
-        <el-table-column prop="businessDate" label="业务日期" width="110" / empty-text="暂无符合条件的数据">
-        <el-table-column label="结算金额" width="120" align="right" empty-text="暂无符合条件的数据">
+        <el-table-column type="selection" width="45" />
+        <el-table-column prop="docNo" label="费用单号" min-width="170" />
+        <el-table-column prop="businessDate" label="业务日期" width="110" />
+        <el-table-column label="结算金额" width="120" align="right">
           <template #default="{ row }">{{ formatMoney(row.settlementAmount ?? '0') }}</template>
         </el-table-column>
       </el-table>
@@ -573,39 +573,39 @@ async function openDetail(bill: BillRecord) {
         size="small"
         data-testid="omp-bill-generic-fee-table"
         @selection-change="onGenericFeeSelectionChange" empty-text="暂无符合条件的数据">
-        <el-table-column type="selection" width="45" / empty-text="暂无符合条件的数据">
-        <el-table-column prop="docNo" label="记录单号" min-width="170" / empty-text="暂无符合条件的数据">
-        <el-table-column prop="businessDate" label="业务日期" width="110" / empty-text="暂无符合条件的数据">
-        <el-table-column label="备注" min-width="180" empty-text="暂无符合条件的数据">
+        <el-table-column type="selection" width="45" />
+        <el-table-column prop="docNo" label="记录单号" min-width="170" />
+        <el-table-column prop="businessDate" label="业务日期" width="110" />
+        <el-table-column label="备注" min-width="180">
           <template #default="{ row }">{{ row.remark ?? '—' }}</template>
         </el-table-column>
-        <el-table-column label="金额" width="140" align="right" empty-text="暂无符合条件的数据">
+        <el-table-column label="金额" width="140" align="right">
           <template #default="{ row }">{{ formatMoney(row.amount) }} {{ row.currency }}</template>
         </el-table-column>
       </el-table>
     </el-card>
 
     <el-table :data="bills" border data-testid="omp-bill-table" empty-text="暂无符合条件的数据">
-      <el-table-column prop="docNo" label="账单号" min-width="170" / empty-text="暂无符合条件的数据">
-      <el-table-column prop="customerCode" label="客户" width="100" / empty-text="暂无符合条件的数据">
-      <el-table-column label="账期" min-width="180" empty-text="暂无符合条件的数据">
+      <el-table-column prop="docNo" label="账单号" min-width="170" />
+      <el-table-column prop="customerCode" label="客户" width="100" />
+      <el-table-column label="账期" min-width="180">
         <template #default="{ row }">{{ row.periodStart }} ~ {{ row.periodEnd }}</template>
       </el-table-column>
-      <el-table-column label="总额" width="120" align="right" empty-text="暂无符合条件的数据">
+      <el-table-column label="总额" width="120" align="right">
         <template #default="{ row }">{{ formatMoney(row.totalAmount) }}</template>
       </el-table-column>
-      <el-table-column label="状态" width="100" empty-text="暂无符合条件的数据">
+      <el-table-column label="状态" width="100">
         <template #default="{ row }">
           <el-tag>{{ BILL_STATUS_LABELS[row.status as keyof typeof BILL_STATUS_LABELS] }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="核销进度" min-width="170" empty-text="暂无符合条件的数据">
+      <el-table-column label="核销进度" min-width="170">
         <template #default="{ row }">
           {{ formatMoney(row.writtenOffAmount) }} / {{ formatMoney(row.totalAmount) }}
           <el-tag size="small" type="info">{{ billWriteOffState(row) }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="300" fixed="right" empty-text="暂无符合条件的数据">
+      <el-table-column label="操作" width="300" fixed="right">
         <template #default="{ row }">
           <el-button
             size="small"
@@ -686,12 +686,12 @@ async function openDetail(bill: BillRecord) {
         <div data-testid="omp-bill-detail-generic-fees">
           <p>汇集通用费用记录：</p>
           <el-table v-if="detailGenericFees.length" :data="detailGenericFees" border size="small" empty-text="暂无符合条件的数据">
-            <el-table-column prop="docNo" label="记录单号" min-width="170" / empty-text="暂无符合条件的数据">
-            <el-table-column prop="businessDate" label="业务日期" width="110" / empty-text="暂无符合条件的数据">
-            <el-table-column label="备注" min-width="160" empty-text="暂无符合条件的数据">
+            <el-table-column prop="docNo" label="记录单号" min-width="170" />
+            <el-table-column prop="businessDate" label="业务日期" width="110" />
+            <el-table-column label="备注" min-width="160">
               <template #default="{ row }">{{ row.remark ?? '—' }}</template>
             </el-table-column>
-            <el-table-column label="金额" width="140" align="right" empty-text="暂无符合条件的数据">
+            <el-table-column label="金额" width="140" align="right">
               <template #default="{ row }"
                 >{{ formatMoney(row.amount) }} {{ row.currency }}</template
               >

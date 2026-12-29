@@ -17,9 +17,9 @@ const notOpen = computed(() => isHiddenMenuPath(route.path))
         该功能尚未开放（菜单已锁藏，权限节点保留）；待真实需求与字段级证据就绪后再建页。
       </p>
       <p v-else>
-        页面 <code>{{ route.path }}</code> 已在菜单与权限树中就位，将在后续波次按规格实现。
+        页面 <code>{{ route.path }}</code> 已在菜单与权限树中就位，功能即将上线。
       </p>
-      <p class="muted">第 0 波范围：登录、应用壳、Mock 接口层。</p>
+      <p class="muted"></p>
     </el-card>
   </div>
 </template>

@@ -165,7 +165,7 @@ async function syncFreight(row: (typeof freights.value)[number]) {
   ElMessage.success(`「${row.name}」已同步模板段表`)
 }
 
-// --- 物流费计费重管线配置（规格 §7.4 P0005，契约 FreightCreate 六参数） -------------
+// --- 物流费计费重管线配置 -------------
 const freightDialog = ref(false)
 const freightTarget = ref<Freight | null>(null)
 const freightPipelineForm = reactive<BillingWeightParams>({})
@@ -1239,22 +1239,22 @@ onMounted(() => {
           >
         </div>
         <el-table :data="filteredPlans" border data-testid="omp-pricing-plans-table" empty-text="暂无符合条件的数据">
-          <el-table-column prop="code" label="方案编号" width="130" / empty-text="暂无符合条件的数据">
-          <el-table-column prop="name" label="方案名称" min-width="190" / empty-text="暂无符合条件的数据">
-          <el-table-column prop="type" label="类型" width="70" / empty-text="暂无符合条件的数据">
-          <el-table-column prop="customerCode" label="客户" width="100" / empty-text="暂无符合条件的数据">
-          <el-table-column prop="warehouseCode" label="仓库" width="120" / empty-text="暂无符合条件的数据">
-          <el-table-column label="有效期" width="200" empty-text="暂无符合条件的数据">
+          <el-table-column prop="code" label="方案编号" width="130" />
+          <el-table-column prop="name" label="方案名称" min-width="190" />
+          <el-table-column prop="type" label="类型" width="70" />
+          <el-table-column prop="customerCode" label="客户" width="100" />
+          <el-table-column prop="warehouseCode" label="仓库" width="120" />
+          <el-table-column label="有效期" width="200">
             <template #default="{ row }">{{ row.validFrom }} ~ {{ row.validTo }}</template>
           </el-table-column>
-          <el-table-column label="状态" width="90" empty-text="暂无符合条件的数据">
+          <el-table-column label="状态" width="90">
             <template #default="{ row }">
               <el-tag :type="planEffectiveStatus(row, today) === '已过期' ? 'danger' : 'info'">
                 {{ planEffectiveStatus(row, today) }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="220" empty-text="暂无符合条件的数据">
+          <el-table-column label="操作" width="220">
             <template #default="{ row }">
               <el-button
                 link
@@ -1295,7 +1295,7 @@ onMounted(() => {
           </el-table-column>
         </el-table>
         <p class="note">
-          方案无删除/停用，只有更新/废弃；同客户 × 同仓 × 同时段只允许一份应收方案（规格 §7.1）。
+          方案无删除/停用，只有更新/废弃；同客户 × 同仓 × 同时段只允许一份应收方案。
           已过期方案显示「已过期」，不与计费状态分裂。
         </p>
       </el-tab-pane>
@@ -1315,19 +1315,19 @@ onMounted(() => {
           class="load-error"
         />
         <el-table :data="feeItems" border data-testid="omp-pricing-fees-table" empty-text="暂无符合条件的数据">
-          <el-table-column prop="name" label="费用项名称" min-width="210" / empty-text="暂无符合条件的数据">
-          <el-table-column prop="category" label="分类" width="110" / empty-text="暂无符合条件的数据">
-          <el-table-column prop="billingVariable" label="计费变量" width="130" / empty-text="暂无符合条件的数据">
-          <el-table-column label="计费动作标识" width="140" empty-text="暂无符合条件的数据">
+          <el-table-column prop="name" label="费用项名称" min-width="210" />
+          <el-table-column prop="category" label="分类" width="110" />
+          <el-table-column prop="billingVariable" label="计费变量" width="130" />
+          <el-table-column label="计费动作标识" width="140">
             <template #default="{ row }">{{ row.dispositionAction ?? '—' }}</template>
           </el-table-column>
-          <el-table-column label="规则/分档" min-width="260" empty-text="暂无符合条件的数据">
+          <el-table-column label="规则/分档" min-width="260">
             <template #default="{ row }">{{ feeRulesText(row) }}</template>
           </el-table-column>
-          <el-table-column label="适用渠道" min-width="180" empty-text="暂无符合条件的数据">
+          <el-table-column label="适用渠道" min-width="180">
             <template #default="{ row }">{{ feeScopeText(row) }}</template>
           </el-table-column>
-          <el-table-column label="启用" width="80" empty-text="暂无符合条件的数据">
+          <el-table-column label="启用" width="80">
             <template #default="{ row }">
               <el-switch
                 v-model="row.enabled"
@@ -1336,7 +1336,7 @@ onMounted(() => {
               />
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="90" empty-text="暂无符合条件的数据">
+          <el-table-column label="操作" width="90">
             <template #default="{ row }">
               <el-button
                 link
@@ -1352,7 +1352,7 @@ onMounted(() => {
           费用项启停无服务端端点，real 模式开关已禁用，当前状态以服务端回读为准。
         </p>
         <p class="note">
-          增值服务费项不绑方案、全方案默认适用，在费用单「手动调整」时勾选计费（规格 §7.2）。
+          增值服务费项不绑方案、全方案默认适用，在费用单「手动调整」时勾选计费。
         </p>
       </el-tab-pane>
 
@@ -1366,22 +1366,22 @@ onMounted(() => {
           data-testid="omp-pricing-freight-real-note"
         />
         <el-table :data="freights" border data-testid="omp-pricing-freight-table" empty-text="暂无符合条件的数据">
-          <el-table-column prop="name" label="物流费名称" min-width="220" / empty-text="暂无符合条件的数据">
-          <el-table-column label="渠道" min-width="170" empty-text="暂无符合条件的数据">
+          <el-table-column prop="name" label="物流费名称" min-width="220" />
+          <el-table-column label="渠道" min-width="170">
             <template #default="{ row }">{{ channelName(row.channelCode) }}</template>
           </el-table-column>
-          <el-table-column prop="method" label="计费方式" width="90" / empty-text="暂无符合条件的数据">
-          <el-table-column label="单位/除数" width="110" empty-text="暂无符合条件的数据">
+          <el-table-column prop="method" label="计费方式" width="90" />
+          <el-table-column label="单位/除数" width="110">
             <template #default="{ row }">{{ row.unit }} / {{ row.divisor }}</template>
           </el-table-column>
-          <el-table-column label="模板同步状态" width="150" empty-text="暂无符合条件的数据">
+          <el-table-column label="模板同步状态" width="150">
             <template #default="{ row }">
               <el-tag :type="syncStatusOf(row) === '已同步' ? 'success' : 'warning'">
                 {{ syncStatusOf(row) }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="170" empty-text="暂无符合条件的数据">
+          <el-table-column label="操作" width="170">
             <template #default="{ row }">
               <el-button
                 link
@@ -1404,7 +1404,7 @@ onMounted(() => {
           </el-table-column>
         </el-table>
         <p class="note">
-          物流费是模板的快照：模板改价不自动传播，须在此一键同步（规格 §7.4，防价格事故）。
+          物流费是模板的快照：模板改价不自动传播，须在此一键同步。
           计费重管线参数（触发模式/进位步长/最低计费重）留在物流费级，同仓不同渠道可不同（规格
           §7.4）。
         </p>
@@ -1476,7 +1476,7 @@ onMounted(() => {
             :title="warning"
             type="warning"
             show-icon
-            class="load-error"
+            class="load-error fs-early-warning"
           />
         </div>
         <el-table
@@ -1484,12 +1484,12 @@ onMounted(() => {
           :data="rentLoaded.tiers"
           border
           data-testid="omp-pricing-rent-table" empty-text="暂无符合条件的数据">
-          <el-table-column label="库龄档（天）" width="130" empty-text="暂无符合条件的数据">
+          <el-table-column label="库龄档（天）" width="130">
             <template #default="{ row }"
               >{{ row.fromAgeDays }} ~ {{ row.toAgeDays ?? '∞' }}</template
             >
           </el-table-column>
-          <el-table-column v-for="month in 12" :key="month" :label="`${month}月`" width="76" empty-text="暂无符合条件的数据">
+          <el-table-column v-for="month in 12" :key="month" :label="`${month}月`" width="76">
             <template #default="{ row }">
               <span v-if="row.monthlyRates[month] !== undefined">{{
                 row.monthlyRates[month]
@@ -1919,7 +1919,7 @@ onMounted(() => {
         type="warning"
         :closable="false"
         :title="w"
-        class="warn"
+        class="warn fs-early-warning"
       />
       <template #footer>
         <el-button

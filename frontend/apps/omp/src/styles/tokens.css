@@ -580,3 +580,37 @@
   box-shadow: 0 0 0 1px var(--fs-exception) inset;
 }
 .el-form-item__error { font-weight: 600; line-height: 1.5; }
+
+/* ===== 真机清单修复 2026-12-29 ===== */
+/* 复选框方框化，勾选态明确（原空心圆像单选） */
+.el-checkbox__inner{width:18px;height:18px;border-radius:5px!important;border:2px solid var(--fs-border-strong);background:#fff}
+.el-checkbox__input.is-checked .el-checkbox__inner,.el-checkbox__input.is-indeterminate .el-checkbox__inner{background:var(--fs-navy-600)!important;border-color:var(--fs-navy-600)!important}
+.el-checkbox__input.is-checked .el-checkbox__inner::after{border-color:#fff!important;border-width:2px;height:9px;left:5px;top:1px;width:4px}
+.el-checkbox__input.is-indeterminate .el-checkbox__inner::before{background:#fff!important;top:7px}
+.el-tree-node__content .el-checkbox{margin-right:6px}
+.el-radio__inner{width:18px;height:18px}
+/* 禁用按钮可读 */
+.el-button.is-disabled,.el-button.is-disabled:hover{color:#5b6b7d!important;background:#e2e8f0!important;border-color:#cbd5e1!important;opacity:1}
+/* 开关：开启灰（Justin定）靠深灰底+白钮影+边框与关闭区分 */
+.el-switch__core{border:1px solid #9aa3ad;min-width:44px}
+.el-switch.is-checked .el-switch__core{background:var(--fs-grey-mid)!important;border-color:#5f6063}
+.el-switch.is-checked .el-switch__action{box-shadow:0 1px 4px rgb(0 0 0/35%)}
+.el-switch:not(.is-checked) .el-switch__core{background:#eef1f4!important;border-color:#c3d0de}
+/* 表格固定列层级与横滚提示阴影 */
+.el-table .el-table-fixed-column--right{z-index:3}
+.el-table__body-wrapper{scrollbar-gutter:stable}
+.el-table td .cell{overflow-wrap:anywhere}
+.el-table .el-button.is-link{margin:0}
+/* 双重空状态：表格内空文案保留，紧随其后的大空图缩小弱化 */
+.el-empty__image{display:none}
+.el-empty{padding:18px 0}
+/* 弹窗：限高、底部按钮常驻可见 */
+.el-dialog{max-height:92vh;display:flex;flex-direction:column}
+.el-dialog__body{overflow:auto}
+.el-dialog__footer{flex:none;border-top:1px solid var(--fs-divider);padding-top:14px}
+/* 卡片等高、数值不溢出 */
+.el-row{align-items:stretch}
+.el-card{height:100%}
+.stat-value,.el-statistic__content{overflow-wrap:anywhere;word-break:break-word}
+/* 危险禁用不标红由页面控制；链接危险禁用灰 */
+.el-button.is-link.is-disabled{color:#8496ab!important;background:transparent!important;border-color:transparent!important}

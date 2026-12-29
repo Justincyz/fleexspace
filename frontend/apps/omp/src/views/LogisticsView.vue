@@ -167,7 +167,7 @@ const freightName = (id: string | null) =>
 const carrierName = (code: string) =>
   code ? (carriers.value.find((c) => c.code === code)?.name ?? code) : '—'
 
-/** 新建渠道时提示未绑定的费用项（规格 §7.2：费用项按渠道绑定计费，未绑不计） */
+/** 新建渠道时提示未绑定的费用项 */
 const unboundHint = computed(() =>
   !realMode && editingChannelCode.value === null && channelForm.code
     ? unboundFeeItemsForChannel(MOCK_FEE_ITEMS, channelForm.code)
@@ -557,10 +557,10 @@ onMounted(() => {
           >
         </div>
         <el-table :data="carriers" border data-testid="omp-logistics-carriers-table" empty-text="暂无符合条件的数据">
-          <el-table-column prop="code" label="物流商编码" width="140" / empty-text="暂无符合条件的数据">
-          <el-table-column prop="name" label="物流商名称" min-width="200" / empty-text="暂无符合条件的数据">
-          <el-table-column prop="kind" label="类型" width="130" / empty-text="暂无符合条件的数据">
-          <el-table-column label="启用" width="80" empty-text="暂无符合条件的数据">
+          <el-table-column prop="code" label="物流商编码" width="140" />
+          <el-table-column prop="name" label="物流商名称" min-width="200" />
+          <el-table-column prop="kind" label="类型" width="130" />
+          <el-table-column label="启用" width="80">
             <template #default="{ row }">
               <el-switch
                 v-model="row.enabled"
@@ -590,18 +590,18 @@ onMounted(() => {
           >
         </div>
         <el-table :data="channels" border data-testid="omp-logistics-channels-table" empty-text="暂无符合条件的数据">
-          <el-table-column prop="name" label="渠道名称" min-width="220" / empty-text="暂无符合条件的数据">
-          <el-table-column label="物流商" min-width="150" empty-text="暂无符合条件的数据">
+          <el-table-column prop="name" label="渠道名称" min-width="220" />
+          <el-table-column label="物流商" min-width="150">
             <template #default="{ row }">{{ carrierName(row.carrierCode) }}</template>
           </el-table-column>
-          <el-table-column prop="kind" label="类型" width="120" / empty-text="暂无符合条件的数据">
-          <el-table-column label="绑定仓库" min-width="150" empty-text="暂无符合条件的数据">
+          <el-table-column prop="kind" label="类型" width="120" />
+          <el-table-column label="绑定仓库" min-width="150">
             <template #default="{ row }">{{ row.warehouseCodes.join('、') || '—' }}</template>
           </el-table-column>
-          <el-table-column label="绑定物流费" min-width="200" empty-text="暂无符合条件的数据">
+          <el-table-column label="绑定物流费" min-width="200">
             <template #default="{ row }">{{ freightName(row.freightId) }}</template>
           </el-table-column>
-          <el-table-column label="启用" width="80" empty-text="暂无符合条件的数据">
+          <el-table-column label="启用" width="80">
             <template #default="{ row }">
               <el-switch
                 v-model="row.enabled"
@@ -610,7 +610,7 @@ onMounted(() => {
               />
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="90" empty-text="暂无符合条件的数据">
+          <el-table-column label="操作" width="90">
             <template #default="{ row }">
               <el-button
                 link
@@ -726,9 +726,9 @@ onMounted(() => {
           <el-button data-testid="omp-routing-zone-refresh" @click="loadZones">查询</el-button>
         </div>
         <el-table :data="zoneRows" border data-testid="omp-routing-zone-table" empty-text="暂无符合条件的数据">
-          <el-table-column prop="zipFrom" label="邮编起" min-width="140" / empty-text="暂无符合条件的数据">
-          <el-table-column prop="zipTo" label="邮编止" min-width="140" / empty-text="暂无符合条件的数据">
-          <el-table-column prop="zone" label="Zone" width="100" / empty-text="暂无符合条件的数据">
+          <el-table-column prop="zipFrom" label="邮编起" min-width="140" />
+          <el-table-column prop="zipTo" label="邮编止" min-width="140" />
+          <el-table-column prop="zone" label="Zone" width="100" />
         </el-table>
         <el-form inline label-width="80px">
           <el-form-item label="邮编起">

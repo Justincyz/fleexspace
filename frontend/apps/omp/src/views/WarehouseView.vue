@@ -482,13 +482,13 @@ async function deleteLocation(row: LocationRecord) {
           >
         </div>
         <el-table :data="warehouses" border data-testid="omp-warehouse-table" empty-text="暂无符合条件的数据">
-          <el-table-column prop="code" label="仓库编码" width="150" / empty-text="暂无符合条件的数据">
-          <el-table-column prop="name" label="仓库名称" min-width="170" / empty-text="暂无符合条件的数据">
-          <el-table-column prop="type" label="类型" width="90" / empty-text="暂无符合条件的数据">
-          <el-table-column prop="currency" label="结算币种" width="90" / empty-text="暂无符合条件的数据">
-          <el-table-column prop="timeZone" label="时区" min-width="170" / empty-text="暂无符合条件的数据">
-          <el-table-column prop="address" label="发货地址" min-width="180" / empty-text="暂无符合条件的数据">
-          <el-table-column label="启用" width="80" empty-text="暂无符合条件的数据">
+          <el-table-column prop="code" label="仓库编码" width="150" />
+          <el-table-column prop="name" label="仓库名称" min-width="170" />
+          <el-table-column prop="type" label="类型" width="90" />
+          <el-table-column prop="currency" label="结算币种" width="90" />
+          <el-table-column prop="timeZone" label="时区" min-width="170" />
+          <el-table-column prop="address" label="发货地址" min-width="180" />
+          <el-table-column label="启用" width="80">
             <template #default="{ row }">
               <el-switch
                 :model-value="row.enabled"
@@ -497,7 +497,7 @@ async function deleteLocation(row: LocationRecord) {
               />
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="90" empty-text="暂无符合条件的数据">
+          <el-table-column label="操作" width="90">
             <template #default="{ row }">
               <el-button
                 link
@@ -509,7 +509,7 @@ async function deleteLocation(row: LocationRecord) {
             </template>
           </el-table-column>
         </el-table>
-        <p class="note">仓库编码与结算币种为创建后不可改字段（规格 §4.1 ★）。</p>
+        <p class="note">仓库编码与结算币种创建后不可修改。</p>
       </el-tab-pane>
 
       <el-tab-pane label="库区/库位" name="locations" data-testid="omp-warehouse-tab-locations">
@@ -547,15 +547,15 @@ async function deleteLocation(row: LocationRecord) {
         />
         <h3 class="section-title">库区</h3>
         <el-table :data="zones" border data-testid="omp-warehouse-zones-table" empty-text="暂无符合条件的数据">
-          <el-table-column prop="code" label="库区编码" width="170" / empty-text="暂无符合条件的数据">
-          <el-table-column prop="name" label="库区名称" min-width="160" / empty-text="暂无符合条件的数据">
-          <el-table-column prop="type" label="类型" width="100" / empty-text="暂无符合条件的数据">
-          <el-table-column label="标记" width="110" empty-text="暂无符合条件的数据">
+          <el-table-column prop="code" label="库区编码" width="170" />
+          <el-table-column prop="name" label="库区名称" min-width="160" />
+          <el-table-column prop="type" label="类型" width="100" />
+          <el-table-column label="标记" width="110">
             <template #default="{ row }">
               <el-tag v-if="row.system" type="info">系统对象</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="启用" width="80" empty-text="暂无符合条件的数据">
+          <el-table-column label="启用" width="80">
             <template #default="{ row }">
               <el-switch
                 v-model="row.enabled"
@@ -564,7 +564,7 @@ async function deleteLocation(row: LocationRecord) {
               />
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="80" empty-text="暂无符合条件的数据">
+          <el-table-column label="操作" width="80">
             <template #default="{ row }">
               <el-button
                 link
@@ -579,14 +579,14 @@ async function deleteLocation(row: LocationRecord) {
         </el-table>
         <h3 class="section-title">库位</h3>
         <el-table :data="locations" border data-testid="omp-warehouse-locations-table" empty-text="暂无符合条件的数据">
-          <el-table-column prop="code" label="库位编码" width="190" / empty-text="暂无符合条件的数据">
-          <el-table-column prop="zoneCode" label="所属库区" width="170" / empty-text="暂无符合条件的数据">
-          <el-table-column label="标记" width="110" empty-text="暂无符合条件的数据">
+          <el-table-column prop="code" label="库位编码" width="190" />
+          <el-table-column prop="zoneCode" label="所属库区" width="170" />
+          <el-table-column label="标记" width="110">
             <template #default="{ row }">
               <el-tag v-if="row.system" type="info">系统虚拟库位</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="启用" width="80" empty-text="暂无符合条件的数据">
+          <el-table-column label="启用" width="80">
             <template #default="{ row }">
               <el-switch
                 v-model="row.enabled"
@@ -595,7 +595,7 @@ async function deleteLocation(row: LocationRecord) {
               />
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="80" empty-text="暂无符合条件的数据">
+          <el-table-column label="操作" width="80">
             <template #default="{ row }">
               <el-button
                 link
