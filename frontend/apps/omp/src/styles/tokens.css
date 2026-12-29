@@ -384,8 +384,8 @@
 .el-table--border::before, .el-table--border::after { display: none; }
 .el-table--border td.el-table__cell, .el-table--border th.el-table__cell { border-right: none; }
 .el-table__fixed-right, .el-table__fixed { box-shadow: -8px 0 16px rgb(2 16 36 / 6%); }
-.el-table .sort-caret.ascending { border-bottom-color: var(--fs-navy-300); }
-.el-table .sort-caret.descending { border-top-color: var(--fs-navy-300); }
+.el-table .sort-caret.ascending { border-bottom-color: var(--fs-navy-600); }
+.el-table .sort-caret.descending { border-top-color: var(--fs-navy-600); }
 .el-table .ascending .sort-caret.ascending { border-bottom-color: var(--fs-navy-600); }
 .el-table .descending .sort-caret.descending { border-top-color: var(--fs-navy-600); }
 .el-table__empty-text { color: var(--fs-text-secondary); }
@@ -620,3 +620,21 @@
 .el-dialog__footer { position: sticky; bottom: 0; background: var(--fs-surface-solid); padding-top: 12px; }
 .el-form-item__error { position: static; margin-top: 4px; line-height: 1.4; }
 .el-table .cell .el-tag + .el-button, .el-table .cell .el-button + .el-tag { margin-left: 6px; }
+
+/* impeccable清单修 2026-12-29：基于主题色微调 */
+:root{--fs-grey-mouse-deep:#5f6164;--fs-focus-ring:0 0 0 2px #fff,0 0 0 4px var(--fs-navy-900)}
+.el-pagination .el-pager li.is-active{background:var(--fs-grey-mouse-deep)!important;color:#fff!important}
+.el-table,.el-table .cell,.el-descriptions__content{font-variant-numeric:tabular-nums}
+.el-card{background:#fff!important;backdrop-filter:none!important;box-shadow:0 1px 3px rgb(2 16 36/6%)!important;border:1px solid var(--fs-border)}
+.el-card .el-card{box-shadow:none!important;background:#f8fafc!important}
+.el-input__wrapper,.el-select__wrapper,.el-textarea__inner{border-radius:10px!important;backdrop-filter:none!important;background:#fff!important}
+.el-button--success:not(.is-plain){background:#e6f4ec!important;color:var(--fs-success)!important;border-color:#bfe3cf!important;box-shadow:none!important}
+.el-button--warning:not(.is-plain){background:var(--fs-early-warning-bg)!important;color:var(--fs-early-warning-text)!important;border-color:#f5d98b!important;box-shadow:none!important}
+.el-button--info:not(.is-plain){background:#eaf1f8!important;color:var(--fs-navy-600)!important;border-color:#c9d9ea!important;box-shadow:none!important}
+.el-switch.is-checked .el-switch__core{background:var(--fs-navy-600)!important;border-color:var(--fs-navy-900)!important}
+.el-switch__core .el-switch__inner .is-text{font-weight:700}
+::selection{background:var(--fs-navy-100);color:var(--fs-navy-950)}
+.el-table__empty-block{min-height:120px}
+h1,.page-title{font-size:22px!important}
+.el-tree .el-checkbox__input.is-checked .el-checkbox__inner{background:var(--fs-navy-600)!important;border-color:var(--fs-navy-600)!important}
+.el-tree .el-checkbox__input.is-checked .el-checkbox__inner::after{border-color:#fff!important;opacity:1!important;transform:rotate(45deg) scaleY(1)!important}

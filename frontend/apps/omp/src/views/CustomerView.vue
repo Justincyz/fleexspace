@@ -1206,7 +1206,7 @@ async function saveCustomerInner() {
 
     <el-table :data="pagedRows" border data-testid="omp-customer-table" empty-text="暂无符合条件的数据">
       <el-table-column prop="code" label="客户代码" width="100" />
-      <el-table-column prop="name" label="客户名称" min-width="190" />
+      <el-table-column prop="name" label="客户名称" min-width="150" />
       <el-table-column prop="adminAccount" label="管理员账号" width="130" />
       <el-table-column label="负责员工" min-width="130">
         <template #default="{ row }">
@@ -1230,7 +1230,7 @@ async function saveCustomerInner() {
           <el-tag :type="statusTagType(row.status)">{{ row.status }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="余额" min-width="135">
+      <el-table-column label="余额" min-width="110">
         <template #default="{ row }"><span :class="balanceClass(row)">{{ balanceText(row) }}</span></template>
       </el-table-column>
       <el-table-column label="授信额度" width="100">
@@ -1248,7 +1248,7 @@ async function saveCustomerInner() {
           <span v-else>-</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="470" fixed="right">
+      <el-table-column label="操作" width="300" fixed="right">
         <template #default="{ row }">
           <el-button
             link
