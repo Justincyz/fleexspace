@@ -209,8 +209,9 @@ function onCommand(command: string) {
 /* ui/redesign: B 版中蓝渐变侧栏 + 高级灰内容区（只改样式，见 styles/tokens.css） */
 /* 主界面独立滚动（Justin 2026-12-29）：左右不联动，鼠标在哪个区域只滚哪个；
    左侧渐变背景板固定不动，只有菜单内容在背景上滚动；右侧顶栏固定、内容区滚动。 */
-:global(html), :global(body) { height: 100%; overflow: hidden; overscroll-behavior: none; }
-.shell { height: 100vh; height: 100dvh; overflow: hidden; background: var(--fs-bg); }
+:global(html), :global(body) { height: 100%; margin: 0; padding: 0; overflow: hidden; overscroll-behavior: none; background: #eef1f4; }
+:global(#app) { height: 100%; background: #eef1f4; }
+.shell { width: 100%; height: 100vh; height: 100dvh; margin: 0; overflow: hidden; background: #eef1f4; }
 .aside {
   height: 100%; overflow: hidden; flex: none;
   display: flex; flex-direction: column;
