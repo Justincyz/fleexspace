@@ -614,3 +614,9 @@
 .stat-value,.el-statistic__content{overflow-wrap:anywhere;word-break:break-word}
 /* 危险禁用不标红由页面控制；链接危险禁用灰 */
 .el-button.is-link.is-disabled{color:#8496ab!important;background:transparent!important;border-color:transparent!important}
+
+/* 继续排查 2026-12-29：同类问题全局兜底 */
+.el-table__empty-block { min-height: 96px; }
+.el-dialog__footer { position: sticky; bottom: 0; background: var(--fs-surface-solid); padding-top: 12px; }
+.el-form-item__error { position: static; margin-top: 4px; line-height: 1.4; }
+.el-table .cell .el-tag + .el-button, .el-table .cell .el-button + .el-tag { margin-left: 6px; }

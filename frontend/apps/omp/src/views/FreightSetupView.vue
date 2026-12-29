@@ -763,10 +763,11 @@ async function appendFuelSegment() {
           >
             <el-option v-for="s in schemes" :key="s.id" :label="s.name" :value="s.id" />
           </el-select>
-          <el-button type="primary" data-testid="omp-freight-setup-zone-row-add" @click="addZoneRow"
+          <el-button data-testid="omp-freight-setup-zone-row-add" @click="addZoneRow"
             >添加分区行</el-button
           >
           <el-button
+            type="primary"
             :loading="freightEditBusy"
             :disabled="freightEditBusy"
             data-testid="omp-freight-setup-zone-save"
@@ -959,7 +960,7 @@ async function appendFuelSegment() {
           >
             <el-option v-for="t in templates" :key="t.id" :label="t.name" :value="t.id" />
           </el-select>
-          <el-button type="primary" data-testid="omp-freight-setup-import" @click="openImport"
+          <el-button data-testid="omp-freight-setup-import" @click="openImport"
             >导入段表</el-button
           >
         </div>

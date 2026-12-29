@@ -76,6 +76,14 @@ function onMenuSelect(path: string) {
   if (path !== route.path) void router.push(path)
 }
 
+const displayName = computed(() => {
+  const n = profile.value?.displayName ?? ''
+  return !n || /[?\uFFFD]{2,}/.test(n) ? (profile.value?.account ?? n) : n
+})
+function onContextChange(kind: string) {
+  updateContext()
+  ElMessage.success(`已切换${kind}，页面正在刷新`)
+}
 function onCommand(command: string) {
   if (command === 'profile') void router.push('/profile')
   if (command === 'logout') {
@@ -138,7 +146,7 @@ function onCommand(command: string) {
             v-model="session.currentWarehouseCode"
             data-testid="omp-shell-warehouse-select"
             class="switcher"
-            @change="updateContext"
+            @change="onContextChange('仓库')"
           >
             <el-option
               v-for="w in warehouses"
@@ -152,7 +160,7 @@ function onCommand(command: string) {
             v-model="session.currentCustomerCode"
             class="switcher"
             data-testid="omp-shell-customer-select"
-            @change="updateContext"
+            @change="onContextChange('客户')"
           >
             <el-option
               v-for="c in customers"
@@ -163,7 +171,7 @@ function onCommand(command: string) {
           </el-select>
         </div>
         <el-dropdown data-testid="omp-shell-user-dropdown" @command="onCommand">
-          <span class="user"> {{ profile?.displayName }}（{{ profile?.roleName }}） </span>
+          <span class="user"> {{ displayName }}（{{ profile?.roleName }}） </span>
           <template #dropdown>
             <el-dropdown-menu>
               <el-dropdown-item command="profile" data-testid="omp-shell-profile"

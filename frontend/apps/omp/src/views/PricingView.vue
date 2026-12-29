@@ -118,7 +118,7 @@ const pricingError = ref('')
 const realSyncStatus = ref(new Map<string, string>())
 const templateOf = (id: string) => MOCK_FREIGHT_TEMPLATES.find((t) => t.id === id)
 const syncStatusOf = (f: (typeof freights.value)[number]) => {
-  if (isRealApiMode()) return realSyncStatus.value.get(f.id) ?? '已同步'
+  if (isRealApiMode()) return realSyncStatus.value.get(f.id) ?? '同步状态未知'
   const t = templateOf(f.templateId)
   return t ? freightSyncStatus(f, t) : '已同步'
 }

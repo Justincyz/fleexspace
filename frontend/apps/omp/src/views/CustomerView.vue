@@ -443,6 +443,7 @@ const pagedRows = computed(() =>
         currentPage.value * pageSize.value,
       ),
 )
+const hasLocalFilter = computed(() => !!(filters.keyword || filters.status || filters.warehouseCode || bindingFilter.unboundOnly || bindingFilter.employeeId !== ''))
 /** 分页控件 total：real 接服务端 total；mock 为本地筛选后总数 */
 const paginationTotal = computed(() => (realMode ? serverTotal.value : filtered.value.length))
 
@@ -1322,6 +1323,7 @@ async function saveCustomerInner() {
       class="pagination"
       data-testid="omp-customer-pagination"
     />
+    <p v-if="realMode && hasLocalFilter" class="note">筛选作用于当前页，分页总数为服务端全部客户数；当前页匹配 {{ filtered.length }} 条。</p>
     <p class="note">
       金额按内部未舍入值存储、展示 4 位小数；停用不冻结 WMS 在途作业。
     </p>
