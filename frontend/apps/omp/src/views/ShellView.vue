@@ -103,6 +103,7 @@ function onCommand(command: string) {
         <div class="brand-name">飞思博物流管理体系</div>
         <div class="brand-sub">OMP 管理后台</div>
       </div>
+      <div class="aside-scroll">
       <el-menu
         unique-opened
         :default-active="activePath"
@@ -137,8 +138,9 @@ function onCommand(command: string) {
           </el-menu-item>
         </template>
       </el-menu>
+      </div>
     </el-aside>
-    <el-container>
+    <el-container class="content-shell">
       <el-header class="header">
         <div class="header-left">
           <span class="header-label">仓库</span>
@@ -205,15 +207,23 @@ function onCommand(command: string) {
 
 <style scoped>
 /* ui/redesign: B 版中蓝渐变侧栏 + 高级灰内容区（只改样式，见 styles/tokens.css） */
-.shell { min-height: 100vh; background: var(--fs-bg); }
+/* 主界面独立滚动（Justin 2026-12-29）：左右不联动，鼠标在哪个区域只滚哪个；
+   左侧渐变背景板固定不动，只有菜单内容在背景上滚动；右侧顶栏固定、内容区滚动。 */
+:global(html), :global(body) { height: 100%; overflow: hidden; overscroll-behavior: none; }
+.shell { height: 100vh; height: 100dvh; overflow: hidden; background: var(--fs-bg); }
 .aside {
-  position: sticky; top: 0; height: 100vh; overflow-y: auto; overflow-x: hidden;
+  height: 100%; overflow: hidden; flex: none;
+  display: flex; flex-direction: column;
   background: var(--fs-sidebar-gradient);
   border-right: none;
   box-shadow: 8px 0 32px rgb(2 16 36 / 14%);
   z-index: 2;
 }
-.brand { padding: 26px 22px 18px; position: sticky; top: 0; z-index: 3; background: var(--fs-navy-900); }
+.aside-scroll {
+  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
+  overscroll-behavior: contain; scrollbar-gutter: stable;
+}
+.brand { padding: 26px 22px 18px; flex: none; background: transparent; }
 .brand-name { font-size: 20px; font-weight: 700; color: var(--fs-text-on-dark); letter-spacing: .2px; }
 .brand-sub { color: var(--fs-navy-100); font-size: 12.5px; margin-top: 4px; }
 .menu {
@@ -251,7 +261,9 @@ function onCommand(command: string) {
   background: var(--fs-tag-warning-bg); color: var(--fs-tag-warning-text);
   font-size: 11px; line-height: 17px; font-weight: 600;
 }
+.content-shell { height: 100%; min-width: 0; overflow: hidden; }
 .header {
+  flex: none;
   display: flex; align-items: center; justify-content: space-between;
   background: rgb(255 255 255 / 55%);
   backdrop-filter: blur(var(--fs-glass-blur));
@@ -264,7 +276,11 @@ function onCommand(command: string) {
 .switcher { width: 290px; max-width: 34vw; flex: none; }
 .switcher :deep(.el-select__wrapper) { border-radius: 99px; background: rgb(255 255 255 / 82%); box-shadow: 0 0 0 1px var(--fs-border-strong) inset; }
 .user { cursor: pointer; color: var(--fs-navy-900); font-weight: 600; white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; display: inline-block; vertical-align: middle; }
-.main { background: var(--fs-bg); padding: 26px 30px 34px; height: calc(100vh - 60px); overflow-y: auto; }
+.main {
+  background: var(--fs-bg); padding: 26px 30px 34px;
+  flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden;
+  overscroll-behavior: contain; scrollbar-gutter: stable;
+}
 .page-loading {
   position: fixed; top: 0; left: 0; right: 0; z-index: 3000;
   height: 3px; padding: 0; font-size: 0; color: transparent;
