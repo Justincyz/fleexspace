@@ -195,11 +195,7 @@ function onCommand(command: string) {
           style="margin-bottom: 12px"
         />
         <div v-if="showSkeleton" class="fs-logo-loading" aria-busy="true" role="status" aria-label="加载中">
-          <div class="fs-logo-loading-inner">
-            <div class="fs-logo-word">Fleexspace</div>
-            <div class="fs-logo-sub">飞思博物流管理体系</div>
-            <div class="fs-logo-line"><span></span></div>
-          </div>
+          <div class="fs-logo-word">FLEEXSPACE</div>
         </div>
         <div v-show="!showSkeleton"><router-view :key="`${route.path}:${session.contextVersion}`" /></div>
       </el-main>
@@ -283,39 +279,25 @@ function onCommand(command: string) {
 .stat-card { border-radius: var(--fs-radius-card); }
 .load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
 
-/* 加载动效（Justin 2026-12-29）：LOGO 左侧扫入→右侧完整→左侧消失→右侧收尾，1.8s 循环。
-   沿用 showSkeleton 的 250ms 时机，内容 v-show 隐藏，不双渲染。 */
-.fs-logo-loading { min-height: 52vh; display: flex; align-items: center; justify-content: center; }
-.fs-logo-loading-inner { text-align: center; animation: fs-logo-fade 1.8s ease-in-out infinite; }
+/* 加载动效 v9（Justin 2026-12-29 确认）：只要 FLEEXSPACE，Exo 2 Medium 非粗体，蓝色单色，
+   背景透明无任何底，字距紧凑，无闪现呼吸；3s 一轮左上出现→右下展开→停顿→左上消失→右下收尾，
+   出现/消失边界大羽化（遮罩渐变 20%→80%）。沿用 showSkeleton 的 250ms 时机，内容 v-show 隐藏，不双渲染。 */
+.fs-logo-loading { min-height: 52vh; display: flex; align-items: center; justify-content: center; background: transparent; }
 .fs-logo-word {
   font-family: "Exo 2", "PingFang SC", "Microsoft YaHei", sans-serif;
-  font-size: clamp(40px, 6vw, 64px); font-weight: 450; letter-spacing: .01em; line-height: 1.1;
-  background: linear-gradient(90deg, #052659, #41698f 70%, #7da0ca);
-  -webkit-background-clip: text; background-clip: text; color: transparent;
-  animation: fs-logo-sweep 1.8s cubic-bezier(.65,0,.25,1) infinite;
+  font-size: clamp(40px, 6vw, 64px); font-weight: 500; letter-spacing: .02em; line-height: 1.1;
+  color: #1d4ed8; background: transparent;
+  -webkit-mask-image: linear-gradient(135deg, #000 20%, transparent 80%);
+  mask-image: linear-gradient(135deg, #000 20%, transparent 80%);
+  -webkit-mask-size: 320% 320%; mask-size: 320% 320%;
+  animation: fs-logo-diag 3s cubic-bezier(.65,0,.25,1) infinite;
 }
-.fs-logo-sub {
-  margin-top: 10px; font-size: 15px; font-weight: 600; letter-spacing: .42em; text-indent: .42em;
-  color: var(--fs-text-secondary);
-  animation: fs-logo-sweep 1.8s cubic-bezier(.65,0,.25,1) .08s infinite;
+@keyframes fs-logo-diag {
+  0% { -webkit-mask-position: 100% 100%; mask-position: 100% 100%; }
+  37%, 67% { -webkit-mask-position: 0 0; mask-position: 0 0; }
+  100% { -webkit-mask-position: -100% -100%; mask-position: -100% -100%; }
 }
-.fs-logo-line { margin: 20px auto 0; width: min(320px, 60vw); height: 3px; border-radius: 99px; background: rgb(65 105 143 / 14%); overflow: hidden; }
-.fs-logo-line span { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #052659, #7da0ca); animation: fs-logo-line 1.8s cubic-bezier(.65,0,.25,1) infinite; transform-origin: left; }
-@keyframes fs-logo-sweep {
-  0% { clip-path: inset(0 100% 0 0); }
-  38% { clip-path: inset(0 0 0 0); }
-  58% { clip-path: inset(0 0 0 0); }
-  92%, 100% { clip-path: inset(0 0 0 100%); }
-}
-@keyframes fs-logo-line {
-  0% { transform: scaleX(0); transform-origin: left; }
-  38%, 58% { transform: scaleX(1); transform-origin: left; }
-  59% { transform-origin: right; }
-  92%, 100% { transform: scaleX(0); transform-origin: right; }
-}
-@keyframes fs-logo-fade { 0%,100% { opacity: .92; } 48% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
-  .fs-logo-word, .fs-logo-sub, .fs-logo-line span, .fs-logo-loading-inner { animation: none; }
-  .fs-logo-word, .fs-logo-sub { clip-path: none; }
+  .fs-logo-word { animation: none; -webkit-mask-image: none; mask-image: none; }
 }
 </style>
