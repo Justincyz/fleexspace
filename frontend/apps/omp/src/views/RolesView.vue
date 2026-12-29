@@ -42,6 +42,9 @@ const loadError = ref('')
 const newRoleName = ref('')
 /** 深挖二十八轮：已成功回读权限集的角色 id 集——未回读/回读失败保存禁用，防空集全量替换清空权限 */
 const detailLoadedIds = ref<Set<string>>(new Set())
+const detailLoading = ref(false)
+const detailFailed = ref(false)
+const treeRenderKey = ref(0)
 const selectedDetailLoaded = computed(
   () => !realMode || (selectedId.value !== '' && detailLoadedIds.value.has(selectedId.value)),
 )
@@ -100,16 +103,34 @@ const wmsChecked = ref<string[]>([])
 
 /** '*' 表示全树授予；落到树勾选时展开为全部节点码 */
 function expandGrants(grants: string[], tree: typeof OMP_PERMISSION_TREE): string[] {
-  return grants.includes('*') ? collectMenuCodes(tree) : [...grants]
+  if (grants.includes('*')) return collectMenuCodes(tree)
+  const codes = collectMenuCodes(tree)
+  const codeSet = new Set(codes)
+  // 服务端权限码可能带端前缀/后缀与树 code 不完全一致：先精确匹配，
+  // 再按分隔符后缀匹配到树节点，避免计数有、勾选全空。
+  return grants.map((g) => {
+    const grant = String(g).trim()
+    if (codeSet.has(grant)) return grant
+    const tail = grant.split(/[:/._-]/).filter(Boolean).pop() ?? grant
+    return codes.find((c) => c === tail || c.endsWith(`:${tail}`) || c.endsWith(`/${tail}`) || grant.endsWith(c)) ?? grant
+  })
 }
 
 async function syncChecked() {
   if (!selected.value) return
   ompChecked.value = expandGrants(selected.value.ompPermissions, OMP_PERMISSION_TREE)
   wmsChecked.value = expandGrants(selected.value.wmsPermissions, WMS_PERMISSION_TREE)
+  treeRenderKey.value += 1
   await nextTick()
-  ompTreeRef.value?.setCheckedKeys(ompChecked.value)
-  wmsTreeRef.value?.setCheckedKeys(wmsChecked.value)
+  ompTreeRef.value?.setCheckedKeys(ompChecked.value, false)
+  wmsTreeRef.value?.setCheckedKeys(wmsChecked.value, false)
+  // 树在隐藏/刚重挂时 setCheckedKeys 可能未落 store：校验后延迟重落一次
+  if (ompChecked.value.length && !(ompTreeRef.value?.getCheckedKeys().length)) {
+    setTimeout(() => ompTreeRef.value?.setCheckedKeys(ompChecked.value, false), 120)
+  }
+  if (wmsChecked.value.length && !(wmsTreeRef.value?.getCheckedKeys().length)) {
+    setTimeout(() => wmsTreeRef.value?.setCheckedKeys(wmsChecked.value, false), 120)
+  }
   rolesDirtyTracker.markClean(rolesSnapshot())
 }
 void syncChecked()
@@ -151,6 +172,7 @@ async function loadRealDetail() {
   if (!role) return
   // 深挖二十八轮竞态：捕获 roleId，响应到达时已切走则丢弃，不覆盖当前选中
   const roleId = role.id
+  detailLoading.value = true; detailFailed.value = false
   try {
     const detail = await getOmpRole(getApiClient(), Number(roleId))
     if (!isCurrentLoadRealDetail()) return
@@ -163,13 +185,16 @@ async function loadRealDetail() {
   } catch (error) {
     if (!isCurrentLoadRealDetail()) return
     if (selectedId.value !== roleId) return
+    detailFailed.value = true
     const next = new Set(detailLoadedIds.value)
     next.delete(roleId)
     detailLoadedIds.value = next
     loadError.value = `角色权限回读失败：${pageErrorText(error)}`
+    detailLoading.value = false
     // 回读失败不 syncChecked 空集：勾选树保留原样且保存禁用（见 selectedDetailLoaded）
     return
   }
+  detailLoading.value = false
   if (selectedId.value !== roleId) return
   await syncChecked()
   if (!isCurrentLoadRealDetail()) return
@@ -232,7 +257,7 @@ async function saveRole() {
       title="真实数据：角色列表与选中角色权限集来自服务端，保存全量替换权限集；新建权限随建下发。"
     />
     <el-alert
-      v-if="realMode && selected && !selectedDetailLoaded"
+      v-if="realMode && selected && !selectedDetailLoaded && detailFailed && !detailLoading"
       type="warning"
       :closable="false"
       style="margin-bottom: 12px"
@@ -285,7 +310,7 @@ async function saveRole() {
               <h3 class="tree-title">OMP 权限树</h3>
               <el-tree
                 ref="ompTreeRef"
-                :key="`omp-${selectedId}-${ompChecked.length}-${selectedDetailLoaded}`"
+                :key="`omp-${selectedId}-${treeRenderKey}`"
                 :default-checked-keys="ompChecked"
                 data-testid="omp-roles-omp-tree"
                 :data="OMP_PERMISSION_TREE"
@@ -300,7 +325,7 @@ async function saveRole() {
               <h3 class="tree-title">WMS 权限树</h3>
               <el-tree
                 ref="wmsTreeRef"
-                :key="`wms-${selectedId}-${wmsChecked.length}-${selectedDetailLoaded}`"
+                :key="`wms-${selectedId}-${treeRenderKey}`"
                 :default-checked-keys="wmsChecked"
                 data-testid="omp-roles-wms-tree"
                 :data="WMS_PERMISSION_TREE"

@@ -638,3 +638,10 @@
 h1,.page-title{font-size:22px!important}
 .el-tree .el-checkbox__input.is-checked .el-checkbox__inner{background:var(--fs-navy-600)!important;border-color:var(--fs-navy-600)!important}
 .el-tree .el-checkbox__input.is-checked .el-checkbox__inner::after{border-color:#fff!important;opacity:1!important;transform:rotate(45deg) scaleY(1)!important}
+
+/* 真机复核修 2026-12-29：分页禁用箭头加深、固定列实底贴右缘 */
+.el-pagination button:disabled,.el-pagination .btn-prev:disabled,.el-pagination .btn-next:disabled{color:#5b6b7d!important;background:#e8edf2!important;opacity:1!important;cursor:not-allowed}
+.el-pagination button:not(:disabled){color:var(--fs-navy-900)}
+.el-table{width:100%}
+.el-table__fixed-right,.el-table .el-table-fixed-column--right{background:#fff!important;right:0!important}
+.el-table td.el-table-fixed-column--right,.el-table th.el-table-fixed-column--right{background:#fff!important}
