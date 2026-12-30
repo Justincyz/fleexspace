@@ -502,7 +502,9 @@
 .el-loading-mask { background: rgb(238 241 244 / 72%); backdrop-filter: blur(2px); }
 .el-loading-spinner .path { stroke: var(--fs-navy-600); }
 .el-loading-spinner .el-loading-text { color: var(--fs-text-secondary); font-weight: 600; }
-.el-skeleton__item { background: linear-gradient(90deg, #e3ebf3 25%, #f2f7fb 50%, #e3ebf3 75%); border-radius: 10px; }
+.el-skeleton__item { background: linear-gradient(90deg, #e3ebf3 25%, #f2f7fb 50%, #e3ebf3 75%); background-size: 200% 100%; border-radius: 10px; animation: fs-skel-shimmer 1.4s ease-in-out infinite; }
+@keyframes fs-skel-shimmer { 0% { background-position: 100% 0; } 100% { background-position: -100% 0; } }
+@media (prefers-reduced-motion: reduce) { .el-skeleton__item { animation: none; } }
 .el-result__title p { color: var(--fs-navy-950); font-weight: 800; }
 .el-result__subtitle p { color: var(--fs-text-secondary); }
 
