@@ -287,16 +287,25 @@ public class PlatformSyncService {
             return finishRun(run, PlatformSyncRun.Status.SKIPPED,
                     "店铺库存同步开关未启用（规格 §11.1.3 店铺级开关）", operator);
         }
+        // 深挖五十一轮（§149 库存推送假成功销项）：无 SKU/位置映射时
+        // 整轮零回写，此前报 SUCCEEDED 并刷新 lastInventorySyncAt
+        // （且先取令牌，无令牌时整轮失败落点 connection_id 空变 500）。
+        // 现映射核查前置，明示 SKIPPED 不刷同步时间，同未启用口径。
+        List<PlatformLocationMapping> locations = locationMappingRepository
+                .findByTenantIdAndPlatformConnectionId(tenantId, connectionId).stream()
+                .filter(m -> m.getStatus() == PlatformLocationMapping.Status.ACTIVE).toList();
+        List<PlatformSkuMapping> skus = skuMappingRepository
+                .findByTenantIdAndPlatformConnectionId(tenantId, connectionId).stream()
+                .filter(m -> m.getStatus() == PlatformSkuMapping.Status.ACTIVE
+                        && m.getProductId() != null).toList();
+        if (locations.isEmpty() || skus.isEmpty()) {
+            return finishRun(run, PlatformSyncRun.Status.SKIPPED,
+                    "库存回写缺映射（位置映射 " + locations.size() + " 条、SKU 映射 "
+                            + skus.size() + " 条），未同步不假报成功", operator);
+        }
         try {
             String token = connectionService.accessToken(conn);
             var adapter = registry.require(conn.getPlatformCode());
-            List<PlatformLocationMapping> locations = locationMappingRepository
-                    .findByTenantIdAndPlatformConnectionId(tenantId, connectionId).stream()
-                    .filter(m -> m.getStatus() == PlatformLocationMapping.Status.ACTIVE).toList();
-            List<PlatformSkuMapping> skus = skuMappingRepository
-                    .findByTenantIdAndPlatformConnectionId(tenantId, connectionId).stream()
-                    .filter(m -> m.getStatus() == PlatformSkuMapping.Status.ACTIVE
-                            && m.getProductId() != null).toList();
             for (PlatformLocationMapping location : locations) {
                 for (PlatformSkuMapping sku : skus) {
                     run.setFetched(run.getFetched() + 1);

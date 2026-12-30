@@ -371,8 +371,10 @@ public class ShoplinePlatformAdapter implements PlatformCanonical.PlatformAdapte
         body.put("location_id", command.platformLocationId());
         body.put("inventory_item_id", command.platformInventoryItemId());
         body.put("available", command.absoluteQty());
-        transport.request("POST", apiBase(shop) + "/inventory_levels/set.json",
-                Map.of("Authorization", "Bearer " + accessToken), writeJson(body));
+        assertNoWriteError(transport.request("POST",
+                apiBase(shop) + "/inventory_levels/set.json",
+                Map.of("Authorization", "Bearer " + accessToken), writeJson(body)),
+                "库存回写");
     }
 
     /**
@@ -394,11 +396,11 @@ public class ShoplinePlatformAdapter implements PlatformCanonical.PlatformAdapte
             fulfillment.put("tracking_company", confirmation.carrierName());
         }
         fulfillment.put("notify_customer", confirmation.notifyCustomer());
-        transport.request("POST",
+        assertNoWriteError(transport.request("POST",
                 apiBase(shop) + "/orders/" + confirmation.platformOrderId()
                         + "/fulfillments.json",
                 Map.of("Authorization", "Bearer " + accessToken),
-                writeJson(Map.of("fulfillment", fulfillment)));
+                writeJson(Map.of("fulfillment", fulfillment))), "发货确认");
     }
 
     // ------------------------------------------------------------ 解析
@@ -445,6 +447,29 @@ public class ShoplinePlatformAdapter implements PlatformCanonical.PlatformAdapte
                     "Shopline 应用凭证未配置"
                             + "（FLEEX_SHOPLINE_APP_KEY/APP_SECRET/REDIRECT_URI），"
                             + "完成 Partner Portal 申请后注入，未联通不冒充已联通");
+        }
+    }
+
+    /** 深挖五十一轮（§149 写面信封 fail-open 销项）：2xx 体内
+     * errors/error 信封此前忽略假成功；空体维持成功（204 合法）。 */
+    private void assertNoWriteError(String response, String action) {
+        if (response == null || response.isBlank()) {
+            return;
+        }
+        JsonNode root;
+        try {
+            root = mapper.readTree(response);
+        } catch (Exception e) {
+            throw new ShoplineTransport.ShoplineApiException("Shopline " + action + " 响应解析失败: " + e.getMessage());
+        }
+        for (String key : java.util.List.of("errors", "error")) {
+            JsonNode node = root.path(key);
+            boolean present = (node.isArray() || node.isObject()) ? !node.isEmpty()
+                    : node.isTextual() && !node.asText().isBlank();
+            if (present) {
+                throw new ShoplineTransport.ShoplineApiException("Shopline " + action + " 被拒: "
+                        + truncate(node.toString()));
+            }
         }
     }
 

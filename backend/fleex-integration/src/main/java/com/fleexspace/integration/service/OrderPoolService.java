@@ -261,7 +261,10 @@ public class OrderPoolService {
         String externalOrderNo = cmd.externalOrderNo() == null ? "" : cmd.externalOrderNo().trim();
 
         // inbox 落痕（dedupKey 唯一；重复推单命中原记录）
+        // 深挖四十八轮：超长外部单号 dedupKey/externalRef 先截断落痕，
+        // 否则 inbox 落痕本身撞列长 500，结构拒绝回执都发不出（毒单）。
         String dedupKey = "IN:" + conn.getId() + ":" + (externalOrderNo.isEmpty()
+                || externalOrderNo.length() > 180
                 ? fingerprint.substring(0, 32) : externalOrderNo);
         IntegrationMessage inbox = messageRepository.findByTenantIdAndDedupKey(tenantId, dedupKey)
                 .orElse(null);
@@ -272,7 +275,8 @@ public class OrderPoolService {
             inbox.setConnectionId(conn.getId());
             inbox.setMessageType(IntegrationCanonical.IntegrationEventType.ORDER_PUSHED.name());
             inbox.setDedupKey(dedupKey);
-            inbox.setExternalRef(externalOrderNo);
+            inbox.setExternalRef(externalOrderNo.length() > 128
+                    ? externalOrderNo.substring(0, 128) : externalOrderNo);
             inbox.setStatus(IntegrationMessage.Status.RECEIVED);
             inbox.setPayloadJson(truncate(rawBody));
             inbox.setPayloadFingerprint(fingerprint);
@@ -312,7 +316,7 @@ public class OrderPoolService {
         if (!errors.isEmpty()) {
             inbox.setStatus(IntegrationMessage.Status.PROCESSED);
             inbox.setOutcome("REJECTED");
-            inbox.setLastError(String.join("；", errors));
+            inbox.setLastError(truncateError(String.join("；", errors)));
             inbox.setUpdatedBy(operator);
             messageRepository.save(inbox);
             supportService.raise(tenantId, conn.getId(), null, null,
@@ -586,9 +590,38 @@ public class OrderPoolService {
                 if (line.qty() <= 0) {
                     errors.add("明细 qty 必须为正: " + line.externalSku());
                 }
+                checkLength(errors, "externalSku", line.externalSku(), 128);
+                checkLength(errors, "declaredName", line.declaredName(), 256);
             }
         }
+        // 深挖四十八轮（§149 入站字段长度毒单销项）：字段超列长此前落库撞
+        // varchar 上限整事务 500、ERP 重推反复毒单无落点；结构校验按列长
+        // 明示拒绝（REJECTED 回执+异常落点），不截断业务字段冒充接单。
+        checkLength(errors, "externalOrderNo", cmd.externalOrderNo(), 128);
+        checkLength(errors, "businessIdentityKey", cmd.businessIdentityKey(), 256);
+        checkLength(errors, "platformOrderNo", cmd.platformOrderNo(), 128);
+        checkLength(errors, "storeCode", cmd.storeCode(), 128);
+        checkLength(errors, "platformFulfillmentRef", cmd.platformFulfillmentRef(), 256);
+        checkLength(errors, "externalWarehouseCode", cmd.externalWarehouseCode(), 128);
+        checkLength(errors, "externalChannelCode", cmd.externalChannelCode(), 128);
+        checkLength(errors, "recipientName", cmd.recipientName(), 128);
+        checkLength(errors, "recipientCountry", cmd.recipientCountry(), 64);
+        checkLength(errors, "recipientState", cmd.recipientState(), 64);
+        checkLength(errors, "recipientCity", cmd.recipientCity(), 64);
+        checkLength(errors, "recipientAddress", cmd.recipientAddress(), 256);
+        checkLength(errors, "recipientZip", cmd.recipientZip(), 32);
+        checkLength(errors, "declaredCurrency", cmd.declaredCurrency(), 8);
         return errors;
+    }
+
+    static void checkLength(List<String> errors, String field, String value, int max) {
+        if (value != null && value.trim().length() > max) {
+            errors.add(field + " 长度超过上限 " + max + "（实际 " + value.trim().length() + "）");
+        }
+    }
+
+    static String truncateError(String v) {
+        return v.length() <= 1000 ? v : v.substring(0, 1000);
     }
 
     private Warehouse resolveWarehouse(IntegrationConnection conn, String externalCode) {
@@ -783,10 +816,22 @@ public class OrderPoolService {
                     return outboundOrderRepository.save(created);
                 });
             } catch (BizException e) {
-                // savepoint 已回滚建单步；清持久化上下文防失败步脏实体随外层提交落库
+                // savepoint 已回滚建单步；清持久化上下文防失败步脏实体随外层提交落库。
+                // 深挖五十三轮：建单步失败同提交步落 RELEASE_HELD + 异常队列
+                // （此前只回原状态无落点，运营无从发现放行受阻）
                 entityManager.clear();
                 pool = poolRepository.findByTenantIdAndIdLocked(tenantId, poolEntryId)
                         .orElseThrow();
+                pool.setStatus(OrderPoolEntry.Status.RELEASE_HELD);
+                pool.setHoldReason("建单受阻: " + e.getMessage());
+                pool.setUpdatedBy(operator);
+                poolRepository.save(pool);
+                IntegrationConnection conn = connectionService.get(tenantId,
+                        pool.getConnectionId());
+                supportService.raise(tenantId, pool.getConnectionId(), poolEntryId,
+                        pool.getWarehouseId(), IntegrationExceptionRecord.Type.RELEASE_BLOCKED,
+                        "放行建单受阻（" + pool.getExternalOrderNo() + "）: " + e.getMessage(),
+                        ownerOf(conn, operator));
                 pending[0] = e;
                 return pool;
             }

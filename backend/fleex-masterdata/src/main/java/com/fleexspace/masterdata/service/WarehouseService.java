@@ -159,7 +159,9 @@ public class WarehouseService {
      * 历史单据的后续作业（收货/上架/出库处理等）不走本守卫：停用仓内既有单据与
      * 库存仍须可出清（异常必有落点），守卫只拦「新建引用」。
      */
-    @Transactional(readOnly = true)
+    // 深挖五十三轮：noRollbackFor 使池放行 savepoint 内的守卫拒绝不毒化
+    // 外层事务，RELEASE_HELD 落点可随外层提交（同 InPoolTx 口径）
+    @Transactional(readOnly = true, noRollbackFor = BizException.class)
     public Warehouse assertWarehouseEnabled(Long tenantId, Long warehouseId) {
         Warehouse w = getWarehouse(tenantId, warehouseId);
         if (!w.isEnabled()) {

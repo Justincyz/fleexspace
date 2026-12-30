@@ -1456,3 +1456,10 @@ Backend 在分支 `feat/backend-p0005-billing-weights` @ 63697ae 交付 P0005 �
 - **空链验证（隔离 PG 16.4 端口 15551，库 fleex_m51，JDBC 直写 SQL 全链）**：51 支迁移按序应用成功，public BASE TABLE 141（Flyway 栈含历史表 142）；information_schema 实建 revoked_at timestamptz / revoked_by varchar(64)，均可空无默认，pg_catalog CHECK 定义含 revoked_by IS NOT NULL 与 consumed_at IS NULL，与落定文件相符。
 - **约束探针（与存量合计 28/28 PASS）**：active/revoked（双写）/consumed 合法插入；撤销+消费、revoked_at 单边、revoked_by 单边被 `ck_wms_pda_bind_token_revoke_shape` 按名拦截；revoked_by 64 字符放行、65 字符明示拒绝；active 行撤销更新放行、已消费行撤销更新被 shape CHECK 按名拦截；重复应用第 51 支被拒（DDL 非幂等，Flyway 历史表防重）且既有数据完好。
 - **存量升级（库 fleex_m51_stock）**：先应用 50 支（public BASE TABLE 141、无 revoked 列）并写入 active/consumed bind-token 各 1 行，再应用第 51 支恰 1 支——存量行 revoked 两列全空零回填、既有表行数未动（platform_tenant 抽查）；升级后 active 行撤销更新放行；回滚按头注释 drop 约束+两列成功、数据保留，回滚后可再应用第 51 支。复验后停隔离 PG 并清理；共享 dev 与测试环境未触碰。至此 51 支迁移覆盖全部 141 实体/集合表；测试环境下次重启 Flyway 自动应用（存量空列，无需停机处置）。
+
+## 2026-12-29 · 迁移52评审落定（第五十二支，Infra Owner，分支 infra/migration52）
+
+- **迁移52对象**：`V20261229180000__add_warning_push_claim.sql`（深挖五十八轮 backend/README §178 提出）——无新表，`platform_warning_message` 增 `push_claimed_at`（timestamptz 可空无默认）——预警推送 SENDING claim 认领时刻（租约锚点，多实例条件更新认领防同一聚合双发，认领过期冲刷回收）；`push_status` 值域扩 SENDING（原列 varchar(12) 非空、无值域 CHECK，长度合规不改列，与本表 status/push_status 应用层枚举封闭口径一致）。存量行新列为空、无回填。实体 `WarningMessage.pushClaimedAt` 对齐。**落定修正：无**（DDL 与草案一字未动，仅头注转落定）。
+- **空链验证（隔离 PG 16.4 端口 15552，Python 线协议直写 SQL 全链；Java TCP 被沙箱拦为已知口径）**：52 支迁移按序应用成功，public BASE TABLE 141（Flyway 栈含历史表 142，实体表数不变）；information_schema 实建 push_claimed_at timestamptz/可空/无默认、push_status varchar(12)/非空，pg_catalog 本表 CHECK 0 条与落定文件相符。
+- **探针（与存量合计 20/20 PASS）**：SENDING+认领时刻、PENDING 空认领插入放行；条件认领更新恰一赢家（第二次同条件更新 0 行）；陈旧 SENDING（认领早于租约窗）可回收；重复应用第 52 支被拒（DDL 非幂等，Flyway 历史表防重）且既有数据完好；drop 列回滚后可再应用、行保留。
+- **存量升级（库 fleex_m52_stock）**：先应用 51 支（public BASE TABLE 141）并写入 PENDING/SENT/FAILED 预警行 3 行，再应用第 52 支恰 1 支——存量行 push_claimed_at 全空零回填、push_status 三值完好、表数不变 141；升级后 PENDING 行条件认领更新放行。复验后停隔离 PG 并清理；共享 dev 与测试环境未触碰。至此 52 支迁移覆盖全部 141 实体/集合表；测试环境下次重启 Flyway 自动应用（存量空列，无需停机处置）。

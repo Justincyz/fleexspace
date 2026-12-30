@@ -1,5 +1,8 @@
 package com.fleexspace.outbound.service;
 
+import com.fleexspace.common.jpa.AdvisoryLock;
+import org.springframework.beans.factory.annotation.Autowired;
+
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
 import com.fleexspace.inventory.domain.Inventory;
@@ -39,6 +42,8 @@ import java.util.Optional;
  */
 @Service
 public class WarehouseRoutingService {
+
+    @Autowired AdvisoryLock advisoryLock;
 
     public record ConfigCommand(boolean enabled, String carrierCode, List<Long> priorityWarehouseIds) {
     }
@@ -111,6 +116,7 @@ public class WarehouseRoutingService {
         if (priorities.size() != priorities.stream().distinct().count()) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "仓库优先级不能重复");
         }
+        advisoryLock.lock("routing-config:" + tenantId + ":" + customerId); // 深挖五十五
         WarehouseRoutingConfig config = configRepository
                 .findByTenantIdAndCustomerId(tenantId, customerId)
                 .orElseGet(() -> {
@@ -148,6 +154,7 @@ public class WarehouseRoutingService {
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "仓库不存在: " + cmd.warehouseId()));
         ZoneRow row = validateRow(new ZoneRow(cmd.zipFrom(), cmd.zipTo(), cmd.zone()));
         String carrier = normalizeCarrier(cmd.carrierCode());
+        advisoryLock.lock("carrier-zone:" + tenantId + ":" + cmd.warehouseId() + ":" + carrier + ":" + row.zipFrom() + "-" + row.zipTo()); // 深挖五十五
         CarrierZoneRule rule = zoneRepository
                 .findByTenantIdAndWarehouseIdAndCarrierCodeAndZipFromAndZipTo(
                         tenantId, cmd.warehouseId(), carrier, row.zipFrom(), row.zipTo())

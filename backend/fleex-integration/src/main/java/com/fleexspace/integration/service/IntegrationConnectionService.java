@@ -114,7 +114,7 @@ public class IntegrationConnectionService {
 
     /**
      * 平台店铺 backing 连接（D0017 B2）：订单池管道身份，authType=OAUTH，
-     * 不签发 AppKey/Secret（平台令牌在 int_platform_connection 保险库）；
+     * 不签发可披露 AppKey/Secret（平台令牌在 int_platform_connection 保险库）；
      * 登记即 PENDING_REVIEW，平台授权完成才转 ACTIVE（activatePlatformBacking）。
      * sourceSystemCode=平台:店铺 使 (客户,来源,环境) 唯一约束容纳多店。
      */
@@ -152,18 +152,47 @@ public class IntegrationConnectionService {
         return conn;
     }
 
-    /** 平台授权完成/解绑时同步 backing 连接状态（不签发凭证）。 */
+    /**
+     * 平台授权完成/解绑时同步 backing 连接状态。
+     *
+     * <p>深挖五十二轮 / D-141-01：此前转 ACTIVE 只填审核留痕，app_key /
+     * secret_cipher 恒空，撞真库 ck_int_connection_shape（ACTIVE/SUSPENDED
+     * 须凭证 + 审核成对）整事务失败——custom token 录入与 OAuth 回调两条
+     * 授权成功路从未在真库跑通（集成测试 create-drop 无迁移 CHECK 未暴露）。
+     * 修复：首次转 ACTIVE 时签发不披露的内部凭证补齐形状（secret 随机生成
+     * 后只以密文落库、明文从不回显/审计，推单鉴权无人能签）；重授权不轮换。
+     * 解绑转 DISABLED 保留凭证+审核，合约束的第二种停用形态。</p>
+     */
     @Transactional
     public IntegrationConnection setPlatformBackingStatus(Long tenantId, Long connectionId,
                                                           IntegrationConnection.Status target, String operator) {
         IntegrationConnection conn = getForUpdate(tenantId, connectionId);
         conn.setStatus(target);
-        if (target == IntegrationConnection.Status.ACTIVE && conn.getApprovedAt() == null) {
-            conn.setApprovedBy(operator);
-            conn.setApprovedAt(Instant.now());
+        if (target == IntegrationConnection.Status.ACTIVE) {
+            if (conn.getAppKey() == null) {
+                conn.setAppKey(CredentialCipher.newAppKey());
+                conn.setSecretCipher(cipher.encrypt(CredentialCipher.newSecret()));
+            }
+            if (conn.getApprovedAt() == null) {
+                conn.setApprovedBy(operator);
+                conn.setApprovedAt(Instant.now());
+            }
         }
         conn.setUpdatedBy(operator);
         return connectionRepository.save(conn);
+    }
+
+    /**
+     * 平台 backing 连接（authType=OAUTH）生命周期归平台连接（授权/解绑），
+     * 不可经 ERP 连接面审核开通/轮换凭证/改状态：审核与轮换会签发可披露
+     * 凭证，使 backing 可冒充 ERP 源推单；改状态会与平台授权态脱节。
+     */
+    private static void assertNotPlatformBacking(IntegrationConnection conn, String action) {
+        if (conn.getAuthType() == IntegrationCanonical.AuthType.OAUTH) {
+            throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
+                    "平台店铺 backing 连接不可" + action + "，其状态随平台连接授权/解绑同步: "
+                            + conn.getSourceSystemCode());
+        }
     }
 
     private static String platformCapabilityJson() {
@@ -195,6 +224,7 @@ public class IntegrationConnectionService {
     @Transactional
     public CredentialIssued approve(Long tenantId, Long connectionId, String operator) {
         IntegrationConnection conn = getForUpdate(tenantId, connectionId);
+        assertNotPlatformBacking(conn, "经 ERP 连接面审核开通");
         if (conn.getStatus() != IntegrationConnection.Status.PENDING_REVIEW) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
                     "只有待审核连接可开通，当前状态: " + conn.getStatus());
@@ -220,6 +250,7 @@ public class IntegrationConnectionService {
     @Transactional
     public CredentialIssued rotateSecret(Long tenantId, Long connectionId, String operator) {
         IntegrationConnection conn = getForUpdate(tenantId, connectionId);
+        assertNotPlatformBacking(conn, "轮换凭证");
         if (conn.getStatus() == IntegrationConnection.Status.PENDING_REVIEW
                 || conn.getStatus() == IntegrationConnection.Status.DISABLED) {
             throw new BizException(ErrorCode.ILLEGAL_STATE_TRANSITION,
@@ -240,6 +271,7 @@ public class IntegrationConnectionService {
     public IntegrationConnection changeStatus(Long tenantId, Long connectionId,
                                               IntegrationConnection.Status target, String operator) {
         IntegrationConnection conn = getForUpdate(tenantId, connectionId);
+        assertNotPlatformBacking(conn, "经 ERP 连接面改状态");
         boolean allowed = switch (conn.getStatus()) {
             case PENDING_REVIEW -> target == IntegrationConnection.Status.DISABLED;
             case ACTIVE -> target == IntegrationConnection.Status.SUSPENDED

@@ -38,6 +38,9 @@ import java.util.Set;
 @Service
 public class WarningEvaluationService {
 
+@jakarta.persistence.PersistenceContext
+private jakarta.persistence.EntityManager entityManager;
+
 private final WarningRuleRepository ruleRepository;
 private final WarningMessageRepository messageRepository;
 private final WarningPushService pushService;
@@ -112,6 +115,14 @@ boolean hit = conditions.stream().anyMatch(c -> c.code() == fact.condition()
 if (!hit) {
 continue;
 }
+// 深挖五十轮（§149 预警去重销项）：去重先查后插无锁，并发同事实评估
+// 双双判无重复各落一条 PENDING，去重被竞态打破、群推送重复刷屏。
+// advisory 事务锁按租户+规则+单据+条件串行化复查（同公告确认手法），
+// 输家等赢家提交后命中既有未处理消息跳过。
+entityManager.createNativeQuery("select pg_advisory_xact_lock(hashtextextended(:k, 0))")
+.setParameter("k", "warn-dedup:" + tenantId + ":" + rule.getId() + ":"
++ fact.docNo() + ":" + fact.condition().name())
+.getSingleResult();
 boolean duplicate = messageRepository.existsByTenantIdAndRuleIdAndDocNoAndWarningTypeAndStatus(
 tenantId, rule.getId(), fact.docNo(), fact.condition().name(), WarningMessage.Status.PENDING);
 if (duplicate) {

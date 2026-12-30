@@ -154,6 +154,16 @@ public class OmsAccountService {
                 .orElseThrow(() -> new BizException(ErrorCode.ACCOUNT_NOT_FOUND, "账号不存在: " + account));
     }
 
+    /**
+     * 深挖四十九轮（§149 账号变更无行锁销项）：变更入口统一经此锁账号行——
+     * 无锁时停用与重置密码并发各读旧行整行回写，丢更新可复活已停用账号
+     * 或回滚新密码哈希/强制改密标记。
+     */
+    private OmsAccount getAccountLocked(Long tenantId, String account) {
+        return repository.findByTenantIdAndAccountLocked(tenantId, account)
+                .orElseThrow(() -> new BizException(ErrorCode.ACCOUNT_NOT_FOUND, "账号不存在: " + account));
+    }
+
     /** 客户内全部账号（管理员 + 子账号，账号管理面列表）：仓储层按创建序返回。 */
     @Transactional(readOnly = true)
     public java.util.List<OmsAccount> listAccounts(Long tenantId, Long customerId) {
@@ -168,7 +178,7 @@ public class OmsAccountService {
      */
     @Transactional
     public OmsAccount setEnabled(Long tenantId, String account, boolean enabled, String operator) {
-        OmsAccount acc = getAccount(tenantId, account);
+        OmsAccount acc = getAccountLocked(tenantId, account);
         acc.setEnabled(enabled);
         OmsAccount saved = repository.save(acc);
         auditService.record(tenantId, "OMS_ACCOUNT", operator,
@@ -187,7 +197,7 @@ public class OmsAccountService {
     /** 本人修改本人联系方式。 */
     @Transactional
     public void updateOwnContact(Long tenantId, String account, String email, String phone) {
-        OmsAccount acc = getAccount(tenantId, account);
+        OmsAccount acc = getAccountLocked(tenantId, account);
         acc.setEmail(email);
         acc.setPhone(phone);
         repository.save(acc);
@@ -200,7 +210,7 @@ public class OmsAccountService {
      */
     @Transactional
     public void resetPassword(Long tenantId, String account, String newRawPassword, String operator) {
-        OmsAccount acc = getAccount(tenantId, account);
+        OmsAccount acc = getAccountLocked(tenantId, account);
         acc.setPasswordHash(passwordEncoder.encode(newRawPassword));
         acc.setMustChangePassword(true);
         repository.save(acc);
@@ -216,7 +226,7 @@ public class OmsAccountService {
     @Transactional
     public OmsAccount changePassword(Long tenantId, String account, String oldRawPassword,
                                      String newRawPassword) {
-        OmsAccount acc = getAccount(tenantId, account);
+        OmsAccount acc = getAccountLocked(tenantId, account);
         if (!passwordEncoder.matches(oldRawPassword, acc.getPasswordHash())) {
             throw new BizException(ErrorCode.AUTH_FAILED);
         }
@@ -237,7 +247,7 @@ public class OmsAccountService {
     @Transactional
     public void updateWarehouseScope(Long tenantId, String account, boolean scopeAll,
                                      Set<Long> warehouseIds, String operator) {
-        OmsAccount acc = getAccount(tenantId, account);
+        OmsAccount acc = getAccountLocked(tenantId, account);
         acc.setWarehouseScopeAll(scopeAll);
         acc.setWarehouseIds(warehouseIds == null ? new HashSet<>() : new HashSet<>(warehouseIds));
         repository.save(acc);

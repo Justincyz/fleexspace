@@ -63,7 +63,8 @@
 | handler_id / handler_name | bigint / varchar(64) | 处理人（标记已处理时写入，回退处理时清痕） |
 | handled_at | timestamptz | 处理时间（UTC） |
 | wave_at / picked_at / outbound_at / online_at / delivered_at / received_at / counted_at | timestamptz | 作业时间戳组：波次 / 拣货 / 出库 / 上网 / 签收 / 收货 / 清点各节点时间（按消息类型取相关项，超时起算与呈现依据） |
-| push_status | varchar(12) 非空 | 群推送状态：`NOT_REQUIRED`（系统提示渠道）/ `PENDING` 待推送 / `SENT` 已推送 / `FAILED` 推送失败（应用层枚举封闭，本表不落 CHECK；成败以企微返回 `errcode` 判定，D0011） |
+| push_status | varchar(12) 非空 | 群推送状态：`NOT_REQUIRED`（系统提示渠道）/ `PENDING` 待推送 / `SENDING` 已认领发送中（第五十二支，深挖五十八轮多实例条件认领）/ `SENT` 已推送 / `FAILED` 推送失败（应用层枚举封闭，本表不落 CHECK；成败以企微返回 `errcode` 判定，D0011） |
+| push_claimed_at | timestamptz | 推送认领时刻（第五十二支 V20261229180000）：SENDING 租约锚点，认领过期（发送实例崩溃）由冲刷回收重发；存量行空起步 |
 | push_error | varchar(512) | 推送失败原文（errcode/errmsg 回填，失败终态留痕、不重试） |
 | pushed_at | timestamptz | 实际推送时间（UTC） |
 

@@ -443,6 +443,7 @@ const pagedRows = computed(() =>
         currentPage.value * pageSize.value,
       ),
 )
+const hasLocalFilter = computed(() => !!(filters.keyword || filters.status || filters.warehouseCode || bindingFilter.unboundOnly || bindingFilter.employeeId !== ''))
 /** 分页控件 total：real 接服务端 total；mock 为本地筛选后总数 */
 const paginationTotal = computed(() => (realMode ? serverTotal.value : filtered.value.length))
 
@@ -465,6 +466,13 @@ function statusTagType(status: CustomerStatus): 'success' | 'info' | 'warning' {
   return 'warning'
 }
 
+function balanceClass(row: CustomerRecord): string {
+  const vals = Object.values(row.balances).map(Number)
+  if (vals.some((v) => v < 0)) return 'balance-negative'
+  const warn = Number(row.warningBalance)
+  if (warn > 0 && vals.some((v) => v < warn)) return 'balance-low'
+  return ''
+}
 function balanceText(row: CustomerRecord): string {
   const entries = Object.entries(row.balances)
   if (!entries.length) return '-'
@@ -1200,7 +1208,7 @@ async function saveCustomerInner() {
       <el-table-column prop="code" label="客户代码" width="100" />
       <el-table-column prop="name" label="客户名称" min-width="150" />
       <el-table-column prop="adminAccount" label="管理员账号" width="130" />
-      <el-table-column label="负责员工" min-width="150">
+      <el-table-column label="负责员工" min-width="130">
         <template #default="{ row }">
           <template v-if="bindingsLoaded">
             <span v-if="bindingOf(row)?.employeeId">
@@ -1222,16 +1230,16 @@ async function saveCustomerInner() {
           <el-tag :type="statusTagType(row.status)">{{ row.status }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="余额" min-width="150">
-        <template #default="{ row }">{{ balanceText(row) }}</template>
+      <el-table-column label="余额" min-width="110">
+        <template #default="{ row }"><span :class="balanceClass(row)">{{ balanceText(row) }}</span></template>
       </el-table-column>
-      <el-table-column label="授信额度" width="110">
+      <el-table-column label="授信额度" width="100">
         <template #default="{ row }">{{ formatMoney(row.creditLimit) }}</template>
       </el-table-column>
-      <el-table-column label="预警余额" width="110">
+      <el-table-column label="预警余额" width="100">
         <template #default="{ row }">{{ formatMoney(row.warningBalance) }}</template>
       </el-table-column>
-      <el-table-column label="限制下单" width="110">
+      <el-table-column label="限制下单" width="100">
         <template #default="{ row }">{{ formatMoney(row.orderLimitAmount) }}</template>
       </el-table-column>
       <el-table-column label="产品免审" width="90">
@@ -1240,7 +1248,7 @@ async function saveCustomerInner() {
           <span v-else>-</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="510" fixed="right">
+      <el-table-column label="操作" width="300" fixed="right">
         <template #default="{ row }">
           <el-button
             link
@@ -1315,8 +1323,9 @@ async function saveCustomerInner() {
       class="pagination"
       data-testid="omp-customer-pagination"
     />
+    <p v-if="realMode && hasLocalFilter" class="note">筛选作用于当前页，分页总数为服务端全部客户数；当前页匹配 {{ filtered.length }} 条。</p>
     <p class="note">
-      金额按内部未舍入值存储、展示 4 位小数（规格 §2.3）；停用不冻结 WMS 在途作业（§8.3）。
+      金额按内部未舍入值存储、展示 4 位小数；停用不冻结 WMS 在途作业。
     </p>
 
     <el-dialog
@@ -1524,7 +1533,6 @@ async function saveCustomerInner() {
           <template #default="{ row }">{{ row.expiryDate ?? '无到期日（长期有效）' }}</template>
         </el-table-column>
       </el-table>
-      <el-empty v-if="creditRows.length === 0" description="暂无授信行（无行币种授信按 0 计）" />
       <el-form inline class="credit-form">
         <el-form-item label="币种">
           <el-input
@@ -1775,4 +1783,6 @@ async function saveCustomerInner() {
 .toolbar { row-gap: 8px; }
 .stat-card { border-radius: var(--fs-radius-card); }
 .load-error, .dialog-error { border-radius: var(--fs-radius-panel); }
+.balance-negative{color:var(--fs-exception);font-weight:700}
+.balance-low{color:var(--fs-early-warning-text);font-weight:700}
 </style>

@@ -53,6 +53,11 @@ private static final ObjectMapper MAPPER = new ObjectMapper();
 static final int MARKDOWN_MAX_BYTES = 4096;
 /** 同规则两次推送最小间隔（秒）：20 条/分钟硬顶下的聚合口径，见类注释。 */
 static final long MIN_PUSH_INTERVAL_SECONDS = 60;
+/**
+* 深挖五十八轮（§176 登记接续）：SENDING 认领租约（秒）——发送实例崩溃后
+* 认领过期可被其他实例回收重发；正常 HTTP 发送远短于此，不误抢。
+*/
+static final long CLAIM_LEASE_SECONDS = 300;
 
 private final WarningRuleRepository ruleRepository;
 private final WarningMessageRepository messageRepository;
@@ -122,35 +127,48 @@ if (rule.getLastPushAt()!= null
 && now.isBefore(rule.getLastPushAt().plusSeconds(MIN_PUSH_INTERVAL_SECONDS))) {
 return 0;
 }
+Instant staleBefore = now.minusSeconds(CLAIM_LEASE_SECONDS);
 List<WarningMessage> pending = messageRepository
-.findByTenantIdAndRuleIdAndPushStatusOrderByWarnedAtAsc(
-tenantId, ruleId, WarningMessage.PushStatus.PENDING);
+.findClaimableForPush(tenantId, ruleId, staleBefore);
 if (pending.isEmpty()) {
 return 0;
 }
 // 深挖四十七轮（§149 预警聚合截断标 SENT 销项）：聚合超 4096 字节时只带出
 // 装得下的前缀，被截消息留 PENDING 下轮冲刷——此前全文截断后全部标 SENT，
 // 被截掉的消息未实际送达却假成功。
-List<WarningMessage> batch = fittingPrefix(rule, pending);
+List<WarningMessage> candidates = fittingPrefix(rule, pending);
+// 深挖五十八轮（§176 登记接续）：发送前逐条落库认领（PENDING/陈旧 SENDING
+// → SENDING + 认领时刻）——JVM 内 ruleLocks 不跨实例，此前两实例并发冲刷
+// 同一聚合双发；现只有认领赢家发送，输家认领落空整批不发。
+// 认领时刻截到微秒与 DB timestamp(6) 同精度，围栏等值比较才命中。
+Instant claimedAt = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+List<WarningMessage> batch = new java.util.ArrayList<>();
+for (WarningMessage m : candidates) {
+if (messageRepository.claimForPush(tenantId, m.getId(), claimedAt, staleBefore) == 1) {
+batch.add(m);
+}
+}
+if (batch.isEmpty()) {
+return 0;
+}
 String content = truncateUtf8(buildAggregatedContent(rule, batch), MARKDOWN_MAX_BYTES);
 WebhookSendResult result = sendMarkdown(rule.getRemindTarget(), content);
+// 深挖五十六轮（§149 预警推送陈旧回写销项）+ 深挖五十八轮围栏：回写一律
+// 条件单字段更新且仅当仍为本实例认领的 SENDING——HTTP 窗口内运营标记
+// 已处理、规则改名/停用不被陈旧快照覆盖，认领被回收的行不重复覆盖。
 if (result.success()) {
+int sent = 0;
 for (WarningMessage m: batch) {
-m.setPushStatus(WarningMessage.PushStatus.SENT);
-m.setPushError(null);
-m.setPushedAt(now);
-messageRepository.save(m);
+sent += messageRepository.updatePushOutcome(tenantId, m.getId(),
+WarningMessage.PushStatus.SENT, null, now, claimedAt);
 }
-rule.setLastPushAt(now);
-ruleRepository.save(rule);
-return batch.size();
+ruleRepository.updateLastPushAt(tenantId, ruleId, now);
+return sent;
 }
 String error = truncate("errcode=" + result.errcode() + ": " + result.errmsg(), 512);
 for (WarningMessage m: batch) {
-m.setPushStatus(WarningMessage.PushStatus.FAILED);
-m.setPushError(error);
-m.setPushedAt(now);
-messageRepository.save(m);
+messageRepository.updatePushOutcome(tenantId, m.getId(),
+WarningMessage.PushStatus.FAILED, error, now, claimedAt);
 }
 log.warn("预警推送失败（租户 {} 规则 {}）：{}", tenantId, ruleId, error);
 return 0;
@@ -160,8 +178,9 @@ return 0;
 /** 冲刷租户下全部有待推送消息的规则（调度兜底；逐规则走限流门控）。返回成功带出总数。 */
 public int flushPending(Long tenantId) {
 int total = 0;
-for (Long ruleId: messageRepository.findRuleIdsWithPushStatus(
-tenantId, WarningMessage.PushStatus.PENDING)) {
+// 深挖五十八轮：候选含陈旧 SENDING，崩溃认领经冲刷回收不永久卡死。
+Instant staleBefore = Instant.now().minusSeconds(CLAIM_LEASE_SECONDS);
+for (Long ruleId: messageRepository.findRuleIdsWithClaimablePush(tenantId, staleBefore)) {
 total += pushPendingForRule(tenantId, ruleId);
 }
 return total;

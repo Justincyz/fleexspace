@@ -28,8 +28,8 @@ public class WarningMessage extends BaseEntity {
 
     public enum Status { PENDING, HANDLED }
 
-    /** 群聊推送状态：NOT_REQUIRED（系统提示渠道）/ PENDING（待推送）/ SENT / FAILED。 */
-    public enum PushStatus { NOT_REQUIRED, PENDING, SENT, FAILED }
+    /** 群聊推送状态：NOT_REQUIRED（系统提示渠道）/ PENDING（待推送）/ SENDING（已认领发送中）/ SENT / FAILED。 */
+    public enum PushStatus { NOT_REQUIRED, PENDING, SENDING, SENT, FAILED }
 
     @Column(name = "rule_id", nullable = false)
     private Long ruleId;
@@ -101,6 +101,14 @@ public class WarningMessage extends BaseEntity {
     @Column(name = "pushed_at")
     private Instant pushedAt;
 
+    /**
+     * 深挖五十八轮（§176 登记接续）：推送认领时刻——SENDING 租约锚点，多实例
+     * 并发冲刷以条件更新认领防双发；认领过期（发送实例崩溃）可被回收重发。
+     * SENT/FAILED 回写时清空。
+     */
+    @Column(name = "push_claimed_at")
+    private Instant pushClaimedAt;
+
     public Long getRuleId() { return ruleId; }
     public void setRuleId(Long ruleId) { this.ruleId = ruleId; }
     public String getWarningType() { return warningType; }
@@ -145,4 +153,6 @@ public class WarningMessage extends BaseEntity {
     public void setPushError(String pushError) { this.pushError = pushError; }
     public Instant getPushedAt() { return pushedAt; }
     public void setPushedAt(Instant pushedAt) { this.pushedAt = pushedAt; }
+    public Instant getPushClaimedAt() { return pushClaimedAt; }
+    public void setPushClaimedAt(Instant pushClaimedAt) { this.pushClaimedAt = pushClaimedAt; }
 }

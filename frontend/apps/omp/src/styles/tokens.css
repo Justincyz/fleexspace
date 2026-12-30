@@ -384,13 +384,32 @@
 .el-table--border::before, .el-table--border::after { display: none; }
 .el-table--border td.el-table__cell, .el-table--border th.el-table__cell { border-right: none; }
 .el-table__fixed-right, .el-table__fixed { box-shadow: -8px 0 16px rgb(2 16 36 / 6%); }
-.el-table .sort-caret.ascending { border-bottom-color: var(--fs-navy-300); }
-.el-table .sort-caret.descending { border-top-color: var(--fs-navy-300); }
+.el-table .sort-caret.ascending { border-bottom-color: var(--fs-navy-600); }
+.el-table .sort-caret.descending { border-top-color: var(--fs-navy-600); }
 .el-table .ascending .sort-caret.ascending { border-bottom-color: var(--fs-navy-600); }
 .el-table .descending .sort-caret.descending { border-top-color: var(--fs-navy-600); }
 .el-table__empty-text { color: var(--fs-text-secondary); }
 .el-table__expand-icon { color: var(--fs-navy-600); }
-.el-table .el-button.is-text { padding: 4px 6px; }
+/* 真机修复 2026-12-28：固定列实底防透影（表格底透明时固定列下内容透出） */
+.el-table th.el-table-fixed-column--right, .el-table th.el-table-fixed-column--left,
+.el-table__fixed-right th.el-table__cell, .el-table__fixed th.el-table__cell {
+  background: #e4eef7 !important;
+}
+.el-table td.el-table-fixed-column--right, .el-table td.el-table-fixed-column--left,
+.el-table__fixed-right td.el-table__cell, .el-table__fixed td.el-table__cell {
+  background: #f7f9fb !important;
+}
+.el-table__body tr:hover > td.el-table-fixed-column--right,
+.el-table__body tr:hover > td.el-table-fixed-column--left { background: #eaf3fb !important; }
+.el-table__fixed-right-patch { background: #e4eef7 !important; }
+/* 操作列：文字/链接按钮不换行、紧凑间距，避免多按钮挤爆列宽两行重叠 */
+.el-table .cell { vertical-align: middle; }
+.el-table td.el-table__cell { vertical-align: middle; }
+.el-table .el-button.is-text, .el-table .el-button.is-link {
+  padding: 4px 5px; white-space: nowrap; line-height: 1.4;
+}
+.el-table .el-button + .el-button { margin-left: 2px; }
+.el-table .el-tag { white-space: nowrap; vertical-align: middle; }
 
 /* ---- 分页：胶囊页码 ---- */
 .el-pagination { --el-pagination-button-bg-color: var(--fs-surface); --el-pagination-hover-color: var(--fs-navy-900); font-weight: 600; }
@@ -561,3 +580,61 @@
   box-shadow: 0 0 0 1px var(--fs-exception) inset;
 }
 .el-form-item__error { font-weight: 600; line-height: 1.5; }
+
+/* ===== 真机清单修复 2026-12-29 ===== */
+/* 复选框方框化，勾选态明确（原空心圆像单选） */
+.el-checkbox__inner{width:18px;height:18px;border-radius:5px!important;border:2px solid var(--fs-border-strong);background:#fff}
+.el-checkbox__input.is-checked .el-checkbox__inner,.el-checkbox__input.is-indeterminate .el-checkbox__inner{background:var(--fs-navy-600)!important;border-color:var(--fs-navy-600)!important}
+.el-checkbox__input.is-checked .el-checkbox__inner::after{border-color:#fff!important;border-width:2px;height:9px;left:5px;top:1px;width:4px}
+.el-checkbox__input.is-indeterminate .el-checkbox__inner::before{background:#fff!important;top:7px}
+.el-tree-node__content .el-checkbox{margin-right:6px}
+.el-radio__inner{width:18px;height:18px}
+/* 禁用按钮可读 */
+.el-button.is-disabled,.el-button.is-disabled:hover{color:#5b6b7d!important;background:#e2e8f0!important;border-color:#cbd5e1!important;opacity:1}
+/* 开关：开启灰（Justin定）靠深灰底+白钮影+边框与关闭区分 */
+.el-switch__core{border:1px solid #9aa3ad;min-width:44px}
+.el-switch.is-checked .el-switch__core{background:var(--fs-grey-mid)!important;border-color:#5f6063}
+.el-switch.is-checked .el-switch__action{box-shadow:0 1px 4px rgb(0 0 0/35%)}
+.el-switch:not(.is-checked) .el-switch__core{background:#eef1f4!important;border-color:#c3d0de}
+/* 表格固定列层级与横滚提示阴影 */
+.el-table .el-table-fixed-column--right{z-index:3}
+.el-table__body-wrapper{scrollbar-gutter:stable}
+.el-table td .cell{overflow-wrap:anywhere}
+.el-table .el-button.is-link{margin:0}
+/* 双重空状态：表格内空文案保留，紧随其后的大空图缩小弱化 */
+.el-empty__image{display:none}
+.el-empty{padding:18px 0}
+/* 弹窗：限高、底部按钮常驻可见 */
+.el-dialog{max-height:92vh;display:flex;flex-direction:column}
+.el-dialog__body{overflow:auto}
+.el-dialog__footer{flex:none;border-top:1px solid var(--fs-divider);padding-top:14px}
+/* 卡片等高、数值不溢出 */
+.el-row{align-items:stretch}
+.el-card{height:100%}
+.stat-value,.el-statistic__content{overflow-wrap:anywhere;word-break:break-word}
+/* 危险禁用不标红由页面控制；链接危险禁用灰 */
+.el-button.is-link.is-disabled{color:#8496ab!important;background:transparent!important;border-color:transparent!important}
+
+/* 继续排查 2026-12-29：同类问题全局兜底 */
+.el-table__empty-block { min-height: 96px; }
+.el-dialog__footer { position: sticky; bottom: 0; background: var(--fs-surface-solid); padding-top: 12px; }
+.el-form-item__error { position: static; margin-top: 4px; line-height: 1.4; }
+.el-table .cell .el-tag + .el-button, .el-table .cell .el-button + .el-tag { margin-left: 6px; }
+
+/* impeccable清单修 2026-12-29：基于主题色微调 */
+:root{--fs-grey-mouse-deep:#5f6164;--fs-focus-ring:0 0 0 2px #fff,0 0 0 4px var(--fs-navy-900)}
+.el-pagination .el-pager li.is-active{background:var(--fs-grey-mouse-deep)!important;color:#fff!important}
+.el-table,.el-table .cell,.el-descriptions__content{font-variant-numeric:tabular-nums}
+.el-card{background:#fff!important;backdrop-filter:none!important;box-shadow:0 1px 3px rgb(2 16 36/6%)!important;border:1px solid var(--fs-border)}
+.el-card .el-card{box-shadow:none!important;background:#f8fafc!important}
+.el-input__wrapper,.el-select__wrapper,.el-textarea__inner{border-radius:10px!important;backdrop-filter:none!important;background:#fff!important}
+.el-button--success:not(.is-plain){background:#e6f4ec!important;color:var(--fs-success)!important;border-color:#bfe3cf!important;box-shadow:none!important}
+.el-button--warning:not(.is-plain){background:var(--fs-early-warning-bg)!important;color:var(--fs-early-warning-text)!important;border-color:#f5d98b!important;box-shadow:none!important}
+.el-button--info:not(.is-plain){background:#eaf1f8!important;color:var(--fs-navy-600)!important;border-color:#c9d9ea!important;box-shadow:none!important}
+.el-switch.is-checked .el-switch__core{background:var(--fs-navy-600)!important;border-color:var(--fs-navy-900)!important}
+.el-switch__core .el-switch__inner .is-text{font-weight:700}
+::selection{background:var(--fs-navy-100);color:var(--fs-navy-950)}
+.el-table__empty-block{min-height:120px}
+h1,.page-title{font-size:22px!important}
+.el-tree .el-checkbox__input.is-checked .el-checkbox__inner{background:var(--fs-navy-600)!important;border-color:var(--fs-navy-600)!important}
+.el-tree .el-checkbox__input.is-checked .el-checkbox__inner::after{border-color:#fff!important;opacity:1!important;transform:rotate(45deg) scaleY(1)!important}

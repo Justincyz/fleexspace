@@ -1712,7 +1712,7 @@ onMounted(async () => {
       />
       <p class="note">
         数据范围三维独立配置：WMS 可见仓（作业）/ OMP 可见仓（监管）/
-        可见客户，两端可见仓不得并成一套（规格 §8.2，复核 F10）。责任绑客户不绑单据（P0011）。
+        可见客户，两端可见仓不得并成一套。责任绑客户不绑单据（P0011）。
       </p>
 
       <el-dialog
@@ -1901,7 +1901,6 @@ onMounted(async () => {
         </template>
       </el-table-column>
     </el-table>
-    <el-empty v-if="todos.length === 0" description="暂无真空待办" />
 
     <!-- 停用预览弹窗（两步第一步 + 结果汇总） -->
     <el-dialog

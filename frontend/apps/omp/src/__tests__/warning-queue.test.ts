@@ -65,7 +65,7 @@ function tableRows(): HTMLElement[] {
 }
 
 describe('OMP 预警消息队列页 · mock 模式', () => {
-  it('默认待处理页签：仅待处理四条，单据/仓库/客户落点明示', async () => {
+  it('默认待处理页签：仅待处理五条（含 SENDING 发送中种子），单据/仓库/客户落点明示', async () => {
     const wrapper = await mountPage(WarningQueueView)
     const text = wrapper.text()
     expect(text).toContain('OUT20261208001')
@@ -78,7 +78,7 @@ describe('OMP 预警消息队列页 · mock 模式', () => {
     expect(text).toContain('出库超时群推送')
     expect(text).toContain('一件代发-拣货超时')
     expect(text).toContain('已推送')
-    expect(tableRows().length).toBe(4)
+    expect(tableRows().length).toBe(5)
   })
 
   it('波次单消息（契约 v1.0.17）：WAV 单号 + 波次单类型、客户列占位「波次跨客户」', async () => {
@@ -97,7 +97,7 @@ describe('OMP 预警消息队列页 · mock 模式', () => {
     expect(detail.textContent).toContain('MUSEZIYING')
   })
 
-  it('页签切换：已处理两条（含处理人回显）、全部六条', async () => {
+  it('页签切换：已处理两条（含处理人回显）、全部七条', async () => {
     const wrapper = await mountPage(WarningQueueView)
     await clickTab('已处理')
     expect(tableRows().length).toBe(2)
@@ -105,7 +105,7 @@ describe('OMP 预警消息队列页 · mock 模式', () => {
     expect(wrapper.text()).toContain('平台管理员')
     expect(wrapper.text()).toContain('推送失败')
     await clickTab('全部')
-    expect(tableRows().length).toBe(6)
+    expect(tableRows().length).toBe(7)
   })
 
   it('筛选：单据号精确命中、类型收窄、重置恢复', async () => {
@@ -121,7 +121,7 @@ describe('OMP 预警消息队列页 · mock 模式', () => {
     expect(tableRows().length).toBe(1)
     byTestId('omp-warning-queue-reset').click()
     await settle()
-    expect(tableRows().length).toBe(6)
+    expect(tableRows().length).toBe(7)
     await chooseSelectOption('omp-warning-queue-type-select', '入库差异异常')
     byTestId('omp-warning-queue-query').click()
     await settle()
@@ -142,7 +142,7 @@ describe('OMP 预警消息队列页 · mock 模式', () => {
     await chooseSelectOption('omp-warning-queue-rule-select', '出库超时群推送')
     byTestId('omp-warning-queue-query').click()
     await settle()
-    expect(tableRows().length).toBe(2)
+    expect(tableRows().length).toBe(3)
   })
 
   it('详情：作业时间戳组与推送状态呈现；失败原文直显', async () => {
@@ -181,14 +181,14 @@ describe('OMP 预警消息队列页 · mock 模式', () => {
 
   it('详情内处理动作与列表联动', async () => {
     await mountPage(WarningQueueView)
-    expect(tableRows().length).toBe(4)
+    expect(tableRows().length).toBe(5)
     byTestId('omp-warning-queue-row-detail-104').click()
     await settle()
     byTestId('omp-warning-queue-detail-handle').click()
     await settle()
     expect(byTestId('omp-warning-queue-detail').textContent).toContain('已处理')
     // 列表（待处理页签）同步移除该行（详情抽屉仍开、其文本不计入表格断言）
-    expect(tableRows().length).toBe(3)
+    expect(tableRows().length).toBe(4)
     const rowTexts = tableRows().map((r) => r.textContent ?? '')
     expect(rowTexts.some((t) => t.includes('TEST'))).toBe(false)
   })

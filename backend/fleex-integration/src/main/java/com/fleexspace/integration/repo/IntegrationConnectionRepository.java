@@ -20,6 +20,9 @@ public interface IntegrationConnectionRepository extends JpaRepository<Integrati
             @Param("tenantId") Long tenantId, @Param("id") Long id);
     Optional<IntegrationConnection> findByAppKey(String appKey);
     List<IntegrationConnection> findByTenantIdOrderByIdDesc(Long tenantId);
+    /** 深挖六十四轮：领星同步按来源系统定位连接（多客户时逐连接同步接续）。 */
+    List<IntegrationConnection> findByTenantIdAndSourceSystemCodeOrderByIdAsc(
+            Long tenantId, String sourceSystemCode);
     boolean existsByTenantIdAndCustomerIdAndSourceSystemCodeAndEnvironment(Long tenantId, Long customerId,
             String sourceSystemCode, com.fleexspace.integration.canonical.IntegrationCanonical.Environment environment);
 }

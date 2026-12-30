@@ -312,7 +312,7 @@ const windowText = (s: SurchargeDef) =>
 // --- 附加费编辑全字段（深挖十三轮：§105「仍只编辑携带最低计费重」销项） ---
 // real 表单与契约 SurchargeSave 全字段对位（shared 转换收口空值）；
 // mock 表单与 SurchargeDef 全字段对位（本地引擎同语义）。携带最低
-// 计费重承载口径不变（规格 §7.4 P0005，仅命中且互斥胜出时生效）。
+// 计费重承载口径不变。
 const surchargeDialog = ref(false)
 const surchargeTarget = ref<SurchargeDef | null>(null)
 const surchargeForm = ref<OmpSurchargeForm | null>(null)
@@ -510,7 +510,7 @@ async function runImportInner() {
   }
   importErrors.value = errors
   if (errors.length) {
-    // 整文件原子导入：一行不合规全文件失败、一条不落（规格 §7.4）
+    // 整文件原子导入：一行不合规全文件失败、一条不落
     ElMessage.error(`导入失败：${errors.length} 处错误，段表未变更`)
     return
   }
@@ -763,10 +763,11 @@ async function appendFuelSegment() {
           >
             <el-option v-for="s in schemes" :key="s.id" :label="s.name" :value="s.id" />
           </el-select>
-          <el-button type="primary" data-testid="omp-freight-setup-zone-row-add" @click="addZoneRow"
+          <el-button data-testid="omp-freight-setup-zone-row-add" @click="addZoneRow"
             >添加分区行</el-button
           >
           <el-button
+            type="primary"
             :loading="freightEditBusy"
             :disabled="freightEditBusy"
             data-testid="omp-freight-setup-zone-save"
@@ -780,7 +781,7 @@ async function appendFuelSegment() {
           type="warning"
           :closable="false"
           :title="w"
-          class="warn"
+          class="warn fs-early-warning"
         />
         <el-table
           v-if="selectedScheme"
@@ -877,7 +878,7 @@ async function appendFuelSegment() {
         </el-table>
         <p class="note">
           命中优先级：清单精确 &gt; 前缀（长者优先）&gt; 区间（窄者优先）&gt; 无邮编范围行；
-          无范围行只作最后兜底、保存时报警；哨兵段 00000-00000 只命中字面邮编 00000（规格 §7.4）。
+          无范围行只作最后兜底、保存时报警；哨兵段 00000-00000 只命中字面邮编 00000。
         </p>
       </el-tab-pane>
 
@@ -940,7 +941,7 @@ async function appendFuelSegment() {
         </el-table>
         <p class="note">
           日期窗按仓库时区以出库完成日判定；互斥组同票只收一项（取大/优先级），被裁项在费用单
-          calc_trace 留痕；税费按附加费类目处理、不单设税费层（规格 §7.5）。 附加费携带的最低计费重
+          calc_trace 留痕；税费按附加费类目处理、不单设税费层。 附加费携带的最低计费重
           仅在本项命中且互斥胜出时生效（管线②，被裁项携带的不生效，规格 §7.4）。
         </p>
       </el-tab-pane>
@@ -959,7 +960,7 @@ async function appendFuelSegment() {
           >
             <el-option v-for="t in templates" :key="t.id" :label="t.name" :value="t.id" />
           </el-select>
-          <el-button type="primary" data-testid="omp-freight-setup-import" @click="openImport"
+          <el-button data-testid="omp-freight-setup-import" @click="openImport"
             >导入段表</el-button
           >
         </div>
@@ -980,7 +981,7 @@ async function appendFuelSegment() {
         </el-table>
         <p class="note">
           模板为导入式（xlsx），无手工加行；结束重量最多 3 位小数，整文件原子导入。
-          模板变更不传播到已建物流费（快照关系），物流费侧有未同步提示与一键同步（规格 §7.4）。
+          模板变更不传播到已建物流费（快照关系），物流费侧有未同步提示与一键同步。
         </p>
         <h3 class="section-title">计费重管线参数（模板级，随快照同步携带到物流费）</h3>
         <el-form v-if="selectedTemplate" label-width="100px" class="pipeline-form">
@@ -1439,7 +1440,7 @@ async function appendFuelSegment() {
       <el-alert
         type="info"
         :closable="false"
-        title="承载口径：携带的最低计费重仅在本附加费命中、且在互斥裁决中胜出时，才在计费重管线②生效；被裁项携带的最低计费重不生效（规格 §7.4）。"
+        title="承载口径：携带的最低计费重仅在本附加费命中、且在互斥裁决中胜出时，才在计费重管线②生效；被裁项携带的最低计费重不生效。"
       />
       <template #footer>
         <el-button

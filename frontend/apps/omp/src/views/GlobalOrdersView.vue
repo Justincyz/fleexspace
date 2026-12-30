@@ -392,6 +392,7 @@ watch(
     else void loadGlobalPage()
   },
 )
+function fmtTime(s?: string): string { if (!s) return '—'; const d = new Date(s); return Number.isNaN(d.getTime()) ? s : d.toLocaleString('zh-CN', { hour12: false }) }
 </script>
 
 <template>
@@ -498,7 +499,6 @@ watch(
           </template>
         </el-table-column>
       </el-table>
-      <el-empty v-if="claimRows.length === 0" description="暂无认领单（筛选无命中）" />
       <el-pagination
         v-model:current-page="claimPage"
         v-model:page-size="claimPageSize"
@@ -676,7 +676,7 @@ watch(
             >
           </template>
         </el-table-column>
-        <el-table-column prop="createdAtIso" label="创建时间" min-width="180" />
+        <el-table-column label="创建时间" min-width="160"><template #default="{ row }">{{ fmtTime(row.createdAtIso) }}</template></el-table-column>
         <el-table-column label="操作" width="100">
           <template #default="{ row }">
             <el-button
@@ -688,7 +688,6 @@ watch(
           </template>
         </el-table-column>
       </el-table>
-      <el-empty v-if="rows.length === 0" description="暂无数据（筛选无命中）" />
       <el-pagination
         v-model:current-page="globalPage"
         v-model:page-size="globalPageSize"
@@ -722,7 +721,7 @@ watch(
             </template>
           </p>
           <el-timeline>
-            <el-timeline-item :timestamp="detail.createdAtIso">创建</el-timeline-item>
+            <el-timeline-item :timestamp="fmtTime(detail.createdAtIso)">创建</el-timeline-item>
             <el-timeline-item timestamp="当前">
               当前状态：{{ detail.statusLabel
               }}<span v-if="detail.secondaryStatusLabel">

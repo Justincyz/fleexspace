@@ -1,5 +1,8 @@
 package com.fleexspace.platform.service;
 
+import com.fleexspace.common.jpa.AdvisoryLock;
+import org.springframework.beans.factory.annotation.Autowired;
+
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
 import com.fleexspace.platform.domain.Announcement;
@@ -21,6 +24,8 @@ import java.util.List;
  */
 @Service
 public class SystemSettingService {
+
+    @Autowired AdvisoryLock advisoryLock;
 
     private final ExchangeRateRepository rateRepository;
     private final BrandSettingRepository brandRepository;
@@ -46,6 +51,7 @@ public class SystemSettingService {
         if (fromCurrency != null && fromCurrency.equals(toCurrency)) {
             throw new BizException(ErrorCode.VALIDATION_FAILED, "源币种与目标币种不能相同");
         }
+        advisoryLock.lock("exchange-rate:" + tenantId + ":" + fromCurrency + ":" + toCurrency); // 深挖五十五
         ExchangeRate er = rateRepository
                 .findByTenantIdAndFromCurrencyAndToCurrency(tenantId, fromCurrency, toCurrency)
                 .orElseGet(() -> {
@@ -109,6 +115,7 @@ public class SystemSettingService {
     @Transactional
     public BrandSetting saveBrand(Long tenantId, String logoUrl, String domain,
                                   String themeColor, String operator) {
+        advisoryLock.lock("brand-setting:" + tenantId); // 深挖五十五
         BrandSetting brand = brandRepository.findByTenantId(tenantId)
                 .orElseGet(() -> {
                     BrandSetting n = new BrandSetting();

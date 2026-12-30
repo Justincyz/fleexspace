@@ -317,18 +317,19 @@ public class WalmartPlatformAdapter implements PlatformCanonical.PlatformAdapter
             Map<String, Object> node = new LinkedHashMap<>();
             node.put("shipNode", command.platformLocationId());
             node.put("quantity", quantity);
-            transport.request("PUT",
+            assertNoWriteError(transport.request("PUT",
                     apiHost + "/v3/inventories/" + enc(command.platformSku()),
                     authHeaders(accessToken),
                     writeJson(Map.of("inventories", List.of(node))),
-                    "application/json");
+                    "application/json"), "库存回写");
         } else {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("sku", command.platformSku());
             body.put("quantity", quantity);
-            transport.request("PUT",
+            assertNoWriteError(transport.request("PUT",
                     apiHost + "/v3/inventory?sku=" + enc(command.platformSku()),
-                    authHeaders(accessToken), writeJson(body), "application/json");
+                    authHeaders(accessToken), writeJson(body), "application/json"),
+                    "库存回写");
         }
     }
 
@@ -363,10 +364,11 @@ public class WalmartPlatformAdapter implements PlatformCanonical.PlatformAdapter
         }
         Map<String, Object> body = Map.of("orderShipment",
                 Map.of("orderLines", Map.of("orderLine", orderLines)));
-        transport.request("POST",
+        assertNoWriteError(transport.request("POST",
                 apiHost + "/v3/orders/" + enc(confirmation.platformOrderId())
                         + "/shipping",
-                authHeaders(accessToken), writeJson(body), "application/json");
+                authHeaders(accessToken), writeJson(body), "application/json"),
+                "发货确认");
     }
 
     // ------------------------------------------------------------ 解析
@@ -436,6 +438,30 @@ public class WalmartPlatformAdapter implements PlatformCanonical.PlatformAdapter
                 text(addr, "state"), text(addr, "city"),
                 text(addr, "address1"), text(addr, "postalCode"),
                 declared, currency, orderDate, orderDate, lines, extAttrs);
+    }
+
+
+    /** 深挖五十一轮（§149 写面信封 fail-open 销项）：2xx 体内
+     * errors/error 信封此前忽略假成功；空体维持成功（204 合法）。 */
+    private void assertNoWriteError(String response, String action) {
+        if (response == null || response.isBlank()) {
+            return;
+        }
+        JsonNode root;
+        try {
+            root = mapper.readTree(response);
+        } catch (Exception e) {
+            throw new WalmartTransport.WalmartApiException("Walmart " + action + " 响应解析失败: " + e.getMessage());
+        }
+        for (String key : java.util.List.of("errors", "error")) {
+            JsonNode node = root.path(key);
+            boolean present = (node.isArray() || node.isObject()) ? !node.isEmpty()
+                    : node.isTextual() && !node.asText().isBlank();
+            if (present) {
+                throw new WalmartTransport.WalmartApiException("Walmart " + action + " 被拒: "
+                        + truncate(node.toString()));
+            }
+        }
     }
 
     private JsonNode parse(String response, String action) {

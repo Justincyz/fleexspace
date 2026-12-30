@@ -209,7 +209,7 @@ onMounted(async () => {
       <el-col :span="6">
         <el-card class="stat-card" data-testid="omp-home-pending-review-card">
           <div class="stat-label">待审核产品</div>
-          <div class="stat-value">{{ summary?.pendingReviewProductCount ?? '—' }}</div>
+          <div class="stat-value" :class="{ 'is-exception': (summary?.pendingReviewProductCount ?? 0) > 0 }">{{ summary?.pendingReviewProductCount ?? '—' }}</div>
           <div class="muted">免审客户产品直接生效，不入此数</div>
         </el-card>
       </el-col>
@@ -374,7 +374,7 @@ onMounted(async () => {
 .stat-card { height: 100%; }
 .stat-label { color: var(--fs-text-secondary); font-size: 14px; font-weight: 700; }
 .stat-value { font-size: 34px; font-weight: 800; margin: 8px 0 4px; color: var(--fs-navy-950); }
-[data-testid='omp-home-pending-review-card'] .stat-value { color: var(--fs-exception); }
+[data-testid='omp-home-pending-review-card'] .stat-value.is-exception { color: var(--fs-exception); }
 .muted { color: var(--fs-text-secondary); font-size: 13px; line-height: 1.65; }
 .range-controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 16px; }
 .range-controls :deep(.el-input__wrapper),

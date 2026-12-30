@@ -233,8 +233,10 @@ public class ForecastPoolService {
         String externalNo = cmd.externalForecastNo() == null ? "" : cmd.externalForecastNo().trim();
 
         // inbox 落痕（dedupKey 唯一；重复推单命中原记录）
+        // 深挖四十八轮：同订单池，超长外部预报号落痕先截断防毒单 500。
         String dedupKey = "IN-FC:" + conn.getId() + ":" + cmd.type() + ":"
-                + (externalNo.isEmpty() ? fingerprint.substring(0, 32) : externalNo);
+                + (externalNo.isEmpty() || externalNo.length() > 160
+                ? fingerprint.substring(0, 32) : externalNo);
         IntegrationMessage inbox = messageRepository.findByTenantIdAndDedupKey(tenantId, dedupKey)
                 .orElse(null);
         if (inbox == null) {
@@ -244,7 +246,8 @@ public class ForecastPoolService {
             inbox.setConnectionId(conn.getId());
             inbox.setMessageType(IntegrationCanonical.IntegrationEventType.FORECAST_PUSHED.name());
             inbox.setDedupKey(dedupKey);
-            inbox.setExternalRef(externalNo);
+            inbox.setExternalRef(externalNo.length() > 128
+                    ? externalNo.substring(0, 128) : externalNo);
             inbox.setStatus(IntegrationMessage.Status.RECEIVED);
             inbox.setPayloadJson(truncate(rawBody));
             inbox.setPayloadFingerprint(fingerprint);
@@ -287,7 +290,7 @@ public class ForecastPoolService {
         if (!errors.isEmpty()) {
             inbox.setStatus(IntegrationMessage.Status.PROCESSED);
             inbox.setOutcome("REJECTED");
-            inbox.setLastError(String.join("；", errors));
+            inbox.setLastError(OrderPoolService.truncateError(String.join("；", errors)));
             inbox.setUpdatedBy(operator);
             messageRepository.save(inbox);
             supportService.raiseForForecast(tenantId, conn.getId(), null, null,
@@ -538,6 +541,21 @@ public class ForecastPoolService {
                 if (line.qty() <= 0) {
                     errors.add("明细 qty 必须为正: " + line.externalSku());
                 }
+            }
+        }
+        // 深挖四十八轮（§149 入站字段长度毒单销项）：同订单池按列长明示拒绝。
+        OrderPoolService.checkLength(errors, "externalForecastNo", cmd.externalForecastNo(), 128);
+        OrderPoolService.checkLength(errors, "businessIdentityKey", cmd.businessIdentityKey(), 256);
+        OrderPoolService.checkLength(errors, "externalWarehouseCode", cmd.externalWarehouseCode(), 128);
+        OrderPoolService.checkLength(errors, "trackingNo", cmd.trackingNo(), 64);
+        OrderPoolService.checkLength(errors, "arrivalType", cmd.arrivalType(), 24);
+        OrderPoolService.checkLength(errors, "loadingType", cmd.loadingType(), 24);
+        OrderPoolService.checkLength(errors, "returnType", cmd.returnType(), 16);
+        OrderPoolService.checkLength(errors, "removalOrderNo", cmd.removalOrderNo(), 64);
+        if (cmd.lines() != null) {
+            for (OrderPoolService.PushLine line : cmd.lines()) {
+                OrderPoolService.checkLength(errors, "externalSku", line.externalSku(), 128);
+                OrderPoolService.checkLength(errors, "declaredName", line.declaredName(), 256);
             }
         }
         return errors;
