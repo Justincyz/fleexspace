@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { OMS_CUSTOMER } from '../lib/env';
 import { loginAsOmsCustomer, prepareOmsTrustedDevice } from '../lib/login';
-import { fillByTestId } from '../lib/ui';
+import { fillByTestId, selectOptionByTestId } from '../lib/ui';
 
 /**
  * 第 124 轮 · 深挖三十轮前端页面腿（frontend §121）OMS 面：
@@ -49,8 +49,7 @@ test.describe('第 124 轮 · OMS 凭证弹窗不串单', () => {
     await dismissPopups(page);
     await page.goto('/#/account/recharge');
     await expect(page.getByTestId('oms-recharge-table')).toBeVisible();
-    await page.getByTestId('oms-recharge-currency-select').click();
-    await page.locator('.el-select-dropdown__item:visible', { hasText: 'USD' }).first().click();
+    await selectOptionByTestId(page, 'oms-recharge-currency-select', 'USD');
     await fillByTestId(page, 'oms-recharge-amount-input', '0.01');
 
     const docB = await createRecharge(page, `R124-E2E-B-${run}`);

@@ -102,7 +102,7 @@ test.describe('第 62 轮 · OMP A14/A15/A17/A19/A20 页面腿', () => {
     await expect(page.getByTestId('omp-customer-dialog')).toBeHidden();
     await expect
       .poll(async () => responsibleAccountByCustomerName(customerName), {
-        message: '新建客户负责员工应落库绑定',
+        message: '新建客户负责员工应落库绑定', timeout: 30000,
       })
       .toBe(EMPLOYEE.account);
 

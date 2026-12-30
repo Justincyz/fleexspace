@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { EMPLOYEE } from '../lib/env';
 import { loginAsEmployee } from '../lib/login';
+import { selectOptionByTestId } from '../lib/ui';
 import { createFreightSetupFixture } from '../lib/api';
 
 /**
@@ -54,16 +55,14 @@ test.describe('第 105 轮 · 契约缺口 OMP 角色改权与运费三列表', 
 
     await page.getByRole('tab', { name: '分区规则' }).click();
     await expect(page.getByTestId('omp-freight-setup-zone-scheme-select')).toBeVisible();
-    await page.getByTestId('omp-freight-setup-zone-scheme-select').click();
-    await page.locator('.el-select-dropdown__item:visible', { hasText: fixture.schemeName }).click();
+    await selectOptionByTestId(page, 'omp-freight-setup-zone-scheme-select', fixture.schemeName);
     await expect(page.getByTestId('omp-freight-setup-zones-table')).toBeVisible();
     await expect(page.getByTestId('omp-freight-setup-zone-row-zone-0')).toHaveValue('Z2');
     await expect(page.getByTestId('omp-freight-setup-error')).toHaveCount(0);
 
     await page.getByRole('tab', { name: '物流费模板' }).click();
     await expect(page.getByTestId('omp-freight-setup-template-select')).toBeVisible();
-    await page.getByTestId('omp-freight-setup-template-select').click();
-    await page.locator('.el-select-dropdown__item:visible', { hasText: fixture.templateName }).click();
+    await selectOptionByTestId(page, 'omp-freight-setup-template-select', fixture.templateName);
     await expect(page.getByTestId('omp-freight-setup-template-table')).toBeVisible();
     await expect(page.getByTestId('omp-freight-setup-error')).toHaveCount(0);
   });

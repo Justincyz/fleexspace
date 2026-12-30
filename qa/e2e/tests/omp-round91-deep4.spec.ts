@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import { seedRechargeFlowFixture } from '../lib/api';
 import { EMPLOYEE, SEED_CUSTOMER_CODE } from '../lib/env';
 import { loginAsEmployee } from '../lib/login';
+import { selectOptionByTestId } from '../lib/ui';
 
 /**
  * 第 91 轮 · OMP 流水呈现页页面腿（frontend/README §95，
@@ -21,11 +22,7 @@ test.describe('第 91 轮 · OMP 资金流水页', () => {
     await expect(page.getByTestId('omp-balance-flows-table')).toBeVisible();
 
     // 选种子客户（默认首客户未必为种子客户）
-    await page.getByTestId('omp-balance-flows-customer-select').click();
-    await page
-      .locator('.el-select-dropdown__item:visible', { hasText: SEED_CUSTOMER_CODE })
-      .first()
-      .click();
+    await selectOptionByTestId(page, 'omp-balance-flows-customer-select', SEED_CUSTOMER_CODE);
 
     const pagination = page.getByTestId('omp-balance-flows-pagination');
     await expect(pagination).toBeVisible();

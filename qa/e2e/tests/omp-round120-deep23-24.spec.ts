@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { EMPLOYEE } from '../lib/env';
 import { loginAsEmployee } from '../lib/login';
-import { fillByTestId, openSelectOptions, selectOptionByTestId } from '../lib/ui';
+import { fillByTestId, selectOptionByTestId, selectFirstOptionByTestId } from '../lib/ui';
 
 /**
  * 第 120 轮 · 深挖二十四轮前端页面腿（frontend §117）OMP 面：
@@ -46,8 +46,7 @@ test.describe('第 120 轮 · OMP 脏弹窗关闭路与仓租归属', () => {
     await page.goto('/#/pricing/fees');
     await page.getByRole('tab', { name: '仓租表' }).click();
     await expect(page.getByTestId('omp-pricing-rent-plan-select')).toBeVisible();
-    const options = await openSelectOptions(page, 'omp-pricing-rent-plan-select');
-    await options.first().click();
+    await selectFirstOptionByTestId(page, 'omp-pricing-rent-plan-select');
     await page.getByTestId('omp-pricing-rent-query').click();
     // 查询回填/未配重置设归属后编辑器可用
     await expect(page.getByTestId('omp-pricing-rent-min-volume-input')).toBeVisible();

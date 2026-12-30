@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { EMPLOYEE } from '../lib/env';
 import { loginAsEmployee } from '../lib/login';
+import { selectOptionByTestId } from '../lib/ui';
 import { createFreightGaps2Fixture } from '../lib/api';
 
 /**
@@ -34,10 +35,7 @@ test.describe('第 106 轮 · 剩余契约面 OMP 段表燃油段与附加费编
     // 物流费模板：段表回读呈现，分区升序、组内段末重量升序
     await page.getByRole('tab', { name: '物流费模板' }).click();
     await expect(page.getByTestId('omp-freight-setup-template-select')).toBeVisible();
-    await page.getByTestId('omp-freight-setup-template-select').click();
-    await page
-      .locator('.el-select-dropdown__item:visible', { hasText: fixture.templateName })
-      .click();
+    await selectOptionByTestId(page, 'omp-freight-setup-template-select', fixture.templateName);
     const templateTable = page.getByTestId('omp-freight-setup-template-table');
     await expect(templateTable).toBeVisible();
     const bandRows = templateTable.locator('tbody tr');
@@ -59,10 +57,7 @@ test.describe('第 106 轮 · 剩余契约面 OMP 段表燃油段与附加费编
 
     // 附加费规则：选夹具物流费 → 编辑携带最低计费重 10 → 40 保存
     const selectFreightAndFindRow = async () => {
-      await page.getByTestId('omp-freight-setup-freight-select').click();
-      await page
-        .locator('.el-select-dropdown__item:visible', { hasText: fixture.freightName })
-        .click();
+      await selectOptionByTestId(page, 'omp-freight-setup-freight-select', fixture.freightName);
       const row = page
         .getByTestId('omp-freight-setup-surcharges-table')
         .locator('tr', { hasText: fixture.surchargeName });

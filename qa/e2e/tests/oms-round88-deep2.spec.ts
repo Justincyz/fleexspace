@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { OMS_CUSTOMER } from '../lib/env';
 import { loginAsOmsCustomer, prepareOmsTrustedDevice } from '../lib/login';
-import { fillByTestId } from '../lib/ui';
+import { fillByTestId, selectFirstOptionByTestId } from '../lib/ui';
 
 /**
  * 第 88 轮 · 深挖二轮前端腿（frontend/README §92）：
@@ -48,8 +48,7 @@ test.describe('第 88 轮 · 重复提交与 403 文案', () => {
     await page.getByTestId('oms-inbound-create').click();
     await expect(page.getByTestId('oms-inbound-dialog')).toBeVisible();
     await fillByTestId(page, 'oms-inbound-tracking-input', trackingNo);
-    await page.getByTestId('oms-inbound-product-select').click();
-    await page.locator('.el-select-dropdown__item:visible').first().click();
+    await selectFirstOptionByTestId(page, 'oms-inbound-product-select');
     // 双击提交：两次 click 同帧触发，在途合并应只发一次
     await page.getByTestId('oms-inbound-dialog-confirm').dblclick();
     await expect(page.getByTestId('oms-inbound-dialog')).toBeHidden();

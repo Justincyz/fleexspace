@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { EMPLOYEE } from '../lib/env';
 import { loginAsEmployee } from '../lib/login';
-import { fillByTestId, openSelectOptions, selectOptionByTestId } from '../lib/ui';
+import { fillByTestId, selectOptionByTestId, selectFirstOptionByTestId } from '../lib/ui';
 
 /**
  * 第 120 轮 · 深挖二十四轮前端页面腿（frontend §117）WMS 面：
@@ -15,11 +15,7 @@ test.describe('第 120 轮 · WMS 盘点切单确认', () => {
     await page.goto('/#/internal/stock');
     await page.getByRole('tab', { name: '盘点单' }).click();
     await expect(page.getByTestId('wms-stocktake-start-customer-select')).toBeVisible();
-    const customerOptions = await openSelectOptions(
-      page,
-      'wms-stocktake-start-customer-select',
-    );
-    await customerOptions.first().click();
+    await selectFirstOptionByTestId(page, 'wms-stocktake-start-customer-select');
     // 种子产品有正品库存行（首项可能是无库存夹具产品，盘点范围无库存被拒）
     await selectOptionByTestId(page, 'wms-stocktake-start-product-select', 'DEV-SKU-001');
     await page.getByTestId('wms-stocktake-start-submit').click();

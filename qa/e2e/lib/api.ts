@@ -1027,13 +1027,27 @@ export async function createRoleFixture(): Promise<{ id: number; name: string }>
 /** 按账号查员工详情角色 id（新建员工选角色落库对照）。 */
 export async function employeeRoleIdByAccount(account: string): Promise<number | null> {
   const token = await employeeToken();
-  const page = await api<{ items: Array<{ id: number; account: string }> }>(
-    'GET',
-    `/api/omp/employees?keyword=${encodeURIComponent(account)}&page=0&size=10`,
-    { token },
-  );
-  const row = page.items.find((e) => e.account === account);
-  if (!row) throw new Error(`员工列表未找到账号 ${account}`);
+  // D-151-01：同 D-150-01 客户口径——keyword 模糊匹配随种子增长把目标挤出
+  // 首 10 条，按 total 穷尽翻页精确找全，失败带诊断（total/已查页数）。
+  let row: { id: number; account: string } | undefined;
+  let total = 0;
+  let pages = 0;
+  for (let p = 0; !row; p++) {
+    const page = await api<{
+      items: Array<{ id: number; account: string }>;
+      total: number;
+    }>('GET', `/api/omp/employees?page=${p}&size=200`, { token });
+    total = page.total;
+    pages = p + 1;
+    row = page.items.find((e) => e.account === account);
+    if (page.items.length === 0 || (p + 1) * 200 >= page.total) break;
+  }
+  // D-151-01：未找到返回 null 而非抛错——expect.poll 遇抛错即失败不重试，
+  // 创建落库可见性有延迟时须让 poll 等到超时才判失败（断言不变）。
+  if (!row) {
+    console.warn(`员工列表未找到账号 ${account}（total=${total}，已查 ${pages} 页）`);
+    return null;
+  }
   const detail = await api<{ roleId?: number | null }>('GET', `/api/omp/employees/${row.id}`, {
     token,
   });
@@ -1045,13 +1059,25 @@ export async function responsibleAccountByCustomerName(
   customerName: string,
 ): Promise<string | null> {
   const token = await employeeToken();
-  const page = await api<{ items: Array<{ id: number; name: string }> }>(
-    'GET',
-    '/api/omp/customers?page=0&size=200',
-    { token },
-  );
-  const row = page.items.find((c) => c.name === customerName);
-  if (!row) throw new Error(`客户列表未找到客户 ${customerName}`);
+  // D-150-01：客户列表无 keyword 参数，种子增长后新建客户落首200条外——按 total 翻页找全。
+  let row: { id: number; name: string } | undefined;
+  let total = 0;
+  let pages = 0;
+  for (let p = 0; !row; p++) {
+    const page = await api<{ items: Array<{ id: number; name: string }>; total: number }>(
+      'GET',
+      `/api/omp/customers?page=${p}&size=200`,
+      { token },
+    );
+    total = page.total;
+    pages = p + 1;
+    row = page.items.find((c) => c.name === customerName);
+    if (page.items.length === 0 || (p + 1) * 200 >= page.total) break;
+  }
+  if (!row) {
+    console.warn(`客户列表未找到客户 ${customerName}（total=${total}，已查 ${pages} 页）`);
+    return null;
+  }
   const binding = await api<{ employeeAccount?: string | null }>(
     'GET',
     `/api/omp/customers/${row.id}/responsible-employee`,

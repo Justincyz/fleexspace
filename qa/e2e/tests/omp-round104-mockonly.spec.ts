@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { EMPLOYEE } from '../lib/env';
 import { loginAsEmployee } from '../lib/login';
+import { selectFirstOptionByTestId } from '../lib/ui';
 
 /**
  * 第 104 轮 · mock-only 页黑盒（frontend/README §103）：
@@ -15,8 +16,8 @@ test.describe('第 104 轮 · mock-only OMP 四页 real', () => {
     // 成本对账：客户目录回读、选客户后费用单表呈现无错误
     await page.goto('/#/finance/cost');
     await expect(page.getByTestId('omp-cost-reconcile-table')).toBeVisible();
-    await page.getByTestId('omp-cost-reconcile-customer-select').click();
-    await page.locator('.el-select-dropdown__item:visible').first().click();
+    // D-152-01：客户下拉统一 helper（文本精确+键盘优先+生效判定）
+    await selectFirstOptionByTestId(page, 'omp-cost-reconcile-customer-select');
     await expect(page.getByTestId('omp-cost-reconcile-error')).toHaveCount(0);
     await expect(page.getByTestId('omp-cost-reconcile-table')).toBeVisible();
 

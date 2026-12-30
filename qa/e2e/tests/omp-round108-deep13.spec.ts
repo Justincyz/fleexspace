@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { EMPLOYEE } from '../lib/env';
 import { loginAsEmployee } from '../lib/login';
+import { selectOptionByTestId } from '../lib/ui';
 import { createFreightGaps2Fixture } from '../lib/api';
 
 /**
@@ -22,10 +23,7 @@ test.describe('第 108 轮 · 深挖十三轮 OMP 附加费全字段与任务中
     await expect(page.getByTestId('omp-freight-setup-freight-select')).toBeVisible();
 
     const selectFreight = async () => {
-      await page.getByTestId('omp-freight-setup-freight-select').click();
-      await page
-        .locator('.el-select-dropdown__item:visible', { hasText: fixture.freightName })
-        .click();
+      await selectOptionByTestId(page, 'omp-freight-setup-freight-select', fixture.freightName);
     };
     await selectFreight();
     const row = page

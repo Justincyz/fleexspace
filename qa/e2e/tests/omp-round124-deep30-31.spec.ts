@@ -2,7 +2,11 @@ import { expect, test } from '@playwright/test';
 import { BACKEND_BASE, EMPLOYEE, SEED_TENANT_ID } from '../lib/env';
 import { employeeToken } from '../lib/api';
 import { loginAsEmployee } from '../lib/login';
-import { fillByTestId } from '../lib/ui';
+import {
+  fillByTestId,
+  selectDifferentOptionByTestId,
+  selectOptionByTestId,
+} from '../lib/ui';
 
 /**
  * 第 124 轮 · 深挖三十轮前端页面腿（frontend §121）OMP 面：
@@ -77,13 +81,14 @@ test.describe('第 124 轮 · 深挖三十轮前端 OMP', () => {
 
     const dialog = page.getByTestId('omp-employees-disable-preview-dialog');
     await expect(dialog).toBeVisible();
-    const targetSelect = page.getByTestId('omp-employees-disable-preview-target-select');
-    await expect(targetSelect).toBeVisible();
-    await targetSelect.click();
-    await page
-      .locator('.el-select-dropdown__item:visible', { hasText: EMPLOYEE.account })
-      .first()
-      .click();
+    await expect(
+      page.getByTestId('omp-employees-disable-preview-target-select'),
+    ).toBeVisible();
+    await selectOptionByTestId(
+      page,
+      'omp-employees-disable-preview-target-select',
+      EMPLOYEE.account,
+    );
     // 改选后取消 → 脏关闭确认；取消留弹窗
     await page.getByTestId('omp-employees-disable-preview-cancel').click();
     const dirty = page.getByTestId('omp-employees-disable-preview-dirty-close-dialog');
@@ -132,11 +137,13 @@ test.describe('第 124 轮 · 深挖三十轮前端 OMP', () => {
     await loginAsEmployee(page, 'omp', EMPLOYEE.account, EMPLOYEE.password);
     await page.goto('/#/finance/bills');
     await expect(page.getByTestId('omp-bill-table')).toBeVisible();
-    // 首客户响应挂起期间切到另一客户
-    await page.getByTestId('omp-bill-customer-select').click();
-    const options = page.locator('.el-select-dropdown__item:visible');
-    await expect(options.nth(1)).toBeVisible();
-    await options.nth(1).click();
+    // 首客户响应挂起期间切到另一客户（D-151-02/D-152-01 统一
+    // helper：文本精确选异于当前客户项+键盘优先+生效判定，
+    // 随后断言下拉关闭证明选择生效，断言不弱化）
+    await selectDifferentOptionByTestId(page, 'omp-bill-customer-select');
+    await expect(page.locator('.el-select-dropdown__item:visible')).toHaveCount(0, {
+      timeout: 5000,
+    });
     const table = page.getByTestId('omp-bill-table');
     await expect(table).toContainText('R124-FRESH-BILL');
     // 等旧响应迟到落地后仍只见新客户账单

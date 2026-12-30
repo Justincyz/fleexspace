@@ -115,7 +115,7 @@ test.describe('第 125 轮 · 深挖三十二三十三轮前端 OMP', () => {
     await page
       .getByTestId('omp-recharge-audit-retention-cleanup-dialog-confirm')
       .evaluate((el) => (el as HTMLElement).click());
-    await expect(result).toContainText('真清完成');
+    await expect(result).toContainText('清理完成');
     await expect(result).toContainText('已清理 2 份');
     expect(calls).toEqual([
       { retentionDays: 365, dryRun: true },

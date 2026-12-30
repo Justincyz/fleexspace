@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { OMS_CUSTOMER } from '../lib/env';
 import { loginAsOmsCustomer, prepareOmsTrustedDevice } from '../lib/login';
-import { fillByTestId } from '../lib/ui';
+import { fillByTestId, selectOptionByTestId } from '../lib/ui';
 
 /**
  * 第 91 轮 · 凭证引用 + 脏离开页面腿（frontend/README §95）：
@@ -43,8 +43,7 @@ test.describe('第 91 轮 · 凭证引用与脏离开', () => {
     await page.goto('/#/account/recharge');
     await expect(page.getByTestId('oms-recharge-table')).toBeVisible();
 
-    await page.getByTestId('oms-recharge-currency-select').click();
-    await page.locator('.el-select-dropdown__item:visible', { hasText: 'USD' }).first().click();
+    await selectOptionByTestId(page, 'oms-recharge-currency-select', 'USD');
     await fillByTestId(page, 'oms-recharge-amount-input', '0.01');
     await fillByTestId(page, 'oms-recharge-serial-input', serialNo);
     // 前后空格验证 trim 落单

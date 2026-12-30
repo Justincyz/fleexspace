@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { createWarehouseFixture, type WarehouseFixture } from '../lib/api';
 import { OMS_CUSTOMER, SEED_WAREHOUSE_CODE } from '../lib/env';
 import { loginAsOmsCustomer, prepareOmsTrustedDevice } from '../lib/login';
-import { fillByTestId, openSelectOptions, selectOptionByTestId } from '../lib/ui';
+import { fillByTestId, selectOptionByTestId, selectFirstOptionByTestId } from '../lib/ui';
 import type { Page } from '@playwright/test';
 
 /** el-select 已选标签落在 span 而非 input，读 testid 元素文本。 */
@@ -34,11 +34,7 @@ test.describe('第 120 轮 · OMS 转运切仓确认', () => {
       .poll(() => selectLabel(page, 'oms-transshipment-create-warehouse-select'))
       .toContain(SEED_WAREHOUSE_CODE);
 
-    const productOptions = await openSelectOptions(
-      page,
-      'oms-transshipment-create-line-product-0',
-    );
-    await productOptions.first().click();
+    await selectFirstOptionByTestId(page, 'oms-transshipment-create-line-product-0');
     await fillByTestId(page, 'oms-transshipment-create-line-weights-0', '1.5');
     const productBefore = await selectLabel(
       page,

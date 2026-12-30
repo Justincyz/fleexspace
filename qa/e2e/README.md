@@ -5,6 +5,10 @@
 > `run-all.sh` 默认不含本套件，`WITH_E2E=1` 时追加调用（第 49 轮接入，见文末）。
 
 ## 当前状态（2026-12-17，第 79 轮 B13–B17 页面腿，66 例）
+- **深挖六十三轮 D-152-01 修复**（2026-12-30）：全仓下拉选择统一抽 helper（`lib/ui.ts`：开浮层重试+`aria-expanded` 浮层归属判定、选项文本精确匹配全等优先、键盘 ArrowDown/Enter 高亮导航优先、DOM click 兜底、生效判定=浮层关闭或标签含目标）；`selectOptionByTestId` 核心改造惠及全部既有调用，新增 `selectFirstOptionByTestId`/`selectDifferentOptionByTestId`/`trySelectFirstOptionByTestId`；改造 omp-round104 成本对账客户下拉（D-152-01 本体）及同类直点 `.el-select-dropdown__item`/`.first().click()` 共 20 spec（round78/88/89/91/92/102/105/106/108/120×3/121/124×2/130、wms coverage×2），spec 内除生效断言外零直点下拉项。受影响 20 spec **29/29 全绿**、helper 重度使用方抽验另跑，断言未弱化；全量 176 待 QA153 复核。
+- **深挖六十二轮 D-151-01/02 修复**（2026-12-30）：A20 helper 员工查找改同客户口径按 total 穷尽翻页、未找到返回 null 让 expect.poll 重试等落库（抛错即失败不重试为真因，诊断 total/页数保留）；round124 账单切客户改文本精确选异于当前客户选项 + 键盘 ArrowDown/Enter 优先、标签变化判生效、DOM click 兜底（nth(1) force 无界超时与点同客户/顶栏项为真因）。两 spec 合跑 **7/7 全绿**，断言未弱化；全量 176 待 QA152 复核。
+- **E2E 覆盖补齐第二轮**（2026-12-29）：按剩余零覆盖清单新增 omp 预警队列/运维/来源平台/库存库龄分析/个人中心、wms 快捷/销毁/转运三页/个人中心、oms 个人中心/API 信息/退货出库/换标 3 spec 10 例真实点击流，套件 165→**175 分段全绿零隔离**；见 `qa/reports/QA核验报告-E2E覆盖补齐第二轮-20261229.md`。
+- **E2E 覆盖补齐**（2026-12-29，Justin：前端完整自动化模拟点击）：盘点三端路由覆盖，新增 oms 产品/箱型、wms 出库链、omp 资金流水 3 spec 5 例真实点击流，套件 160→**165 分段全绿零隔离**；见 `qa/reports/QA核验报告-E2E覆盖盘点与补齐-20261229.md`。
 - **第 80 轮附件容量页面腿**（2026-12-18）：`tests/omp-round80-attachment-capacity.spec.ts`（水位面板等级/用量/进度呈现 + 手动巡检摘要）1 例，套件 66→67 全绿零缺陷零隔离；数字见 `qa/reports/QA核验报告-第80轮-附件容量核验.md`。
 - **第 81 轮清扫腿页面腿**（2026-12-18）：`tests/omp-round81-sweep.spec.ts` 4 例（入库试算面、OMP 首页无权限呈现、按钮门客户删除无/持节点）+ `tests/wms-round81-sweep.spec.ts` 1 例（WMS 首页无权限呈现），套件 67→72 全绿零缺陷零隔离；数字见 `qa/reports/QA核验报告-第81轮-清扫腿核验.md`。
 - **第 82 轮 WP10 深转化页面腿**（2026-12-19）：`tests/omp-round82-deep-conversion.spec.ts` 2 例（TC-WP10-016 打印模板菜单锁藏不展示/直达明示未开放、TC-WP10-013/014 平台行状态水位呈现与同步设置临界三选字段面），套件 72→74 全绿零缺陷零隔离；数字见 `qa/reports/QA核验报告-第82轮-WP10深转化.md`。

@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { BACKEND_BASE, EMPLOYEE, SEED_TENANT_ID, SEED_WAREHOUSE_CODE } from '../lib/env';
 import { employeeToken } from '../lib/api';
 import { loginAsEmployee } from '../lib/login';
+import { selectOptionByTestId } from '../lib/ui';
 
 /**
  * 第 102 轮 · 深挖十一轮黑盒（frontend/README §102）：
@@ -37,11 +38,11 @@ async function gotoLocationsTab(page: Page): Promise<void> {
   await page.locator('.el-tabs__item', { hasText: '库区/库位' }).click();
   await expect(page.getByTestId('omp-warehouse-zones-table')).toBeVisible();
   // 选中种子仓（默认回落首仓不假设顺序，显式选 DEVWH01）
-  await page.getByTestId('omp-warehouse-location-warehouse-select').click();
-  await page
-    .locator('.el-select-dropdown__item:visible', { hasText: `（${SEED_WAREHOUSE_CODE}）` })
-    .first()
-    .click();
+  await selectOptionByTestId(
+    page,
+    'omp-warehouse-location-warehouse-select',
+    `（${SEED_WAREHOUSE_CODE}）`,
+  );
   await expect(
     page.getByTestId(`omp-warehouse-zone-row-delete-${SEED_WAREHOUSE_CODE}-ZP`),
   ).toBeVisible();
@@ -106,11 +107,7 @@ test.describe('第 102 轮 · 深挖十一轮 OMP 库区/库位写面', () => {
     const locCode = `R102L${Date.now().toString(36).toUpperCase()}`;
     await page.getByTestId('omp-warehouse-location-create').click();
     await expect(page.getByTestId('omp-warehouse-location-dialog')).toBeVisible();
-    await page.getByTestId('omp-warehouse-location-zone-select').click();
-    await page
-      .locator('.el-select-dropdown__item:visible', { hasText: zoneCode })
-      .first()
-      .click();
+    await selectOptionByTestId(page, 'omp-warehouse-location-zone-select', zoneCode);
     await page.getByTestId('omp-warehouse-location-code-input').fill(locCode);
     await page.getByTestId('omp-warehouse-location-dialog-confirm').click();
     await expect(page.getByTestId('omp-warehouse-location-dialog')).toBeHidden();

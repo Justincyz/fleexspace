@@ -100,6 +100,10 @@ QA_SERVER_ENV=(
   # （backend §93），webhook 验签只依赖 secret，好签名可实证
   # 进池幂等。此值仅 QA 夹具，非真实应用凭证。
   "FLEEX_SHOPIFY_CLIENT_SECRET=fleex-qa-shopify-webhook-secret"
+  # 第 141 轮写面信封（backend §171）：Walmart api-host 指向
+  # 本地假端点（webhook-stub 同端口，/v3/token 成功、写面
+  # error 信封），生产默认 marketplace.walmartapis.com 不变。
+  "FLEEX_WALMART_API_HOST=https://localhost:${FLEEX_QA_WEBHOOK_STUB_PORT:-18443}"
 )
 
 if [ "${SKIP_SERVER:-0}" != "1" ]; then

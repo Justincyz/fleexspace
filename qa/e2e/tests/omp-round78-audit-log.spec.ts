@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import { integrationAdminFixture } from '../lib/api';
 import { BACKEND_BASE, SEED_TENANT_ID } from '../lib/env';
 import { loginAsEmployee } from '../lib/login';
+import { selectOptionByTestId } from '../lib/ui';
 
 /**
  * 第 78 轮 · OMP 审计日志查询面页面腿（frontend/README §84）：
@@ -38,16 +39,8 @@ test.describe('第 78 轮 · 审计日志查询面', () => {
     await expect(table).toBeVisible();
 
     // 三筛选：批量操作（BATCH）+ 员工（EMPLOYEE）+ 关键词=操作者账号。
-    await page.getByTestId('omp-audit-logs-category-select').click();
-    await page
-      .locator('.el-select-dropdown__item', { hasText: '批量操作（BATCH）' })
-      .first()
-      .click();
-    await page.getByTestId('omp-audit-logs-actor-type-select').click();
-    await page
-      .locator('.el-select-dropdown__item', { hasText: '员工（EMPLOYEE）' })
-      .first()
-      .click();
+    await selectOptionByTestId(page, 'omp-audit-logs-category-select', '批量操作（BATCH）');
+    await selectOptionByTestId(page, 'omp-audit-logs-actor-type-select', '员工（EMPLOYEE）');
     await page.getByTestId('omp-audit-logs-keyword-input').fill(admin.account);
     await page.getByTestId('omp-audit-logs-query').click();
 
