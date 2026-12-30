@@ -24,6 +24,15 @@ public class LingxingOmsClient {
 
     static final String DETAIL_PATH = "/openapi/v1/outboundOrder/detail";
     static final String PAGE_PATH = "/openapi/v1/outboundOrder/page";
+    /** 费用分页路径占位（深挖六十五轮同单对照骨架），待实操账号 apidoc 核实登记。 */
+    static final String FEE_PAGE_PATH = "/openapi/v1/fee/page";
+
+    /** 领星费用行（深挖六十五轮）：同单多行，聚合对照见 LingxingFeeReconciliationService。 */
+    public record LingxingFee(String outboundOrderNo, String referenceNo,
+                              String feeType, BigDecimal amount, String currency) {}
+
+    /** 费用分页结果：可对照费用行与被拒清单分开，拒绝不静默。 */
+    public record FeePageResult(List<LingxingFee> fees, List<RejectedOrder> rejections) {}
 
     /** 页内被拒单据（深挖六十轮 D-149-01）：index 为页内序号，reason 明示拒绝因；
      *  同步调用方经 exceptionSink 逐条落 int_exception 异常队列
@@ -109,6 +118,44 @@ public class LingxingOmsClient {
                             + result.rejections().get(0).reason());
         }
         return result.commands();
+    }
+
+    /** 费用分页拉取（深挖六十五轮）：无单号或无金额行明示拒绝并经 sink 落点。 */
+    public FeePageResult fetchFeePageResult(int current, int size,
+                                            Long startTimeEpochSec, Long endTimeEpochSec) {
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("current", current);
+        params.put("size", size);
+        if (startTimeEpochSec != null) {
+            params.put("startTime", startTimeEpochSec);
+        }
+        if (endTimeEpochSec != null) {
+            params.put("endTime", endTimeEpochSec);
+        }
+        JsonNode data = call(FEE_PAGE_PATH, params);
+        JsonNode records = data.has("records") ? data.get("records") : data;
+        List<LingxingFee> fees = new ArrayList<>();
+        List<RejectedOrder> rejections = new ArrayList<>();
+        if (records != null && records.isArray()) {
+            int index = 0;
+            for (JsonNode r : records) {
+                String outboundNo = text(r, "outboundOrderNo");
+                BigDecimal amount = decimal(r, "amount");
+                if (outboundNo == null || amount == null) {
+                    RejectedOrder rejected = new RejectedOrder(index,
+                            "领星费用行出库单号或金额缺失，无法同单对照，拒绝");
+                    rejections.add(rejected);
+                    if (exceptionSink != null) {
+                        exceptionSink.accept(rejected);
+                    }
+                } else {
+                    fees.add(new LingxingFee(outboundNo, text(r, "referenceNo"),
+                            text(r, "feeType"), amount, text(r, "currency")));
+                }
+                index++;
+            }
+        }
+        return new FeePageResult(fees, rejections);
     }
 
     private JsonNode call(String path, Map<String, Object> dataMap) {

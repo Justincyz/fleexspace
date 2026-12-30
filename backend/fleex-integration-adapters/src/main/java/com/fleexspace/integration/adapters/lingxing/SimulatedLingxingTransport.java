@@ -33,6 +33,16 @@ public class SimulatedLingxingTransport implements LingxingTransport {
                   {"outboundOrderNo":"OBS-DUMMY-2","referenceNo":"REF-DUMMY-2","items":[]}
                 ]}}""";
         }
+        if (url.endsWith("/fee/page")) {
+            return """
+                {"code":0,"message":"success","data":{"total":3,"records":[
+                  {"outboundOrderNo":"OBS-DUMMY-1","referenceNo":"REF-DUMMY-1",
+                   "feeType":"FREIGHT","amount":12.50,"currency":"USD"},
+                  {"outboundOrderNo":"OBS-DUMMY-2","referenceNo":"REF-DUMMY-2",
+                   "feeType":"HANDLING","amount":1.20,"currency":"USD"},
+                  {"feeType":"FREIGHT","amount":9.99,"currency":"USD"}
+                ]}}""";
+        }
         return "{\"code\":404,\"message\":\"unknown path\"}";
     }
 }

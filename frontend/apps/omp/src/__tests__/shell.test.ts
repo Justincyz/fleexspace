@@ -76,19 +76,22 @@ describe('OMP 应用壳 · 菜单权威枚举对齐（QA 第 4 轮 S3-4）', () 
     expect(tags.length).toBeGreaterThan(0)
     for (const tag of tags) expect(tag.text()).toBe('套餐锁定')
     // el-menu 在 jsdom 下子菜单项有重复渲染，按菜单项去重后统计锁定项集合
+    // UI 63 图标成套：品牌设置图标为 logo 字形 <text>，菜单文本提取须剔除图标字形
+    const menuTitle = (item: { text: () => string; find: (s: string) => { exists: () => boolean; text: () => string } }) =>
+      item.text().replace(item.find('.menu-icon').exists() ? item.find('.menu-icon').text() : '', '').replace('套餐锁定', '').trim()
     const lockedItems = wrapper
       .findAll('.el-menu-item')
       .filter((item) => item.find('.locked-tag').exists())
-      .map((item) => item.text().replace('套餐锁定', '').trim())
+      .map(menuTitle)
     expect([...new Set(lockedItems)].sort()).toEqual(['品牌设置', '序列号管理'])
     const alertItem = wrapper
       .findAll('.el-menu-item')
-      .find((item) => item.text().replace('套餐锁定', '').trim() === '预警设置')
+      .find((item) => menuTitle(item) === '预警设置')
     expect(alertItem).toBeTruthy()
     expect(alertItem?.find('.locked-tag').exists()).toBe(false)
     const announcementItem = wrapper
       .findAll('.el-menu-item')
-      .find((item) => item.text().replace('套餐锁定', '').trim() === '公告设置')
+      .find((item) => menuTitle(item) === '公告设置')
     expect(announcementItem).toBeTruthy()
     expect(announcementItem?.find('.locked-tag').exists()).toBe(false)
   })

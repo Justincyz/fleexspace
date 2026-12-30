@@ -4081,3 +4081,22 @@ v1.0.35（无操作增减）。新增 `FlowPaginationTest` 1 例。需知会 Fro
 - **测试**：TDD 先红后绿——红：LingxingDeep64Test 编译红；转绿 8/8（5xx 退避重试成功、4xx 不重试且不回显体、429 重试耗尽、IO 重试、开关关跳过、无凭证跳过、时间窗分页入池+去重+拒绝落 sink+请求体无明文 secret、页上限截断落异常），定向连带 Lingxing* 27/27。全量分段跑毕（断言未弱化）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 84 / fleex-app 567（130+131+138+168，150 类四段）= **1032 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1024+新增 8=1032 对照）。
 - **未做与接续**：实操账号到手后验签跑通、核分页路径与 startTime/endTime 字段名、开子开关真实同步、费用同单对照、多客户逐连接。**QA 接**——开关双关/无凭证跳过、拒绝落 int_exception、截断落异常黑盒腿。无新增 TC-WP 编号，承接 §179/§180 与异常必有落点原则。
 - **落档证据**：本节 + `HttpLingxingTransport/LingxingSyncService/LingxingSyncJob` 类注释 + application.yml lingxing 段注释 + 测试类注释，互引 §179/§180。
+
+## 182. 深挖六十五轮·后端：领星多客户逐连接同步 + 费用同单对照骨架（2026-12-30，分支 deep/round65）
+
+- **选包理由**：承接 §181 登记「多客户逐连接同步、费用同单对照」未做项。OMS API v1 为客户级凭证，六十四轮调度只取首个 LINGXING 连接，多客户上线即漏同步其余客户；费用同单对照是真实数据同步测试的计费验证面。无契约变更、无迁移、无规格变更；不接真实账号、模拟器报文。
+- **① 多连接逐个同步**：新增 `LingxingMultiSyncService`——全部连接逐个跑各自凭证/入池/异常落点，单连接失败隔离（落该连接异常队列、不阻断后续连接），无凭证连接明示 SKIPPED_NO_CREDENTIALS 其余继续。`LingxingSyncJob.syncTenant` 改为全部 ACTIVE LINGXING 连接逐个同步（非 ACTIVE 不跑）；凭证优先连接自身 appKey + 解密 secret_cipher（CredentialCipher），env 凭证仅单连接时回落——多连接共用一份 env 凭证会串客户，禁止，未配自身凭证者明示跳过。
+- **② 费用同单对照骨架**：`LingxingOmsClient.fetchFeePageResult` 费用分页拉取映射 `LingxingFee`（路径 `/openapi/v1/fee/page` 占位登记待 apidoc 核实），无单号/无金额行明示拒绝经 sink 落点；`LingxingFeeReconciliationService` 按出库单号聚合（同单多行求和、行间币种不一致落异常）与本系统同单计费对照，差异超容差/本地无对应计费/币种不符一律经 exceptionSink 落异常队列绝不静默；本地计费查口注入式，装配层绑费用单据聚合随实操账号整包。模拟器增费用页 dummy 报文（含一无号行验拒绝）。
+- **登记待核实**：费用接口路径与字段名、本地计费聚合查口接线、对照调度开关与容差口径，随实操账号验签整包；§179–§181 其余登记不变。
+- **测试**：TDD 先红后绿——红：`LingxingDeep65Test` 编译红；转绿 7/7（三连接全跑不串扰、单连接失败隔离落其队列后续继续、无凭证跳过其余继续、费用映射+无号行拒绝、同单聚合差异超容差落异常、本地缺失/币种不符落异常、容差内匹配无异常），定向连带 Lingxing* 34/34。全量分段跑毕（并行负载耗时长，断言未弱化）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 91 / fleex-app 567（130+131+138+168，150 类四段）= **1039 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1032+新增 7=1039 对照）。
+- **未做与接续**：实操账号到手后验签、核费用路径/字段、绑本地计费查口与对照调度、多客户真实凭证逐连接开同步。**QA 接**——多连接失败隔离、费用差异落 int_exception 黑盒腿。无新增 TC-WP 编号，承接 §179/§181 与异常必有落点原则。
+- **落档证据**：本节 + `LingxingMultiSyncService/LingxingFeeReconciliationService` 类注释、`LingxingOmsClient.fetchFeePageResult/FEE_PAGE_PATH`、`LingxingSyncJob.syncTenant/credentialsFor` 注释（深挖六十五轮注记）+ 测试类注释，互引 §179/§181。
+
+## 183. 深挖六十六轮·后端：QA155 两缺陷修复（2026-12-30，分支 deep/round66）
+
+- **选包理由**：QA155 黑盒登记 D-155-01/02（均领星多连接/费用对照面，§182）。无契约变更、无迁移、无规格变更。
+- **D-155-01 sink 抛错穿透**：多连接同步中失败连接的 exceptionSink 本身抛错时异常穿透 `runAll`、后续连接全部不执行。修复：sink 调用统一经 safeSink 隔离（失败连接落点与拒绝/截断落点同口径），失败登记 `ConnectionResult.sinkFailure` 并记 error 日志，其余连接照常；调用方须据 sinkFailure 告警补落。
+- **D-155-02 跨币种误求和**：同单费用行币种不一致时旧口径仍跨币种求和与本地比较可误判 matched。修复：币种不一致单直接判 mismatched、只落一条异常，不求和比较；其余单不受影响。
+- **测试**：TDD 先红后绿——红：`LingxingDeep66Test` 编译红（sinkFailure 未存在）；转绿 4/4（sink 抛错后续连接照常+登记、截断落点 sink 抛错不判连接失败、币种不一致不跨币种求和判 mismatched、三币种同单只落一条且不污染他单），定向连带 Lingxing* 42/42。全量分段跑毕（并行负载耗时长，断言未弱化）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 99 / fleex-app 567（130+131+138+168，150 类四段）= **1047 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1039+QA155 4+新增 4=1047 对照）。
+- **未做与接续**：**QA 接**——sink 抛错隔离、币种不一致判 mismatched 黑盒腿。无新增 TC-WP 编号，承接 §182 与异常必有落点原则。
+- **落档证据**：本节 + `LingxingMultiSyncService`（safeSink/ConnectionResult.sinkFailure）、`LingxingFeeReconciliationService`（mixedCurrency）注释（深挖六十六轮注记）+ 测试类注释，互引 §182/QA155。
