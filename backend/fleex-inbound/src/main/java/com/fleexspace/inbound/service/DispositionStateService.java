@@ -37,11 +37,14 @@ public class DispositionStateService {
 
     private final DispositionStateRepository stateRepository;
     private final AuditService auditService;
+    private final jakarta.persistence.EntityManager entityManager;
 
     public DispositionStateService(DispositionStateRepository stateRepository,
-                                   AuditService auditService) {
+                                   AuditService auditService,
+                                   jakarta.persistence.EntityManager entityManager) {
         this.auditService = auditService;
         this.stateRepository = stateRepository;
+        this.entityManager = entityManager;
     }
 
     @Transactional
@@ -201,6 +204,13 @@ public class DispositionStateService {
      */
     @Transactional
     public void ensureSeeded(Long tenantId) {
+        // 深挖四十九轮（§149 处置种子并发唯一约束 500 销项）：先查后插无锁时
+        // 新租户并发首访各判空各写种子，撞 uq_in_disposition_state_code 整事务
+        // 500（或无约束环境重复种子）。advisory 事务锁按租户串行化复查
+        // （同认领单/公告确认手法），输家等赢家提交后命中既有种子直接返回。
+        entityManager.createNativeQuery("select pg_advisory_xact_lock(hashtextextended(:k, 0))")
+                .setParameter("k", "disposition-seed:" + tenantId)
+                .getSingleResult();
         if (stateRepository.findByTenantIdAndScopeOrderBySortOrderAscIdAsc(
                 tenantId, DispositionState.Scope.RETURN_LINE).isEmpty()) {
             saveSeed(tenantId, CODE_BRAND_NEW, "全新入库", DispositionState.ActionType.PUTAWAY_POSITIVE,

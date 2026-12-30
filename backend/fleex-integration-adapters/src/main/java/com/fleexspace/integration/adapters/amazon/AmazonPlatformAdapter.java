@@ -442,11 +442,16 @@ public class AmazonPlatformAdapter implements PlatformCanonical.PlatformAdapter 
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("marketplaceId", marketplaceIds.split(",")[0].trim());
         body.put("packageDetail", packageDetail);
-        transport.request("POST",
+        // 深挖五十一轮（§149 写面信封 fail-open 销项）：响应此前忽略，
+        // 200 体内 errors 被当确认成功；现 parse 校验错误信封
+        String response = transport.request("POST",
                 apiHost + "/orders/v0/orders/" + enc(confirmation.platformOrderId())
                         + "/shipmentConfirmation",
                 Map.of("x-amz-access-token", accessToken),
                 writeJson(body), "application/json");
+        if (response != null && !response.isBlank()) {
+            parse(response, "发货确认");
+        }
     }
 
     // ------------------------------------------------------------ 解析

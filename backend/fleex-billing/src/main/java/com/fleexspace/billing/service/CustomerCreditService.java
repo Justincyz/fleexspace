@@ -1,5 +1,8 @@
 package com.fleexspace.billing.service;
 
+import com.fleexspace.common.jpa.AdvisoryLock;
+import org.springframework.beans.factory.annotation.Autowired;
+
 import com.fleexspace.common.domain.CurrencyCodes;
 
 import com.fleexspace.common.error.BizException;
@@ -25,6 +28,8 @@ import java.util.List;
 @Service
 public class CustomerCreditService {
 
+    @Autowired AdvisoryLock advisoryLock;
+
     private final CustomerCreditLimitRepository creditLimitRepository;
     private final CustomerRepository customerRepository;
     private final AuditService auditService;
@@ -44,6 +49,7 @@ public class CustomerCreditService {
         currency = CurrencyCodes.normalize(currency);
         customerRepository.findByTenantIdAndId(tenantId, customerId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "客户不存在: " + customerId));
+        advisoryLock.lock("credit-limit:" + tenantId + ":" + customerId + ":" + currency); // 深挖五十五
         CustomerCreditLimit line = creditLimitRepository
                 .findByTenantIdAndCustomerIdAndCurrency(tenantId, customerId, currency)
                 .orElseGet(CustomerCreditLimit::new);

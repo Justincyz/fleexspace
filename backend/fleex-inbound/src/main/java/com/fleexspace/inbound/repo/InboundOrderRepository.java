@@ -31,6 +31,14 @@ public interface InboundOrderRepository extends JpaRepository<InboundOrder, Long
     List<InboundOrder> findByTenantIdAndWarehouseIdAndStatusIn(Long tenantId, Long warehouseId,
                                                                 Collection<InboundOrder.Status> statuses);
 
+    /**
+     * 深挖五十八轮（§176 登记接续）：PDA 任务队列分页下推——按创建时间升序
+     * 限量取最老一批（Pageable size=cap），积压再大也不全量加载。
+     */
+    List<InboundOrder> findByTenantIdAndWarehouseIdAndStatusInOrderByCreatedAtAscIdAsc(
+            Long tenantId, Long warehouseId, Collection<InboundOrder.Status> statuses,
+            org.springframework.data.domain.Pageable pageable);
+
     List<InboundOrder> findByTenantIdAndCustomerIdAndWarehouseIdAndStatusIn(
             Long tenantId, Long customerId, Long warehouseId, Collection<InboundOrder.Status> statuses);
 

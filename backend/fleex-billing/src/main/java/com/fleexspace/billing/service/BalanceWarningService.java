@@ -31,6 +31,9 @@ public class BalanceWarningService {
 
     public static final String WARNING_TYPE = "BALANCE";
 
+    @jakarta.persistence.PersistenceContext
+    private jakarta.persistence.EntityManager entityManager;
+
     private final CustomerRepository customerRepository;
     private final CustomerCreditLimitRepository creditLimitRepository;
     private final OrderableAmountService orderableAmountService;
@@ -78,6 +81,14 @@ public class BalanceWarningService {
             BigDecimal orderable = orderableAmountService.orderableAmount(customer, currency, LocalDate.now());
             boolean triggered = orderable.compareTo(customer.getWarningBalance()) < 0;
             result.put(currency, triggered);
+            // 深挖五十轮（§149 预警去重销项）：去重先查后插无锁，并发评估
+            // 同客户同币种双落未处理预警事件防刷屏口径被竞态打破。
+            // advisory 事务锁按租户+客户+币种串行化复查（同公告确认手法）。
+            if (triggered) {
+                entityManager.createNativeQuery("select pg_advisory_xact_lock(hashtextextended(:k, 0))")
+                        .setParameter("k", "balance-warn:" + tenantId + ":" + customerId + ":" + currency)
+                        .getSingleResult();
+            }
             if (triggered && !hasOpenWarning(tenantId, customerId, currency)) {
                 warningEventService.record(tenantId, WARNING_TYPE, customerId,
                         "[" + currency + "] 余额预警：可下单金额 " + orderable.stripTrailingZeros().toPlainString()

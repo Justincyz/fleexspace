@@ -3947,3 +3947,137 @@ v1.0.35（无操作增减）。新增 `FlowPaginationTest` 1 例。需知会 Fro
 - **测试**：TDD 先红后绿——红：`DeepSweep47Test` 2 例（8 并发弃置申请 8 单、30 条预警聚合全标 SENT）；转绿 2 例，定向连带 WarningEvaluation/DefectiveDisposalEndpoints 全绿。全量分段跑毕（如实登记：并行负载下分段耗时长、/tmp 被运行时重启清后 chunk 清单重建续跑，断言未弱化）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 56 / fleex-app 544（124+130+127+163，139 个测试类清单分四段）= **981 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 979+新增 2=981 对照）。
 - **未做与接续**：**QA 接**——并发弃置申请只落一单、预警聚合溢出留 PENDING 黑盒腿。无新增 TC-WP 编号，承接异常必有落点原则。
 - **落档证据**：本节 + `DefectiveDisposalService.requestDisposal`、`WarningPushService.pushPendingForRule/fittingPrefix` 注释（深挖四十七轮注记）+ 测试类注释，互引 §149。
+
+## 168. 深挖四十八轮·后端：入站字段长度毒单 + 计价配置审计缺口（2026-12-28，分支 feat/backend-deep-sweep48）
+
+- **选包理由**：盘点 §149–§167 登记未做项，剔除决策门控（按钮级权限 B16 扩围、错误码 400/404 契约破坏、打单连接器立项、凭证保留期年限/保险真接线待 Justin、附件删除面、FLAT/EXPIRED/PERCENT/利润跨币种等口径裁定、SSRF 钉 IP、初始密码强制改密），挑两项口径已定整包：① §149「入站字段长度毒单」；② §149「计价配置审计缺口」。无契约变更、无迁移、无规格变更。
+- **① 入站长度结构校验**：订单池/预报池 `validateStructure` 按列长逐字段校验（externalOrderNo 128/businessIdentityKey 256/收件人地址 256/邮编 32/币种 8/明细 SKU 128 等，预报 trackingNo 64/returnType 16 等同口径），超长明示 REJECTED 回执+异常落点，不截断业务字段冒充接单。此前超长落库撞 varchar 整事务 500、ERP 重推反复毒单；inbox 落痕 dedupKey/externalRef/lastError 先截断，保证拒绝回执本身发得出。
+- **② 计价配置四处补审计**：分区方案保存 `ZONE_SCHEME_SAVED`、段表导入覆盖 `FREIGHT_BANDS_IMPORTED`、物流费分区行替换 `FREIGHT_ZONE_ROWS_REPLACED`、模板同步覆盖 `FREIGHT_SYNCED_FROM_TEMPLATE`（detail 只记名称/行数/模板 id，不落价格原文）。此前四处整表替换零审计、谁改的计价配置查不到。
+- **登记不半修**：初始密码强制改密、SSRF 钉 IP、B16、400/404 统一、附件删除面、打单连接器、凭证保留期/保险真接线等 §149–§167 其余登记维持。
+- **测试**：TDD 先红后绿——红：`DeepSweep48Test` 2 例（超长单号 inbox 落痕撞 varchar(128) DataIntegrityViolation、分区方案保存审计 0 条）；转绿 2 例。全量分段跑毕（如实登记：并行负载下耗时长，fleex-app 分段 chunk4 被运行时重启杀进程、且简单类名分段计数与全量不一致，改 fleex-app 整模块单跑 546 全绿为准，断言未弱化）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 56 / fleex-app 546 = **983 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 981+新增 2=983 对照）。
+- **未做与接续**：**QA 接**——超长字段推单/预报 REJECTED 回执不 500、计价四处审计落点黑盒腿。无新增 TC-WP 编号，承接异常必有落点原则。
+- **落档证据**：本节 + `OrderPoolService.validateStructure/checkLength`、`ForecastPoolService.validateStructure`、`ZoneSchemeService.saveScheme`、`BandImportService.importBands`、`FreightService.replaceZoneRows/syncFromTemplate` 注释（深挖四十八轮注记）+ 测试类注释，互引 §149。
+
+## 169. 深挖四十九轮·后端：处置状态懒种子并发 + OMS 账号变更行锁（2026-12-29，分支 feat/backend-deep-sweep49）
+
+- **选包理由**：盘点 §149–§168 登记未做项，剔除决策门控（B16 按钮权限扩围、400/404 契约破坏、打单连接器立项、凭证保留期/保险真接线待 Justin、附件删除面、FLAT/EXPIRED/PERCENT/利润跨币种等口径裁定、SSRF 钉 IP、初始密码强制改密），挑两项口径已定整包：① §149「处置种子并发唯一约束 500」；② §149「账号变更无行锁」。无契约变更、无迁移、无规格变更。
+- **① 处置种子 advisory 锁**：`DispositionStateService.ensureSeeded` 先查后插无锁，新租户并发首访各判空各写种子，撞 `uq_in_disposition_state_code` 整事务 500（红测实锤 8 并发写出 28 态重复种子）。advisory 事务锁按租户串行化复查（同认领单/公告确认手法），输家等赢家提交后命中既有种子返回。
+- **② 账号变更行锁**：`OmsAccountRepository.findByTenantIdAndAccountLocked`（Locked 命名纳入行锁刷新切面），`OmsAccountService` 五处变更入口（停用/启用、改联系方式、重置密码、本人改密、仓库范围）统一经 `getAccountLocked` 锁账号行。此前停用与重置密码并发各读旧行整行回写，丢更新复活已停用账号（红测实锤 enabled 被回滚为 true）。
+- **登记不半修**：初始密码强制改密、SSRF 钉 IP、B16、400/404 统一、附件删除面、打单连接器、凭证保留期/保险真接线等 §149–§168 其余登记维持。
+- **测试**：TDD 先红后绿——红：`DeepSweep49Test` 2 例（8 并发首访 28 态、停用被并发重置复活）；转绿 2 例。全量分段跑毕（如实登记：fleex-app 整跑被运行时重启杀进程于 76 类/268 例全绿后，改 138 类清单四段 127+126+124+161 + 子包 3 类 10 例补齐，断言未弱化）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 56 / fleex-app 548 = **985 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 983+新增 2=985 对照）。
+- **未做与接续**：**QA 接**——新租户并发首访处置状态只种子一份、并发停用+重置不丢更新黑盒腿。无新增 TC-WP 编号，承接异常必有落点原则。
+- **落档证据**：本节 + `DispositionStateService.ensureSeeded`、`OmsAccountService.getAccountLocked`、`OmsAccountRepository.findByTenantIdAndAccountLocked` 注释（深挖四十九轮注记）+ 测试类注释，互引 §149、D0010。
+
+## 170. 深挖五十轮·后端：预警去重并发双落两面（2026-12-29，分支 feat/backend-deep-sweep50）
+
+- **选包理由**：盘点 §149–§169 登记未做项，剔除决策门控（B16 按钮权限扩围、400/404 契约破坏、打单连接器立项、凭证保留期/保险真接线待 Justin、附件删除面、FLAT/EXPIRED/PERCENT/利润跨币种等口径裁定、SSRF 钉 IP、初始密码强制改密），核查确认计价整表替换父行锁/同渠道挂载/附加费互斥已于 §149 接续轮次销项、PDA 扫码已仓定界，挑 §149「预警去重」两面整包：① 预警消息去重；② 余额预警去重。无契约变更、无迁移、无规格变更。
+- **① 预警消息 advisory 锁**：`WarningEvaluationService.evaluate` 去重先查后插无锁，并发同事实评估双双判无重复各落一条 PENDING，P0009 去重口径被竞态打破、群推送重复刷屏。advisory 事务锁按租户+规则+单据+条件串行化复查（同公告确认手法），输家等赢家提交后命中既有未处理消息跳过；已处理可再生成口径不变。
+- **② 余额预警 advisory 锁**：`BalanceWarningService.evaluate` 同形——并发评估同客户同币种双落未处理预警事件，防刷屏口径失效。advisory 事务锁按租户+客户+币种串行化复查后才落记录。
+- **登记不半修**：初始密码强制改密、SSRF 钉 IP、B16、400/404 统一、附件删除面、打单连接器、凭证保留期/保险真接线等 §149–§169 其余登记维持。
+- **测试**：TDD 先红后绿——红：`DeepSweep50Test` 2 例（8 并发同事实落 4 条消息、8 并发余额评估落 4 条未处理预警）；转绿 2 例，定向连带 WarningEvaluationTest 9 例全绿。全量分段跑毕：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 56 / fleex-app 550（142+155+120+133，142 个测试类清单四段）= **987 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 985+新增 2=987 对照）。
+- **未做与接续**：**QA 接**——并发同事实评估只落一条预警消息、并发余额评估只落一条未处理预警黑盒腿。无新增 TC-WP 编号，承接 P0009 与异常必有落点原则。
+- **落档证据**：本节 + `WarningEvaluationService.evaluate`、`BalanceWarningService.evaluate` 注释（深挖五十轮注记）+ 测试类注释，互引 §149、P0009。
+
+## 171. 深挖五十一轮·后端：平台假成功两面（库存无映射 + 写面信封 fail-open）（2026-12-29，分支 feat/backend-deep-sweep51）
+
+- **选包理由**：盘点 §149–§170 登记未做项，剔除决策门控（B16 按钮权限扩围、400/404 契约破坏、打单连接器立项、凭证保留期/保险真接线待 Justin、附件删除面、FLAT/EXPIRED/PERCENT/利润跨币种等口径裁定、SSRF 钉 IP、初始密码强制改密），核查确认 Shopify/TikTok/Temu 写面信封已 fail-closed（§146/§149 接续），挑 §149「库存推送假成功 + 适配器写面信封 fail-open」两面整包。无契约变更、无迁移、无规格变更。
+- **① 库存无映射明示 SKIPPED**：`PlatformSyncService.pushInventory` 启用同步但无 SKU/位置映射时整轮零回写，此前报 SUCCEEDED 并刷新 `lastInventorySyncAt`（且先取令牌，无令牌时整轮失败、异常落点 connection_id 空变 500，红测实锤）。现映射核查前置（取令牌前），缺映射明示 SKIPPED 带条数、不刷同步时间，同未启用同步口径；自动回写面 SKIPPED 出清口径不变。
+- **② 写面错误信封抛错**：Amazon 发货确认、Walmart 库存回写/发货确认、Shopline 库存回写/发货确认、eBay 发货确认此前忽略响应体，2xx 体内 errors/error 信封被当成功（假回写/假确认、无异常落点）。现解析响应，错误信封（数组/对象/文本非空）明示抛错入既有失败/重试/异常队列链；空体维持成功（204 合法）。
+- **登记不半修**：初始密码强制改密、SSRF 钉 IP、B16、400/404 统一、附件删除面、打单连接器、凭证保留期/保险真接线等 §149–§170 其余登记维持。
+- **测试**：TDD 先红后绿——红：`DeepSweep51Test` 1 例（无映射整轮失败 500）、`DeepSweep51WriteEnvelopeTest` 1 例（Amazon errors 信封未抛错）；转绿 2 例。全量分段跑毕：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 57 / fleex-app 551（141+158+113+139，143 个测试类清单四段）= **989 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 987+新增 2=989 对照）。
+- **未做与接续**：**QA 接**——无映射库存回写 SKIPPED 明示、写面 errors 信封失败落异常队列黑盒腿。无新增 TC-WP 编号，承接异常必有落点原则。
+- **落档证据**：本节 + `PlatformSyncService.pushInventory` 映射前置注释、四适配器 `assertNoWriteError`/发货确认 parse 注释（深挖五十一轮注记）+ 两测试类注释，互引 §149。
+
+## 172. 深挖五十二轮·后端：修复 D-141-01 平台授权成功路 backing 形状（2026-12-29，分支 feat/backend-deep-sweep52）
+
+- **来源**：QA141 黑盒发现存量缺陷 D-141-01——custom token 录入成功路（OAuth 授权回调同源）在真 PG 整事务失败：`setPlatformBackingStatus(ACTIVE)` 只填 approvedBy/approvedAt，backing 连接 `app_key`/`secret_cipher` 恒空，撞 `ck_int_connection_shape`（ACTIVE/SUSPENDED 须凭证+审核留痕成对）→ 400 数据完整性，连接停 PENDING_AUTHORIZATION。即平台授权成功路从未在真库跑通（集成测试 create-drop 无迁移 CHECK，同 D-112-01 类未暴露）。
+- **修复（不改约束、不加迁移）**：backing 首次转 ACTIVE 时签发不披露的内部凭证补齐形状——appKey 正常生成、secret 随机生成后只以 AES-GCM 密文落库，明文从不回显/审计，推单鉴权无人能签；重授权/换 token 不轮换；解绑转 DISABLED 保留凭证+审核，合约束第二种停用形态。未选「shape 约束为平台 backing 豁免」：形状不变量是防孤儿状态的护栏，豁免会让 ACTIVE 无凭证连接合法化。
+- **连带守卫**：backing（authType=OAUTH）生命周期归平台连接，不可经 ERP 连接面审核开通/轮换凭证/改状态（`assertNotPlatformBacking` 明示拒绝）——审核与轮换会签发可披露凭证使 backing 可冒充 ERP 源推单，改状态会与平台授权态脱节。
+- **测试**：TDD 先红后绿——红：`DeepSweep52Test` 1 例（custom token 录入后 backing app_key 为 null 实锤）；转绿 1 例，覆盖 custom token 录入/重录不轮换、OAuth 回调成功路、解绑 DISABLED 形状、backing 审核/轮换/改状态三守卫。全量分段跑毕（如实登记：fleex-app chunk03 被运行时重启杀进程，单段复跑补齐，断言未弱化）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 57 / fleex-app 552（141+116+140+155，144 个测试类清单四段）= **990 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 989+新增 1=990 对照）。
+- **未做与接续**：**QA 接**——R141-02 造景改回真实 custom token 录入路并补录入成功黑盒腿（QA141 报告原话）；backing 内部凭证不可披露/不可轮换黑盒腿可选。无新增 TC-WP 编号。
+- **落档证据**：本节 + `IntegrationConnectionService.setPlatformBackingStatus`/`assertNotPlatformBacking`/`createPlatformBacking` 注释（深挖五十二轮/D-141-01 注记）+ 测试类注释，互引 QA141 报告、D0017 B2。
+
+## 173. 深挖五十三轮·后端：放行建单步失败落点 + PDA 幂等并发串行化（2026-12-29，分支 feat/backend-deep-sweep53）
+
+- **选包理由**：盘点 §149–§172 登记未做项，剔除决策门控（B16 按钮权限扩围、400/404 契约破坏、打单连接器立项、凭证保留期/保险真接线待 Justin、附件删除面、FLAT/EXPIRED/PERCENT/利润跨币种口径、SSRF 钉 IP、退货计数差异落点形态、初始密码强制改密），核查确认预报池放行失败落点已齐、订单池提交步落点已齐，挑两项口径已定整包：① §149「放行建单步失败无落点」；② §149「PDA 幂等」。无契约变更、无迁移、无规格变更。
+- **① 建单步失败落 RELEASE_HELD + 异常队列**：`OrderPoolService.releaseInTx` 建出库单 savepoint 步失败此前只回原状态、无 holdReason、无异常落点（提交步与预报池均有，独建单步缺），运营无从发现放行受阻。现同提交步口径落 RELEASE_HELD「建单受阻: …」+ `RELEASE_BLOCKED` 接口异常（绑池单/仓库/责任人）。连带根因修复：停用仓守卫 `WarehouseService.assertWarehouseEnabled` 只读事务把外层标 rollback-only 使落点随提交回滚变 UnexpectedRollbackException，补 `noRollbackFor = BizException.class` 同 InPoolTx 口径。
+- **② PDA 幂等 advisory 串行化**：`PdaScanService.submit` 同 (deviceId, clientActionId) 先查后执行无锁，并发同键双执行且动作日志撞唯一约束变 500（红测实锤）。advisory 事务锁按租户+设备+clientActionId 串行化（同公告确认手法），外层锁事务只持锁、execute/日志仍各自 REQUIRES_NEW 独立提交，输家等赢家提交后命中既有回执 duplicate=true，日志只落一条。
+- **登记不半修**：初始密码强制改密、SSRF 钉 IP、B16、400/404 统一、附件删除面、打单连接器、凭证保留期/保险真接线等 §149–§172 其余登记维持。
+- **测试**：TDD 先红后绿——红：`DeepSweep53Test` 2 例（建单受阻回原状态无落点 1F、并发同键撞唯一约束 1E）；转绿途中抓 rollback-only 根因并修复。定向连带 PoolReleaseTxConcurrency/DeepSweep29AuthPda 全绿。全量分段跑毕（如实登记：并行负载耗时长，fleex-app chunk02 被运行时重启杀进程、/tmp 清单丢失后重建清单整段重跑，断言未弱化）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 57 / fleex-app 554（127+131+130+166，145 个测试类清单四段）= **992 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 990+新增 2=992 对照）。
+- **未做与接续**：**QA 接**——推单后停用仓放行建单受阻 RELEASE_HELD+异常队列、PDA 并发同 clientActionId 只执行一次黑盒腿。无新增 TC-WP 编号，承接异常必有落点原则。
+- **落档证据**：本节 + `OrderPoolService.releaseInTx` 建单步落点、`WarehouseService.assertWarehouseEnabled` noRollbackFor、`PdaScanService.submit/submitLocked` advisory 锁注释（深挖五十三轮注记）+ 测试类注释，互引 §149、异常必有落点原则。
+
+## 174. 深挖五十四轮·后端：计费单号碰撞销项（2026-12-29，分支 feat/backend-deep-sweep54）
+
+- **选包理由**：盘点 §149–§173 登记未做项，剔除决策门控（B16 按钮权限扩围、400/404 契约破坏、打单连接器立项、凭证保留期/保险真接线待 Justin、附件删除面、FLAT/EXPIRED/PERCENT/利润跨币种口径、SSRF 钉 IP、退货计数差异落点形态、初始密码强制改密），核查确认燃油追加重叠（深挖二十九父行锁）、单号序列首次创建竞态（深挖四十四）、outbox 双发（深挖三十一 lease-CAS）、充值幂等键（深挖三）均已销项，挑 §149「单号碰撞重试」整包：充值 RC/账单 BL/通用费用 GF 三处单号此前时间戳+4 位随机数，是全仓仅剩随机单号面。无契约变更、无迁移、无规格变更（单号格式前缀+时间戳不变、后缀 4 位随机改 6 位序列）。
+- **修复**：三服务注入 `SequenceAllocator`（advisory 事务锁+计数行，同入/出库/工单口径），序列名 RECHARGE/BILL/GENERIC_FEE 按租户分配，后缀 `%06d`。同秒并发单号恒异，不再撞 `(tenant_id, doc_no)` 唯一约束整事务 500。
+- **登记不半修**：初始密码强制改密、SSRF 钉 IP、B16、400/404 统一、附件删除面、打单连接器、凭证保留期/保险真接线等 §149–§173 其余登记维持。
+- **测试**：TDD 先红后绿——红：`DeepSweep54Test` 2 例（120 并发充值单号撞 1、119/120 异）；转绿 2/2。全量分段跑毕（并行负载耗时长，如实登记）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 57 / fleex-app 556（141+118+140+157，146 个测试类四段）= **994 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 992+新增 2=994 对照）。
+- **未做与接续**：**QA 接**——并发充值/通用费用提交单号恒异黑盒腿。无新增 TC-WP 编号。
+- **落档证据**：本节 + `RechargeService.submit`、`BillService` 建单、`GenericFeeRecordService.create` 单号序列注释（深挖五十四轮注记）+ 测试类注释，互引 §149。
+
+## 175. 深挖五十五轮·后端：配置类 upsert 首创并发串行化（2026-12-29，分支 feat/backend-deep-sweep55）
+
+- **选包理由**：盘点 §149–§174 登记未做项，剔除决策门控（B16 按钮权限扩围、400/404 契约破坏、打单连接器立项、凭证保留期/保险真接线待 Justin、附件删除面、FLAT/EXPIRED/PERCENT/利润跨币种口径、SSRF 钉 IP、退货计数差异落点形态、初始密码强制改密），核查确认方案挂载面已父行锁（深挖二十九）、单号/种子首创已 advisory 锁（§164/§169），挑同形态残余整包：配置类 upsert「先查后插」首创无行可锁。无契约变更、无迁移、无规格变更。
+- **修复**：新增共享 `AdvisoryLock`（fleex-common，pg_advisory_xact_lock 按业务键），八面首创串行化——计费设置（租户）、看板配置（租户+端+账号）、授信行（租户+客户+币种）、入库仓设置（租户+仓）、选仓配置（租户+客户）、承运商 zone 行（租户+仓+承运商+邮编段）、汇率（租户+币对）、品牌设置（租户）。输家等赢家提交后复查命中既有行更新，不再撞唯一约束整事务 500。
+- **登记不半修**：初始密码强制改密、SSRF 钉 IP、B16、400/404 统一、附件删除面、打单连接器、凭证保留期/保险真接线等 §149–§174 其余登记维持。
+- **测试**：TDD 先红后绿——红：`DeepSweep55Test` 3 例（8 并发首存计费设置/看板/授信全撞唯一约束）；转绿 3/3。全量分段跑毕（并行负载耗时长，如实登记）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 57 / fleex-app 559（134+123+129+163+子包 7+子目录 3，147 个测试类清单）= **997 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 994+新增 3=997 对照）。
+- **未做与接续**：**QA 接**——新租户并发首存计费设置/看板/授信不 500 黑盒腿。无新增 TC-WP 编号。
+- **落档证据**：本节 + `AdvisoryLock` 与八服务 upsert 锁注释（深挖五十五轮注记）+ 测试类注释，互引 §149/§164/§169。
+
+## 176. 深挖五十六轮·后端：预警推送陈旧回写 + PDA 任务饿死（2026-12-29，分支 feat/backend-deep-sweep56）
+
+- **选包理由**：盘点 §149–§175 登记未做项，剔除决策门控（B16 按钮权限扩围、400/404 契约破坏、打单连接器立项、凭证保留期/保险真接线待 Justin、附件删除面、FLAT/EXPIRED/PERCENT/利润跨币种口径、SSRF 钉 IP、退货计数差异落点形态、初始密码强制改密、OpenAPI 签名绑路径契约升版），核查确认延时规则直通/到期复检已由 §150（applyDueRules Locked 复检）/§151（MatchContext 快照条件复检）/§152（动作快照）销项不重做，挑两项口径已定整包：① §149「预警推送陈旧回写」；② §149「PDA 任务饿死」。无契约变更、无迁移、无规格变更。
+- **① 预警推送条件回写**：`WarningPushService.pushPendingForRule` 此前发送前读入规则/消息快照、HTTP 发送后整实体 save 回写，发送窗口内运营标记已处理会被覆盖回 PENDING（处理人/时刻一并丢失）、规则改名/停用会被陈旧快照复活。现回写一律条件单字段更新——消息 `WarningMessageRepository.updatePushOutcome` 只动 push_status/push_error/pushed_at 且仅当仍为 PENDING（他实例已回写落空不重复覆盖，成功计数只认实际迁移行数），规则 `WarningRuleRepository.updateLastPushAt` 单字段单调更新（不回拨限流门控）。成功/失败两路同口径。登记妥协：多实例并发仍可能双发同一聚合（JVM 内 ruleLocks 不跨实例、claim 需 SENDING 态+迁移），围栏只防覆盖不防重复调用，随 SENDING 迁移窗口整包。
+- **② PDA 任务最老优先**：`PdaScanService.nextTasks` 此前按收货→上架→拣货类型拼接后截断 cap，收货积压达 cap 时上架/拣货永不入列（饿死）。现三类任务全局按创建时间最老优先（nullsLast）再截断，任何任务随队列出清终入列、新单不插队。登记：三类全量加载后内存排序未改（分页下推随任务量真实增长另包）。
+- **登记不半修**：初始密码强制改密、SSRF 钉 IP、B16、400/404 统一、附件删除面、打单连接器、凭证保留期/保险真接线、预警 SENDING claim 迁移等 §149–§175 其余登记维持。
+- **测试**：TDD 先红后绿——红：`DeepSweep56Test` 3 例（发送窗口内已处理被覆盖回 PENDING 成功/失败两路、老波次被新收货饿死）；转绿 3/3，定向连带 DeepSweep47/WarningEvaluation 14 例全绿。全量分段跑毕（如实登记：fleex-app 四段首跑被运行时重启杀于 chunk00、重建清单逐段重跑，断言未弱化）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 57 / fleex-app 562（149+113+139+161，147 个测试类清单四段）= **1000 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 997+新增 3=1000 对照）。
+- **未做与接续**：**QA 接**——预警发送中标记已处理/停用规则不被覆盖、PDA 老拣货任务不被收货积压饿死黑盒腿。无新增 TC-WP 编号，承接 §149 与异常必有落点原则。
+- **落档证据**：本节 + `WarningPushService.pushPendingForRule`、`WarningMessageRepository.updatePushOutcome`、`WarningRuleRepository.updateLastPushAt`、`PdaScanService.nextTasks` 注释（深挖五十六轮注记）+ 测试类注释，互引 §149/§150/§151/§152。
+
+## 177. 深挖五十七轮·后端：主数据/账号唯一约束并发撞库翻译（2026-12-29，分支 feat/backend-deep-sweep57）
+
+- **选包理由**：盘点 §149–§176 登记未做项，剔除决策门控（B16 按钮权限扩围、400/404 契约破坏、打单连接器立项、凭证保留期/保险真接线待 Justin、附件删除面、FLAT/EXPIRED/PERCENT/利润跨币种口径、SSRF 钉 IP、退货计数差异落点形态、初始密码强制改密、OpenAPI 签名绑路径、预警 SENDING claim 迁移），核查确认 §149 登记项其余均已由深挖二十九至五十六轮销项或属既定口径，挑完整性兜底翻译残面整包：第十九支只翻译 6 条约束，主数据/账号面 18 条用户面唯一约束并发撞库只回通用 400。无契约变更、无迁移、无规格变更。
+- **修复**：`GlobalExceptionHandler` 新增 `DUPLICATE_CONSTRAINT_MESSAGES` 映射（仓/库区/库位/产品 SKU/箱条码/客户代码/OMS 管理员/物流商/渠道/员工账号/角色名/OMS 账号与角色/租户/来源/处置状态/平台店铺/店铺登记 18 条，约束名与迁移逐字核对），并发竞态漏网撞库同服务层查重口径回 409 `DUPLICATE_CODE` 业务文案；`KNOWN_CONSTRAINTS` 并入映射键集，PG 驱动消息检索路径同覆盖。不回 500、不泄露约束名/SQL，未知约束通用兜底不变。
+- **登记不半修**：初始密码强制改密、SSRF 钉 IP、B16、400/404 统一、附件删除面、打单连接器、凭证保留期/保险真接线、预警 SENDING claim 迁移等 §149–§176 其余登记维持。
+- **测试**：TDD 先红后绿——红：`DeepSweep57Test` 2 例全红（18 约束回通用 400、驱动消息路径不识别）；转绿 2/2，定向连带 DataIntegrityTranslationTest 10 例全绿。全量分段跑毕（如实登记：非 app 模块一轮 + fleex-app 149 类清单四段，并行负载耗时长，断言未弱化）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 57 / fleex-app 564（146+116+141+161）= **1002 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1000+新增 2=1002 对照）。
+- **未做与接续**：**QA 接**——并发同编码创建仓/SKU/员工账号回 409 DUPLICATE_CODE 明示黑盒腿。无新增 TC-WP 编号，承接 §149 与异常必有落点原则。
+- **落档证据**：本节 + `GlobalExceptionHandler.translateIntegrity/DUPLICATE_CONSTRAINT_MESSAGES/KNOWN_CONSTRAINTS` 注释（深挖五十七轮注记）+ 测试类注释，互引 §149。
+
+## 178. 深挖五十八轮·后端：预警推送 SENDING claim + PDA 任务分页下推（2026-12-29，分支 feat/backend-deep-sweep58）
+
+- **选包理由**：盘点 §149–§177 登记未做项，剔除决策门控（B16 按钮权限扩围、400/404 契约破坏、打单连接器立项、凭证保留期/保险真接线待 Justin、附件删除面、FLAT/EXPIRED/PERCENT/利润跨币种口径、SSRF 钉 IP、退货计数差异落点形态、初始密码强制改密、OpenAPI 签名绑路径），核查确认 §149 登记项其余均已销项或属既定口径，挑 §176 两处登记妥协整包：① 预警推送多实例双发（条件回写只防覆盖不防重复调用）；② PDA nextTasks 全量加载内存排序。无契约变更（pushStatus 新增 SENDING 值为既有自由字符串面，前端呈现接续登记）、无规格变更；迁移草案第五十二支 `V20261229180000__add_warning_push_claim.sql` 待 Infra 定版。
+- **① SENDING claim**：`WarningMessage.PushStatus` 增 SENDING + `push_claimed_at` 认领时刻列。`WarningPushService.pushPendingForRule` 发送前逐条条件认领（PENDING 或认领过期陈旧 SENDING → SENDING+认领时刻，租约 300 秒），只有认领赢家发送、输家整批不发；结果回写围栏为本实例认领时刻（认领被回收的行落空不覆盖）；`flushPending` 候选含陈旧 SENDING，发送实例崩溃留下的认领经冲刷回收重发不永久卡死，未过期认领不被抢。认领时刻截微秒与 DB timestamp(6) 同精度保围栏等值命中。
+- **② PDA 分页下推**：三类任务仓储层按创建时间升序限量取最老 cap 条（收货/拣货派生查询 Pageable、上架 join 查询 `findPendingByWarehouseOldestFirst` 同原口径），全局最老 cap 必在各类最老 cap 内，深挖五十六轮最老优先口径不变；不再全量加载与逐入库单 N+1 派生。
+- **登记不半修**：初始密码强制改密、SSRF 钉 IP、B16、400/404 统一、附件删除面、打单连接器、凭证保留期/保险真接线、SENDING 前端状态呈现等 §149–§177 其余登记维持。
+- **测试**：TDD 先红后绿——红：`DeepSweep58Test` 编译红（PushStatus.SENDING 不存在）；转绿 3/3（双实例并发冲刷只发一次、陈旧 SENDING 回收重发且新鲜认领不被抢、积压下最老上架任务先入列），定向连带 DeepSweep47/56/WarningEvaluation 14 例全绿。全量分段跑毕（如实登记：并行负载耗时长，fleex-app 分段首跑被运行时重启杀进程、/tmp 清单丢失后重建逐段重跑，断言未弱化）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 57 / fleex-app 567（146+119+136+166，150 个测试类清单四段）= **1005 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1002+新增 3=1005 对照）。
+- **未做与接续**：**Infra 接**——迁移 52 定版（空链/存量升级/探针）；**Frontend 接**——pushStatus SENDING 呈现；**QA 接**——双实例并发冲刷只发一次、陈旧认领回收、PDA 积压最老优先黑盒腿。无新增 TC-WP 编号，承接 §149/§176 与异常必有落点原则。
+- **落档证据**：本节 + 迁移草案头注 + `WarningMessage` SENDING/pushClaimedAt、`WarningMessageRepository.findClaimableForPush/claimForPush/updatePushOutcome/findRuleIdsWithClaimablePush`、`WarningPushService` 认领流、三仓储最老限量查询与 `PdaScanService.nextTasks` 注释（深挖五十八轮注记）+ 测试类注释，互引 §149/§176。
+
+## 179. 深挖五十九轮·后端：领星对接连接器骨架（2026-12-30，分支 deep/round59）
+
+- **选包理由**：Justin 2026-12-29 授权真实数据同步测试并将提供实操账号，依《领星数据获取与同步研究-20261229》先行骨架：官方 OMS API v1 客户级通道，不走页面抓取，cookie/凭证不提取。无契约变更、无迁移、无规格变更。
+- **实现**（`fleex-integration-adapters/.../adapters/lingxing/`）：`LingxingSigner` HMAC-SHA256（appSecret+path+字典序名值拼接+appSecret，data 内不排序）；`LingxingCredentialStore` 复用 CredentialCipher AES-256-GCM 加密存储、视图/toString 永不回显 secret；`LingxingOmsClient` 只读拉取出库详情/分页，请求体 appKey/reqTime/data/sign 不含明文 secret，响应宽容解析，映射订单池 PushOrderCommand，identity key=`LINGXING:<出库单号>`（缺失回落参考单号）幂等；`SimulatedLingxingTransport` 报文级模拟器 dummy 数据。写接口不对生产租户调用。
+- **登记待核实**：OMS v1 签名细节与出库分页列表接口路径（暂占位 outboundOrder/page）待实操账号 apidoc/验签工具核实；字段全集待真实单核对；真实 HttpTransport 与同步调度未接（凭证经安全填写入保险库后整包）。
+- **测试**：TDD 先红后绿——红：`LingxingConnectorTest` 编译红；转绿 5/5（签名确定性/参数序无关、凭证加密不回显、模拟详情映射+identity、分页映射、API 错误不泄 secret）。全量分段跑毕（如实登记：整轮被运行时重启杀于 fleex-app 中段，按 surefire 清单补跑剩余类+子包 3 类，断言未弱化）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 62 / fleex-app 567 = **1010 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1005+新增 5=1010 对照）。
+- **未做与接续**：实操账号到手后验签跑通、核列表接口与字段、接真实传输与增量同步调度、费用同单对照。**QA 接**——模拟器报文映射与 identity 幂等黑盒腿。
+- **落档证据**：本节 + lingxing 包各文件注释（研究文档互引）+ 测试类注释。
+
+## 180. 深挖六十轮·后端：QA149 两缺陷修复（2026-12-30，分支 deep/round60）
+
+- **选包理由**：QA149 黑盒登记 D-149-01/02（均领星连接器骨架面，§179）。无契约变更、无迁移、无规格变更。
+- **D-149-01 身份键 null 碰撞**：出库单号与参考单号皆缺失（含空白）时 `mapOrder` 不再产出 `LINGXING:null` 同键，抛 `LingxingMappingException` 明示拒绝；分页新增 `fetchOrderPageResult`（commands/rejections 分开）与 `RejectedOrder(index, reason)`，拒绝项经构造注入 `exceptionSink` 逐条落异常队列（同步调用方绑连接落 `int_exception` VALIDATION_FAILED，守「异常必有落点」）；无 sink 时 `fetchOrderPage` 整页明示拒绝，绝不静默吞单。真实同步调度未接，sink 接线随实操账号整包（§179 登记不变）。
+- **D-149-02 错误信息泄 secret**：`call()` 服务端 message 与传输异常 message 透传前经 `redact()` 将 appSecret 替换为 `***`；异常不挂 cause，防 cause message 回显入日志（纵深防御）。
+- **测试**：TDD 先红后绿——红：`LingxingDeep60Test` 6 例编译红；转绿 6/6，定向连带 LingxingConnectorTest/Qa149 15/15。全量分段跑毕（如实登记：fleex-app chunk01 被 OOM 杀于 ExchangeRateEndpointsTest、单跑 9/9 补齐；chunk03b 被运行时重启杀于 6/18 类、重启后拉起 clamd 补跑剩余 12 类 68/68，断言未弱化）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 72 / fleex-app 567（134+127+130+166+子包 10，150 类）= **1020 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1014+新增 6=1020 对照）。
+- **未做与接续**：**QA 接**——无号单拒绝落队列、服务端回显 secret 脱敏黑盒腿。无新增 TC-WP 编号，承接 §179 与异常必有落点原则。
+- **落档证据**：本节 + `LingxingOmsClient.mapOrder/fetchOrderPageResult/redact`、`LingxingTransport.LingxingMappingException` 注释（深挖六十轮注记）+ 测试类注释，互引 §179/QA149。
+
+## 181. 深挖六十四轮·后端：领星真实 HttpTransport + 增量同步调度骨架（2026-12-30，分支 deep/round64）
+
+- **选包理由**：承接 §179/§180 登记「真实 HttpTransport 与同步调度未接」，Justin 将提供实操账号，先把传输与调度骨架整包落地，凭证到位即可验签开开关。无契约变更、无迁移、无规格变更；不接真实账号、不冒充已联通。
+- **① HttpLingxingTransport**（adapters/lingxing）：JDK HttpClient 薄封装 Sender 注入点（生产直连 NO_PROXY 不继承环境代理、HTTP/1.1、连接 5s/请求 30s 超时）；429/5xx/IO 指数退避重试 3 次（只读拉取幂等），其余 4xx 不重试；错误信息只含状态码/异常类型，永不回显请求体/响应体/header（D-149-02 纵深）。环境拦截 Java 直连 TCP，测试以假 Sender 测重试/退避/脱敏逻辑，JDK Sender 真实联通待实操账号。
+- **② LingxingSyncService**：时间窗分页拉单入订单池（client 新增 startTime/endTime 秒级参数，字段名待 apidoc 核实登记）；主开关默认关（SKIPPED_DISABLED）、无凭证明示跳过不抛错（SKIPPED_NO_CREDENTIALS）；窗内 identity 去重、跨窗靠订单池双键幂等；拒绝单据与页上限截断经 exceptionSink 落异常（异常必有落点），截断不静默。
+- **③ 调度接线 LingxingSyncJob**（fleex-app）：调度主开关 fleex.scheduling.enabled（默认关）+ 子开关 fleex.lingxing.sync.enabled（默认关）双关，每 15 分钟 30 分钟时间窗；凭证 fleex.lingxing.app-key/app-secret 部署注入（保险库→环境，application.yml 明示默认空），缺失/未开通 LINGXING 连接明示跳过只记 info；入池走 OrderPoolService.push，exceptionSink 经 IntegrationSupportService.raiseIndependent 落 int_exception（绑连接、责任人 scheduler、同因去重不刷屏）；单租户失败隔离，日志 message 已脱敏。多客户逐连接同步登记接续（当前取首个 LINGXING 连接）。
+- **测试**：TDD 先红后绿——红：LingxingDeep64Test 编译红；转绿 8/8（5xx 退避重试成功、4xx 不重试且不回显体、429 重试耗尽、IO 重试、开关关跳过、无凭证跳过、时间窗分页入池+去重+拒绝落 sink+请求体无明文 secret、页上限截断落异常），定向连带 Lingxing* 27/27。全量分段跑毕（断言未弱化）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 84 / fleex-app 567（130+131+138+168，150 类四段）= **1032 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1024+新增 8=1032 对照）。
+- **未做与接续**：实操账号到手后验签跑通、核分页路径与 startTime/endTime 字段名、开子开关真实同步、费用同单对照、多客户逐连接。**QA 接**——开关双关/无凭证跳过、拒绝落 int_exception、截断落异常黑盒腿。无新增 TC-WP 编号，承接 §179/§180 与异常必有落点原则。
+- **落档证据**：本节 + `HttpLingxingTransport/LingxingSyncService/LingxingSyncJob` 类注释 + application.yml lingxing 段注释 + 测试类注释，互引 §179/§180。

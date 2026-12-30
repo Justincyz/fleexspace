@@ -1,5 +1,8 @@
 package com.fleexspace.billing.service;
 
+import com.fleexspace.common.jpa.AdvisoryLock;
+import org.springframework.beans.factory.annotation.Autowired;
+
 import com.fleexspace.billing.domain.BillingSettings;
 import com.fleexspace.billing.repo.BillingSettingsRepository;
 import org.springframework.stereotype.Service;
@@ -14,6 +17,8 @@ import java.util.Set;
  */
 @Service
 public class BillingSettingsService {
+
+    @Autowired AdvisoryLock advisoryLock;
 
     private final BillingSettingsRepository settingsRepository;
 
@@ -32,6 +37,7 @@ public class BillingSettingsService {
 
     @Transactional
     public BillingSettings updatePreCharge(Long tenantId, boolean enabled, Set<Long> customerIds, String operator) {
+        advisoryLock.lock("billing-settings:" + tenantId); // 深挖五十五：首创串行化
         BillingSettings settings = settingsRepository.findByTenantId(tenantId).stream().findFirst()
                 .orElseGet(BillingSettings::new);
         settings.setTenantId(tenantId);

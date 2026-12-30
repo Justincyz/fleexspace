@@ -7,6 +7,7 @@ import com.fleexspace.billing.freight.repo.FreightRepository;
 import com.fleexspace.billing.freight.repo.FreightTemplateRepository;
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.platform.service.AuditService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -42,13 +43,16 @@ public class BandImportService {
     private final FreightBandRepository bandRepository;
     private final FreightRepository freightRepository;
     private final FreightTemplateRepository templateRepository;
+    private final AuditService auditService;
 
     public BandImportService(FreightBandRepository bandRepository,
                              FreightRepository freightRepository,
-                             FreightTemplateRepository templateRepository) {
+                             FreightTemplateRepository templateRepository,
+                             AuditService auditService) {
         this.bandRepository = bandRepository;
         this.freightRepository = freightRepository;
         this.templateRepository = templateRepository;
+        this.auditService = auditService;
     }
 
     /** 原始结束重量换算到目标单位（未定标）。 */
@@ -156,6 +160,10 @@ public class BandImportService {
         // 使旧段表先落删，再插入新段表；约束与整批事务原子性均不变。
         bandRepository.flush();
         bandRepository.saveAll(toWrite);
+        // 深挖四十八轮（§149 计价配置审计缺口销项）：段表整表覆盖此前零审计。
+        auditService.record(tenantId, "EMPLOYEE", operator, "FREIGHT_BANDS_IMPORTED",
+                ownerType.name(), String.valueOf(ownerId),
+                "rows=" + distinctEnds.size() + " bands=" + toWrite.size());
         return new ImportResult(distinctEnds.size(), toWrite.size());
     }
 }

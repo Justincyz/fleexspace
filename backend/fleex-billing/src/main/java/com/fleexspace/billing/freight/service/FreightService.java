@@ -242,6 +242,9 @@ public class FreightService {
         }
         freight.setUpdatedBy(operator);
         freightRepository.save(freight);
+        // 深挖四十八轮（§149 计价配置审计缺口销项）：分区行整表替换此前零审计。
+        auditService.record(tenantId, "EMPLOYEE", operator, "FREIGHT_ZONE_ROWS_REPLACED",
+                "Freight", String.valueOf(freightId), "rows=" + rows.size());
         return outcome(freight);
     }
 
@@ -329,6 +332,10 @@ public class FreightService {
                 FreightBand.OwnerType.FREIGHT, freightId, operator);
         copyParams(tenantId, FreightBand.OwnerType.TEMPLATE, template.getId(),
                 FreightBand.OwnerType.FREIGHT, freightId, operator);
+        // 深挖四十八轮（§149 计价配置审计缺口销项）：模板整体覆盖此前零审计。
+        auditService.record(tenantId, "EMPLOYEE", operator, "FREIGHT_SYNCED_FROM_TEMPLATE",
+                "Freight", String.valueOf(freightId),
+                "templateId=" + template.getId());
         return outcome(freight);
     }
 

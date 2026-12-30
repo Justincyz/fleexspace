@@ -336,11 +336,11 @@ public class EbayPlatformAdapter implements PlatformCanonical.PlatformAdapter {
             body.put("shippingCarrierCode", confirmation.carrierName());
         }
         body.put("trackingNumber", confirmation.trackingNo());
-        transport.request("POST",
+        assertNoWriteError(transport.request("POST",
                 apiHost + "/sell/fulfillment/v1/order/"
                         + enc(confirmation.platformOrderId()) + "/shipping_fulfillment",
                 Map.of("Authorization", "Bearer " + accessToken),
-                writeJson(body), "application/json");
+                writeJson(body), "application/json"), "发货确认");
     }
 
     // ------------------------------------------------------------ 解析
@@ -389,6 +389,30 @@ public class EbayPlatformAdapter implements PlatformCanonical.PlatformAdapter {
             throw new PlatformCanonical.PlatformNotConfiguredException(
                     "eBay 应用凭证未配置（FLEEX_EBAY_CLIENT_ID/CLIENT_SECRET/REDIRECT_URI），"
                             + "完成 Developers Program 注册后注入，未联通不冒充已联通");
+        }
+    }
+
+
+    /** 深挖五十一轮（§149 写面信封 fail-open 销项）：2xx 体内
+     * errors/error 信封此前忽略假成功；空体维持成功（204 合法）。 */
+    private void assertNoWriteError(String response, String action) {
+        if (response == null || response.isBlank()) {
+            return;
+        }
+        JsonNode root;
+        try {
+            root = mapper.readTree(response);
+        } catch (Exception e) {
+            throw new EbayTransport.EbayApiException("eBay " + action + " 响应解析失败: " + e.getMessage());
+        }
+        for (String key : java.util.List.of("errors", "error")) {
+            JsonNode node = root.path(key);
+            boolean present = (node.isArray() || node.isObject()) ? !node.isEmpty()
+                    : node.isTextual() && !node.asText().isBlank();
+            if (present) {
+                throw new EbayTransport.EbayApiException("eBay " + action + " 被拒: "
+                        + truncate(node.toString()));
+            }
         }
     }
 

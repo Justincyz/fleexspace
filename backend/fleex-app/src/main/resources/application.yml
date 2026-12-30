@@ -51,6 +51,18 @@ fleex:
     core-pool-size: ${FLEEX_ASYNC_CORE_POOL_SIZE:2}
     max-pool-size: ${FLEEX_ASYNC_MAX_POOL_SIZE:4}
     queue-capacity: ${FLEEX_ASYNC_QUEUE_CAPACITY:100}
+  # 深挖六十四轮：领星增量同步骨架，子开关默认关；凭证部署注入（保险库→环境），
+  # 缺失明示跳过。实操账号验签核实前不得开启。
+  lingxing:
+    base-url: ${FLEEX_LINGXING_BASE_URL:https://api.xlwms.com}
+    app-key: ${FLEEX_LINGXING_APP_KEY:}
+    app-secret: ${FLEEX_LINGXING_APP_SECRET:}
+    sync:
+      enabled: ${FLEEX_LINGXING_SYNC_ENABLED:false}
+      cron: "0 */15 * * * *"
+      window-minutes: 30
+      page-size: 100
+      max-pages: 50
   scheduling:
     enabled: ${FLEEX_SCHEDULING_ENABLED:false}
     jobs:

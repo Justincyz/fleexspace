@@ -11,6 +11,7 @@ import com.fleexspace.inbound.repo.FeeDocumentRepository;
 import com.fleexspace.inbound.repo.InboundOrderRepository;
 import com.fleexspace.inbound.repo.ReturnOrderRepository;
 import com.fleexspace.masterdata.repo.CustomerRepository;
+import com.fleexspace.masterdata.service.SequenceAllocator;
 import com.fleexspace.outbound.repo.OutboundOrderRepository;
 import com.fleexspace.platform.service.AuditService;
 import org.springframework.stereotype.Service;
@@ -49,6 +50,7 @@ public class GenericFeeRecordService {
     private final FeeDocumentRepository feeDocumentRepository;
     private final BillRepository billRepository;
     private final AuditService auditService;
+    private final SequenceAllocator sequenceAllocator;
 
     public GenericFeeRecordService(GenericFeeRecordRepository repository,
                                    CustomerRepository customerRepository,
@@ -57,7 +59,8 @@ public class GenericFeeRecordService {
                                    ReturnOrderRepository returnOrderRepository,
                                    FeeDocumentRepository feeDocumentRepository,
                                    BillRepository billRepository,
-                                   AuditService auditService) {
+                                   AuditService auditService,
+                                   SequenceAllocator sequenceAllocator) {
         this.repository = repository;
         this.customerRepository = customerRepository;
         this.inboundOrderRepository = inboundOrderRepository;
@@ -66,6 +69,7 @@ public class GenericFeeRecordService {
         this.feeDocumentRepository = feeDocumentRepository;
         this.billRepository = billRepository;
         this.auditService = auditService;
+        this.sequenceAllocator = sequenceAllocator;
     }
 
     public record CreateCommand(Long customerId, BigDecimal amount, String currency, String remark,
@@ -98,8 +102,9 @@ public class GenericFeeRecordService {
         }
         GenericFeeRecord record = new GenericFeeRecord();
         record.setTenantId(tenantId);
+        // 深挖五十四轮（§149 单号碰撞销项）：同 RechargeService，改序列分配。
         record.setDocNo("GF" + LocalDateTime.now().format(TS)
-                + String.format("%04d", (int) (Math.random() * 10000)));
+                + String.format("%06d", sequenceAllocator.next(tenantId, "GENERIC_FEE")));
         record.setCustomerId(cmd.customerId());
         record.setAmount(amount);
         record.setCurrency(currency);

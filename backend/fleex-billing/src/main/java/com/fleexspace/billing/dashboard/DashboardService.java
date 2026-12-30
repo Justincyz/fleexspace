@@ -1,5 +1,8 @@
 package com.fleexspace.billing.dashboard;
 
+import com.fleexspace.common.jpa.AdvisoryLock;
+import org.springframework.beans.factory.annotation.Autowired;
+
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fleexspace.billing.dashboard.DashboardFieldCatalog.End;
@@ -49,6 +52,8 @@ import java.util.TreeMap;
  */
 @Service
 public class DashboardService {
+
+    @Autowired AdvisoryLock advisoryLock;
 
     public record ConfigItem(String key, boolean visible, int sortOrder,
                              Map<String, Object> params) {
@@ -142,6 +147,7 @@ public class DashboardService {
                     item.params() == null ? Map.of() : item.params()));
         }
         normalized.sort(Comparator.comparingInt(ConfigItem::sortOrder));
+        advisoryLock.lock("dashboard-config:" + tenantId + ":" + end.name() + ":" + ownerKey); // 深挖五十五
         DashboardConfig saved = configRepository
                 .findByTenantIdAndEndCodeAndOwnerKey(tenantId, end.name(), ownerKey)
                 .orElseGet(() -> {

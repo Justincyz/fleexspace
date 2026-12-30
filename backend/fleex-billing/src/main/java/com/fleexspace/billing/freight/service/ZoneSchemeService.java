@@ -7,6 +7,7 @@ import com.fleexspace.billing.freight.repo.ZoneRowRepository;
 import com.fleexspace.billing.freight.repo.ZoneSchemeRepository;
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
+import com.fleexspace.platform.service.AuditService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -51,10 +52,13 @@ public class ZoneSchemeService {
 
     private final ZoneSchemeRepository schemeRepository;
     private final ZoneRowRepository rowRepository;
+    private final AuditService auditService;
 
-    public ZoneSchemeService(ZoneSchemeRepository schemeRepository, ZoneRowRepository rowRepository) {
+    public ZoneSchemeService(ZoneSchemeRepository schemeRepository, ZoneRowRepository rowRepository,
+                             AuditService auditService) {
         this.schemeRepository = schemeRepository;
         this.rowRepository = rowRepository;
+        this.auditService = auditService;
     }
 
     @Transactional
@@ -96,6 +100,10 @@ public class ZoneSchemeService {
             applyInput(row, input, warnings);
             rowRepository.save(row);
         }
+        // 深挖四十八轮（§149 计价配置审计缺口销项）：整表替换分区行此前零审计。
+        auditService.record(tenantId, "EMPLOYEE", operator, "ZONE_SCHEME_SAVED",
+                "ZoneScheme", String.valueOf(scheme.getId()),
+                "name=" + scheme.getName() + " country=" + country + " rows=" + rows.size());
         return new SaveResult(scheme, warnings);
     }
 

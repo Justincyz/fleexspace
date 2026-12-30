@@ -74,6 +74,9 @@ public class PdaScanService {
     private final WarehouseRepository warehouseRepository;
     private final TransactionTemplate requiresNewTx;
 
+    @jakarta.persistence.PersistenceContext
+    private jakarta.persistence.EntityManager entityManager;
+
     public PdaScanService(PdaScanActionRepository actionRepository,
                           ArrivalScanService arrivalScanService, InboundService inboundService,
                           PutawayService putawayService, ReviewService reviewService,
@@ -170,6 +173,22 @@ public class PdaScanService {
      * 变 500 且日志丢失——「每扫必有三态回执」不成立。batchSync 逐条复用本编排。
      */
     public Receipt submit(Long tenantId, PdaDevice device, String employeeAccount, ActionCommand cmd) {
+        // 深挖五十三轮幂等串行化：advisory 事务锁按租户+设备+clientActionId
+        // 串行化先查后执行——此前并发同键双双判无既有、双执行且日志撞
+        // 唯一约束变 500。外层锁事务只持锁，execute/日志仍各自 REQUIRES_NEW
+        // 独立提交，输家等赢家外层提交后命中既有回执 duplicate。
+        return requiresNewTx.execute(status -> {
+            entityManager.createNativeQuery(
+                            "select pg_advisory_xact_lock(hashtextextended(:k, 0))")
+                    .setParameter("k", "pda-scan:" + tenantId + ":" + device.getId()
+                            + ":" + cmd.clientActionId())
+                    .getSingleResult();
+            return submitLocked(tenantId, device, employeeAccount, cmd);
+        });
+    }
+
+    private Receipt submitLocked(Long tenantId, PdaDevice device, String employeeAccount,
+                                 ActionCommand cmd) {
         var prior = actionRepository.findByTenantIdAndDeviceIdAndClientActionId(
                 tenantId, device.getId(), cmd.clientActionId());
         if (prior.isPresent()) {
@@ -299,29 +318,40 @@ public class PdaScanService {
     @Transactional(readOnly = true)
     public List<TaskItem> nextTasks(Long tenantId, Long warehouseId, int limit) {
         int cap = Math.max(1, Math.min(limit, 200));
+        // 深挖五十八轮（§176 登记接续）：分页下推——每类按创建时间升序只取
+        // 最老 cap 条（全局最老 cap 必在各类最老 cap 之内），积压再大也不
+        // 全量加载/N+1 派生；深挖五十六轮全局最老优先口径不变。
+        var page = org.springframework.data.domain.PageRequest.of(0, cap);
         List<TaskItem> tasks = new ArrayList<>();
-        for (InboundOrder o : inboundOrderRepository.findByTenantIdAndWarehouseIdAndStatusIn(
-                tenantId, warehouseId,
-                List.of(InboundOrder.Status.SUBMITTED, InboundOrder.Status.RECEIVING))) {
+        for (InboundOrder o : inboundOrderRepository
+                .findByTenantIdAndWarehouseIdAndStatusInOrderByCreatedAtAscIdAsc(
+                        tenantId, warehouseId,
+                        List.of(InboundOrder.Status.SUBMITTED, InboundOrder.Status.RECEIVING),
+                        page)) {
             tasks.add(new TaskItem("RECEIVING", "INBOUND_ORDER", o.getId(), o.getDocNo(),
                     "待收货入库单 " + o.getDocNo(), o.getCreatedAt()));
         }
-        // 上架单无仓库字段，经入库单（已收货/上架中）派生本仓待上架
-        for (InboundOrder o : inboundOrderRepository.findByTenantIdAndWarehouseIdAndStatusIn(
+        // 上架单无仓库字段，经入库单（已收货/上架中）派生本仓待上架（仓储层 join 限量）
+        for (var po : putawayOrderRepository.findPendingByWarehouseOldestFirst(
                 tenantId, warehouseId,
-                List.of(InboundOrder.Status.RECEIVED, InboundOrder.Status.PUTAWAY_IN_PROGRESS))) {
-            for (var po : putawayOrderRepository.findByTenantIdAndInboundOrderId(tenantId, o.getId())) {
-                if (po.getStatus() != com.fleexspace.inbound.domain.PutawayOrder.Status.COMPLETED) {
-                    tasks.add(new TaskItem("PUTAWAY", "PUTAWAY_ORDER", po.getId(), po.getDocNo(),
-                            "待上架单 " + po.getDocNo(), po.getCreatedAt()));
-                }
-            }
+                List.of(InboundOrder.Status.RECEIVED, InboundOrder.Status.PUTAWAY_IN_PROGRESS),
+                List.of(com.fleexspace.inbound.domain.PutawayOrder.Status.PENDING,
+                        com.fleexspace.inbound.domain.PutawayOrder.Status.IN_PROGRESS),
+                page)) {
+            tasks.add(new TaskItem("PUTAWAY", "PUTAWAY_ORDER", po.getId(), po.getDocNo(),
+                    "待上架单 " + po.getDocNo(), po.getCreatedAt()));
         }
-        for (WaveOrder w : waveOrderRepository.findByTenantIdAndWarehouseIdAndStatus(
-                tenantId, warehouseId, WaveOrder.Status.OPEN)) {
+        for (WaveOrder w : waveOrderRepository
+                .findByTenantIdAndWarehouseIdAndStatusOrderByCreatedAtAscIdAsc(
+                        tenantId, warehouseId, WaveOrder.Status.OPEN, page)) {
             tasks.add(new TaskItem("PICKING", "WAVE_ORDER", w.getId(), w.getDocNo(),
                     "待拣波次 " + w.getDocNo(), w.getCreatedAt()));
         }
+        // 深挖五十六轮（§149 PDA 任务饿死销项）：三类任务全局按创建时间最老优先
+        // 再截断——此前按收货→上架→拣货拼接截断，收货积压达 cap 时上架/拣货
+        // 永不入列；最老优先保证任何任务随队列出清终入列，新单不插队。
+        tasks.sort(java.util.Comparator.comparing(TaskItem::createdAt,
+                java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder())));
         return tasks.stream().limit(cap).toList();
     }
 

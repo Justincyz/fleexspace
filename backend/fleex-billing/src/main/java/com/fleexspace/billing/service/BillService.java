@@ -15,6 +15,7 @@ import com.fleexspace.inbound.domain.FeeDocumentLine;
 import com.fleexspace.inbound.repo.FeeDocumentRepository;
 import com.fleexspace.masterdata.domain.Customer;
 import com.fleexspace.masterdata.repo.CustomerRepository;
+import com.fleexspace.masterdata.service.SequenceAllocator;
 import com.fleexspace.platform.service.AuditService;
 import com.fleexspace.platform.service.OmsAccountService;
 import org.springframework.stereotype.Service;
@@ -55,6 +56,7 @@ public class BillService {
     private final TaskCenterService taskCenterService;
     private final OmsAccountService omsAccountService;
     private final AuditService auditService;
+    private final SequenceAllocator sequenceAllocator;
 
     public BillService(BillRepository billRepository,
                        GenericFeeRecordRepository genericFeeRecordRepository,
@@ -63,7 +65,8 @@ public class BillService {
                        BalanceLedgerService ledgerService,
                        TaskCenterService taskCenterService,
                        OmsAccountService omsAccountService,
-                       AuditService auditService) {
+                       AuditService auditService,
+                       SequenceAllocator sequenceAllocator) {
         this.billRepository = billRepository;
         this.genericFeeRecordRepository = genericFeeRecordRepository;
         this.feeDocumentRepository = feeDocumentRepository;
@@ -72,6 +75,7 @@ public class BillService {
         this.taskCenterService = taskCenterService;
         this.omsAccountService = omsAccountService;
         this.auditService = auditService;
+        this.sequenceAllocator = sequenceAllocator;
     }
 
     // ---------------------------------------------------------------- 生成
@@ -195,8 +199,9 @@ public class BillService {
         }
         Bill bill = new Bill();
         bill.setTenantId(tenantId);
+        // 深挖五十四轮（§149 单号碰撞销项）：同 RechargeService，改序列分配。
         bill.setDocNo("BL" + LocalDateTime.now().format(TS)
-                + String.format("%04d", (int) (Math.random() * 10000)));
+                + String.format("%06d", sequenceAllocator.next(tenantId, "BILL")));
         bill.setCustomerId(customerId);
         bill.setWarehouseId(singleWarehouse ? warehouseId : null);
         bill.setCurrency(currency);

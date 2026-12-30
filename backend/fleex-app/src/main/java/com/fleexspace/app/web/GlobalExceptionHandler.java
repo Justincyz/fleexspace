@@ -149,20 +149,50 @@ public class GlobalExceptionHandler {
                 default:
                     break;
             }
+            // 深挖五十七轮：主数据/账号面唯一约束并发撞库同服务层查重口径
+            // （DUPLICATE_CODE 409 明示），不再回通用 400 与串行口径不一致。
+            String duplicateMessage = DUPLICATE_CONSTRAINT_MESSAGES.get(constraintName);
+            if (duplicateMessage != null) {
+                return new IntegrityTranslation(HttpStatus.CONFLICT, ErrorCode.DUPLICATE_CODE,
+                        duplicateMessage);
+            }
         }
         return new IntegrityTranslation(HttpStatus.BAD_REQUEST, ErrorCode.VALIDATION_FAILED,
                 "数据完整性校验未通过，请检查输入后重试");
     }
 
-    /** 已知约束名全集（与第十九/二十支迁移逐字对应），供异常链消息检索回退。 */
-    private static final java.util.List<String> KNOWN_CONSTRAINTS = java.util.List.of(
-            "uq_bl_pricing_plan_code",
-            "uq_bl_plan_rent_table_plan_type",
-            "uq_bl_plan_rent_tier_table_from",
-            "uq_bl_freight_band_owner_zone_end",
-            "uq_bl_surcharge_province_rate_surcharge_province",
-            "ck_inv_stocktake_line_counted_qty_nonneg",
-            "uq_platform_employee_customer_binding_customer");
+    /** 深挖五十七轮：用户面唯一约束 → 与服务层查重一致的业务文案（约束名与迁移逐字对应）。 */
+    private static final java.util.Map<String, String> DUPLICATE_CONSTRAINT_MESSAGES = java.util.Map.ofEntries(
+            java.util.Map.entry("uq_md_warehouse_tenant_code", "仓库编码已存在，请刷新后重试"),
+            java.util.Map.entry("uq_md_zone_tenant_warehouse_code", "库区编码在该仓库内已存在，请刷新后重试"),
+            java.util.Map.entry("uq_md_location_tenant_zone_code", "库位编码在该库区内已存在，请刷新后重试"),
+            java.util.Map.entry("uq_md_product_tenant_customer_sku", "SKU 在该客户内已存在，请刷新后重试"),
+            java.util.Map.entry("uq_md_box_type_tenant_customer_barcode", "箱条码在该客户内已存在，请刷新后重试"),
+            java.util.Map.entry("uq_md_customer_tenant_code", "客户代码已存在，请刷新后重试"),
+            java.util.Map.entry("uq_md_customer_tenant_admin_account", "OMS 管理员账号已存在，请刷新后重试"),
+            java.util.Map.entry("uq_md_logistics_carrier_code", "物流商编码已存在，请刷新后重试"),
+            java.util.Map.entry("uq_md_logistics_channel_code", "渠道编码已存在，请刷新后重试"),
+            java.util.Map.entry("uq_platform_employee_tenant_account", "员工账号已存在，请刷新后重试"),
+            java.util.Map.entry("uq_platform_role_tenant_name", "角色名已存在，请刷新后重试"),
+            java.util.Map.entry("uq_oms_account_tenant_account", "OMS 账号已存在，请刷新后重试"),
+            java.util.Map.entry("uq_oms_role_tenant_customer_name", "角色名在该客户内已存在，请刷新后重试"),
+            java.util.Map.entry("uq_platform_tenant_code", "租户编码已存在，请刷新后重试"),
+            java.util.Map.entry("uq_platform_source_platform_tenant_code", "来源代码已存在，请刷新后重试"),
+            java.util.Map.entry("uq_in_disposition_state_code", "处置状态代码已存在，请刷新后重试"),
+            java.util.Map.entry("uq_int_platform_conn_shop", "该店铺已登记，请刷新后重试"),
+            java.util.Map.entry("uq_platform_store_tenant_customer_source_shop", "该店铺已登记，请刷新后重试"));
+
+    /** 已知约束名全集，供异常链消息检索回退（深挖五十七轮并入上表键集）。 */
+    private static final java.util.List<String> KNOWN_CONSTRAINTS = java.util.stream.Stream.concat(
+            java.util.stream.Stream.of(
+                    "uq_bl_pricing_plan_code",
+                    "uq_bl_plan_rent_table_plan_type",
+                    "uq_bl_plan_rent_tier_table_from",
+                    "uq_bl_freight_band_owner_zone_end",
+                    "uq_bl_surcharge_province_rate_surcharge_province",
+                    "ck_inv_stocktake_line_counted_qty_nonneg",
+                    "uq_platform_employee_customer_binding_customer"),
+            DUPLICATE_CONSTRAINT_MESSAGES.keySet().stream()).toList();
 
     private static String constraintNameOf(Throwable ex) {
         for (Throwable t = ex; t != null; t = t.getCause()) {

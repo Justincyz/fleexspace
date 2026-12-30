@@ -8,6 +8,7 @@ import com.fleexspace.billing.repo.RechargeOrderRepository;
 import com.fleexspace.common.error.BizException;
 import com.fleexspace.common.error.ErrorCode;
 import com.fleexspace.masterdata.repo.CustomerRepository;
+import com.fleexspace.masterdata.service.SequenceAllocator;
 import com.fleexspace.platform.service.AuditService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -33,13 +34,16 @@ public class RechargeService {
     private final BalanceLedgerService ledgerService;
     private final CustomerRepository customerRepository;
     private final AuditService auditService;
+    private final SequenceAllocator sequenceAllocator;
 
     public RechargeService(RechargeOrderRepository rechargeRepository, BalanceLedgerService ledgerService,
-                           CustomerRepository customerRepository, AuditService auditService) {
+                           CustomerRepository customerRepository, AuditService auditService,
+                           SequenceAllocator sequenceAllocator) {
         this.rechargeRepository = rechargeRepository;
         this.ledgerService = ledgerService;
         this.customerRepository = customerRepository;
         this.auditService = auditService;
+        this.sequenceAllocator = sequenceAllocator;
     }
 
     @Transactional
@@ -95,8 +99,10 @@ public class RechargeService {
         }
         RechargeOrder order = new RechargeOrder();
         order.setTenantId(tenantId);
+        // 深挖五十四轮（§149 单号碰撞销项）：时间戳+4 位随机同秒并发撞唯一
+        // 约束整事务 500，改序列分配（advisory 锁+计数行，同入/出库单口径）。
         order.setDocNo("RC" + LocalDateTime.now().format(TS)
-                + String.format("%04d", (int) (Math.random() * 10000)));
+                + String.format("%06d", sequenceAllocator.next(tenantId, "RECHARGE")));
         order.setCustomerId(customerId);
         order.setCurrency(currency);
         order.setAmount(scaledAmount);
