@@ -99,6 +99,24 @@ class FileQueueStore implements QueueStore {
   );
 }
 
+/// 回放退避策略（弱网请求合并口径）：补传失败不紧循环打服务器，
+/// 间隔指数增长封顶；封顶后保持低频重试，动作不丢（队列落盘）。
+class ReplayPolicy {
+  const ReplayPolicy({
+    this.base = const Duration(seconds: 5),
+    this.cap = const Duration(minutes: 5),
+  });
+  final Duration base;
+  final Duration cap;
+
+  /// 第 [attempt] 次失败后的等待（attempt 从 0 起）：5s→10s→20s…封顶 5min。
+  Duration delayFor(int attempt) {
+    var ms = base.inMilliseconds << attempt.clamp(0, 20);
+    if (ms > cap.inMilliseconds) ms = cap.inMilliseconds;
+    return Duration(milliseconds: ms);
+  }
+}
+
 class FlushOutcome {
   const FlushOutcome({
     required this.accepted,
@@ -168,5 +186,28 @@ class OfflineQueue {
       rejected: rejected,
       needsConfirm: needsConfirm,
     );
+  }
+
+  /// 带退避的补传：发送抛错（断网/超时）按 [ReplayPolicy] 等待后重试，
+  /// 最多 [maxAttempts] 次；仍失败抛回最后异常，队列原样保留不丢动作。
+  /// [sleeper] 可注入以便测试不真等。回执冲突（REJECTED）不重试——
+  /// 那是业务判定，落拒绝清单人工出清（异常必有落点）。
+  Future<FlushOutcome> flushWithRetry(
+    Future<List<ActionReceipt>> Function(List<ScanActionRequest>) sendBatch, {
+    int maxAttempts = 4,
+    ReplayPolicy policy = const ReplayPolicy(),
+    Future<void> Function(Duration)? sleeper,
+  }) async {
+    final sleep = sleeper ?? (d) => Future<void>.delayed(d);
+    Object? lastError;
+    for (var attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        return await flush(sendBatch);
+      } catch (e) {
+        lastError = e;
+        if (attempt + 1 < maxAttempts) await sleep(policy.delayFor(attempt));
+      }
+    }
+    throw lastError ?? StateError('flushWithRetry: no attempt ran');
   }
 }

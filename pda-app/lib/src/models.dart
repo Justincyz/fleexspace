@@ -183,6 +183,14 @@ class PdaTask {
     docNo: j['docNo'] as String?,
     summary: j['summary'] as String?,
   );
+
+  Map<String, dynamic> toJson() => {
+    'taskType': taskType,
+    if (refType != null) 'refType': refType,
+    if (refId != null) 'refId': refId,
+    if (docNo != null) 'docNo': docNo,
+    if (summary != null) 'summary': summary,
+  };
 }
 
 /// WMS 员工登录会话（POST /api/wms/auth/login，与桌面 WMS 同账号体系）。

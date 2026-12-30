@@ -120,7 +120,9 @@ public class LingxingOmsClient {
         return result.commands();
     }
 
-    /** 费用分页拉取（深挖六十五轮）：无单号或无金额行明示拒绝并经 sink 落点。 */
+    /** 费用分页拉取（深挖六十五轮）：无单号或无金额行明示拒绝并经 sink 落点。
+     *  深挖六十七轮（D-156-01）：币种缺失/空白行同样明示拒绝落异常，
+     *  不入对照静默求和。 */
     public FeePageResult fetchFeePageResult(int current, int size,
                                             Long startTimeEpochSec, Long endTimeEpochSec) {
         Map<String, Object> params = new LinkedHashMap<>();
@@ -141,16 +143,26 @@ public class LingxingOmsClient {
             for (JsonNode r : records) {
                 String outboundNo = text(r, "outboundOrderNo");
                 BigDecimal amount = decimal(r, "amount");
-                if (outboundNo == null || amount == null) {
+                String currency = text(r, "currency");
+                if (currency != null) {
+                    // 深挖六十八/七十一轮：币种 Unicode 空白归一+大写，
+                    // 与对照层本地侧统一口径。
+                    currency = stripUnicodeWhitespace(currency)
+                            .toUpperCase(java.util.Locale.ROOT);
+                }
+                if (outboundNo == null || amount == null
+                        || currency == null || currency.isEmpty()) {
                     RejectedOrder rejected = new RejectedOrder(index,
-                            "领星费用行出库单号或金额缺失，无法同单对照，拒绝");
+                            outboundNo == null || amount == null
+                                    ? "领星费用行出库单号或金额缺失，无法同单对照，拒绝"
+                                    : "领星费用行币种缺失，无法同单对照，拒绝");
                     rejections.add(rejected);
                     if (exceptionSink != null) {
                         exceptionSink.accept(rejected);
                     }
                 } else {
                     fees.add(new LingxingFee(outboundNo, text(r, "referenceNo"),
-                            text(r, "feeType"), amount, text(r, "currency")));
+                            text(r, "feeType"), amount, currency));
                 }
                 index++;
             }
@@ -230,9 +242,39 @@ public class LingxingOmsClient {
                 decimal(n, "declaredAmount"), text(n, "currency"), lines);
     }
 
+    /** 文本字段统一 Unicode 空白归一（深挖七十轮 D-159-01 trim、
+     *  七十一轮 D-160-01 扩全角/不换行空格，与对照层单号/币种同口径）；
+     *  缺失/null/纯空白归一为 null。 */
     private static String text(JsonNode n, String field) {
         JsonNode v = n.path(field);
-        return v.isMissingNode() || v.isNull() || v.asText().isBlank() ? null : v.asText();
+        if (v.isMissingNode() || v.isNull()) {
+            return null;
+        }
+        String stripped = stripUnicodeWhitespace(v.asText());
+        return stripped.isEmpty() ? null : stripped;
+    }
+
+    /** Unicode 空白归一（深挖七十一轮 D-160-01）：strip() 去普通空白与
+     *  全角空格 U+3000 等，但不去不换行空格族（U+00A0/U+2007/U+202F，
+     *  Character.isWhitespace 为 false）与 BOM U+FEFF，须显式补去；
+     *  中文 Excel/输入法复制填充常见。对照层单号/币种两侧同用此口径。 */
+    static String stripUnicodeWhitespace(String s) {
+        if (s == null) {
+            return null;
+        }
+        int start = 0, end = s.length();
+        while (start < end && isUnicodeWhitespace(s.charAt(start))) {
+            start++;
+        }
+        while (end > start && isUnicodeWhitespace(s.charAt(end - 1))) {
+            end--;
+        }
+        return s.substring(start, end);
+    }
+
+    private static boolean isUnicodeWhitespace(char c) {
+        return Character.isWhitespace(c)
+                || c == '\u00A0' || c == '\u2007' || c == '\u202F' || c == '\uFEFF';
     }
 
     private static BigDecimal decimal(JsonNode n, String field) {

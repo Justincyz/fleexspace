@@ -4100,3 +4100,45 @@ v1.0.35（无操作增减）。新增 `FlowPaginationTest` 1 例。需知会 Fro
 - **测试**：TDD 先红后绿——红：`LingxingDeep66Test` 编译红（sinkFailure 未存在）；转绿 4/4（sink 抛错后续连接照常+登记、截断落点 sink 抛错不判连接失败、币种不一致不跨币种求和判 mismatched、三币种同单只落一条且不污染他单），定向连带 Lingxing* 42/42。全量分段跑毕（并行负载耗时长，断言未弱化）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 99 / fleex-app 567（130+131+138+168，150 类四段）= **1047 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1039+QA155 4+新增 4=1047 对照）。
 - **未做与接续**：**QA 接**——sink 抛错隔离、币种不一致判 mismatched 黑盒腿。无新增 TC-WP 编号，承接 §182 与异常必有落点原则。
 - **落档证据**：本节 + `LingxingMultiSyncService`（safeSink/ConnectionResult.sinkFailure）、`LingxingFeeReconciliationService`（mixedCurrency）注释（深挖六十六轮注记）+ 测试类注释，互引 §182/QA155。
+
+## 184. 深挖六十七轮·后端：QA156 缺陷 D-156-01 修复（2026-12-30，分支 deep/round67）
+
+- **选包理由**：QA156 黑盒登记 D-156-01（领星费用对照面，§182/§183）。无契约变更、无迁移、无规格变更。
+- **D-156-01 币种缺失静默 matched**：费用行币种为 null（报文缺 currency 字段）时拉取层不拒绝、对照层同单 null+USD 两行求和与本地 USD 总额相等即判 matched 零异常。修复两层：① 拉取层 `fetchFeePageResult` 币种缺失/空白行明示拒绝，经 exceptionSink 逐条落异常队列（与无单号/无金额同口径，币种先 trim）；② 对照层 `LingxingFeeReconciliationService` 含币种缺失行的单直接判 mismatched、只落一条「币种缺失」异常，不求和比较（直调方纵深防御，同 D-155-02 口径），其余单不受影响。
+- **测试**：TDD 先红后绿——红：`LingxingDeep67Test` 3 例全红（null 行静默 matched、空白币种单误 matched、拉取层不拒绝）；转绿 3/3，定向连带 Lingxing* 48/48。全量分段跑毕（如实登记：并行负载耗时长，fleex-app chunk03 中途被运行时重启杀进程、clamd 拉起后补跑剩余 9 类 42/42，断言未弱化）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 105 / fleex-app 567（130+131+138+168，150 类四段）= **1053 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1050+新增 3=1053 对照）。
+- **未做与接续**：**QA 接**——币种缺失行拒绝落队列、对照 mismatched 黑盒腿。无新增 TC-WP 编号，承接 §182/§183 与异常必有落点原则。
+- **落档证据**：本节 + `LingxingOmsClient.fetchFeePageResult`、`LingxingFeeReconciliationService`（missingCurrency）注释（深挖六十七轮注记）+ 测试类注释，互引 §182/§183/QA156。
+
+## 185. 深挖六十八轮·后端：QA157 缺陷 D-157-01 修复（2026-12-30，分支 deep/round68）
+
+- **选包理由**：QA157 黑盒登记 D-157-01（领星费用对照面，§182–§184）。无契约变更、无迁移、无规格变更。
+- **D-157-01 本地币种缺失静默 matched**：本地计费币种为 null（`LocalFee(total, null)`）时旧口径币种比较被跳过，领星 USD 费用金额相等即判 matched 零异常，与 D-156-01 领星侧同型。修复：对照层本地币种缺失/空白直接判 mismatched、只落一条「本系统计费币种缺失」异常，不判 matched，其余单不受影响。
+- **币种归一**：币种两侧统一 trim+大写归一后比较——领星费用行（对照层 `normalizeCurrency`、拉取层 `fetchFeePageResult` 存储前同口径）与本地计费币种同规，大小写/空白差异（如 ` usd `/`Usd` vs ` USD `）不再误判币种不一致或行间不一致；归一后真不一致（USD vs EUR）照常 mismatched，异常信息为归一后大写。
+- **测试**：TDD 先红后绿——红：`LingxingDeep68Test` 4 例全红（本地 null/空白静默 matched、大小写空白误判不一致、异常币种未归一）；转绿 4/4，定向连带 Lingxing* 56/56。全量单次跑毕（并行负载耗时长，断言未弱化）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 113 / fleex-app 567 = **1061 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1053+QA157 4+新增 4=1061 对照）。
+- **未做与接续**：**QA 接**——本地币种缺失 mismatched、币种归一黑盒腿。无新增 TC-WP 编号，承接 §182–§184 与异常必有落点原则。
+- **落档证据**：本节 + `LingxingFeeReconciliationService`（normalizeCurrency/本地币种缺失注记）、`LingxingOmsClient.fetchFeePageResult` 归一注释（深挖六十八轮注记）+ 测试类注释，互引 §182–§184/QA157。
+
+## 186. 深挖六十九轮·后端：QA158 缺陷 D-158-01 修复（2026-12-30，分支 deep/round69）
+
+- **选包理由**：QA158 黑盒登记 D-158-01（领星费用对照面，§182–§185）。无契约变更、无迁移、无规格变更。
+- **D-158-01 本地总额 null 整批崩**：本地计费总额为 null（`LocalFee(null, "USD")`）时旧口径对照抛 NullPointerException，整批 reconcile 中断、后续单不再对照且零异常落点。修复：本地总额缺失直接判 mismatched、只落一条「本系统计费总额缺失」异常，其余单照常对照（同 D-157-01 本地币种缺失口径）。
+- **对照层 null 面全扫（同口径）**：费用列表 null 明示落异常返回零对照；空费用行/单号缺失（null/空白）行各计一单 mismatched 落异常；费用行金额缺失所在单整单 mismatched 落一条异常，不部分求和误判 matched；本地查口缺失/返回 null Optional 按无对应计费 mismatched、查口抛错该单 mismatched 落异常不中断整批；异常落点缺失不崩、落点抛错隔离计数（`ReconcileResult.sinkFailures` 新增字段+error 日志，调用方据此告警补落，同 D-155-01 口径）。
+- **测试**：TDD 先红后绿——红：`LingxingDeep69Test` 7 例全红（本地总额 null 抛 NPE 等），补落点抛错例后转绿 8/8，定向连带 Lingxing* 68/68。全量单次跑毕 EXIT=0（并行负载耗时长，断言未弱化）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 125 / fleex-app 567 = **1073 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1061+QA158 4+新增 8=1073 对照）。
+- **未做与接续**：**QA 接**——本地总额缺失 mismatched 不中断整批、null 面黑盒腿。无新增 TC-WP 编号，承接 §182–§185 与异常必有落点原则。
+- **落档证据**：本节 + `LingxingFeeReconciliationService`（本地总额缺失/null 面全扫注记、sinkFailures）+ 测试类注释，互引 §182–§185/QA158。
+
+## 187. 深挖七十轮·后端：QA159 缺陷 D-159-01 修复（2026-12-30，分支 deep/round70）
+
+- **选包理由**：QA159 黑盒登记 D-159-01（领星费用对照面，§182–§186）。无契约变更、无迁移、无规格变更。
+- **D-159-01 单号未 trim 拆单误报**：同单两行单号 ` OBS-1 ` 与 `OBS-1` 旧口径被拆成两单分别对照，双双误报差异异常（币种已两侧 trim+大写归一，单号没有）；拉取层 `text()` 亦不 trim，带空格单号可直达对照层/订单池身份键。修复两层：① 对照层 `LingxingFeeReconciliationService` 出库单号 trim 归一后再聚合/查口/落异常（与币种同口径）；② 拉取层 `LingxingOmsClient.text()` 统一 trim（缺失/null/空白归一 null 不变），费用行单号/参考单号/费用类型、订单映射身份键与各文本字段同规。
+- **测试**：TDD 先红后绿——红：`LingxingDeep70Test` 4 例全红（拆单双误报、查口/异常带空格、费用页文本未 trim、身份键带空格）；转绿 4/4，定向连带 Lingxing* 76/76。全量分段跑毕（如实登记：非 app 模块首跑中途运行时重启杀进程，逐模块重跑核账；fleex-app install 非 app 模块后 150 类四段 130+131+138+168，断言未弱化）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 133 / fleex-app 567 = **1081 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1073+QA159 4+新增 4=1081 对照）。
+- **未做与接续**：**QA 接**——单号 trim 聚合/查口、拉取层 trim 黑盒腿。无新增 TC-WP 编号，承接 §182–§186 与异常必有落点原则。
+- **落档证据**：本节 + `LingxingFeeReconciliationService`（单号 trim 注记）、`LingxingOmsClient.text` 注释（深挖七十轮注记）+ 测试类注释，互引 §182–§186/QA159。
+
+## 188. 深挖七十一轮·后端：QA160 缺陷 D-160-01 修复（2026-12-30，分支 deep/round71）
+
+- **选包理由**：QA160 黑盒登记 D-160-01（领星费用对照面，§182–§187）。无契约变更、无迁移、无规格变更。
+- **D-160-01 Unicode 空白未归一拆单误报**：单号带全角空格（U+3000，中文 Excel/输入法复制常见）或不换行空格（U+00A0）与干净单号同单两行，旧口径 `String.trim()` 不去这两类空白，被拆成两单双双误报差异；拉取层 `text()` 同病。修复：新增 `LingxingOmsClient.stripUnicodeWhitespace` 统一口径——`Character.isWhitespace`（含 U+3000 等）+ 不换行空格族（U+00A0/U+2007/U+202F，isWhitespace 为 false 须显式补）+ BOM U+FEFF；对照层单号聚合/查口/落异常与币种两侧归一、拉取层 `text()`（费用行单号/参考单号/费用类型、订单映射身份键与各文本字段）同规，纯 Unicode 空白视同缺失（单号缺失落异常、币种缺失判 mismatched、拉取层明示拒绝/回落参考单号）。
+- **测试**：TDD 先红后绿——红：`LingxingDeep71Test` 4 例全红（全角/不换行空格拆单、币种两侧未归一、纯 Unicode 空白未视缺失、拉取层/身份键未归一）；转绿 4/4，定向连带 Lingxing* 84/84。全量分段跑毕（如实登记：首跑单次全量中途运行时重启杀进程、/tmp 日志清、clamd 死亡，拉起 clamd 后分段重跑核账，断言未弱化）：非 app 模块 install（含测试）inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 141，fleex-app 150 类四段 130+131+138+168=567，合计 **1089 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1081+QA160 4+新增 4=1089 对照）。
+- **未做与接续**：**QA 接**——Unicode 空白单号/币种归一、纯空白视缺失黑盒腿。无新增 TC-WP 编号，承接 §182–§187 与异常必有落点原则。
+- **落档证据**：本节 + `LingxingOmsClient.stripUnicodeWhitespace/text` 注释、`LingxingFeeReconciliationService`（单号/币种 Unicode 空白归一注记）+ 测试类注释，互引 §182–§187/QA160。

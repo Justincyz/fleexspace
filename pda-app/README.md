@@ -52,6 +52,17 @@
   正式单测 `test/pda_core_test.dart` 已扩至 14 例（含双因子头钉住、
   文件队列、状态机），待 pub get 后跑。
 
+## 2026-12-30 推进（设计 §11）
+
+- **任务包预下载** `lib/src/task_package.dart`：tasks/next 快照落本地
+  （原子写/损坏隔离/换仓不串用/4 小时陈旧判定），断网呈现缓存明示时刻。
+- **回放退避** `ReplayPolicy`+`OfflineQueue.flushWithRetry`：断网失败
+  5s→10s…封顶 5 分钟重试；业务拒绝不重试落拒绝清单；耗尽保留队列。
+- 正式单测扩至 17 例；纯 Dart harness 9 断言 ALL PASS。
+  `flutter analyze/test` 2026-12-30 再试仍卡环境（pub 依赖未落、
+  gradle-wrapper 解包失败），**未实跑不冒充**。
+- 称重动作不在现契约枚举，登记待契约扩 `WEIGH_RECORD`。
+
 ## 登记未做（接续清单）
 
 1. pub get 后 analyze/test 全绿 + 修可能的插件版本/API 漂移（camera/ML Kit）；

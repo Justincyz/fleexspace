@@ -6,6 +6,7 @@ import 'package:fleex_pda/src/device_store.dart';
 import 'package:fleex_pda/src/job_flow.dart';
 import 'package:fleex_pda/src/models.dart';
 import 'package:fleex_pda/src/offline_queue.dart';
+import 'package:fleex_pda/src/task_package.dart';
 import 'package:fleex_pda/src/vendor_profiles.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -328,6 +329,116 @@ void main() {
       review.reset();
       expect(review.reviewCount, 0);
       expect(review.canSubmit, isFalse);
+    });
+  });
+
+  group('任务包预下载与回放退避（2026-12-30）', () {
+    test('任务包落盘读回、换仓不串用、过期判定、损坏隔离', () async {
+      final dir = await Directory.systemTemp.createTemp('pda_pkg');
+      addTearDown(() => dir.delete(recursive: true));
+      final store = FileTaskPackageStore(dir.path);
+      final pkg = TaskPackage(
+        warehouseId: 7,
+        fetchedAt: DateTime.utc(2026, 12, 30, 8),
+        tasks: const [
+          PdaTask(
+            taskType: 'PICKING',
+            refType: 'WAVE',
+            refId: 11,
+            docNo: 'W001',
+            summary: '波次 W001',
+          ),
+        ],
+      );
+      await store.save(pkg);
+      final loaded = await store.load(warehouseId: 7);
+      expect(loaded?.tasks.single.docNo, 'W001');
+      expect(await store.load(warehouseId: 8), isNull);
+      expect(pkg.isStale(DateTime.utc(2026, 12, 30, 11)), isFalse);
+      expect(pkg.isStale(DateTime.utc(2026, 12, 30, 13)), isTrue);
+
+      await File('${dir.path}/pda_task_package.json').writeAsString('not json');
+      expect(await store.load(warehouseId: 7), isNull);
+      final bad = dir
+          .listSync()
+          .where((e) => e.path.contains('.bad-'))
+          .toList();
+      expect(bad, hasLength(1));
+    });
+
+    test('退避间隔指数增长封顶；补传失败重试后成功、拒绝不重试', () async {
+      const policy = ReplayPolicy();
+      expect(policy.delayFor(0), const Duration(seconds: 5));
+      expect(policy.delayFor(1), const Duration(seconds: 10));
+      expect(policy.delayFor(10), const Duration(minutes: 5));
+
+      final queue = OfflineQueue(InMemoryQueueStore());
+      await queue.enqueue(
+        const ScanActionRequest(
+          clientActionId: 'q1',
+          action: 'RECEIVE_BOX',
+          barcode: 'BOX-1',
+        ),
+      );
+      var calls = 0;
+      final sleeps = <Duration>[];
+      final outcome = await queue.flushWithRetry((batch) async {
+        calls++;
+        if (calls < 3) throw StateError('offline');
+        return [
+          const ActionReceipt(
+            clientActionId: 'q1',
+            result: ReceiptResult.accepted,
+          ),
+        ];
+      }, sleeper: (d) async => sleeps.add(d));
+      expect(outcome.accepted, 1);
+      expect(calls, 3);
+      expect(sleeps, [const Duration(seconds: 5), const Duration(seconds: 10)]);
+      expect(await queue.pendingCount, 0);
+
+      // 业务拒绝是判定不是网络失败：一次调用即落拒绝清单，不重试。
+      await queue.enqueue(
+        const ScanActionRequest(
+          clientActionId: 'q2',
+          action: 'PUTAWAY_LINE',
+          barcode: 'SKU-1',
+        ),
+      );
+      var rejectCalls = 0;
+      final rejected = await queue.flushWithRetry((batch) async {
+        rejectCalls++;
+        return [
+          const ActionReceipt(
+            clientActionId: 'q2',
+            result: ReceiptResult.rejected,
+            message: '库位已满',
+          ),
+        ];
+      }, sleeper: (d) async {});
+      expect(rejected.rejected, 1);
+      expect(rejectCalls, 1);
+      expect((await queue.rejected()).single.message, '库位已满');
+    });
+
+    test('补传重试耗尽抛错且队列保留不丢动作', () async {
+      final queue = OfflineQueue(InMemoryQueueStore());
+      await queue.enqueue(
+        const ScanActionRequest(
+          clientActionId: 'q3',
+          action: 'PICK_CONFIRM',
+          barcode: 'SKU-9',
+        ),
+      );
+      await expectLater(
+        queue.flushWithRetry(
+          (batch) async => throw StateError('offline'),
+          maxAttempts: 2,
+          sleeper: (d) async {},
+        ),
+        throwsStateError,
+      );
+      expect(await queue.pendingCount, 1);
     });
   });
 }
