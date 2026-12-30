@@ -273,7 +273,7 @@ async function saveRole() {
               <template #default="{ row }">{{ permissionCount(row) }}</template>
             </el-table-column>
           </el-table>
-          <p class="note">一角色可同时含 OMP 与 WMS 两端权限（规格 §4.1）。</p>
+          <p class="note">一角色可同时含 OMP 与 WMS 两端权限。</p>
         </el-card>
       </el-col>
       <el-col :span="17">
@@ -284,6 +284,8 @@ async function saveRole() {
               <h3 class="tree-title">OMP 权限树</h3>
               <el-tree
                 ref="ompTreeRef"
+                :key="`omp-${selectedId}-${ompChecked.length}-${selectedDetailLoaded}`"
+                :default-checked-keys="ompChecked"
                 data-testid="omp-roles-omp-tree"
                 :data="OMP_PERMISSION_TREE"
                 node-key="code"
@@ -297,6 +299,8 @@ async function saveRole() {
               <h3 class="tree-title">WMS 权限树</h3>
               <el-tree
                 ref="wmsTreeRef"
+                :key="`wms-${selectedId}-${wmsChecked.length}-${selectedDetailLoaded}`"
+                :default-checked-keys="wmsChecked"
                 data-testid="omp-roles-wms-tree"
                 :data="WMS_PERMISSION_TREE"
                 node-key="code"

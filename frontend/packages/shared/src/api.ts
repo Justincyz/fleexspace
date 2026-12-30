@@ -6842,7 +6842,7 @@ export interface WarningTestPushResultDto {
 export type WarningMessageStatus = 'PENDING' | 'HANDLED'
 
 /** 群推送留痕状态（后端 WarningMessage.PushStatus 枚举名；系统提示渠道恒 NOT_REQUIRED） */
-export type WarningPushStatus = 'NOT_REQUIRED' | 'PENDING' | 'SENT' | 'FAILED'
+export type WarningPushStatus = 'NOT_REQUIRED' | 'PENDING' | 'SENDING' | 'SENT' | 'FAILED'
 
 /** 与后端 WarningMessage 实体逐字对齐（契约 WarningMessage schema） */
 export interface WarningMessageDto {
@@ -6876,6 +6876,8 @@ export interface WarningMessageDto {
 export interface WarningMessageFilter {
   warningType?: string
   status?: WarningMessageStatus
+  /** 推送状态筛选（深挖五十八轮：含 SENDING 发送中；后端列表端点暂无此参数，real 模式前端同源过滤） */
+  pushStatus?: WarningPushStatus
   handlerId?: number
   warehouseId?: number
   customerId?: number

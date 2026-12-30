@@ -509,7 +509,7 @@ async function deleteLocation(row: LocationRecord) {
             </template>
           </el-table-column>
         </el-table>
-        <p class="note">仓库编码与结算币种为创建后不可改字段（规格 §4.1 ★）。</p>
+        <p class="note">仓库编码与结算币种创建后不可修改。</p>
       </el-tab-pane>
 
       <el-tab-pane label="库区/库位" name="locations" data-testid="omp-warehouse-tab-locations">

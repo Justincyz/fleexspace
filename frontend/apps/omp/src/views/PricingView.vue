@@ -118,7 +118,7 @@ const pricingError = ref('')
 const realSyncStatus = ref(new Map<string, string>())
 const templateOf = (id: string) => MOCK_FREIGHT_TEMPLATES.find((t) => t.id === id)
 const syncStatusOf = (f: (typeof freights.value)[number]) => {
-  if (isRealApiMode()) return realSyncStatus.value.get(f.id) ?? '已同步'
+  if (isRealApiMode()) return realSyncStatus.value.get(f.id) ?? '同步状态未知'
   const t = templateOf(f.templateId)
   return t ? freightSyncStatus(f, t) : '已同步'
 }
@@ -165,7 +165,7 @@ async function syncFreight(row: (typeof freights.value)[number]) {
   ElMessage.success(`「${row.name}」已同步模板段表`)
 }
 
-// --- 物流费计费重管线配置（规格 §7.4 P0005，契约 FreightCreate 六参数） -------------
+// --- 物流费计费重管线配置 -------------
 const freightDialog = ref(false)
 const freightTarget = ref<Freight | null>(null)
 const freightPipelineForm = reactive<BillingWeightParams>({})
@@ -1295,7 +1295,7 @@ onMounted(() => {
           </el-table-column>
         </el-table>
         <p class="note">
-          方案无删除/停用，只有更新/废弃；同客户 × 同仓 × 同时段只允许一份应收方案（规格 §7.1）。
+          方案无删除/停用，只有更新/废弃；同客户 × 同仓 × 同时段只允许一份应收方案。
           已过期方案显示「已过期」，不与计费状态分裂。
         </p>
       </el-tab-pane>
@@ -1352,7 +1352,7 @@ onMounted(() => {
           费用项启停无服务端端点，real 模式开关已禁用，当前状态以服务端回读为准。
         </p>
         <p class="note">
-          增值服务费项不绑方案、全方案默认适用，在费用单「手动调整」时勾选计费（规格 §7.2）。
+          增值服务费项不绑方案、全方案默认适用，在费用单「手动调整」时勾选计费。
         </p>
       </el-tab-pane>
 
@@ -1404,7 +1404,7 @@ onMounted(() => {
           </el-table-column>
         </el-table>
         <p class="note">
-          物流费是模板的快照：模板改价不自动传播，须在此一键同步（规格 §7.4，防价格事故）。
+          物流费是模板的快照：模板改价不自动传播，须在此一键同步。
           计费重管线参数（触发模式/进位步长/最低计费重）留在物流费级，同仓不同渠道可不同（规格
           §7.4）。
         </p>
@@ -1476,7 +1476,7 @@ onMounted(() => {
             :title="warning"
             type="warning"
             show-icon
-            class="load-error"
+            class="load-error fs-early-warning"
           />
         </div>
         <el-table
@@ -1919,7 +1919,7 @@ onMounted(() => {
         type="warning"
         :closable="false"
         :title="w"
-        class="warn"
+        class="warn fs-early-warning"
       />
       <template #footer>
         <el-button

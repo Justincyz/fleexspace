@@ -205,7 +205,7 @@ function runTrial() {
     fuelRule,
     planFuelPercent: fuelRule ? null : p.fuelPercent,
   })
-  // 操作费与运费同源试算（规格 §7.6 复刻要求）：按方案费用项、按渠道绑定过滤
+  // 操作费与运费同源试算：按方案费用项、按渠道绑定过滤
   const items = MOCK_FEE_ITEMS.filter((i) => p.feeItemIds.includes(i.id))
   const weightKg = f.unit === 'kg' ? form.actualWeight : lbToKg(form.actualWeight)
   const dimsCm = {
@@ -381,6 +381,7 @@ function runTrial() {
         v-for="(w, i) in realResult.warnings"
         :key="i"
         type="warning"
+        class="fs-early-warning"
         :closable="false"
         :title="w"
       />
@@ -452,7 +453,7 @@ function runTrial() {
         <strong>试算总计 {{ formatMoney(grandTotal) }}</strong>
       </p>
       <p class="note">{{ TRIAL_RENT_NOTE }}</p>
-      <p class="note">试算不含包材费行：包材绑定仅作仓内耗材管理、本版不计费（规格 §7.2 F2）。</p>
+      <p class="note">试算不含包材费行：包材绑定仅作仓内耗材管理、本版不计费。</p>
     </div>
   </div>
 </template>

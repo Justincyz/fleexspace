@@ -26,11 +26,14 @@ import {
   WARNING_DOC_TYPE_LABELS,
   WARNING_MESSAGE_STATUS_LABELS,
   WARNING_PUSH_STATUS_LABELS,
+  WARNING_PUSH_STATUS_OPTIONS,
+  warningPushStatusTagType,
   warningConditionLabel,
   warningMessageToRecord,
   type WarningMessageDto,
   type WarningMessageFilter,
   type WarningMessageStatus,
+  type WarningPushStatus,
   type WarningQueueRecord,
   pageErrorText,
   settleFaces,
@@ -66,6 +69,7 @@ const activeTab = ref<StatusTab>('PENDING')
 
 const filterInput = reactive<{
   warningType: string
+  pushStatus: WarningPushStatus | ''
   handlerId: number | null
   warehouseId: number | null
   customerId: number | null
@@ -75,6 +79,7 @@ const filterInput = reactive<{
   warnedTo: string
 }>({
   warningType: '',
+  pushStatus: '',
   handlerId: null,
   warehouseId: null,
   customerId: null,
@@ -124,6 +129,7 @@ function toRecord(dto: WarningMessageDto): WarningQueueRecord {
 function buildFilter(): WarningMessageFilter {
   return {
     warningType: applied.warningType || undefined,
+    pushStatus: applied.pushStatus || undefined,
     status: activeTab.value === 'ALL' ? undefined : activeTab.value,
     handlerId: applied.handlerId ?? undefined,
     warehouseId: applied.warehouseId ?? undefined,
@@ -138,7 +144,15 @@ function buildFilter(): WarningMessageFilter {
 const mockRecords = computed(() =>
   filterWarningMessagesLocal(mockMessages.value, buildFilter()).map(toRecord),
 )
-const records = computed(() => (realMode ? realRecords.value : mockRecords.value))
+// 深挖五十八轮：后端列表端点暂无 pushStatus 参数，real 模式按已下发
+// pushStatus 前端同源过滤（mock 走 filterWarningMessagesLocal 同口径）
+const records = computed(() =>
+  realMode
+    ? realRecords.value.filter(
+        (r) => !applied.pushStatus || r.pushStatus === applied.pushStatus,
+      )
+    : mockRecords.value,
+)
 
 function errorText(error: unknown): string {
   return pageErrorText(error)
@@ -203,6 +217,7 @@ function applyFilters() {
 function resetFilters() {
   Object.assign(filterInput, {
     warningType: '',
+    pushStatus: '',
     handlerId: null,
     warehouseId: null,
     customerId: null,
@@ -344,6 +359,22 @@ const JOB_TIME_FIELDS: { key: keyof WarningMessageDto; label: string }[] = [
           <el-option label="测试消息" value="TEST" />
         </el-select>
       </el-form-item>
+      <el-form-item label="推送状态">
+        <el-select
+          v-model="filterInput.pushStatus"
+          clearable
+          placeholder="全部"
+          style="width: 140px"
+          data-testid="omp-warning-queue-push-status-select"
+        >
+          <el-option
+            v-for="opt in WARNING_PUSH_STATUS_OPTIONS"
+            :key="opt.value"
+            :label="opt.label"
+            :value="opt.value"
+          />
+        </el-select>
+      </el-form-item>
       <el-form-item label="处理人">
         <el-select
           v-model="filterInput.handlerId"
@@ -483,16 +514,7 @@ const JOB_TIME_FIELDS: { key: keyof WarningMessageDto; label: string }[] = [
       </el-table-column>
       <el-table-column label="推送状态" width="100">
         <template #default="{ row }">
-          <el-tag
-            :type="
-              row.pushStatus === 'FAILED'
-                ? 'danger'
-                : row.pushStatus === 'SENT'
-                  ? 'success'
-                  : 'info'
-            "
-            size="small"
-          >
+          <el-tag :type="warningPushStatusTagType(row.pushStatus)" size="small">
             {{ WARNING_PUSH_STATUS_LABELS[row.pushStatus] }}
           </el-tag>
         </template>
@@ -583,7 +605,12 @@ const JOB_TIME_FIELDS: { key: keyof WarningMessageDto; label: string }[] = [
             {{ fmtTime(detail[field.key] as string | null) }}
           </el-descriptions-item>
           <el-descriptions-item label="推送状态">
-            {{ WARNING_PUSH_STATUS_LABELS[detail.pushStatus] }}
+            <el-tag :type="warningPushStatusTagType(detail.pushStatus)" size="small">
+              {{ WARNING_PUSH_STATUS_LABELS[detail.pushStatus] }}
+            </el-tag>
+            <span v-if="detail.pushStatus === 'SENDING'" class="cross-customer">
+              已认领发送中，发送完成自动转为已推送/推送失败
+            </span>
           </el-descriptions-item>
           <el-descriptions-item label="推送时间">{{
             fmtTime(detail.pushedAt)

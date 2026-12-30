@@ -167,7 +167,7 @@ const freightName = (id: string | null) =>
 const carrierName = (code: string) =>
   code ? (carriers.value.find((c) => c.code === code)?.name ?? code) : '—'
 
-/** 新建渠道时提示未绑定的费用项（规格 §7.2：费用项按渠道绑定计费，未绑不计） */
+/** 新建渠道时提示未绑定的费用项 */
 const unboundHint = computed(() =>
   !realMode && editingChannelCode.value === null && channelForm.code
     ? unboundFeeItemsForChannel(MOCK_FEE_ITEMS, channelForm.code)

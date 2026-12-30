@@ -245,7 +245,7 @@ async function runVoucherDownload(att: RechargeVoucherAttachment) {
 /**
  * 凭证保留期手动清理面（backend §153，契约 OMP v1.0.58）：保留天数
  * 显式填写（不预填隐藏默认，年限待 Justin 定）；先 dry-run 预览候选，
- * 天数与预览一致才可真清，真清二次确认；待审单凭证永不清。
+ * 天数与预览一致才可清理，清理二次确认；待审单凭证永不清。
  */
 const retentionDaysInput = ref('')
 const retentionPreview = ref<VoucherRetentionCleanupResult | null>(null)
@@ -269,12 +269,12 @@ async function runRetention(dryRun: boolean) {
   if (!dryRun) {
     try {
       await confirmBox(
-        `确认真清保留 ${days} 天以外的终态单凭证？候选 ${retentionPreview.value?.candidates ?? 0} 份，文件体删除不可恢复，记录留痕标已清理。`,
-        '凭证保留期真清确认',
+        `确认清理保留 ${days} 天以外的终态单凭证？候选 ${retentionPreview.value?.candidates ?? 0} 份，文件体删除不可恢复，记录留痕标已清理。`,
+        '凭证保留期清理确认',
         {
           type: 'warning',
           testId: 'omp-recharge-audit-retention-cleanup-dialog',
-          confirmButtonText: '确认真清',
+          confirmButtonText: '确认清理',
         },
       )
     } catch {
@@ -293,7 +293,7 @@ async function runRetention(dryRun: boolean) {
     } else {
       retentionPreview.value = null
       retentionPreviewDays.value = null
-      retentionResult.value = `真清完成：候选 ${r.candidates} 份，已清理 ${r.removed} 份，释放 ${formatAttachmentSize(r.removedBytes)}，删文件失败 ${r.deleteFailures} 份（归孤儿对账）`
+      retentionResult.value = `清理完成：候选 ${r.candidates} 份，已清理 ${r.removed} 份，释放 ${formatAttachmentSize(r.removedBytes)}，删文件失败 ${r.deleteFailures} 份（归孤儿对账）`
       ElMessage.success('凭证保留期清理完成')
     }
   } catch (e) {
@@ -340,7 +340,7 @@ async function runRetention(dryRun: boolean) {
           data-testid="omp-recharge-audit-retention-cleanup"
           @click="runRetention(false)"
         >
-          真清
+          清理
         </el-button>
         <span v-if="retentionResult" data-testid="omp-recharge-audit-retention-result">
           {{ retentionResult }}
@@ -390,7 +390,6 @@ async function runRetention(dryRun: boolean) {
         </template>
       </el-table-column>
     </el-table>
-    <el-empty v-if="pending.length === 0" description="暂无待审核充值" />
 
     <h3 style="margin-top: 24px">已处理</h3>
     <el-table :data="processed" border data-testid="omp-recharge-audit-processed-table" empty-text="暂无符合条件的数据">
@@ -547,7 +546,6 @@ async function runRetention(dryRun: boolean) {
           </template>
         </el-table-column>
       </el-table>
-      <el-empty v-if="vouchers.length === 0" description="暂无凭证附件" />
       <template #footer>
         <el-button
           data-testid="omp-recharge-audit-voucher-dialog-close"

@@ -16,6 +16,7 @@ import type {
   WarningConditionSpecDto,
   WarningMessageDto,
   WarningMessageFilter,
+  WarningPushStatus,
   WarningRemindType,
   WarningRuleSavePayload,
   WarningRuleViewDto,
@@ -237,8 +238,28 @@ export const WARNING_MESSAGE_STATUS_LABELS: Record<string, string> = {
 export const WARNING_PUSH_STATUS_LABELS: Record<string, string> = {
   NOT_REQUIRED: '无需推送',
   PENDING: '待推送',
+  // 深挖五十八轮（backend §178 推送认领租约）：已认领发送中，与待推送可区分
+  SENDING: '发送中',
   SENT: '已推送',
   FAILED: '推送失败',
+}
+
+/** 推送状态筛选选项（五态全集，序同后端 PushStatus 枚举；标签与 LABELS 逐字一致） */
+export const WARNING_PUSH_STATUS_OPTIONS: { value: WarningPushStatus; label: string }[] = (
+  ['NOT_REQUIRED', 'PENDING', 'SENDING', 'SENT', 'FAILED'] as WarningPushStatus[]
+).map((value) => ({ value, label: WARNING_PUSH_STATUS_LABELS[value] }))
+
+/**
+ * 推送状态标签色口径：失败危险红、已推送成功绿、发送中主色（在途明示，
+ * 不与待推送信息灰混同）、待推送/无需推送信息灰。
+ */
+export function warningPushStatusTagType(
+  pushStatus: WarningPushStatus,
+): 'danger' | 'success' | 'primary' | 'info' {
+  if (pushStatus === 'FAILED') return 'danger'
+  if (pushStatus === 'SENT') return 'success'
+  if (pushStatus === 'SENDING') return 'primary'
+  return 'info'
 }
 
 export const WARNING_DOC_TYPE_LABELS: Record<string, string> = {
@@ -555,6 +576,7 @@ export function filterWarningMessagesLocal(
     .filter((m) => {
       if (filter.warningType && m.warningType !== filter.warningType) return false
       if (filter.status && m.status !== filter.status) return false
+      if (filter.pushStatus && m.pushStatus !== filter.pushStatus) return false
       if (filter.handlerId != null && m.handlerId !== filter.handlerId) return false
       if (filter.warehouseId != null && m.warehouseId !== filter.warehouseId) return false
       if (filter.customerId != null && m.customerId !== filter.customerId) return false
@@ -869,6 +891,32 @@ export const MOCK_WARNING_QUEUE_MESSAGES: WarningMessageDto[] = [
     receivedAt: '2026-12-05T08:20:00Z',
     countedAt: null,
     pushStatus: 'NOT_REQUIRED',
+    pushError: null,
+    pushedAt: null,
+  },
+  {
+    // 深挖五十八轮：SENDING 发送中种子（推送认领租约在途，mock 筛选/标签可见）
+    id: 107,
+    ruleId: 2,
+    warningType: 'DROPSHIP_PICKING_TIMEOUT',
+    docNo: 'OUT20261208002',
+    docType: 'OUTBOUND_ORDER',
+    warehouseId: 21,
+    customerId: 11,
+    summary: '一件代发出库单生成波次后超过 4 小时未拣货（群推送发送中）',
+    warnedAt: '2026-12-08T04:05:00Z',
+    status: 'PENDING',
+    handlerId: null,
+    handlerName: null,
+    handledAt: null,
+    waveAt: '2026-12-08T00:00:00Z',
+    pickedAt: null,
+    outboundAt: null,
+    onlineAt: null,
+    deliveredAt: null,
+    receivedAt: null,
+    countedAt: null,
+    pushStatus: 'SENDING',
     pushError: null,
     pushedAt: null,
   },

@@ -57,13 +57,26 @@ export async function startWebhookStub(): Promise<void> {
       req.on('end', () => {
         requests.push({ path: req.url ?? '', body: data, at: Date.now() });
         let payload: Record<string, unknown> = { errcode: 0, errmsg: 'ok' };
-        if ((req.url ?? '').startsWith('/invalid-key')) {
+        if ((req.url ?? '').startsWith('/v3/token')) {
+          // 第 141 轮 Walmart 假端点：换短令牌成功，写面（库存/
+          // 发货确认）恒回 200 体内 error 信封，验写面不假成功。
+          payload = { accessToken: 'r141-qa-stub-token', tokenType: 'Bearer', expiresIn: 900 };
+        } else if ((req.url ?? '').startsWith('/v3/')) {
+          payload = {
+            error: [{ code: 'INVALID_REQUEST', description: 'r141 stub write rejected' }],
+          } as unknown as Record<string, unknown>;
+        } else if ((req.url ?? '').startsWith('/invalid-key')) {
           payload = { errcode: 93000, errmsg: 'invalid webhook url' };
         } else if ((req.url ?? '').startsWith('/freq')) {
           payload = { errcode: 45009, errmsg: 'api freq out of limit' };
         }
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify(payload));
+        // 第 146 轮慢端点：/slow-ok 延迟 8s 回成功，制造推送发送窗口，
+        // 供陈旧回写黑盒腿在窗口内标记已处理/改规则。
+        const delay = (req.url ?? '').startsWith('/slow-') ? 8000 : 0;
+        setTimeout(() => {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(payload));
+        }, delay);
       });
     },
   );

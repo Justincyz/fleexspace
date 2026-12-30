@@ -470,15 +470,18 @@ Then(
     assert.equal(skipRun.status, 'SKIPPED', JSON.stringify(skipRun));
     assert.ok(String(skipRun.errorMessage).includes('未启用'), JSON.stringify(skipRun));
 
-    // 启用后未授权回写 → FAILED（守卫不因开关启用而放行）。
+    // 启用后无映射回写 → SKIPPED 明示缺映射（第 141 轮口径
+    // 更新，backend §171：映射核查前置于取令牌，未授权连接
+    // 无映射不再整轮 FAILED；映射补齐后才进未授权守卫，见
+    // R141-01 全程实证，断言强度不变）。
     const enable = await omp(this, 'PUT', `${base}/sync-settings`, {
       inventorySyncEnabled: true, syncRatioPercent: 50,
     });
     mustOk(enable, '启用库存同步');
     const push = await omp(this, 'POST', `${base}/push-inventory`);
     mustOk(push, '启用后库存回写触发');
-    assert.equal((push.body.data as any).status, 'FAILED', JSON.stringify(push.body.data));
-    assert.ok(String((push.body.data as any).errorMessage).includes('未授权'));
+    assert.equal((push.body.data as any).status, 'SKIPPED', JSON.stringify(push.body.data));
+    assert.ok(String((push.body.data as any).errorMessage).includes('缺映射'));
 
     // 未授权发货确认 → FAILED，fetched 1 / rejected 1。
     const ship = await omp(this, 'POST', `${base}/confirm-shipment`, {

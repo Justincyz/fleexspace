@@ -349,7 +349,7 @@ describe('消息本地筛选与处理闭环（WarningMessageService 同源）', 
 
   it('种子筛选：状态/类型/落点/规则精确匹配，单据号精确（部分不命中）', () => {
     expect(filterWarningMessagesLocal(messages, { status: 'PENDING' }).map((m) => m.id)).toEqual([
-      106, 101, 102, 104,
+      106, 107, 101, 102, 104,
     ])
     expect(
       filterWarningMessagesLocal(messages, { warningType: 'INBOUND_DISCREPANCY' }).map((m) => m.id),
@@ -361,7 +361,7 @@ describe('消息本地筛选与处理闭环（WarningMessageService 同源）', 
       103, 105,
     ])
     expect(filterWarningMessagesLocal(messages, { handlerId: 31 }).map((m) => m.id)).toEqual([103])
-    expect(filterWarningMessagesLocal(messages, { ruleId: 2 }).map((m) => m.id)).toEqual([101, 103])
+    expect(filterWarningMessagesLocal(messages, { ruleId: 2 }).map((m) => m.id)).toEqual([107, 101, 103])
     expect(
       filterWarningMessagesLocal(messages, { docNo: 'OUT20261208001' }).map((m) => m.id),
     ).toEqual([101])
@@ -376,7 +376,7 @@ describe('消息本地筛选与处理闭环（WarningMessageService 同源）', 
     // 104 恰在 from（含）、101 恰在 to（不含）
     expect(windowed.map((m) => m.id)).toEqual([102, 103, 104])
     const all = filterWarningMessagesLocal(messages, {})
-    expect(all.map((m) => m.id)).toEqual([106, 101, 102, 103, 104, 105])
+    expect(all.map((m) => m.id)).toEqual([106, 107, 101, 102, 103, 104, 105])
   })
 
   it('波次单消息（契约 v1.0.17）：客户为空属正常口径、仓库落点仍绑定', () => {
@@ -387,7 +387,7 @@ describe('消息本地筛选与处理闭环（WarningMessageService 同源）', 
     expect(wave.warehouseId).toBe(21)
     // 客户筛选不命中波次消息（customer_id 为空、精确匹配语义）
     expect(filterWarningMessagesLocal(messages, { customerId: 11 }).map((m) => m.id)).toEqual([
-      101, 102,
+      107, 101, 102,
     ])
     // 记录转换：客户编号为空（页面占位呈现）、仓库编号与波次单标签正常回填
     const record = warningMessageToRecord(wave, {
