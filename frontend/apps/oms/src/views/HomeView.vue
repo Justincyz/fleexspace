@@ -5,6 +5,10 @@ import {
   ApiError,
   balanceWarningState,
   sharedLocalAnnouncementStore,
+  announcementAttachmentSummaryText,
+  getOmsAnnouncementAttachmentSummary,
+  mockAnnouncementAttachmentSummary,
+  type AnnouncementAttachmentSummary,
   downloadOmsAnnouncementAttachment,
   downloadOmsAnnouncementAttachmentLocal,
   balanceWarningStateForRows,
@@ -215,6 +219,8 @@ function resetRange() {
 const announcements = ref<OmsAnnouncementRecord[]>([])
 const announcementsError = ref('')
 const announcementAttachmentError = ref('')
+// 深挖三十九轮：公告附件 summary 容量呈现（契约 OMS v1.0.45，account 定界）
+const announcementAttachmentSummaries = ref<Record<number, AnnouncementAttachmentSummary>>({})
 // mock 公告仓单例（深挖三十轮）：与壳层弹窗同仓；跨 SPA 不可见为 mock 限制
 const mockAnnouncementStore = sharedLocalAnnouncementStore()
 const mockAttachmentStore = mockAnnouncementStore.attachments
@@ -234,6 +240,20 @@ async function loadAnnouncements() {
         customerId == null ? [] : listOmsAnnouncementsLocal(mockAnnouncementStore.rows, customerId)
     }
     if (!isCurrentLoadAnnouncements()) return
+    // 附件容量汇总：仅有附件的公告回读（real 定界同下载，失败原文落附件错误区）
+    const summaries: Record<number, AnnouncementAttachmentSummary> = {}
+    for (const item of announcements.value) {
+      if (!item.attachments.length) continue
+      summaries[item.id] = realMode
+        ? await getOmsAnnouncementAttachmentSummary(
+            getApiClient(),
+            session.result?.profile.account ?? '',
+            item.id,
+          )
+        : mockAnnouncementAttachmentSummary(item.attachments)
+    }
+    if (!isCurrentLoadAnnouncements()) return
+    announcementAttachmentSummaries.value = summaries
   } catch (error) {
     if (!isCurrentLoadAnnouncements()) return
     announcementsError.value = pageErrorText(error)
@@ -537,6 +557,13 @@ watch(
         <!-- 公告正文为运营录入的富文本 HTML，按原文呈现（OmsAnnouncementView 展示字段） -->
         <!-- eslint-disable-next-line vue/no-v-html -- D0019 B13：正文经白名单消毒后渲染 -->
         <div class="announcement-content" v-html="sanitizeAnnouncementHtml(item.contentHtml)" />
+        <p
+          v-if="announcementAttachmentSummaries[item.id]"
+          class="note"
+          :data-testid="`oms-home-announcement-attachment-summary-${item.id}`"
+        >
+          {{ announcementAttachmentSummaryText(announcementAttachmentSummaries[item.id]) }}
+        </p>
         <ul v-if="item.attachments.length" class="announcement-attachments">
           <li v-for="att in item.attachments" :key="att.id" class="announcement-attachment-item">
             <span>附件：{{ att.fileName }}（{{ formatAttachmentSize(att.sizeBytes) }}）</span>
@@ -571,7 +598,7 @@ watch(
   margin-bottom: 12px;
 }
 .note {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
   margin-top: 12px;
 }
@@ -601,7 +628,7 @@ watch(
   margin-top: 16px;
 }
 .announcements-sub {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 12px;
   margin-left: 10px;
 }
@@ -621,7 +648,7 @@ watch(
   font-weight: 600;
 }
 .announcement-time {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 12px;
   margin-left: auto;
 }
@@ -632,7 +659,7 @@ watch(
 .announcement-attachments {
   margin: 6px 0 0;
   padding-left: 18px;
-  color: #606266;
+  color: var(--fs-text-secondary);
   font-size: 13px;
 }
 .announcement-attachment-item {
@@ -646,4 +673,25 @@ watch(
   color: var(--el-color-warning);
   font-size: 12px;
 }
+
+/* ui/redesign 全页收敛（2026-12-31，按 Kite 设计+设计语言，只改样式）：
+   页标题深蓝加粗、次级文字统一、工具栏/筛选行距、错误与空状态呈现、
+   表格数字等宽；全局元素层见 styles/tokens.css。 */
+.page-title{color:var(--fs-navy-900);font-weight:800;letter-spacing:.01em}
+.section-title,.guide-title,.expand-title,.cat-title{color:var(--fs-navy-900);font-weight:700}
+.note,.hint,.muted,.form-note,.field-note,.formula-note,.scope-note,.fee-note,.page-note{color:var(--fs-text-secondary)}
+.toolbar,.filter-row,.filter-form,.page-head{row-gap:8px}
+.load-error,.dialog-error,.list-error,.submit-error,.dialog-alert,.page-alert,.warning,.notice{border-radius:var(--fs-radius-panel)}
+.stat-card,.dashboard-card,.result-panel,.guide-panel,.destroy-panel{border-radius:var(--fs-radius-card)}
+.tbl,.detail{font-variant-numeric:tabular-nums}
+.pager{margin-top:14px}
+.tag-gap{margin-left:6px}
+
+/* OMS 客户自助：费用/余额数字等宽、时间线与状态呈现 */
+.tl-step{font-weight:600;color:var(--fs-navy-900)}
+.tl-arrow{color:var(--fs-navy-300)}
+.anomaly-text{color:var(--fs-exception);font-weight:700}
+.secret{font-variant-numeric:tabular-nums;word-break:break-all}
+.codes{font-variant-numeric:tabular-nums}
+.full-width{width:100%}
 </style>
