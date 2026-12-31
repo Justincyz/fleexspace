@@ -649,3 +649,99 @@ h1,.page-title{font-size:22px!important}
 
 /* ---- OMS 密度层（2026-12-31：与 OMP 同密度，客户自助列表行高44） ---- */
 .el-table td.el-table__cell{padding:10px 0}
+
+/* ============================================================
+   移动端响应式层（2026-12-31 Justin：UI UX 代码要做移动端适配）
+   断点：1366 小笔记本收紧 / 1024 平板（侧栏转抽屉，见 ShellView）
+   / 768 手机 / 480 小屏手机。只改呈现：表格横滑不卡片化丢列、
+   筛选堆叠、弹窗近全屏、触控目标 >=40px、输入 16px 防 iOS 缩放。
+   业务逻辑/字段/testid 不动。
+   ============================================================ */
+html { -webkit-text-size-adjust: 100%; }
+body { overflow-x: hidden; }
+img, video, canvas { max-width: 100%; }
+
+/* 1366：小笔记本收紧页边距与标题，避免横向溢出 */
+@media (max-width: 1366px) {
+  :root { --fs-space-page: 20px; --fs-font-title: 30px; }
+  .el-table .el-table__cell { padding: 8px 0; }
+}
+
+/* 1024 平板及以下：筛选/工具栏换行、表单控件弹性占满、表格横滑 */
+@media (max-width: 1024px) {
+  .toolbar, .filter-form, .search-bar, .filter-bar, .actions, .detail-actions, .drawer-actions {
+    display: flex; flex-wrap: wrap; gap: 10px; row-gap: 10px; align-items: center;
+  }
+  .toolbar > *, .filter-form > *, .search-bar > *, .filter-bar > * { flex: 1 1 180px; min-width: 0; }
+  .toolbar .el-button, .filter-form .el-button, .actions .el-button { flex: 0 1 auto; }
+  .el-form--inline .el-form-item { display: flex; margin-right: 0; }
+  .el-form--inline .el-form-item__content { flex: 1; min-width: 0; }
+  .el-select, .el-date-editor, .el-cascader, .el-autocomplete { max-width: 100%; }
+  .el-table { width: 100%; }
+  .el-table .el-table__inner-wrapper { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .el-tabs__header { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .el-tabs__nav-wrap { overflow-x: auto; }
+  .el-segmented { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .el-steps { overflow-x: auto; -webkit-overflow-scrolling: touch; padding-bottom: 4px; }
+  .el-pagination { flex-wrap: wrap; row-gap: 8px; justify-content: center; }
+  .el-dialog { width: calc(100vw - 48px) !important; max-width: 720px; margin-top: 6vh !important; }
+  .el-drawer { max-width: 92vw; }
+  .el-message-box { width: calc(100vw - 48px); max-width: 420px; }
+  .el-descriptions__body { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+}
+
+/* 768 手机：单列堆叠、触控放大、弹窗近全屏、表格保留横滑+固定列 */
+@media (max-width: 768px) {
+  :root { --fs-space-page: 14px; --fs-font-title: 24px; --fs-font-body: 14px; --fs-radius-card: 16px; }
+  /* 栅格单列（统计卡/表单列自然堆叠成卡片流） */
+  .el-row > .el-col { max-width: 100% !important; flex: 0 0 100% !important; margin-bottom: 12px; }
+  .el-row > .el-col:last-child { margin-bottom: 0; }
+  /* 筛选全宽堆叠 */
+  .toolbar > *, .filter-form > *, .search-bar > *, .filter-bar > * { flex: 1 1 100%; }
+  .toolbar .el-button, .filter-form .el-button { flex: 1 1 auto; min-height: 44px; }
+  .el-form-item { display: block; }
+  .el-form-item__label { display: block; text-align: left !important; float: none; width: auto !important; padding: 0 0 6px; line-height: 1.4; }
+  .el-form-item__content { margin-left: 0 !important; }
+  .el-input, .el-select, .el-date-editor, .el-input-number, .el-cascader, .el-autocomplete { width: 100% !important; }
+  /* 触控：按钮/输入 >=44px，字号 16px 防 iOS 聚焦缩放 */
+  .el-button { min-height: 44px; padding-left: 16px; padding-right: 16px; }
+  .el-button--small { min-height: 40px; }
+  .el-input__wrapper, .el-select__wrapper { min-height: 44px; }
+  .el-input__inner, .el-textarea__inner, .el-select__placeholder, .el-select__selected-item { font-size: 16px; }
+  .el-checkbox, .el-radio { min-height: 40px; align-items: center; }
+  .el-checkbox__inner, .el-radio__inner { width: 20px; height: 20px; }
+  .el-switch { min-height: 40px; }
+  .el-tabs__item { min-height: 44px; padding: 0 14px; }
+  .el-dropdown-menu__item, .el-select-dropdown__item { min-height: 44px; line-height: 44px; }
+  .el-pagination button, .el-pager li { min-width: 40px; height: 40px; line-height: 40px; }
+  .el-pagination .el-pagination__sizes, .el-pagination .el-pagination__jump { display: none; }
+  /* 表格：横滑看全列（不丢列），操作按钮换行不重叠，固定列加影提示可滑 */
+  .el-table { font-size: 13px; }
+  .el-table .el-table__cell { padding: 6px 0; }
+  .el-table .cell { padding-left: 8px; padding-right: 8px; }
+  .el-table .el-button { min-height: 36px; margin: 2px 4px 2px 0; }
+  .el-table-fixed-column--right { box-shadow: -8px 0 12px rgb(2 16 36 / 10%); }
+  .el-table-fixed-column--left { box-shadow: 8px 0 12px rgb(2 16 36 / 10%); }
+  /* 弹窗/抽屉近全屏，底部按钮堆叠全宽 */
+  .el-dialog { width: calc(100vw - 24px) !important; margin-top: 3vh !important; max-height: 94dvh; display: flex; flex-direction: column; }
+  .el-dialog__body { overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 16px; }
+  .el-dialog__footer { display: flex; flex-wrap: wrap; gap: 10px; }
+  .el-dialog__footer .el-button { flex: 1 1 40%; margin-left: 0 !important; }
+  .el-drawer { width: 92vw !important; max-width: 92vw; }
+  .el-message-box { width: calc(100vw - 24px); }
+  .el-message-box__btns { display: flex; gap: 10px; }
+  .el-message-box__btns .el-button { flex: 1; margin-left: 0 !important; }
+  .el-card__body { padding: 16px; }
+  .el-empty { padding: 28px 12px; }
+  .el-descriptions__label, .el-descriptions__content { padding: 8px 10px !important; }
+  .scan-row { display: flex; flex-wrap: wrap; gap: 10px; }
+  .scan-row > * { flex: 1 1 100%; }
+}
+
+/* 480 小屏：再收一档 */
+@media (max-width: 480px) {
+  :root { --fs-space-page: 10px; --fs-font-title: 21px; }
+  .el-dialog__footer .el-button { flex: 1 1 100%; }
+  .el-pagination .el-pagination__total { display: none; }
+  .el-tag { max-width: 100%; }
+}
