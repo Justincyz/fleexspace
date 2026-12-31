@@ -19,6 +19,18 @@ import {
   workTicketStatusLabel,
   WORK_TICKET_STATUS_OPTIONS,
   WORK_TICKET_TRANSITIONS,
+  downloadWmsTicketAttachment,
+  getWmsTicketAttachmentSummary,
+  listMockTicketAttachments,
+  mockTicketAttachmentSummary,
+  ticketAttachmentSummaryText,
+  listWmsTicketAttachments,
+  saveBlobAsDownload,
+  uploadMockTicketAttachment,
+  uploadWmsTicketAttachment,
+  workTicketAttachmentStatusLabel,
+  type WorkTicketAttachment,
+  type WorkTicketAttachmentSummary,
   type WorkTicketDetailDto,
   type WorkTicketDto,
   type WorkTicketStatus,
@@ -106,6 +118,7 @@ const transitionOptions = computed(() =>
 async function openDetail(row: WorkTicketDto) {
   const isCurrent = detailSeq.begin()
   detailVisible.value = true
+  void loadAttachments(row.id)
   replyContent.value = ''
   targetStatus.value = ''
   resolution.value = ''
@@ -127,6 +140,67 @@ async function openDetail(row: WorkTicketDto) {
   } catch (e) {
     if (!isCurrent()) return
     error.value = `工单详情回读失败：${pageErrorText(e)}`
+  }
+}
+
+// --- 工单附件（深挖三十七轮）：仅 READY 可下载、QUARANTINED 明示不可下、
+// 终态禁上传、越界/隔离 404 原文透传；mock 本地集同语义 ---
+const attachments = ref<WorkTicketAttachment[]>([])
+// 深挖三十八轮：附件容量汇总呈现（count/总量/上限/剩余，后端 summary 字段不臆造）
+const attachmentSummary = ref<WorkTicketAttachmentSummary | null>(null)
+const attachmentError = ref('')
+const attachmentBusy = ref(false)
+const attachmentFileInput = ref<HTMLInputElement | null>(null)
+async function loadAttachments(ticketId: number) {
+  attachmentError.value = ''
+  attachments.value = []
+  attachmentSummary.value = null
+  try {
+    attachments.value = realMode
+      ? await listWmsTicketAttachments(getApiClient(), currentWarehouseId.value as number, ticketId)
+      : listMockTicketAttachments(ticketId)
+    attachmentSummary.value = realMode
+      ? await getWmsTicketAttachmentSummary(getApiClient(), currentWarehouseId.value as number, ticketId)
+      : mockTicketAttachmentSummary(ticketId)
+  } catch (e) {
+    attachmentError.value = `工单附件回读失败：${pageErrorText(e)}`
+  }
+}
+async function onAttachmentFileChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file || !detail.value || attachmentBusy.value) return
+  if (file.size > 10 * 1024 * 1024) {
+    attachmentError.value = '工单附件超过 10MB 上限'
+    return
+  }
+  attachmentBusy.value = true
+  try {
+    if (realMode) {
+      await uploadWmsTicketAttachment(getApiClient(), currentWarehouseId.value as number, detail.value.ticket.id, file)
+    } else {
+      uploadMockTicketAttachment(detail.value.ticket.id, file, 'WMS', operator.value)
+    }
+    attachmentError.value = ''
+    ElMessage.success('附件已上传')
+    await loadAttachments(detail.value.ticket.id)
+  } catch (e) {
+    attachmentError.value = `附件上传失败：${pageErrorText(e)}`
+  } finally {
+    attachmentBusy.value = false
+  }
+}
+async function downloadAttachment(att: WorkTicketAttachment) {
+  if (!detail.value || !att.downloadable) return
+  try {
+    if (realMode) {
+      saveBlobAsDownload(await downloadWmsTicketAttachment(getApiClient(), currentWarehouseId.value as number, detail.value.ticket.id, att.id))
+    } else {
+      attachmentError.value = '演示模式附件无文件体，真实环境经鉴权代理下载'
+    }
+  } catch (e) {
+    attachmentError.value = `附件下载失败：${pageErrorText(e)}`
   }
 }
 async function refreshDetail() {
@@ -319,7 +393,83 @@ watch(
             <el-descriptions-item v-if="detail.ticket.resolution" label="解决结论" :span="2">
               {{ detail.ticket.resolution }}
             </el-descriptions-item>
-          </el-descriptions>
+                      <el-descriptions-item
+              v-if="detail.ticket.satisfactionScore != null"
+              label="满意度"
+              :span="2"
+            >
+              <span data-testid="wms-tickets-satisfaction">
+                {{ detail.ticket.satisfactionScore }} 分
+                <span v-if="detail.ticket.satisfactionComment">
+                  · {{ detail.ticket.satisfactionComment }}
+                </span>
+              </span>
+            </el-descriptions-item>
+</el-descriptions>
+          <div class="attachments" data-testid="wms-tickets-attachments">
+            <p class="attachments-head">
+              附件（单文件 ≤10MB、最多 10 份，仅扫描通过可下载）
+              <el-button
+                v-if="!isWorkTicketTerminal(detail.ticket.status)"
+                size="small"
+                data-testid="wms-tickets-attachment-upload"
+                :loading="attachmentBusy"
+                :disabled="attachmentBusy"
+                @click="attachmentFileInput?.click()"
+              >
+                上传附件
+              </el-button>
+              <span v-else class="note" data-testid="wms-tickets-attachment-terminal">
+                工单已终态，不可上传附件
+              </span>
+            </p>
+            <p
+              v-if="attachmentSummary"
+              class="note"
+              data-testid="wms-tickets-attachment-summary"
+            >
+              {{ ticketAttachmentSummaryText(attachmentSummary) }}
+            </p>
+            <input
+              ref="attachmentFileInput"
+              type="file"
+              hidden
+              data-testid="wms-tickets-attachment-file"
+              @change="onAttachmentFileChange"
+            />
+            <el-alert
+              v-if="attachmentError"
+              type="error"
+              :closable="false"
+              :title="attachmentError"
+              data-testid="wms-tickets-attachment-error"
+            />
+            <p v-if="attachments.length === 0" class="note">暂无附件</p>
+            <div
+              v-for="att in attachments"
+              :key="att.id"
+              class="attachment-row"
+              :data-testid="`wms-tickets-attachment-${att.id}`"
+            >
+              <span>{{ att.fileName }}（{{ att.sizeBytes }} 字节）</span>
+              <span>{{ workTicketAttachmentStatusLabel(att.status) }}</span>
+              <el-button
+                v-if="att.downloadable"
+                size="small"
+                :data-testid="`wms-tickets-attachment-download-${att.id}`"
+                @click="downloadAttachment(att)"
+              >
+                下载
+              </el-button>
+              <span
+                v-else
+                class="note"
+                :data-testid="`wms-tickets-attachment-blocked-${att.id}`"
+              >
+                不可下载
+              </span>
+            </div>
+          </div>
           <div class="replies" data-testid="wms-tickets-replies">
             <p v-if="detail.replies.length === 0" class="note">暂无回复</p>
             <div v-for="reply in detail.replies" :key="reply.id" class="reply">
@@ -405,20 +555,39 @@ watch(
   margin-top: 12px;
 }
 .note {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
+  font-size: 13px;
+}
+.attachments {
+  margin: 14px 0;
+}
+.attachments-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+.attachment-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--fs-divider);
+  border-radius: 4px;
+  padding: 6px 12px;
+  margin-bottom: 6px;
   font-size: 13px;
 }
 .replies {
   margin: 14px 0;
 }
 .reply {
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--fs-divider);
   border-radius: 4px;
   padding: 8px 12px;
   margin-bottom: 8px;
 }
 .reply-head {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 12px;
   margin: 0 0 4px;
 }
@@ -430,4 +599,28 @@ watch(
 .action-form {
   margin-top: 10px;
 }
+
+/* ui/redesign 全页收敛（2026-12-31，按 Kite 设计+设计语言，只改样式）：
+   页标题深蓝加粗、次级文字统一、工具栏/筛选行距、错误与空状态呈现、
+   表格数字等宽；全局元素层见 styles/tokens.css。 */
+.page-title{color:var(--fs-navy-900);font-weight:800;letter-spacing:.01em}
+.section-title,.guide-title,.expand-title,.cat-title{color:var(--fs-navy-900);font-weight:700}
+.note,.hint,.muted,.form-note,.field-note,.formula-note,.scope-note,.fee-note,.page-note{color:var(--fs-text-secondary)}
+.toolbar,.filter-row,.filter-form,.page-head{row-gap:8px}
+.load-error,.dialog-error,.list-error,.submit-error,.dialog-alert,.page-alert,.warning,.notice{border-radius:var(--fs-radius-panel)}
+.stat-card,.dashboard-card,.result-panel,.guide-panel,.destroy-panel{border-radius:var(--fs-radius-card)}
+.tbl,.detail{font-variant-numeric:tabular-nums}
+.pager{margin-top:14px}
+.tag-gap{margin-left:6px}
+
+/* WMS 扫码站（设计语言：大输入/大点击目标/结果大字，行高52） */
+.station,.scan-row,.gate-form{font-size:15px}
+.station .el-input__wrapper,.scan-row .el-input__wrapper,.gate-form .el-input__wrapper{min-height:52px;border-radius:14px!important}
+.station .el-input__inner,.scan-row .el-input__inner{font-size:18px;font-weight:600;letter-spacing:.02em}
+.station .el-button,.scan-row .el-button,.bottom-bar .el-button{min-height:48px;padding:0 24px;font-size:15px}
+.progress{font-size:17px;font-weight:700;color:var(--fs-navy-900);font-variant-numeric:tabular-nums}
+.result-panel{background:#e6f4ec;border:1px solid #bfe3cf;color:var(--fs-success);padding:14px 18px;font-weight:600}
+.blocker{color:var(--fs-exception);font-weight:700}
+.bottom-bar{position:sticky;bottom:0;background:rgb(255 255 255/92%);backdrop-filter:blur(var(--fs-glass-blur));padding:12px 0;z-index:5}
+.line-location{font-weight:700;color:var(--fs-navy-900)}
 </style>

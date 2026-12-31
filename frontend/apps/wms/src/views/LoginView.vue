@@ -152,7 +152,7 @@ async function onSubmit() {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #f2f4f7;
+  background: var(--fs-bg);
 }
 .login-card {
   width: 400px;
@@ -163,7 +163,7 @@ async function onSubmit() {
 }
 .subtitle {
   margin: 0 0 16px;
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 13px;
 }
 .notice {
@@ -175,9 +175,40 @@ async function onSubmit() {
 .demo {
   margin-top: 16px;
   font-size: 13px;
-  color: #606266;
+  color: var(--fs-text-secondary);
 }
 .demo p {
   margin: 4px 0;
 }
+
+/* ui/redesign 全页收敛（2026-12-31，按 Kite 设计+设计语言，只改样式）：
+   页标题深蓝加粗、次级文字统一、工具栏/筛选行距、错误与空状态呈现、
+   表格数字等宽；全局元素层见 styles/tokens.css。 */
+.page-title{color:var(--fs-navy-900);font-weight:800;letter-spacing:.01em}
+.section-title,.guide-title,.expand-title,.cat-title{color:var(--fs-navy-900);font-weight:700}
+.note,.hint,.muted,.form-note,.field-note,.formula-note,.scope-note,.fee-note,.page-note{color:var(--fs-text-secondary)}
+.toolbar,.filter-row,.filter-form,.page-head{row-gap:8px}
+.load-error,.dialog-error,.list-error,.submit-error,.dialog-alert,.page-alert,.warning,.notice{border-radius:var(--fs-radius-panel)}
+.stat-card,.dashboard-card,.result-panel,.guide-panel,.destroy-panel{border-radius:var(--fs-radius-card)}
+.tbl,.detail{font-variant-numeric:tabular-nums}
+.pager{margin-top:14px}
+.tag-gap{margin-left:6px}
+
+/* WMS 扫码站（设计语言：大输入/大点击目标/结果大字，行高52） */
+.station,.scan-row,.gate-form{font-size:15px}
+.station .el-input__wrapper,.scan-row .el-input__wrapper,.gate-form .el-input__wrapper{min-height:52px;border-radius:14px!important}
+.station .el-input__inner,.scan-row .el-input__inner{font-size:18px;font-weight:600;letter-spacing:.02em}
+.station .el-button,.scan-row .el-button,.bottom-bar .el-button{min-height:48px;padding:0 24px;font-size:15px}
+.progress{font-size:17px;font-weight:700;color:var(--fs-navy-900);font-variant-numeric:tabular-nums}
+.result-panel{background:#e6f4ec;border:1px solid #bfe3cf;color:var(--fs-success);padding:14px 18px;font-weight:600}
+.blocker{color:var(--fs-exception);font-weight:700}
+.bottom-bar{position:sticky;bottom:0;background:rgb(255 255 255/92%);backdrop-filter:blur(var(--fs-glass-blur));padding:12px 0;z-index:5}
+.line-location{font-weight:700;color:var(--fs-navy-900)}
+
+/* 登录页：高级灰底+深蓝标题，卡片圆角与主按钮胶囊（tokens 全局层） */
+.login-page{background:linear-gradient(180deg,#dbe7f2,var(--fs-bg))!important;padding:24px;box-sizing:border-box}
+.login-card{border-radius:var(--fs-radius-card)!important;max-width:calc(100vw - 48px)}
+.login-card .title{color:var(--fs-navy-900);font-weight:800}
+.login-card .subtitle{color:var(--fs-text-secondary)}
+.login-card .submit{min-height:48px;font-size:15px}
 </style>
