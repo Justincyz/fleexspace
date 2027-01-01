@@ -60,6 +60,10 @@ public class PutawayService {
 
     @Transactional(readOnly = true)
     public List<PutawayOrder> listPutawayOrders(Long tenantId, Long inboundOrderId) {
+        // 矩阵四批 C 组实测修复：入库单不存在/他租户此前静默回空列，冒充「尚无上架单」；
+        // 先校验单据存在明示 404，既有单无上架单仍如实回空列。
+        orderRepository.findByTenantIdAndId(tenantId, inboundOrderId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "入库单不存在: " + inboundOrderId));
         return putawayOrderRepository.findByTenantIdAndInboundOrderId(tenantId, inboundOrderId);
     }
 
@@ -95,6 +99,10 @@ public class PutawayService {
 
     @Transactional(readOnly = true)
     public List<PutawayLine> listLines(Long tenantId, Long putawayOrderId) {
+        // 矩阵四批 C 组实测修复：上架单不存在/他租户此前静默回空列，冒充「无行」；
+        // 先校验单据存在明示 404。
+        putawayOrderRepository.findByTenantIdAndId(tenantId, putawayOrderId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "上架单不存在: " + putawayOrderId));
         return putawayLineRepository.findByTenantIdAndPutawayOrderId(tenantId, putawayOrderId);
     }
 

@@ -4142,3 +4142,134 @@ v1.0.35（无操作增减）。新增 `FlowPaginationTest` 1 例。需知会 Fro
 - **测试**：TDD 先红后绿——红：`LingxingDeep71Test` 4 例全红（全角/不换行空格拆单、币种两侧未归一、纯 Unicode 空白未视缺失、拉取层/身份键未归一）；转绿 4/4，定向连带 Lingxing* 84/84。全量分段跑毕（如实登记：首跑单次全量中途运行时重启杀进程、/tmp 日志清、clamd 死亡，拉起 clamd 后分段重跑核账，断言未弱化）：非 app 模块 install（含测试）inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 141，fleex-app 150 类四段 130+131+138+168=567，合计 **1089 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1081+QA160 4+新增 4=1089 对照）。
 - **未做与接续**：**QA 接**——Unicode 空白单号/币种归一、纯空白视缺失黑盒腿。无新增 TC-WP 编号，承接 §182–§187 与异常必有落点原则。
 - **落档证据**：本节 + `LingxingOmsClient.stripUnicodeWhitespace/text` 注释、`LingxingFeeReconciliationService`（单号/币种 Unicode 空白归一注记）+ 测试类注释，互引 §182–§187/QA160。
+
+## 189. 深挖七十二轮·后端：QA161 缺陷 D-161-01 修复（2026-12-30，分支 deep/round72）
+
+- **选包理由**：QA161 黑盒登记 D-161-01（领星费用对照面，§182–§188）。无契约变更、无迁移、无规格变更。
+- **D-161-01 零宽字符填充未归一拆单误报**：单号带零宽空格 U+200B 或词连接符 U+2060（网页/聊天复制粘贴常见）与干净单号同单三行，旧口径被拆成三单三三误报；拉取层 `text()` 同病。修复：`LingxingOmsClient.isUnicodeWhitespace` 扩零宽字符族（U+200B/U+200C/U+200D/U+2060，BOM U+FEFF 已覆盖），对照层单号聚合/查口/落异常与币种两侧归一、拉取层 `text()`（费用行单号/参考单号/费用类型、订单映射身份键与各文本字段）同规，纯零宽字符视同缺失（单号缺失落异常、币种缺失判 mismatched、拉取层明示拒绝/回落参考单号）。
+- **测试**：TDD 先红后绿——红：`LingxingDeep72Test` 4 例全红（零宽拆单、币种两侧未归一、纯零宽未视缺失、拉取层/身份键未归一）；转绿 4/4，定向连带 Lingxing* 92/92。全量分段跑毕（如实登记：首跑非 app 模块中途运行时重启杀进程+clamd 死亡，拉起 clamd 后分段重跑核账；fleex-app chunk01/02 首跑遇并行负载下嵌入式 PG schema 被清、relation does not exist 环境错误，探针单类复跑绿后整段重跑全绿，断言未弱化）：inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 149，fleex-app 151 类四段 130+132+142+168=572，合计 **1102 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1089+QA161 4+矩阵第一批 5+新增 4=1102 对照）。
+- **未做与接续**：**QA 接**——零宽字符单号/币种归一、纯零宽视缺失黑盒腿。无新增 TC-WP 编号，承接 §182–§188 与异常必有落点原则。
+- **落档证据**：本节 + `LingxingOmsClient.isUnicodeWhitespace` 注释（D-161-01 注记）、`LingxingFeeReconciliationService`（零宽字符归一注记）+ 测试类文首说明/注释，互引 §182–§188/QA161。改动文件均补文首说明（AGENTS §1.7）。
+
+## 190. 深挖七十三轮·后端：QA162 缺陷 D-162-01 修复（2026-12-31，分支 deep/round73）
+
+- **选包理由**：QA162 黑盒登记 D-162-01（领星费用对照面，§182–§189）。无契约变更、无迁移、无规格变更。
+- **D-162-01 不可见格式字符填充未归一拆单误报**：软连字符 U+00AD、组合连接符 U+034F、阿拉伯字母标记 U+061C、蒙古元音分隔符 U+180E、方向标记 U+200E/U+200F、方向嵌入 U+202A/U+202C、方向隔离 U+2066/U+2069、变体选择符 U+FE0F 共 11 类填充同单，旧口径被拆成 11 单全误报。修复：`LingxingOmsClient.isInvisibleFormat` 以 `Character.getType==FORMAT`（Unicode Cf 类，含零宽族/BOM）为族口径，另补 Mn 类组合连接符 U+034F 与变体选择符 U+FE00–U+FE0F（探针实证同为不可见填充）；边缘填充与 Unicode 空白同口径去除，对照层单号/币种两侧、拉取层 `text()` 一致，纯格式字符视同缺失。
+- **合法连接符语义评估**：身份字段（单号/参考单号/币种/SKU/客户码/仓码/渠道码/费用类型）中格式字符无合法语义，新增 `normalizeIdentity`/`textIdentity` 内部亦去除；自由文本（品名/姓名/地址）内部零宽连接符/非连接符保留波斯语/阿拉伯语等合法语义，仅去边缘填充。
+- **测试**：TDD 先红后绿——红：`LingxingDeep73Test` 5 例 4 红（11 类填充拆单、币种两侧未归一、身份内部未去除、纯格式字符单号未拒绝）；转绿 5/5，定向连带 Lingxing* 101/101。全量分段跑毕（断言未弱化）：非 app 模块 install inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 158，fleex-app 158 类四段 144+138+154+175=611，合计 **1150 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1102+QA162 4+矩阵批次 39+新增 5=1150 对照）。
+- **未做与接续**：**QA 接**——Cf 格式字符单号/币种归一、纯格式字符视缺失、自由文本内部连接符保留黑盒腿。无新增 TC-WP 编号，承接 §182–§189 与异常必有落点原则。
+- **落档证据**：本节 + `LingxingOmsClient.isInvisibleFormat/normalizeIdentity/textIdentity` 注释（D-162-01 注记）、`LingxingFeeReconciliationService`（Cf 归一注记）+ 测试类文首说明/注释，互引 §182–§189/QA162。改动文件均补文首说明（AGENTS §1.7）。
+
+## 191. 深挖七十四轮·后端：QA163 缺陷 D-163-01 修复（2026-12-31，分支 deep/round74）
+
+- **选包理由**：QA163 黑盒登记 D-163-01（领星费用对照面，§182–§190）。无契约变更、无迁移、无规格变更。
+- **D-163-01 增补平面不可见字符与 Cc 控制字符族未归一拆单误报**：语言标签 U+E0001、标签空格 U+E0020、增补变体选择符 U+E0100（增补平面，旧口径 char 逐字判定 type=SURROGATE 漏检）、控制字符 U+0001/U+007F/U+0085、Hangul 填充 U+3164、盲文空白 U+2800、对象替换符 U+FFFC 共 9 类填充同单，被拆成 9 单全误报。修复：`LingxingOmsClient` 归一判定改按 code point（`stripUnicodeWhitespace`/`normalizeIdentity` 以 codePointAt/codePointBefore 步进）；`isInvisibleFormat(int)` 以类别为族口径——Cf（FORMAT，含增补平面语言标签族）、Mn（NON_SPACING_MARK，含组合连接符/变体选择符/增补变体选择符）、Cc（CONTROL）、孤立代理（SURROGATE，非法编码残留），另补空白冒充字符族（Hangul 填充 U+115F/U+1160/U+3164、半角 Hangul 填充 U+FFA0、盲文空白 U+2800、对象替换符 U+FFFC，渲染为空白但类别 Lo/So）。边缘填充与 Unicode 空白同口径去除，对照层单号/币种两侧、拉取层 `text()`/`textIdentity()` 一致，纯填充字符视同缺失；身份字段内部亦去除，自由文本内部合法增补平面字符（表情等）与组合记号保留、仅去边缘填充。
+- **测试**：TDD 先红后绿——红：`LingxingDeep74Test` 5 例 4 红（9 类填充拆 9 单、币种两侧未归一、身份内部未去除、纯填充单号未拒绝）；转绿 5/5，定向连带 Deep71–73/Qa163 共 22/22。全量分段跑毕（断言未弱化；fleex-app chunk03 首跑中途运行时重启杀进程+clamd 死亡，`scripts/clamav-local.sh start` 拉起 clamd 后整段重跑全绿，如实登记不冒充单次全量）：非 app 模块 install inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 167，fleex-app 158 类四段 144+138+154+175=611，合计 **1159 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1150+QA163 4+新增 5=1159 对照）。
+- **未做与接续**：**QA 接**——增补平面 Cf/Mn、Cc、空白冒充字符单号/币种归一、纯填充视缺失、自由文本内部合法增补平面字符保留黑盒腿。无新增 TC-WP 编号，承接 §182–§190 与异常必有落点原则。
+- **落档证据**：本节 + `LingxingOmsClient.isInvisibleFormat/stripUnicodeWhitespace/normalizeIdentity` 注释（D-163-01 注记）、`LingxingFeeReconciliationService`（增补平面/Cc/空白冒充归一注记）+ 测试类文首说明/注释，互引 §182–§190/QA163。改动文件均补文首说明（AGENTS §1.7）。
+
+## 192. 深挖七十五轮·后端：QA164 缺陷 D-164-01 修复（2026-12-31，分支 deep/round75）
+
+- **选包理由**：QA164 黑盒登记 D-164-01（领星费用对照面，§182–§191）。无契约变更、无迁移、无规格变更。
+- **D-164-01 Cn/Co/U+FFFD/Me/Mc 族未归一拆单误报**：未分配 U+0378/U+2065（Cn）、私用 U+E000/U+F8FF（Co，图标字体复制常见）、替换符 U+FFFD（编码损坏残留）、围合记号 U+20DD（Me）、间距记号 U+093E（Mc）共 7 类填充同单均拆单误报。修复裁定：`LingxingOmsClient.isInvisibleFormat(int)` 扩 Cn（UNASSIGNED）、Co（PRIVATE_USE，含增补私用 U+F0000 起）、U+FFFD 显式补（类别 So）进不可见填充族，边缘与身份内部均去除；Me（ENCLOSING_MARK）/Mc（COMBINING_SPACING_MARK）与 Mn 同口径——身份字段内部去除，自由文本内部保留合法组合记号语义、仅去边缘填充。对照层单号/币种两侧、拉取层 `text()`/`textIdentity()` 一致，纯填充字符视同缺失。
+- **测试**：TDD 先红后绿——红：`LingxingDeep75Test` 5 例 4 红（8 类填充拆单、币种两侧未归一、身份内部未去除、纯填充单号未拒绝）；转绿 5/5。全量分段跑毕（断言未弱化；fleex-app chunk02 首跑中途运行时重启杀进程+clamd 死亡，`scripts/clamav-local.sh start` 拉起 clamd 后 chunk02/03 整段重跑全绿，如实登记不冒充单次全量）：非 app 模块 inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 176，fleex-app 158 类四段 144+138+154+175=611，合计 **1168 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1159+QA164 4+新增 5=1168 对照）。
+- **未做与接续**：**QA 接**——Cn/Co/U+FFFD/Me/Mc 单号/币种归一、纯填充视缺失、自由文本内部 Me/Mc 保留黑盒腿。无新增 TC-WP 编号，承接 §182–§191 与异常必有落点原则。
+- **落档证据**：本节 + `LingxingOmsClient.isInvisibleFormat/stripUnicodeWhitespace` 注释（D-164-01 注记）、`LingxingFeeReconciliationService`（Cn/Co/U+FFFD/Me/Mc 归一注记）+ 测试类文首说明/注释，互引 §182–§191/QA164。改动文件均补文首说明（AGENTS §1.7）。
+
+## 193. 深挖七十六轮·后端：QA165 缺陷 D-165-01 修复（2026-12-31，分支 deep/round76）
+
+- **选包理由**：QA165 黑盒登记 D-165-01（领星费用对照面，§182–§192）。无契约变更、无迁移、无规格变更。
+- **D-165-01 全角/兼容字符未 NFKC 归一拆单误报**：全角单号「ＯＢＳ－１」对半角 OBS-1、全角币种「ＵＳＤ」对 USD、半角片假名「ｶﾞ」对「ガ」均拆判（中文输入法全角误输为真实场景）。修复裁定：`LingxingOmsClient.normalizeIdentity` 先 NFKC 兼容归一（全角字母/数字/连字符、带圈/上标、半角片假名、罗马数字、连字等归一为标准写法），再走既有边缘+内部不可见填充去除（NFKC 分解产生的边缘空格/组合记号同口径清掉）；对照层单号/币种两侧、拉取层身份字段（单号/参考单号/客户码/仓码/渠道码/币种/SKU/费用类型）一致。自由文本（品名/姓名/地址）不做 NFKC，保留原样（`text()` 不变）。
+- **附带修复（既有日期边界缺陷）**：`PlanLifecycleTest.tc017` 默认方案 validTo=2026-12-31 与 `LocalDate.now()` 重合后「缩短到今天」成无操作、不触发影响确认而红（与本轮改动无关，2026-12-31 起必红）。改相对日期（validTo=now+1 年）保证真缩短，断言不弱化。
+- **测试**：TDD 先红后绿——红：`LingxingDeep76Test` 5 例 3 红（兼容写法拆 5 单、拉取层身份未归一、罗马数字/连字未归一；币种/片假名两例改严后同红口径）；转绿 5/5，定向连带 Deep75/Qa165 共 14/14。全量分段跑毕（断言未弱化；billing 首跑 tc017 日期边界红、修复后整段重跑绿；中途运行时重启杀进程+clamd 死亡，`scripts/clamav-local.sh start` 拉起后重跑，如实登记不冒充单次全量）：非 app 模块 inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 185，fleex-app 158 类四段 156+126+156+173=611，合计 **1177 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1168+QA165 4+新增 5=1177 对照）。
+- **未做与接续**：**QA 接**——全角/兼容字符单号/币种 NFKC 归一、自由文本保留原样黑盒腿。无新增 TC-WP 编号，承接 §182–§192 与异常必有落点原则。
+- **落档证据**：本节 + `LingxingOmsClient.normalizeIdentity` 注释（D-165-01 注记）、`LingxingFeeReconciliationService`（NFKC 归一注记）+ 测试类文首说明/注释，互引 §182–§192/QA165。改动文件均补文首说明（AGENTS §1.7）。
+
+## 194. 深挖七十七轮·后端：QA166 缺陷 D-166-01 修复（2026-12-31，分支 deep/round77）
+
+- **选包理由**：QA166 黑盒登记 D-166-01（领星费用对照面，§182–§193）。无契约变更、无迁移、无规格变更。
+- **D-166-01 同形异义字与阿拉伯-印度数字未归一拆单误报**：西里尔「ОВЅ-1」（U+041E/U+0412/U+0405）、希腊 Omicron「ΟBS-1」（U+039F）、阿拉伯-印度数字「OBS-١」（U+0661）、扩展阿拉伯-印度数字「OBS-۱」（U+06F1）对 OBS-1 均拆判（NFKC 不处理跨文字系统同形字，复制粘贴/输入法误切键盘布局为真实场景）。修复裁定：`LingxingOmsClient.normalizeIdentity` 在 NFKC 后做同形字映射——西里尔大写与小写同形字、希腊大写 ΑΒΕΖΗΙΚΜΝΟΡΤΧΥϹ 与小写 αορνχικτυμϲ 映射回拉丁字母；Nd 十进制数字类别（Character.DECIMAL_DIGIT_NUMBER，含阿拉伯-印度 U+0660–U+0669、扩展阿拉伯-印度 U+06F0–U+06F9 及其他文字系统十进制数字）按数值映射回 ASCII 数字；无拉丁同形字的西里尔/希腊字母（ЖДЛ/ΩΨ 等）不在映射表内、保留原样。对照层单号/币种两侧、拉取层身份字段（单号/参考单号/客户码/仓码/渠道码/币种/SKU/费用类型）一致。自由文本（品名/姓名/地址）不做映射，保留原样（`text()` 不变）。
+- **测试**：TDD 先红后绿——红：`LingxingDeep77Test` 5 例 4 红（同形字/阿拉伯-印度数字拆 4 单、币种两侧未归一、字母/数字全表未映射、拉取层身份未归一；合法非拉丁保留例绿）；转绿 5/5，定向连带 Deep76/Qa166 共 14/14。全量分段跑毕（断言未弱化；首跑中途运行时重启杀进程+clamd 死亡，`scripts/clamav-local.sh start` 拉起后整段重跑，如实登记不冒充单次全量）：非 app 模块 inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 194，fleex-app 158 类四段 94+144+148+225=611，合计 **1186 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1177+QA166 4+新增 5=1186 对照）。
+- **未做与接续**：**QA 接**——西里尔/希腊同形字、阿拉伯-印度数字单号/币种归一、自由文本保留原样黑盒腿。无新增 TC-WP 编号，承接 §182–§193 与异常必有落点原则。
+- **落档证据**：本节 + `LingxingOmsClient.normalizeIdentity/homoglyphToLatin` 注释（D-166-01 注记）、`LingxingFeeReconciliationService`（同形字映射归一注记）+ 测试类文首说明/注释，互引 §182–§193/QA166。改动文件均补文首说明（AGENTS §1.7）。
+
+## 195. 深挖七十八轮·后端：QA167 缺陷 D-167-01 修复（2026-12-31，分支 deep/round78）
+
+- **选包理由**：QA167 黑盒登记 D-167-01（领星费用对照面，§182–§194）。无契约变更、无迁移、无规格变更。
+- **D-167-01 其余文字系统同形字与连字符变体未归一拆单误报**：亚美尼亚 Օ（U+0555）/օ（U+0585）、科普特 Ⲟ（U+2C9E）/ⲟ（U+2C9F）冒充 O/o，连字符变体 en dash –（U+2013）、hyphen ‐（U+2010）、minus −（U+2212）、em dash —（U+2014）均未归一；希腊 Ϲ（U+03F9）/ϲ（U+03F2）虽在 Deep77 映射表内，但 NFKC 先分解为 Σ（U+03A3）/ς（U+03C2），映射永不命中（死代码）。修复裁定：`LingxingOmsClient.normalizeIdentity` 在 NFKC 前先映射 Ϲ→C、ϲ→c（月形 Sigma 形似 C/c），真 Σ/ς 无拉丁同形语义保留原样不误伤合法希腊身份文本，并删除映射表内 Ϲ/ϲ 死代码两项；`homoglyphToLatin` 补亚美尼亚/科普特同形字 ՕօⲞⲟ→OoOo 与连字符族（U+2010/U+2012/U+2013/U+2014/U+2015/U+2212/U+2043/U+058A 归一 '-'，U+2011 不换行连字符与 U+FE58 小 em dash 经 NFKC 分解为 U+2010/U+2014 后同口径命中）。对照层单号/币种两侧、拉取层身份字段（单号/参考单号/客户码/仓码/渠道码/币种/SKU/费用类型）一致；无拉丁同形字的亚美尼亚/科普特字母（ԺԼ/ⲰⲪ 等）保留原样；自由文本（品名/姓名/地址）不做映射，保留原样（`text()` 不变）。
+- **测试**：TDD 先红后绿——红：`LingxingDeep78Test` 5 例 4 红（6 类变体拆 6 单、ϹKU-2 未归一、字母/连字符全表未映射、拉取层身份未归一；合法非拉丁保留例绿）；转绿 5/5，定向连带 Deep77/Qa167 共 14/14。全量分段跑毕（断言未弱化；fleex-app chunk01 首跑中途运行时重启杀进程+clamd 死亡，`scripts/clamav-local.sh start` 拉起后 chunk01–03 整段重跑全绿，如实登记不冒充单次全量）：非 app 模块 inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 203，fleex-app 158 类分段 149+133+147+172+子包/附件扫描 10=611，合计 **1195 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1186+QA167 4+新增 5=1195 对照）。
+- **未做与接续**：**QA 接**——亚美尼亚/科普特同形字、连字符族、Ϲ/ϲ 单号/币种归一与真 Σ/ς 保留、自由文本保留原样黑盒腿。无新增 TC-WP 编号，承接 §182–§194 与异常必有落点原则。
+- **落档证据**：本节 + `LingxingOmsClient.normalizeIdentity/homoglyphToLatin` 注释（D-167-01 注记）、`LingxingFeeReconciliationService`（亚美尼亚/科普特/连字符/月形 Sigma 归一注记）+ 测试类文首说明/注释，互引 §182–§194/QA167。改动文件均补文首说明（AGENTS §1.7）。
+
+## 196. 深挖七十九轮·后端：QA168 缺陷 D-168-01 修复（2026-12-31，分支 deep/round79）
+
+- **选包理由**：QA168 黑盒登记 D-168-01（领星费用对照面，§182–§195）。无契约变更、无迁移、无规格变更。
+- **D-168-01 其余文字系统同形字与分隔符变体未归一拆单误报**：科普特 Ⲁ（U+2C80）/Ⲃ（U+2C82）/Ⲉ（U+2C88）/Ⲏ（U+2C8E）/Ⲓ（U+2C92）/Ⲡ（U+2CA0）/Ⲣ（U+2CA2）/Ⲥ（U+2CA4）/Ⲧ（U+2CA6）/Ⲩ（U+2CA8）/Ⲫ（U+2CAA）/Ⲭ（U+2CAC）冒充 A/B/E/H/I/P/P/C/T/Y/Φ/X，亚美尼亚 Ս（U+054D 形似 U）/Տ（U+054F 形似 S）/ո（U+0578 形似 n），切罗基 Ꭺ（U+13AA 形似 A）/Ꭰ（U+13A0 形似 D）/Ꮋ（U+13BB 形似 H）/Ꮐ（U+13C0 形似 G，Unicode confusables 口径）均未映射；单号分隔符变体 fraction slash ⁄（U+2044）、division slash ∕（U+2215）、middle dot ·（U+00B7）、hyphenation point ‧（U+2027）、片假名中点 ・（U+30FB，中文输入法常见）、two-em dash ⸺（U+2E3A）、three-em dash ⸻（U+2E3B）均未归一。修复裁定：`homoglyphToLatin` 补科普特大写与对应小写同形字（Ⲡ Pi 与 Ⲣ Ro 均形似 P；Ⲫ/ⲫ Fi 无拉丁同形，归一希腊 Φ/φ，Deep78 合法保留断言随新口径更新）、亚美尼亚 Ս/Տ/ո、切罗基 Ꭺ/Ꭰ/Ꮋ/Ꮐ 与分隔符族（斜杠/中点/长破折号归一 '-'）。对照层单号/币种两侧、拉取层身份字段（单号/参考单号/客户码/仓码/渠道码/币种/SKU/费用类型）一致；无拉丁同形字的科普特/亚美尼亚字母（Ⲱ/ԺԼ 等）保留原样；自由文本（品名/姓名/地址）不做映射，保留原样（`text()` 不变）。
+- **测试**：TDD 先红后绿——红：`LingxingDeep79Test` 5 例 4 红（10 类变体拆 10 单、科普特全表未映射、亚美尼亚/切罗基/分隔符族未归一、拉取层身份未归一；合法非拉丁保留例绿）；转绿 5/5，定向连带 Deep78/Qa168 共 15/15。全量分段跑毕（断言未弱化；clamd 未运行先 `scripts/clamav-local.sh start` 拉起，如实登记分段不冒充单次全量）：非 app 模块 install inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 213，fleex-app 158 类四段 156+115+169+171=611，合计 **1205 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1195+QA168 5+新增 5=1205 对照）。
+- **未做与接续**：**QA 接**——科普特/亚美尼亚/切罗基同形字、分隔符族单号/币种归一、自由文本保留原样黑盒腿。无新增 TC-WP 编号，承接 §182–§195 与异常必有落点原则。
+- **落档证据**：本节 + `LingxingOmsClient.normalizeIdentity/homoglyphToLatin` 注释（D-168-01 注记）、`LingxingFeeReconciliationService`（科普特/亚美尼亚/切罗基/分隔符归一注记）+ 测试类文首说明/注释，互引 §182–§195/QA168。改动文件均补文首说明（AGENTS §1.7）。
+
+## 197. 深挖八十轮·后端：QA169 缺陷 D-169-01 修复（2026-12-31，分支 deep/round80）
+
+- **选包理由**：QA169 黑盒登记 D-169-01（领星费用对照面，§182–§196）。无契约变更、无迁移、无规格变更。D-169-02（OMS 换肤后订单规则表 hidden）为前端/UI 面，不在本轮后端包内。
+- **D-169-01 其余同形字与圆点分隔符未归一拆单误报**：切罗基 Ꮟ（U+13CF）/Ꮎ（U+13BE）/Ꮪ（U+13DA）/Ꮯ（U+13DF）、傈僳 ꓠ（U+A4E0）、加拿大原住民 ᐯ（U+142F）冒充拉丁字母；分隔符 •（U+2022）/∙（U+2219）/⋅（U+22C5）/՝（U+055D）/⸱（U+2E31）/╲（U+2572）/∖（U+2216）均未归一。修复裁定：`homoglyphToLatin` 补同形字（Unicode confusables 口径 Ꮟ→b、Ꮎ→O、Ꮪ→S、Ꮯ→C、ꓠ→N、ᐯ→V）与圆点/斜杠分隔符族（归一 '-'）。对照层单号/币种两侧、拉取层身份字段（单号/参考单号/客户码/仓码/渠道码/币种/SKU/费用类型）一致；无拉丁同形字的切罗基/傈僳/加拿大原住民字母（ᏸ/꓿/ᐁ 等）保留原样；自由文本（品名/姓名/地址）不做映射，保留原样（`text()` 不变）。
+- **测试**：TDD 先红后绿——红：`LingxingDeep80Test` 5 例 4 红（9 类变体拆 9 单、同形字全表未映射、分隔符族未归一、拉取层身份未归一；合法非拉丁保留例绿）；转绿 5/5，定向连带 Deep79/Qa169 共 15/15。全量分段跑毕（断言未弱化；clamd 已在运行，如实登记分段不冒充单次全量）：非 app 模块 install inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 223，fleex-app 158 类四段 156+126+156+173=611，合计 **1215 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1205+QA169 5+新增 5=1215 对照）。
+- **未做与接续**：**QA 接**——切罗基/傈僳/加拿大原住民同形字、圆点分隔符族单号/币种归一、自由文本保留原样黑盒腿。无新增 TC-WP 编号，承接 §182–§196 与异常必有落点原则。
+- **落档证据**：本节 + `LingxingOmsClient.normalizeIdentity/homoglyphToLatin` 注释（D-169-01 注记）、`LingxingFeeReconciliationService`（同形字/圆点分隔符归一注记）+ 测试类文首说明/注释，互引 §182–§196/QA169。改动文件均补文首说明（AGENTS §1.7）。
+
+## 198. 深挖八十一轮·后端：QA170 缺陷 D-170-01 修复（2026-12-31，分支 deep/round81）
+
+- **选包理由**：QA170 黑盒登记 D-170-01（领星费用对照面，§182–§197）。无契约变更、无迁移、无规格变更。
+- **D-170-01 切罗基小写同形字与点分隔符未归一拆单误报**：已映射大写 Ꮟ/Ꮎ/Ꮪ/Ꮯ/Ꭰ/Ꮋ/Ꮐ 的小写形 ꮟ（U+AB9F）/ꮎ（U+AB8E）/ꮪ（U+ABAA）/ꮯ（U+ABAF）/ꭰ（U+AB70）/ꮋ（U+AB8B）/ꮐ（U+AB90）未映射；点分隔符 ․（U+2024）/‥（U+2025）/…（U+2026）/﹒（U+FE52）经 NFKC 变 ./../... 未归一为 '-'。修复裁定：`homoglyphToLatin` 补切罗基小写同形字（与大写同口径回 bOSCDHGA，另补 Ꭺ 小写 ꭹ U+AB79→A）；点分隔符族在 `normalizeIdentity` NFKC 前归一单个 '-'（NFKC 分解后与真句点不可分，真 '.' 保留原样不误伤）。对照层单号/币种两侧、拉取层身份字段（单号/参考单号/客户码/仓码/渠道码/币种/SKU/费用类型）一致；无拉丁同形字的切罗基小写字母（ꮸ/ꮔ 等）保留原样；自由文本（品名/姓名/地址）不做映射，保留原样（`text()` 不变）。
+- **测试**：TDD 先红后绿——红：`LingxingDeep81Test` 5 例 4 红（6 类变体拆 6 单、切罗基小写全表未映射、点分隔符族未归一、拉取层身份未归一；合法非拉丁/真句点保留例绿）；转绿 5/5，定向连带 Deep80/Qa170 共 15/15。全量分段跑毕（断言未弱化；clamd 已在运行，如实登记分段不冒充单次全量）：非 app 模块 install inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 233，fleex-app 158 类四段 156+115+169+171=611，合计 **1225 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1215+QA170 5+新增 5=1225 对照）。
+- **未做与接续**：**QA 接**——切罗基小写同形字、点分隔符族单号/币种归一、自由文本保留原样黑盒腿。无新增 TC-WP 编号，承接 §182–§197 与异常必有落点原则。
+- **落档证据**：本节 + `LingxingOmsClient.normalizeIdentity/homoglyphToLatin` 注释（D-170-01 注记）、`LingxingFeeReconciliationService`（切罗基小写/点分隔符归一注记）+ 测试类文首说明/注释，互引 §182–§197/QA170。改动文件均补文首说明（AGENTS §1.7）。
+
+## 199. 深挖八十二轮·后端：QA171 缺陷 D-171-01 修复（2026-12-31，分支 deep/round82）
+
+- **选包理由**：QA171 黑盒登记 D-171-01（领星费用对照面，§182–§198）。无契约变更、无迁移、无规格变更。
+- **D-171-01 分隔符变体与同形字未归一拆单误报**：下划线变体 ﹍（U+FE4D）/﹏（U+FE4F）/＿（U+FF3F，NFKC→_）、冒号变体 ∶（U+2236）/꞉（U+A789）、全角分号 ；（U+FF1B）、竖线变体 ｜（U+FF5C）/¦（U+00A6）、波浪变体 ～（U+FF5E）/∼（U+223C）均未归一为 '-'，查口收到 OBS_1/OBS;1/OBS|1/OBS~1 等未归一单号；切罗基 Ᏼ（U+13F4）/Ꭵ（U+13A5）、傈僳 ꓭ（U+A4ED）、加拿大原住民 ᐠ（U+1420）同形字未映射。修复裁定：分隔符变体族归一 '-'——NFKC 会分解为真 _/;/|/~ 的变体形（﹍/﹏/＿/；/｜/～）在 `normalizeIdentity` NFKC 前映射，∶/꞉/¦/∼ 在 `homoglyphToLatin` 映射；**真下划线/分号/竖线/波浪/冒号为合法单号字符保留原样**（下划线合法性裁定：保留，不与变体形混淆）；同形字 Ᏼ/Ꭵ/ꓭ/ᐠ 形似 B/i/C/' 回拉丁。对照层单号/币种两侧、拉取层身份字段（单号/参考单号/客户码/仓码/渠道码/币种/SKU/费用类型）一致；无拉丁同形字的切罗基/傈僳字母（ᏸ/꓿ 等）保留原样；自由文本（品名/姓名/地址）不做映射，保留原样（`text()` 不变）。
+- **测试**：TDD 先红后绿——红：`LingxingDeep82Test` 5 例 4 红（11 类变体拆单、同形字全表未映射、分隔符变体族未归一、拉取层身份未归一；真形/合法非拉丁保留例绿）；转绿 5/5，定向连带 Deep81/Qa171 共 14/14。全量分段跑毕（断言未弱化；首跑中途运行时重启杀进程+clamd 死亡，`scripts/clamav-local.sh start` 拉起后整段重跑，如实登记不冒充单次全量）：非 app 模块 install inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 242，fleex-app 157 类四段 159+124+155+173=611，合计 **1234 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1225+QA171 4+新增 5=1234 对照）。
+- **未做与接续**：**QA 接**——分隔符变体族、同形字 Ᏼ/Ꭵ/ꓭ/ᐠ 单号/币种归一、真下划线等真形保留、自由文本保留原样黑盒腿。无新增 TC-WP 编号，承接 §182–§198 与异常必有落点原则。
+- **落档证据**：本节 + `LingxingOmsClient.normalizeIdentity/homoglyphToLatin` 注释（D-171-01 注记）、`LingxingFeeReconciliationService`（分隔符变体/同形字归一注记）+ 测试类文首说明/注释，互引 §182–§198/QA171。改动文件均补文首说明（AGENTS §1.7）。
+
+## 200. 深挖八十三轮·后端：QA172 缺陷 D-172-01 修复（2026-12-31，分支 deep/round83）
+
+- **选包理由**：QA172 黑盒登记 D-172-01（领星费用对照面，§182–§199）。无契约变更、无迁移、无规格变更。
+- **D-172-01 分隔符变体与同形字未归一拆单误报**：斜线变体 ／（U+FF0F，NFKC→/）/⧸（U+29F8）、反斜线变体 ＼（U+FF3C，NFKC→\）/⧵（U+29F5）、全角冒号 ：（U+FF1A，NFKC→:）/小冒号 ﹕（U+FE55，NFKC→:）均未归一为 '-'，查口收到 OBS/1、OBS\1、OBS:1 等未归一单号（⁄ U+2044 已归一，口径不一致）；傈僳 ꓬ（U+A4EC）、加拿大原住民 ᐟ（U+141F）/ᗷ（U+15F7）、ꓮ（U+A4EE）同形字未映射。修复裁定：分隔符变体族归一 '-'——NFKC 会分解为真 / \ : 的变体形（／/＼/：/﹕）在 `normalizeIdentity` NFKC 前映射，⧸/⧵ 在 `homoglyphToLatin` 映射；**真斜线/反斜线/冒号为合法单号字符保留原样**（不与变体形混淆）；同形字 ꓬ/ᐟ/ᗷ/ꓮ 形似 Y/'/B/A 回拉丁（Unicode confusables 口径）。对照层单号/币种两侧、拉取层身份字段（单号/参考单号/客户码/仓码/渠道码/币种/SKU/费用类型）一致；无拉丁同形字的傈僳/加拿大字母（꓿/ᐁ 等）保留原样；自由文本（品名/姓名/地址）不做映射，保留原样（`text()` 不变）。
+- **测试**：TDD 先红后绿——红：`LingxingDeep83Test` 5 例 4 红（7 类变体拆单、同形字全表未映射、分隔符变体族未归一、拉取层身份未归一；真形/合法非拉丁保留例绿）；转绿 5/5，定向连带 Deep82/Qa172 共 14/14。全量分段跑毕（断言未弱化；clamd 在运行，如实登记分段不冒充单次全量）：非 app 模块 install inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 251，fleex-app 158 类四段 156+126+156+173=611，合计 **1243 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1234+QA172 4+新增 5=1243 对照）。
+- **未做与接续**：**QA 接**——斜线/反斜线/冒号分隔符变体族、同形字 ꓬ/ᐟ/ᗷ/ꓮ 单号/币种归一、真斜线等真形保留、自由文本保留原样黑盒腿。无新增 TC-WP 编号，承接 §182–§199 与异常必有落点原则。
+- **落档证据**：本节 + `LingxingOmsClient.normalizeIdentity/homoglyphToLatin` 注释（D-172-01 注记）、`LingxingFeeReconciliationService`（分隔符变体/同形字归一注记）+ 测试类文首说明/注释，互引 §182–§199/QA172。改动文件均补文首说明（AGENTS §1.7）。
+
+## 201. 深挖八十四轮·后端：QA173 缺陷 D-173-01 修复（2026-12-31，分支 deep/round84）
+
+- **选包理由**：QA173 黑盒登记 D-173-01（领星费用对照面，§182–§200）。无契约变更、无迁移、无规格变更。
+- **D-173-01 弯引号/撇号变体未归一拆单误报**：‘（U+2018）/’（U+2019）/“（U+201C）/”（U+201D）/ʼ（U+02BC）作分隔符未归一 '-'（Word/聊天复制粘贴、中文输入法弯引号为真实场景）。修复裁定：身份字段/币种两侧弯引号族归一 '-'——含低位/反转引号 ‚/‛/„/‟（U+201A/201B/201E/201F）、修饰撇号 ʹ/ʻ/ʽ（U+02B9/02BB/02BD）、prime ′/‵（U+2032/2035）、尖引号 ‹/›/«/»（U+2039/203A/00AB/00BB）、直角引号 「/」/『/』（U+300C–300F，半角 ｢/｣ 经 NFKC 分解后同口径命中）、装饰引号 ❛/❜/❝/❞（U+275B–275E）；双 prime ″（U+2033）/‶（U+2036）NFKC 分解为两个 prime，须在 `normalizeIdentity` NFKC 前归一单个 '-' 不生成双连字符；**真引号 '/" 与反引号 ` 为合法单号字符保留原样**。对照层单号/币种两侧、拉取层身份字段（单号/参考单号/客户码/仓码/渠道码/币种/SKU/费用类型）一致；自由文本（品名/姓名/地址，含 O’Neil 类弯撇号姓名）不做映射，保留原样（`text()` 不变）。
+- **测试**：TDD 先红后绿——红：`LingxingDeep84Test` 5 例 4 红（7 类变体拆 7 单、弯引号族全表未映射、双 prime 未归一、拉取层身份未归一；真引号保留例绿）；转绿 5/5，定向连带 Deep83/Qa173 共 15/15。全量分段跑毕（断言未弱化；fleex-app chunk03 首跑中途运行时重启杀进程+clamd 死亡，`scripts/clamav-local.sh start` 拉起后整段重跑，如实登记不冒充单次全量）：非 app 模块 install inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 261，fleex-app 158 类四段 156+126+156+173=611，合计 **1253 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1243+QA173 5+新增 5=1253 对照）。
+- **未做与接续**：**QA 接**——弯引号/撇号分隔符族单号/币种归一、真引号保留、自由文本保留原样黑盒腿。无新增 TC-WP 编号，承接 §182–§200 与异常必有落点原则。
+- **落档证据**：本节 + `LingxingOmsClient.normalizeIdentity/homoglyphToLatin` 注释（D-173-01 注记）、`LingxingFeeReconciliationService`（弯引号分隔符归一注记）+ 测试类文首说明/注释，互引 §182–§200/QA173。改动文件均补文首说明（AGENTS §1.7）。
+
+## 202. 深挖八十五轮·后端：QA174 缺陷 D-174-01 修复（2027-01-01，分支 deep/round85）
+
+- **选包理由**：QA174 黑盒登记 D-174-01（领星费用对照面，§182–§201）。无契约变更、无迁移、无规格变更。
+- **D-174-01 重音/声调修饰符与装饰引号未归一拆单误报**：ˈ（U+02C8）/ˊ（U+02CA）/ˋ（U+02CB）/˝（U+02DD）/ˉ（U+02C9）/˴（U+02F4）重音/声调修饰符、❟（U+275F）/❠（U+2760）装饰引号、三重/四重 prime ‴（U+2034）/⁗（U+2057）作分隔符未归一 '-'（拼音/音标复制粘贴、装饰排版为真实场景）。修复裁定：身份字段/币种两侧修饰符/装饰引号族归一 '-'；三重/四重 prime NFKC 分解为三个/四个 prime、双锐音符 ˝ 分解为空格+组合双锐音符，均须在 `normalizeIdentity` NFKC 前归一单个 '-'，不生成多连字符/空格；**真引号 '/" 与反引号 ` 为合法单号字符保留原样**。对照层单号/币种两侧、拉取层身份字段（单号/参考单号/客户码/仓码/渠道码/币种/SKU/费用类型）一致；自由文本（品名/姓名/地址，含声调姓名）不做映射，保留原样（`text()` 不变）。
+- **测试**：TDD 先红后绿——红：`LingxingDeep85Test` 5 例 4 红（8 类变体拆 8 单、修饰符族全表未映射、三重 prime 分解三连字符、拉取层身份未归一；真引号保留例绿）；首修后 ˝ 分解空格致 2 红，改 NFKC 前映射后转绿 5/5，定向连带 Deep84/Qa174 共 15/15。全量分段跑毕（断言未弱化；clamd 已在运行，并行负载下分段耗时较长，如实登记分段不冒充单次全量）：非 app 模块 install inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 271，fleex-app 158 类四段 156+115+169+171=611，合计 **1263 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1253+QA174 5+新增 5=1263 对照）。
+- **未做与接续**：**QA 接**——重音/声调修饰符、装饰引号、三重/四重 prime 分隔符族单号/币种归一、真引号保留、自由文本保留原样黑盒腿。无新增 TC-WP 编号，承接 §182–§201 与异常必有落点原则。
+- **落档证据**：本节 + `LingxingOmsClient.normalizeIdentity/homoglyphToLatin` 注释（D-174-01 注记）、`LingxingFeeReconciliationService`（修饰符/装饰引号分隔符归一注记）+ 测试类文首说明/注释，互引 §182–§201/QA174。改动文件均补文首说明（AGENTS §1.7）。
+
+## 203. 深挖八十六轮·后端：QA175 缺陷 D-175-01 修复（2027-01-01，分支 deep/round86）
+
+- **选包理由**：QA175 黑盒登记 D-175-01（领星费用对照面，§182–§202）。无契约变更、无迁移、无规格变更。
+- **D-175-01 其余修饰字母/声调符号未归一拆单误报**：˺（U+02BA）/˾（U+02BE）/˿（U+02BF）/ˀ（U+02C0）/ˁ（U+02C1）/˂˃˄˅（U+02C2–02C5）/ˆ（U+02C6）/ˇ（U+02C7）/ˌ（U+02CC）/ˍ（U+02CD）/ˎˏ（U+02CE–02CF）/ːˑ（U+02D0–02D1）/˒˓˔˕˖˗（U+02D2–02D7）作分隔符未归一 '-'；间距克隆符 ˘˙˚˛˜（U+02D8–02DC）NFKC 分解为空格+组合符（OBS 1）（拼音/音标复制粘贴为真实场景）。修复裁定：身份字段/币种两侧修饰字母族归一 '-'；间距克隆符须在 `normalizeIdentity` NFKC 前归一单个 '-'，不生成空格；**真引号 '/" 与反引号 ` 为合法单号字符保留原样**。对照层单号/币种两侧、拉取层身份字段（单号/参考单号/客户码/仓码/渠道码/币种/SKU/费用类型）一致；自由文本（品名/姓名/地址，含声调姓名）不做映射，保留原样（`text()` 不变）。
+- **测试**：TDD 先红后绿——红：`LingxingDeep86Test` 5 例 4 红（28 类变体拆 24 单、修饰字母族全表未映射、间距克隆符分解为空格、拉取层身份未归一；真引号保留例绿）；转绿 5/5，定向连带 Deep85/Qa175 共 15/15。全量分段跑毕（断言未弱化；clamd 在运行，并行负载下分段耗时较长，如实登记分段不冒充单次全量）：非 app 模块 install inventory 45 / inbound 75 / outbound 69 / billing 176 / integration 16 / adapters 281，fleex-app 158 类四段 144+138+154+175=611，合计 **1273 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1263+QA175 5+新增 5=1273 对照）。
+- **未做与接续**：**QA 接**——修饰字母/声调符号、间距克隆符分隔符族单号/币种归一、真引号保留、自由文本保留原样黑盒腿。无新增 TC-WP 编号，承接 §182–§202 与异常必有落点原则。
+- **落档证据**：本节 + `LingxingOmsClient.normalizeIdentity/homoglyphToLatin` 注释（D-175-01 注记）、`LingxingFeeReconciliationService`（修饰字母分隔符归一注记）+ 测试类文首说明/注释，互引 §182–§202/QA175。改动文件均补文首说明（AGENTS §1.7）。
+
+## 204. 深挖八十七轮·后端：QA176 缺陷 D-176-01/D-176-02 修复（2027-01-01，分支 deep/round87）
+
+- **选包理由**：QA176 黑盒登记 D-176-01（领星费用对照面，§182–§203）+ D-176-02（跨年试算 500，Cucumber 12 例失败）。无契约变更、无迁移、无规格变更。
+- **D-176-01 其余修饰字母未归一拆单误报**：ʰʱʲʳʴʵʶʷʸ（U+02B0–02B8）、˞˟（U+02DE–02DF）、ˠˡˢˣˤ˥˦˧˨˩˪˫（U+02E0–02EB）、ˬ˭ˮ˯˰˱˲˳（U+02EC–02F3）、˵˶˷˸˹˺˻˼˽˾˿（U+02F5–02FF）作分隔符未归一 '-'；上标字母族 ʰʱʲʳʴʵʶʷʸˠˡˢˣˤ NFKC 分解为普通字母（h/ɦ/j/r/ɹ/ɻ/ʁ/w/y/ɣ/l/s/x/ʕ，码点已逐个核对）。修复裁定：身份字段/币种两侧修饰字母族归一 '-'；NFKC 分解为字母者须在 `normalizeIdentity` NFKC 前归一单个 '-'，不生成字母形，真字母保留；**真引号 '/" 与反引号 ` 为合法单号字符保留原样**。对照层单号/币种两侧、拉取层身份字段（单号/参考单号/客户码/仓码/渠道码/币种/SKU/费用类型）一致；自由文本（品名/姓名/地址，含声调姓名）不做映射，保留原样（`text()` 不变）。至此 Spacing Modifier Letters 块（U+02B0–02FF）全覆盖。
+- **D-176-02 试算无生效方案回 500（跨年实证）**：根因非种子本身——`BillingTrialService` 只读事务内 `PricingPlanService.resolvePlan` 对已到期未流转方案尝试 `markExpired` 写流转（行锁 SELECT FOR NO KEY UPDATE + 落 PLAN_EXPIRED 预警），只读事务写失败 → HTTP 500 且状态永不流转、每次试算必 500（红测实证 PG 原文）。修复裁定三件：① `resolvePlan` 只读事务内不做到期写流转，仍回 EXPIRED 供调用方明示，流转+预警留给写路径解析（TC-WP07-016 口径不变）与到期调度补齐，异常落点不丢；② 试算（出库/入库）区分已到期与从未配方案，明示「报价方案「名称」（编码）已于 X 到期，无生效报价方案，试算金额为 0（与实扣同口径…请及时续签方案）」，不回 500、不静默当无方案；③ 演示种子 `DevSeedRunner` 方案有效期（装载日 -1 年 ~ +5 年）与授信到期（+5 年）改相对日期生成，不再写死日历日期，数据集文档同步。**登记待 QA 接**：Cucumber 夹具仍有 7 文件 35 处写死方案有效期止 2026-12-31（backlog-a7a12/feeitem-billing-hit/feeitem-scalars/relabel-work/wp07-billing-base/wp08-freight-engine + round106-gaps2.steps.ts），试算业务日为当日时方案已到期、金额断言仍会红——须 QA 改相对日期后复跑 605/605，后端本包不越界改 qa/。
+- **测试**：TDD 先红后绿——红：`LingxingDeep87Test` 5 例 4 红（42 类变体拆单、全表未映射、上标字母分解字母形、拉取层身份未归一；真引号保留例绿）；`Deep87TrialExpiredPlanTest` 3 例 2 错（出库/入库试算只读事务行锁失败，写路径流转例绿）。转绿后定向连带 Deep86/Qa176 共 15/15、PlanLifecycle 8/8。全量分段绿（断言未弱化；首跑中途运行时重启杀进程+clamd 死亡，拉起 clamd 后分模块整段重跑，如实登记分段不冒充单次全量）：非 app 模块 install inventory 45 / inbound 75 / outbound 69 / billing 179 / integration 16 / adapters 291，fleex-app 158 类四段 156+116+166+173=611，合计 **1286 例全绿，Failures 0 / Errors 0 / Skipped 0**（基线 1273+QA176 5+新增 8=1286 对照）。
+- **未做与接续**：**QA 接**——修饰字母分隔符族单号/币种归一、真引号保留、自由文本保留原样黑盒腿；过期方案试算明示降级黑盒腿 + Cucumber 夹具相对日期改造后复跑 605/605。无新增 TC-WP 编号，承接 §182–§203 与异常必有落点原则。
+- **落档证据**：本节 + `LingxingOmsClient.normalizeIdentity/homoglyphToLatin` 注释（D-176-01 注记）、`LingxingFeeReconciliationService`（修饰字母分隔符归一注记）、`PricingPlanService.resolvePlan`/`BillingTrialService`/`DevSeedRunner` 注释（D-176-02 注记）、`database/seed/dev-demo-dataset.md` 相对日期口径 + 测试类文首说明/注释，互引 §182–§203/QA176。改动文件均补文首说明（AGENTS §1.7）。

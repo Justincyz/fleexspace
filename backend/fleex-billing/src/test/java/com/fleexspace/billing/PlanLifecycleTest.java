@@ -177,7 +177,12 @@ class PlanLifecycleTest extends AbstractBillingTest {
     void tc017_shorteningValidityNeedsImpactConfirmation() {
         var fx = newWarehouseFixture("W717");
         Customer c = newCustomer();
-        PricingPlan plan = approvedPlan(c, fx.warehouse(), "QS-717-A");
+        // 深挖七十六轮附带修复：默认方案 validTo=2026-12-31 与
+        // LocalDate.now() 重合后「缩短到今天」成无操作不触发确认
+        // （日期边界缺陷）；改相对日期保证真缩短，断言不弱化。
+        PricingPlan plan = approvedPlan(c, fx.warehouse(), "QS-717-A",
+                PricingPlan.Type.RECEIVABLE,
+                LocalDate.of(2026, 1, 1), LocalDate.now().plusYears(1));
 
         BizException ex = assertThrows(BizException.class, () -> planService.updateValidity(
                 TENANT, plan.getId(), LocalDate.of(2026, 1, 1), LocalDate.now(), false, OPERATOR));

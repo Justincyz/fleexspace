@@ -15,6 +15,7 @@ import com.fleexspace.platform.service.AuditService;
 import com.fleexspace.platform.service.WarningEventService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -384,6 +385,9 @@ public class PricingPlanService {
      * 按业务日期解析生效方案（TC-WP07-001：计费按订单日期落入的生效期取价）。
      * 业务日期已过某已审核方案止日时：该方案自动流转 EXPIRED 并落预警（TC-WP07-016 复刻修正——
      * 显示与行为一致，不再出现「状态已审核却未计费、重新计费只报未找到方案」的分裂）。
+     * 深挖八十七轮 D-176-02：只读事务（如试算）内不做到期写流转——行锁/落预警
+     * 在只读事务必失败回 500（跨年实证）；解析仍回 EXPIRED 供调用方明示，
+     * 流转+预警留给写路径解析与到期调度补齐，异常落点不丢。
      */
     @Transactional
     public PlanResolution resolvePlan(Long tenantId, Long customerId, Long warehouseId,
@@ -406,7 +410,9 @@ public class PricingPlanService {
             }
         }
         if (expiredCandidate != null) {
-            if (expiredCandidate.getStatus() == PricingPlan.Status.APPROVED) {
+            if (expiredCandidate.getStatus() == PricingPlan.Status.APPROVED
+                    && !TransactionSynchronizationManager
+                            .isCurrentTransactionReadOnly()) {
                 markExpired(tenantId, expiredCandidate);
             }
             return new PlanResolution(ResolutionKind.EXPIRED, expiredCandidate);

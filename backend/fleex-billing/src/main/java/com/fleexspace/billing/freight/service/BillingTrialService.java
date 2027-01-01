@@ -19,6 +19,8 @@ import java.util.Set;
  * FeeCalculationService，与出库完成实扣完全同一计算路径与口径，试算结果 = OMS 试算 = 实扣
  * （TC-WP08-027 锚点 6.5000 三方一致）。仓租只给预估说明（按当前库龄与方案仓租表粗算口径在 WP-07，
  * 逐日精确预估不在本包范围，试算页明示）。
+ * 深挖八十七轮 D-176-02：方案已到期时明示方案编码与到期日、试算 0 元
+ * （与实扣同口径），不回 500、不静默当无方案。
  */
 @Service
 public class BillingTrialService {
@@ -57,9 +59,9 @@ public class BillingTrialService {
         PricingPlanService.PlanResolution resolution = pricingPlanService.resolvePlan(tenantId,
                 facts.customerId(), facts.warehouseId(), PricingPlan.Type.RECEIVABLE, facts.businessDate());
         if (resolution.kind() != PricingPlanService.ResolutionKind.FOUND) {
-            warnings.add("未找到对应报价方案，试算金额为 0（与实扣同口径：无方案不计费）");
+            warnings.add(noPlanWarning(resolution));
             return new TrialResult(BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, lines, warnings,
-                    "无方案，试算 0");
+                    "无生效方案，试算 0");
         }
         PricingPlan plan = resolution.plan();
         // 操作费（与实扣同一 FeeCalculationService 路径、同一分类口径）
@@ -97,9 +99,9 @@ public class BillingTrialService {
                 facts.customerId(), facts.warehouseId(), PricingPlan.Type.RECEIVABLE,
                 facts.businessDate());
         if (resolution.kind() != PricingPlanService.ResolutionKind.FOUND) {
-            warnings.add("未找到对应报价方案，试算金额为 0（与实扣同口径：无方案不计费）");
+            warnings.add(noPlanWarning(resolution));
             return new TrialResult(BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, lines,
-                    warnings, "无方案，试算 0");
+                    warnings, "无生效方案，试算 0");
         }
         for (FeeCalculationService.CalculatedLine line : feeCalculationService.calculate(
                 tenantId, resolution.plan(), facts,
@@ -112,5 +114,20 @@ public class BillingTrialService {
         BigDecimal total = operationTotal.setScale(4, RoundingMode.HALF_UP);
         return new TrialResult(BigDecimal.ZERO, operationTotal, total, lines, warnings,
                 trace.toString());
+    }
+
+    /** 无生效方案明示（深挖八十七轮 D-176-02）：已到期与从未配方案
+     *  分开说清，试算均按实扣同口径降级 0 元，不回 500。 */
+    private static String noPlanWarning(
+            PricingPlanService.PlanResolution resolution) {
+        if (resolution.kind() == PricingPlanService.ResolutionKind.EXPIRED
+                && resolution.plan() != null) {
+            PricingPlan expired = resolution.plan();
+            return "报价方案「" + expired.getName() + "」（" + expired.getCode()
+                    + "）已于 " + expired.getValidTo()
+                    + " 到期，无生效报价方案，试算金额为 0"
+                    + "（与实扣同口径：无生效方案不计费，请及时续签方案）";
+        }
+        return "未找到对应报价方案，试算金额为 0（与实扣同口径：无方案不计费）";
     }
 }

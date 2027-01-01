@@ -1,3 +1,6 @@
+// 文件说明：物流费维护服务（规格 §7.4/§7.5，模板深拷贝快照与一键同步）。
+// 用途：物流费建/改、分区行替换、同步状态、段表/分区参数/附加费回读与保存；
+// 关联 FreightController 物流费面。
 package com.fleexspace.billing.freight.service;
 
 import com.fleexspace.billing.domain.PricingPlan;
@@ -219,6 +222,21 @@ public class FreightService {
                                        List<ZoneSchemeService.RowInput> rows, String operator) {
         // 深挖二十九轮：分区行整表替换先锁物流费父行，防两路删旧写新并集/撞删。
         Freight freight = getLocked(tenantId, freightId);
+        // 矩阵三批黑盒：删旧行前整批校验（与分区方案保存同口径）——空分区编码
+        // 此前撞库只回通用完整性文案、邮编起止倒置静默落行不参与匹配。
+        for (ZoneSchemeService.RowInput input : rows) {
+            if (input.zoneCode() == null || input.zoneCode().isBlank()) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED, "分区行分区编码不能为空");
+            }
+            String zipFrom = blankToNull(input.zipFrom());
+            String zipTo = blankToNull(input.zipTo());
+            if (input.matchType() == com.fleexspace.billing.freight.domain.ZoneMatchType.RANGE
+                    && zipFrom != null && zipTo != null
+                    && ZoneMatcher.compareZip(zipFrom, zipTo) > 0) {
+                throw new BizException(ErrorCode.VALIDATION_FAILED,
+                        "分区行 " + input.zoneCode() + " 邮编起止倒置：" + zipFrom + " > " + zipTo);
+            }
+        }
         freightRowRepository.deleteByTenantIdAndFreightId(tenantId, freightId);
         int sort = 0;
         for (ZoneSchemeService.RowInput input : rows) {

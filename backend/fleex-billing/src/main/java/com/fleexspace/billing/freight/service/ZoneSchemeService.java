@@ -1,3 +1,5 @@
+// 文件说明：分区方案维护服务（规格 §7.4，行级区间/前缀/清单三方式 P0005）。
+// 用途：分区方案保存/快速导入/清单导入/列表与行回读；关联 FreightController 分区面。
 package com.fleexspace.billing.freight.service;
 
 import com.fleexspace.billing.freight.domain.ZoneMatchType;
@@ -203,6 +205,10 @@ public class ZoneSchemeService {
 
     @Transactional(readOnly = true)
     public List<ZoneRow> rows(Long tenantId, Long schemeId) {
+        // 矩阵三批黑盒：方案不存在/他租户回 400 明示，不以空列冒充无行
+        // （与段表/燃油行回读同口径）；方案存在但无行仍回空列。
+        schemeRepository.findByTenantIdAndId(tenantId, schemeId)
+                .orElseThrow(() -> new BizException(ErrorCode.VALIDATION_FAILED, "分区方案不存在"));
         return rowRepository.findByTenantIdAndSchemeIdOrderBySortOrderAsc(tenantId, schemeId);
     }
 

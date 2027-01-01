@@ -53,6 +53,15 @@ public class NewProductMaintenanceService {
     @Transactional
     public Product maintain(Long tenantId, Long productId, BigDecimal lengthCm, BigDecimal widthCm,
                             BigDecimal heightCm, BigDecimal weightKg, String operator) {
+        // 矩阵四批 C 组实测修复：实测尺寸/重量非正此前照单全收并清 newPending 放行收货，
+        // 零/负尺寸进计费基数成无落点异常；维护前整组校验明示拒绝且不放行。
+        if (lengthCm == null || widthCm == null || heightCm == null || weightKg == null
+                || lengthCm.signum() <= 0 || widthCm.signum() <= 0
+                || heightCm.signum() <= 0 || weightKg.signum() <= 0) {
+            throw new BizException(ErrorCode.VALIDATION_FAILED,
+                    "新品维护实测尺寸与重量必须为正: 长" + lengthCm + " 宽" + widthCm
+                            + " 高" + heightCm + " 重" + weightKg);
+        }
         Product product = productRepository.findByTenantIdAndId(tenantId, productId)
                 .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "产品不存在: " + productId));
         product.setMeasuredLengthCm(lengthCm);

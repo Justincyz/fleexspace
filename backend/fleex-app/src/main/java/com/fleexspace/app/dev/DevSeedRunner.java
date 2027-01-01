@@ -66,6 +66,10 @@ import java.util.Set;
  * 增量补种不在本轮范围；重跑 dev 前先用 scripts/dev-db.sh reset 清库）。
  * 产物：把联调所需的关键 ID 写到 ${FLEEX_SEED_ENV_FILE:/tmp/fleex-dev-seed.env}，
  * 供 scripts/dev-smoke.sh 与前端联调取用。
+ *
+ * 深挖八十七轮 D-176-02：方案有效期与授信到期改相对日期生成
+ * （装载日 -1 年 ~ +5 年 / 授信 +5 年），不再写死日历日期——
+ * 写死 2026-12-31 跨年即全线试算无生效方案（QA176 实证）。
  */
 @Component
 @Profile("devseed")
@@ -190,7 +194,8 @@ public class DevSeedRunner implements ApplicationRunner {
         // 限制下单金额 100（有意设置，D0007 联调演示坐标）：SKU×1 试算 6.5 可过；
         // HEAVY×2 试算 112 触发 ORDER_LIMIT_EXCEEDED；HEAVY×4 试算 268 触发 ORDERABLE_INSUFFICIENT
         customerService.updateOrderLimitAmount(tid, customer.getId(), bd("100"), OPERATOR);
-        creditService.setCreditLimit(tid, customer.getId(), "USD", bd("50"), LocalDate.of(2027, 12, 31), OPERATOR);
+        creditService.setCreditLimit(tid, customer.getId(), "USD", bd("50"),
+                LocalDate.now().plusYears(5), OPERATOR);
         // 预警余额 200 > 可下单 150（余额 100 + 授信 50）：evaluate 落一条真实 BALANCE 预警，供 OMP 预警列表联调
         Customer c = customerRepository.findByTenantIdAndId(tid, customer.getId()).orElseThrow();
         c.setWarningBalance(bd("200"));
@@ -325,8 +330,8 @@ public class DevSeedRunner implements ApplicationRunner {
         plan.setCustomerId(customer.getId());
         plan.setWarehouseId(warehouseId);
         plan.setCurrency("USD");
-        plan.setValidFrom(LocalDate.of(2026, 1, 1));
-        plan.setValidTo(LocalDate.of(2026, 12, 31));
+        plan.setValidFrom(LocalDate.now().minusYears(1));
+        plan.setValidTo(LocalDate.now().plusYears(5));
         plan.setFuelPct(bd("10"));
         plan = planService.createPlan(tid, plan, OPERATOR);
         plan = planService.approvePlan(tid, plan.getId(), OPERATOR);

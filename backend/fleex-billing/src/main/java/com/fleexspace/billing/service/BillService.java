@@ -387,12 +387,14 @@ public class BillService {
 
     @Transactional(readOnly = true)
     public List<FeeDocument> billDocuments(Long tenantId, Long billId) {
+        load(tenantId, billId); // 矩阵一批：账单不存在明示 404，不静默回空列表冒充无费用
         return feeDocumentRepository.findByTenantIdAndBillIdOrderByIdAsc(tenantId, billId);
     }
 
     /** 账单内含通用费用记录（D0003；与 billDocuments 同源回查）。 */
     @Transactional(readOnly = true)
     public List<GenericFeeRecord> billGenericFeeRecords(Long tenantId, Long billId) {
+        load(tenantId, billId); // 同 billDocuments：不存在账单明示拒绝
         return genericFeeRecordRepository.findByTenantIdAndBillIdOrderByIdAsc(tenantId, billId);
     }
 
