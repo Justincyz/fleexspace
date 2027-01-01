@@ -730,7 +730,33 @@ onMounted(() => {
   margin-top: 12px;
 }
 .note {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
+  font-size: 13px;
+}
+.rating {
+  margin: 14px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+.attachments {
+  margin: 14px 0;
+}
+.attachments-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+}
+.attachment-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--fs-divider);
+  border-radius: 4px;
+  padding: 6px 12px;
+  margin-bottom: 6px;
   font-size: 13px;
 }
 .rating {
@@ -763,13 +789,13 @@ onMounted(() => {
   margin: 14px 0;
 }
 .reply {
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--fs-divider);
   border-radius: 4px;
   padding: 8px 12px;
   margin-bottom: 8px;
 }
 .reply-head {
-  color: #8492a6;
+  color: var(--fs-text-secondary);
   font-size: 12px;
   margin: 0 0 4px;
 }
@@ -778,4 +804,25 @@ onMounted(() => {
   display: flex;
   gap: 8px;
 }
+
+/* ui/redesign 全页收敛（2026-12-31，按 Kite 设计+设计语言，只改样式）：
+   页标题深蓝加粗、次级文字统一、工具栏/筛选行距、错误与空状态呈现、
+   表格数字等宽；全局元素层见 styles/tokens.css。 */
+.page-title{color:var(--fs-navy-900);font-weight:800;letter-spacing:.01em}
+.section-title,.guide-title,.expand-title,.cat-title{color:var(--fs-navy-900);font-weight:700}
+.note,.hint,.muted,.form-note,.field-note,.formula-note,.scope-note,.fee-note,.page-note{color:var(--fs-text-secondary)}
+.toolbar,.filter-row,.filter-form,.page-head{row-gap:8px}
+.load-error,.dialog-error,.list-error,.submit-error,.dialog-alert,.page-alert,.warning,.notice{border-radius:var(--fs-radius-panel)}
+.stat-card,.dashboard-card,.result-panel,.guide-panel,.destroy-panel{border-radius:var(--fs-radius-card)}
+.tbl,.detail{font-variant-numeric:tabular-nums}
+.pager{margin-top:14px}
+.tag-gap{margin-left:6px}
+
+/* OMS 客户自助：费用/余额数字等宽、时间线与状态呈现 */
+.tl-step{font-weight:600;color:var(--fs-navy-900)}
+.tl-arrow{color:var(--fs-navy-300)}
+.anomaly-text{color:var(--fs-exception);font-weight:700}
+.secret{font-variant-numeric:tabular-nums;word-break:break-all}
+.codes{font-variant-numeric:tabular-nums}
+.full-width{width:100%}
 </style>
