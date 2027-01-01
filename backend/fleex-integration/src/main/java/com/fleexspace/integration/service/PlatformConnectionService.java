@@ -513,11 +513,13 @@ public class PlatformConnectionService {
 
     @Transactional(readOnly = true)
     public List<PlatformSkuMapping> skuMappings(Long tenantId, Long connectionId) {
+        get(tenantId, connectionId); // 不存在连接明示 404，不静默回空清单（矩阵四批 B 组实测）
         return skuMappingRepository.findByTenantIdAndPlatformConnectionId(tenantId, connectionId);
     }
 
     @Transactional(readOnly = true)
     public List<PlatformLocationMapping> locationMappings(Long tenantId, Long connectionId) {
+        get(tenantId, connectionId); // 不存在连接明示 404，不静默回空清单（矩阵四批 B 组实测）
         return locationMappingRepository.findByTenantIdAndPlatformConnectionId(tenantId, connectionId);
     }
 

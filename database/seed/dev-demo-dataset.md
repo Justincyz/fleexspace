@@ -30,12 +30,12 @@
 | OMS 管理员 | 账号 `devcust`，密码 `DevCust!2345` | **仅本机 dev 演示库**，切勿用于任何真实环境 |
 | 设备信任（automation 专用） | deviceId `dev-automation-device`，为 `devcust` / `devcust2` / `devcust3` 三账号预置（`oms_trusted_device` 各一行，经 TrustedDeviceRepository 落库，落点与登录链验证通过时登记信任一致） | **仅 dev 种子口径**（backend/README §23.4 方案②，总控确认）：QA automation 的 `loginOms` 带此 deviceId 调 `POST /api/oms/auth/login` 即 stage=SUCCESS 直达并取得令牌；不带或异 deviceId 仍回 VERIFICATION_REQUIRED。种子 env 文件以 `OMS_DEVICE_ID` 输出此值。不改变任何真实账号的登录链口径 |
 | 余额 | USD 100.00 | CustomerService.updateBalance |
-| 授信 | USD 50.00，到期 2027-12-31（按币种行，P0004 口径） | CustomerCreditService |
+| 授信 | USD 50.00，到期为装载日 +5 年（相对日期，深挖八十七轮 D-176-02；按币种行，P0004 口径） | CustomerCreditService |
 | 可下单金额 | USD 150.00（余额 100 + 授信 50） | |
 | 限制下单金额 | USD 100.00 | **有意设置**，D0007 演示坐标（见下） |
 | 预警余额 | USD 200.00 | 装载时 evaluate 已落 1 条真实 BALANCE 预警（可下单 150 < 200），供 OMP 预警列表/处理联调 |
 | 产品 | `DEV-SKU-001`（0.5kg，10×8×5cm）；`DEV-SKU-HEAVY`（35kg，50×40×30cm），均 APPROVED | |
-| 报价方案 | `DEV-QS-001` 应收，已审核，2026-01-01 ~ 2026-12-31，USD，方案级燃油 10% | 经 PricingPlanService 创建+审核 |
+| 报价方案 | `DEV-QS-001` 应收，已审核，有效期为装载日 -1 年 ~ +5 年（相对日期，深挖八十七轮 D-176-02，防跨年无生效方案），USD，方案级燃油 10% | 经 PricingPlanService 创建+审核 |
 | 操作费 | 出库操作费 $1/件（全渠道） | 挂方案 |
 | 物流费 | `DEV-USPS物流费`，渠道 USPS，段总价（kg/cm、除数 5000），分区 Z1 = ZIP 90000–99999；段价 (0,1]→$5、(1,5]→$8、(5,10]→$12、(10,30]→$20；续重 $2/kg 至 70kg | 方案挂载 |
 | 库存 | DEV-SKU-001 ×20、DEV-SKU-HEAVY ×10（正品，DEVWH01-KW01，当日批次） | 经库存内核 putaway 入账（单据 SEED/DEV-SEED-001、002） |

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextTick } from 'vue'
 import { flushPromises } from '@vue/test-utils'
 import InventoryProductsView from '../views/InventoryProductsView.vue'
@@ -48,6 +48,7 @@ function seedOmpSession() {
 }
 
 afterEach(() => {
+  vi.useRealTimers()
   document.body.innerHTML = ''
 })
 
@@ -69,6 +70,10 @@ describe('OMP 全局库存 · 产品库存（mock）', () => {
 
 describe('OMP 运维处置（mock）', () => {
   it('认领到期手动触发：首跑到期 1 单并呈现落点，再跑不重计', async () => {
+    // 固定演示时点（同 shared inventory-quality 口径）：种子单 IC2612010RS
+    // 失效日 2026-12-30，真实日期越过后首跑会变到期 2 单（日期炸弹）
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-08T03:00:00Z'))
     seedOmpSession()
     await mountPage(OpsView)
     byTestId('omp-ops-claim-expiry-run').click()

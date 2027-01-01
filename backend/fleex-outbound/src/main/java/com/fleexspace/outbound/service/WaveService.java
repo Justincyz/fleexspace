@@ -409,6 +409,10 @@ public class WaveService {
 
     @Transactional(readOnly = true)
     public List<WavePickLine> pickList(Long tenantId, Long waveId, WavePickLine.ViewType viewType) {
+        // 矩阵四批 C 组实测修复：波次不存在/他租户此前静默回空清单，冒充「无拣货行」
+        // （PDA 拣货确认亦误判为产品不在清单）；先校验波次存在明示 404，
+        // PDA 侧 BizException 转 REJECTED 回执口径不变。
+        getWave(tenantId, waveId);
         return pickLineRepository.findByTenantIdAndWaveIdAndViewType(tenantId, waveId, viewType);
     }
 }

@@ -4250,3 +4250,13 @@ P0010 定案（2026-12-10 Justin 批准）的前端落面：OMP 发布面（契�
 - **testid**：+1 静态（`omp-warning-queue-push-status-select`）；总数 2262 → **2263**（静态 1942 + 动态 321；OMP 1223、OMS 545、WMS 495），§13 已同步，只增不减。
 - **测试数字**：先红后绿新增 shared deep-sweep58 3 例 + OMP deep-sweep58-omp 2 例（标签/选项/色口径/本地筛选/种子、列表发送中明示+筛选收窄+重置、详情注记；首跑 3 红后绿）；种子新增同步 warnings/warning-queue 旧期望（行数/id 集含 107，强度不变）。gate 分段全绿（如实登记非单次 EXIT=0，并行负载耗时长）：typecheck 五包过；**1643 例全绿**（基线 1638 +5；shared 801 + ui-shell 31 + OMP 376 + OMS 198 + WMS 237）；三端 build EXIT=0。
 - **接续**：总控集成（UI 简报 testid 同步 2263）；**QA 接力**——真后端 SENDING 行列表发送中标签/筛选/详情注记黑盒腿；后端列表 pushStatus 参数补齐后前端下推筛选登记。
+
+## 139. D-169-02 修复·OMS 换肤后订单规则表 hidden（2026-12-31，分支 fix/d16902-oms-table）
+
+背景：QA169 E2E `oms-round95-dirtyguard` 订单规则例持续红（首跑+复跑 2/2），回订单规则页时 `oms-order-rules-table` 元素存在但 hidden 15s 超时，截图主区空白无骨架。**落档证据**：本节 + 新增回归测试文首说明，互引 QA169 报告 D-169-02；不改契约/规格/迁移；未推 GitHub、未合并 main。
+
+- **根因**：三端 Shell 骨架屏 `routeReady` 门控竞态——切页后页面请求 begin 清掉 400ms 兜底定时器，若请求在 60ms 守卫窗内归零，归零回调既不闩锁 routeReady 也不重排兜底，内容 `v-show=false` 永久 hidden 且骨架不出。订单规则页单请求快返回最易命中；产品页多请求/慢返回不命中。
+- **修复**：OMS/OMP/WMS 三端 ShellView 同构逻辑最小修复——60ms 内归零时重排 400ms 兜底复查（期间新请求 begin 会清掉它，不误露未加载完页面）。testid 零删改（2263 不变）。
+- **附带日期炸弹**：OMP inventory-quality 认领到期例种子单 IC2612010RS 失效日 2026-12-30，真实日期越过后首跑到期 1→2 单；用例固定系统时间 2026-12-08（同 shared 口径），不改种子/产品逻辑。
+- **测试数字**：先红后绿新增 OMS shell-route-ready 1 例（固定时钟模拟切页后 60ms 内归零，修复前 hidden 红、修复后显现绿）。gate 分段全绿（如实登记非单次 EXIT=0）：typecheck 五包过（OMP 改后复跑过）；shared 801 + ui-shell 31 过；OMP 首跑 374/376（freight-band-xlsx 负载时序红、inventory-quality 日期炸弹），两 spec 复跑 5/5 绿；OMS **199**（198+1）、WMS 237 全过；合计 **1644**；三端 build 过。
+- **接续**：总控集成后 QA 复跑 E2E `oms-round95-dirtyguard` 核验 D-169-02 关闭。

@@ -416,6 +416,7 @@ public class PlatformSyncService {
 
     @Transactional(readOnly = true)
     public List<PlatformSyncRun> runs(Long tenantId, Long connectionId) {
+        connectionService.get(tenantId, connectionId); // 不存在连接明示 404，不静默回空清单（矩阵四批 B 组实测）
         return runRepository.findByTenantIdAndPlatformConnectionIdOrderByIdDesc(tenantId,
                 connectionId);
     }

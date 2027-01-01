@@ -1,6 +1,7 @@
 import { createApp } from 'vue'
 import { installElementPlus } from '@fleex/ui-shell'
 import '@fleex/ui-shell/element-plus-styles'
+import './styles/tokens.css'
 import App from './App.vue'
 import { router } from './router'
 

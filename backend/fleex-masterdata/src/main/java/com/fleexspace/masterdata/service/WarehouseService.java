@@ -1,3 +1,8 @@
+// 文件说明：仓库/库区/库位主数据服务（WP-02）。用途：仓库建改、库区库位建删列、
+// 停用仓守卫、库位目录与质量映射；★字段创建后不可改、系统虚拟对象受保护。
+// 来源：规格 §4.1 与领星批次实测；关联 WarehouseController（OMP REST 面）。
+// 2026-12-31 矩阵四批 A 组黑盒发现：listZones/listLocations 对不存在父级静默回空表，
+// 与 billDocuments/listLocationDirectory「不存在明示 404」口径不一致，改为先校验父级。
 package com.fleexspace.masterdata.service;
 
 import com.fleexspace.common.domain.CurrencyCodes;
@@ -277,11 +282,14 @@ public class WarehouseService {
 
     @Transactional(readOnly = true)
     public List<Zone> listZones(Long tenantId, Long warehouseId) {
+        getWarehouse(tenantId, warehouseId); // 矩阵四批：仓不存在明示 404，不静默回空表冒充无库区
         return zoneRepository.findByTenantIdAndWarehouseId(tenantId, warehouseId);
     }
 
     @Transactional(readOnly = true)
     public List<Location> listLocations(Long tenantId, Long zoneId) {
+        zoneRepository.findByTenantIdAndId(tenantId, zoneId)
+                .orElseThrow(() -> new BizException(ErrorCode.NOT_FOUND, "库区不存在: " + zoneId));
         return locationRepository.findByTenantIdAndZoneId(tenantId, zoneId);
     }
 
