@@ -132,8 +132,9 @@ public abstract class AbstractWp09Test extends AbstractBillingTest {
         plan.setCustomerId(c.getId());
         plan.setWarehouseId(fx.warehouse().getId());
         plan.setCurrency("USD");
-        plan.setValidFrom(LocalDate.of(2026, 1, 1));
-        plan.setValidTo(LocalDate.of(2026, 12, 31));
+        // 相对日期有效期（深挖九十轮附带修复跨年夹具腐烂，同 AbstractBillingTest）
+        plan.setValidFrom(LocalDate.now().minusYears(1));
+        plan.setValidTo(LocalDate.now().plusYears(5));
         plan.setFuelPct(bd("10"));
         plan = planService.createPlan(TENANT, plan, OPERATOR);
         plan = planService.approvePlan(TENANT, plan.getId(), OPERATOR);

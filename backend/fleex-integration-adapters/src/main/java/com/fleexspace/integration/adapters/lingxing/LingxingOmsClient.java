@@ -332,6 +332,251 @@ public class LingxingOmsClient {
                 || cp == 0xFFFD;
     }
 
+    /** 枚举段组合记号（深挖八十八至九十轮 D-177-01/D-178-01/
+     *  D-179-01 逐段枚举、九十一轮 D-180-01 边缘口径统一）：
+     *  组合附加符号及扩展块、各文字系统组合记号全段（含段内
+     *  未分配保留码点与 Lo/So 类泰文/乐谱记号）。内部归一
+     *  '-'、边缘按填充去除，见 normalizeIdentity。 */
+    private static boolean isEnumeratedCombiningMark(int cp) {
+        return (cp >= 0x0300 && cp <= 0x036F)
+                || (cp >= 0x1AB0 && cp <= 0x1AFF)
+                || (cp >= 0x1DC0 && cp <= 0x1DFF)
+                || (cp >= 0xFE20 && cp <= 0xFE2F)
+                || (cp >= 0x20D0 && cp <= 0x20FF)
+                || (cp >= 0x0483 && cp <= 0x0489)
+                || (cp >= 0x0591 && cp <= 0x05BD)
+                || (cp >= 0x064B && cp <= 0x065F)
+                || cp == 0x0670
+                || (cp >= 0x0E31 && cp <= 0x0E3A)
+                || (cp >= 0x1D165 && cp <= 0x1D172)
+                || (cp >= 0x17B4 && cp <= 0x17B5)
+                || (cp >= 0x2CEF && cp <= 0x2CF1)
+                || (cp >= 0xA8E0 && cp <= 0xA8F1)
+                || (cp >= 0x10376 && cp <= 0x1037A)
+                || cp == 0xFB1E;
+    }
+
+    /** 可见分隔符（深挖八十九/九十一轮）：卢恩标点、修饰声调
+     *  字母、双低线，非组合记号，边缘亦归一 '-'。 */
+    private static boolean isVisibleSeparator(int cp) {
+        return cp == 0x16EC || cp == 0x16ED
+                || (cp >= 0xA700 && cp <= 0xA71F)
+                || cp == 0x2017;
+    }
+
+    /** 不可见记号（深挖九十轮裁定维持移除）：组合连接符、变体
+     *  选择符、蒙古自由变体选择符，非可见分隔符。 */
+    private static boolean isInvisibleMark(int cp) {
+        return cp == 0x034F
+                || (cp >= 0xFE00 && cp <= 0xFE0F)
+                || (cp >= 0xE0100 && cp <= 0xE01EF)
+                || (cp >= 0x180B && cp <= 0x180D);
+    }
+
+    /** 相邻判定透明不可见符（深挖九十九轮 D-188-01）：全部
+     *  isInvisibleFormat 不可见符（Cf/Cc/Co/Cn/U+FFFD/U+115F/
+     *  U+2800 等，含不可见记号）夹在组合记号串与分隔符之间时
+     *  不打断吸收相邻性，其本身维持移除口径；身份组合记号
+     *  本身（Mn/Me/Mc 与枚举段，含段内 Cn）是记号串成员、
+     *  非透明填充，不在此列。 */
+    private static boolean isTransparentInvisible(int cp) {
+        return isInvisibleFormat(cp) && !isIdentityCombiningMark(cp);
+    }
+
+    /** 身份字段组合记号：枚举段（深挖八十八至九十一轮）或
+     *  Mn/Me/Mc 通则（深挖九十轮），不可见记号除外。 */
+    private static boolean isIdentityCombiningMark(int cp) {
+        if (isInvisibleMark(cp)) {
+            return false;
+        }
+        int type = Character.getType(cp);
+        return isEnumeratedCombiningMark(cp)
+                || type == Character.NON_SPACING_MARK
+                || type == Character.ENCLOSING_MARK
+                || type == Character.COMBINING_SPACING_MARK;
+    }
+
+    /** 分隔符形（深挖九十二轮 D-181-01、九十三轮 D-182-01、
+     *  九十四轮 D-183-01、九十五轮 D-184-01、九十六轮
+     *  D-185-01）：组合记号串贴
+     *  此类字符时整串吸收。
+     *  含真分隔符（- _ / \ : ; | ~ ' " ` . ,）、可见分隔符、
+     *  空白族、同形字表归一 '-'/撇号的变体形、NFKC 前预映射
+     *  变体形（含全角 －＇＂｀．｢｣），及 NFKC 分解后才命中
+     *  分隔符口径者（半角中点 U+FF65→U+30FB、希腊 ano
+     *  teleia U+0387→U+00B7、小连字符 U+FE63→'-'）、逗号族
+     *  与标点族（! # $ % & ( ) * + < = > ? @ [ ] ^ { } 真形
+     *  及全角/小形，本身保留、仅吸收记号；小分号 U+FE54→;、
+     *  全角引号 U+FF02→"、小反斜线 U+FE68→\ 同此口径）、
+     *  符号族（©®°±×÷§¶†‡‰€£¥¢、全角货币符、★✓→、
+     *  倒问号/倒叹号，本身保留真形、仅吸收记号）、其余
+     *  符号族（¤¬、货币符 ₹₽₩₿₺、数学符 ∑√∞≈≠≤≥、装饰符
+     *  ☆✔✗♥♠♣♦♪、箭头 ←↑↓↔⇒、‱‸※℮ 与全角 ￢￦，本身
+     *  保留真形、仅吸收记号）、全角断线 ￤ 与间距克隆符
+     *  ¨¯´¸￣（归一单个 '-'、记号吸收不生成双连字符/
+     *  空格形）。ªºµ²³¹ 与 ™№ 等 NFKC 分解为字母数字者
+     *  为内容字符，不在此列。
+     *  深挖九十七轮 D-186-01：符号族改按 Unicode 通用类别
+     *  S 类通则（Sm 数学/Sc 货币/Sk 修饰/So 其余符号）纳入
+     *  吸收口径、本身保留真形，免逐族枚举；〰 U+3030（Pd）/
+     *  〽 U+303D（Po）非 S 类显式补入。NFKC 分解含 ASCII
+     *  字母数字者（™№Ⓐⓐ℃㎡ 等）为内容字符不纳入（℮ 等
+     *  已显式列入者优先）；不可见符号（U+FFFD/U+FFFC/
+     *  U+2800）维持移除口径不吸收，免与真单互撞。
+     *  深挖九十八轮 D-187-01：标点族同理改按 Unicode 通用
+     *  类别 P 类通则（Pc 连接/Pd 破折/Ps 开括号/Pe 闭括号/
+     *  Pi 始引号/Pf 终引号/Po 其余标点）纳入吸收口径、本身
+     *  保留真形（CJK 括号 〈〉《》【】〔〕〖〗〘〙〚〛、
+     *  ⁎⁑⁂⁓、⁀⁔‿ 等），免逐族枚举；NFKC 分解含 ASCII
+     *  字母数字者为内容字符不纳入、不可见符维持移除口径
+     *  不吸收，同 S 类通则例外。 */
+    private static boolean isSeparatorLike(int cp) {
+        if (isVisibleSeparator(cp)
+                || Character.isWhitespace(cp)
+                || cp == 0x00A0 || cp == 0x2007 || cp == 0x202F
+                || cp == 0x2028 || cp == 0x2029 || cp == 0x1680
+                || (cp >= 0x2000 && cp <= 0x200A)
+                || cp == 0x205F || cp == 0x3000) {
+            return true;
+        }
+        // 真分隔符与标点族真形（D-183-01 裁定：标点本身保留、
+        // 仅纳入吸收口径，同逗号族）
+        if ("-_/\\:;|~'\"`.,!#$%&()*+<=>?@[]^{}".indexOf(cp) >= 0) {
+            return true;
+        }
+        int mapped = homoglyphToLatin(cp);
+        if (mapped == '-' || mapped == '\'') {
+            return true;
+        }
+        if ("ʰʱʲʳʴʵʶʷʸˠˡˢˣˤ″‶‴⁗˝˘˙˚˛˜․‥…﹒﹍﹏＿；｜～／＼：﹕"
+                .indexOf(cp) >= 0
+                || cp == 0xFF0D || cp == 0xFF07 || cp == 0xFF02
+                || cp == 0xFF40 || cp == 0xFF0E
+                || cp == 0xFF62 || cp == 0xFF63
+                || cp == 0x2011 || cp == 0xFE58
+                // NFKC 分解后才命中分隔符口径者（D-182-01）：
+                // 半角中点/希腊 ano teleia 分解为中点归一 '-'，
+                // 小连字符分解为真连字符；逗号族本身保留、
+                // 仅纳入吸收口径（裁定见 normalizeIdentity）。
+                || cp == 0xFF65 || cp == 0x0387 || cp == 0xFE63
+                || cp == 0xFF0C || cp == 0x3001 || cp == 0xFF64
+                || cp == 0xFE50 || cp == 0xFE51
+                || cp == 0x3002 || cp == 0xFF61
+                // 小形真分隔符与标点族全角/小形（D-183-01）：
+                // 小分号/小反斜线分解为真 ; \ 保留，标点族
+                // 全角/小形分解为真标点保留，均仅吸收记号。
+                // （原表 U+FF22 为全角字母 B 系笔误、应为全角
+                // 引号 U+FF02，本轮更正，免记号贴全角 B 被
+                // 吸收误撞。）
+                || cp == 0xFE54 || cp == 0xFE68
+                || cp == 0xFF01 || (cp >= 0xFF03 && cp <= 0xFF06)
+                || (cp >= 0xFF08 && cp <= 0xFF0B)
+                || cp == 0xFF1C || cp == 0xFF1D || cp == 0xFF1E
+                || cp == 0xFF1F || cp == 0xFF20
+                || cp == 0xFF3B || cp == 0xFF3D || cp == 0xFF3E
+                || cp == 0xFF5B || cp == 0xFF5D
+                || cp == 0xFF5F || cp == 0xFF60
+                || cp == 0xFE56 || cp == 0xFE57
+                || (cp >= 0xFE59 && cp <= 0xFE5E)
+                || (cp >= 0xFE5F && cp <= 0xFE62)
+                || (cp >= 0xFE64 && cp <= 0xFE66)
+                || (cp >= 0xFE69 && cp <= 0xFE6B)
+                // 符号族（D-184-01）：©®°±×÷§¶†‡‰€£¥¢、
+                // ★✓→、倒问号/倒叹号本身保留真形（全角货币
+                // 符 U+FFE0/FFE1/FFE5 经 NFKC 归一 ¢£¥），
+                // 均仅吸收记号，同标点族裁定。
+                || cp == 0x00A9 || cp == 0x00AE || cp == 0x00B0
+                || cp == 0x00B1 || cp == 0x00D7 || cp == 0x00F7
+                || cp == 0x00A7 || cp == 0x00B6 || cp == 0x2020
+                || cp == 0x2021 || cp == 0x2030 || cp == 0x20AC
+                || cp == 0x00A3 || cp == 0x00A5 || cp == 0x00A2
+                || cp == 0xFFE0 || cp == 0xFFE1 || cp == 0xFFE5
+                || cp == 0x2605 || cp == 0x2713 || cp == 0x2192
+                || cp == 0x00BF || cp == 0x00A1
+                // 其余符号族（D-185-01）：¤¬、货币符 ₹₽₩₿₺、
+                // 数学符 ∑√∞≈≠≤≥、装饰符 ☆✔✗♥♠♣♦♪、箭头
+                // ←↑↓↔⇒、‱‸※℮ 本身保留真形（全角 ￢￦ 经
+                // NFKC 归一 ¬₩），均仅吸收记号，同符号族裁定。
+                || cp == 0x00A4 || cp == 0x00AC || cp == 0x20B9
+                || cp == 0x20BD || cp == 0x20A9 || cp == 0x20BF
+                || cp == 0x20BA || cp == 0x2211 || cp == 0x221A
+                || cp == 0x221E || cp == 0x2248 || cp == 0x2260
+                || cp == 0x2264 || cp == 0x2265 || cp == 0x2606
+                || cp == 0x2714 || cp == 0x2717 || cp == 0x2665
+                || cp == 0x2660 || cp == 0x2663 || cp == 0x2666
+                || cp == 0x266A || cp == 0x2190 || cp == 0x2191
+                || cp == 0x2193 || cp == 0x2194 || cp == 0x21D2
+                || cp == 0x2031 || cp == 0x2038 || cp == 0x203B
+                || cp == 0x212E || cp == 0xFFE2 || cp == 0xFFE6
+                // 全角断线 ￤（NFKC 分解为 ¦ 后归一 '-'）与
+                // 间距克隆符 ¨¯´¸￣（NFKC 前归一 '-'，见
+                // normalizeIdentity）：记号贴其前后吸收，
+                // 不生成双连字符/空格形（D-185-01）。
+                || cp == 0xFFE4 || cp == 0x00A8 || cp == 0x00AF
+                || cp == 0x00B4 || cp == 0x00B8 || cp == 0xFFE3
+                // 〰〽 非 S 类（Pd/Po）显式补入（D-186-01）
+                || cp == 0x3030 || cp == 0x303D) {
+            return true;
+        }
+        // 符号族通则（D-186-01）：Unicode 通用类别 S 类
+        // （Sm 数学/Sc 货币/Sk 修饰/So 其余符号）一律纳入
+        // 吸收口径、本身保留真形，免逐族枚举（货币符
+        // ₱₴₸₼₾、数学符 ∀∃∅∈ 等、箭头/装饰/几何/杂项/
+        // 技术符、㊗㊙ 经 NFKC 归一祝/秘均同口径）。
+        // 例外：NFKC 分解含 ASCII 字母数字者（™→TM、№→No、
+        // Ⓐ→A、℃→°C、㎡→m2）为内容字符不纳入，记号贴其
+        // 前仍生成单个 '-' 不互撞（℮ 等已显式列入者优先，
+        // 见上表）；不可见符号（U+FFFD/U+FFFC/U+2800）维持
+        // 移除口径不吸收，免吸收后与真单互撞；组合记号
+        // 本身不作分隔符形。
+        int type = Character.getType(cp);
+        if (type == Character.MATH_SYMBOL
+                || type == Character.CURRENCY_SYMBOL
+                || type == Character.MODIFIER_SYMBOL
+                || type == Character.OTHER_SYMBOL) {
+            return !isInvisibleFormat(cp)
+                    && !isIdentityCombiningMark(cp)
+                    && !nfkcHasAsciiAlphanumeric(cp);
+        }
+        // 标点族通则（D-187-01）：Unicode 通用类别 P 类
+        // （Pc 连接/Pd 破折/Ps 开括号/Pe 闭括号/Pi 始引号/
+        // Pf 终引号/Po 其余标点）一律纳入吸收口径、本身
+        // 保留真形，免逐族枚举（CJK 括号 〈〉《》【】〔〕
+        // 〖〗〘〙〚〛、⁎⁑⁂⁓、⁀⁔‿ 与各文字系统句读均
+        // 同口径；〰〽 已显式列入者优先，见上表）。
+        // 例外同 S 类通则：NFKC 分解含 ASCII 字母数字者为
+        // 内容字符不纳入；不可见符维持移除口径不吸收；
+        // 组合记号本身不作分隔符形。
+        if (type == Character.CONNECTOR_PUNCTUATION
+                || type == Character.DASH_PUNCTUATION
+                || type == Character.START_PUNCTUATION
+                || type == Character.END_PUNCTUATION
+                || type == Character.INITIAL_QUOTE_PUNCTUATION
+                || type == Character.FINAL_QUOTE_PUNCTUATION
+                || type == Character.OTHER_PUNCTUATION) {
+            return !isInvisibleFormat(cp)
+                    && !isIdentityCombiningMark(cp)
+                    && !nfkcHasAsciiAlphanumeric(cp);
+        }
+        return false;
+    }
+
+    /** NFKC 分解是否含 ASCII 字母数字（D-186-01）：含者为
+     *  内容字符（™№Ⓐ℃㎡ 等），不纳入符号族吸收口径。 */
+    private static boolean nfkcHasAsciiAlphanumeric(int cp) {
+        String decomposed = java.text.Normalizer.normalize(
+                new String(Character.toChars(cp)),
+                java.text.Normalizer.Form.NFKC);
+        for (int i = 0; i < decomposed.length(); i++) {
+            char c = decomposed.charAt(i);
+            if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z')
+                    || (c >= 'a' && c <= 'z')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** 身份字段归一（深挖七十三轮 D-162-01）：单号/币种/SKU/客户码等
      *  身份字段中不可见填充字符无合法语义，内部亦去除（与边缘填充
      *  同口径）；自由文本（品名/姓名/地址）不走此口径，内部零宽
@@ -403,7 +648,186 @@ public class LingxingOmsClient {
      *  ʰʱʲʳʴʵʶʷʸˠˡˢˣˤ NFKC 分解为普通字母，须在 NFKC
      *  前归一单个 '-'，不生成字母形；真引号 '/" 与反引号
      *  ` 保留原样。至此 Spacing Modifier Letters 块
-     *  U+02B0–02FF 全覆盖）。 */
+     *  U+02B0–02FF 全覆盖）。
+     *  深挖八十八轮 D-177-01：补组合附加符号分隔符族
+     *  （U+0300–036F 归一 '-'，音标/拼音复制粘贴常见；须在
+     *  NFKC 前映射，否则部分被不可见格式口径移除与真单互撞
+     *  （OBS\u03001→OBS1）、部分与前字组合成 Ś/Ŝ/Ṡ/Ş 形
+     *  拆单；U+034F 组合连接符为不可见填充维持移除口径
+     *  不作分隔符。IPA 喉塞类 ʔʕʠʡʢ、᛫ 卢恩单点归一
+     *  '-'；‗ 双低线 NFKC 分解为空格+组合双低线，须在
+     *  NFKC 前归一单个 '-' 不生成空格；真引号 '/" 与反引号
+     *  ` 保留原样）。
+     *  深挖八十九轮 D-178-01：补组合附加符号扩展块分隔符族
+     *  （补充块 U+1AB0–1AFF、扩展块 U+1DC0–1DFF、半组合符
+     *  U+FE20–FE2F、符号组合符 U+20D0–20FF、西里尔组合符
+     *  U+0483–0489 全段归一 '-'，原被 Mn/Me/Cn 不可见格式
+     *  口径移除与真单互撞；卢恩标点 ᛬᛭ U+16EC/16ED、修饰
+     *  声调字母 ꜀–ꜟ U+A700–A71F 归一 '-'；须在 NFKC/移除
+     *  前映射。块内未分配保留码点（U+1ACF–1AFF、
+     *  U+20F1–20FF）为组合记号预留、未来分配亦为组合记号，
+     *  同口径先行归一防互撞；块外孤立未分配码点（如
+     *  U+0378）无组合语义，维持 D-164-01 移除口径；真引号
+     *  '/" 与反引号 ` 保留原样）。
+     *  深挖九十轮 D-179-01：补各文字系统组合记号分隔符族
+     *  （希伯来重音 U+0591–05BD、阿拉伯元音符
+     *  U+064B–065F/U+0670、泰文记号 U+0E31–0E3A、乐谱
+     *  组合符 U+1D165–1D172、高棉固有元音 U+17B4–17B5、
+     *  科普特/天城文扩展组合符 U+2CEF–2CF1/U+A8E0–A8F1、
+     *  古彼尔姆组合字母 U+10376–1037A、U+FB1E 全段归一
+     *  '-'，原被 Mn/Me/Mc 不可见格式口径移除与真单互撞；
+     *  并立通则：其余 Mn/Me/Mc 组合记号作身份字段内部
+     *  字符一律归一 '-'，边缘维持填充去除；不可见格式符
+     *  （U+034F、变体选择符 U+FE00–FE0F/U+E0100–E01EF、
+     *  蒙古自由变体选择符 U+180B–180D、标签符
+     *  U+E0020–E007F、词连接符 U+2060–2064）维持
+     *  D-162-01/D-164-01 移除口径；真引号 '/" 与反引号
+     *  ` 保留原样）。
+     *  深挖九十一轮 D-180-01：枚举段组合记号边缘口径与
+     *  通则统一——首个/末个内容字符之外的组合记号按填充
+     *  去除（不再生成 -OBS-1 / -USD 首尾连字符），内部仍
+     *  归一 '-'，纯组合记号视同缺失；可见分隔符（卢恩
+     *  标点、修饰声调字母、双低线）边缘仍归一 '-'。另
+     *  行/段分隔符 U+2028/U+2029 与 Ogham 空格 U+1680
+     *  内部归一普通空格（与其余空白族经 NFKC 归一空格
+     *  同口径），边缘去除，自由文本内部保留原样。
+     *  深挖九十二轮 D-181-01：组合记号与既有分隔符相邻
+     *  或双记号连写多生成一个 '-' 拆单（OBS-\u05B01→
+     *  OBS--1、OBS\u05B0\u06521→OBS--1、记号贴下划线/
+     *  斜线/空格两形、可见分隔符+记号边缘 --OBS-1）。
+     *  裁定：内部组合记号串贴分隔符（真 - _ / \ : ; | ~
+     *  ' " ` .、分隔符变体形、可见分隔符、空白）整串吸收
+     *  不另生成 '-'，分隔符本身保留；不贴分隔符的记号串
+     *  只生成单个 '-'；真双分隔符 OBS--1 为合法单号字符
+     *  保留不折叠；自由文本保留原样。
+     *  深挖九十三轮 D-182-01：半角片假名中点 U+FF65 与希腊
+     *  ano teleia U+0387 单独归一 '-'（NFKC 分解为 U+30FB/
+     *  U+00B7 后命中同形字表），但组合记号贴其前后时吸收
+     *  判定看分解前原码点未命中、多生成一个 '-'
+     *  （OBS\u05B0\uFF651→OBS--1）拆单；同族中点
+     *  U+00B7/U+30FB/U+2027/U+16EB–16ED 均正确吸收。
+     *  裁定：NFKC 分解后命中分隔符口径者（FF65/0387 及
+     *  小连字符 U+FE63→'-'）吸收判定一并覆盖。逗号族
+     *  一并裁定：真逗号/顿号/句号为合法单号字符保留原样
+     *  （与真句点/分号/冒号同口径），但纳入分隔符族吸收
+     *  口径——记号贴 , / ，U+FF0C / 、U+3001 / ､U+FF64 /
+     *  ﹐U+FE50 / ﹑U+FE51 / 。U+3002 / ｡U+FF61 前后整串
+     *  吸收，不再生成 OBS-,1 类形；全角/半角/小形经 NFKC
+     *  归一真形（，→,、､→、、﹐→,、﹑→、、｡→。），
+     *  真双逗号保留不折叠；自由文本保留原样。
+     *  深挖九十四轮 D-183-01：小分号 U+FE54、全角引号
+     *  U+FF02、小反斜线 U+FE68 单独作分隔符经 NFKC 归一
+     *  真形 ; " \ 保留，但组合记号贴其前后时吸收判定看
+     *  原码点未命中、多生成一个 '-'（OBS\u05B0\uFE541→
+     *  OBS-;1、OBS\uFE54\u05B01→OBS;-1，引号/反斜线
+     *  同型）拆单；同族全角/小形真分隔符均正确吸收。
+     *  裁定：三符吸收判定一并覆盖（原表 U+FF22 全角字母
+     *  B 系 U+FF02 笔误，一并更正免误撞）。标点族一并
+     *  裁定：! # $ % & ( ) * + < = > ? @ [ ] ^ { } 为
+     *  合法单号字符保留原样（与真句点/分号/逗号同口径），
+     *  但纳入分隔符族吸收口径——记号贴其真形/全角形/
+     *  小形前后整串吸收，不再生成 OBS-#1 类形；全角/小形
+     *  经 NFKC 归一真形，真双标点保留不折叠；自由文本
+     *  保留原样。
+     *  深挖九十五轮 D-184-01：符号族 ©®°±×÷§¶†‡‰€£¥¢
+     *  与全角货币符 U+FFE0/FFE1/FFE5、★✓→、倒问号
+     *  U+00BF/倒叹号 U+00A1 单独作分隔符保留原样（全角
+     *  货币符 NFKC 归一 ¢£¥），但组合记号贴其前后时吸收
+     *  判定未覆盖、多生成一个 '-'（OBS\u05B0©1→OBS-©1、
+     *  OBS©\u05B01→OBS©-1）拆单；倒问号/倒叹号与全角
+     *  问号 U+FF1F 已吸收口径不一致。裁定：符号族纳入
+     *  分隔符族吸收口径、本身保留真形——记号贴其前后整串
+     *  吸收，不再生成 OBS-©1 类形；真双符号保留不折叠；
+     *  自由文本保留原样。
+     *  深挖九十六轮 D-185-01：其余符号族 ¤¬、货币符
+     *  ₹₽₩₿₺、数学符 ∑√∞≈≠≤≥、装饰符 ☆✔✗♥♠♣♦♪、箭头
+     *  ←↑↓↔⇒、‱‸※℮ 与全角 ￢ U+FFE2/￦ U+FFE6 单独作
+     *  分隔符保留原样（全角 NFKC 归一 ¬₩），但组合记号贴
+     *  其前后时吸收判定未覆盖、多生成一个 '-'
+     *  （OBS\u05B0¤1→OBS-¤1、OBS¤\u05B01→OBS¤-1）拆单；
+     *  ★✓→ 已吸收而 ☆✔✗ 与其余箭头未吸收、€£¥¢ 已吸收而
+     *  其余货币符未吸收，口径不一致。另全角断线 ￤
+     *  U+FFE4 单独归一 '-'（OBS￤1→OBS-1）但记号贴其前后
+     *  生成双连字符 OBS--1；间距克隆符 ¨ U+00A8/¯ U+00AF/
+     *  ´ U+00B4/¸ U+00B8/￣ U+FFE3 单独分解为空格
+     *  （OBS 1）但记号贴其前后生成 OBS- 1/OBS -1。裁定：
+     *  其余符号族纳入分隔符族吸收口径、本身保留真形——
+     *  记号贴其前后整串吸收，不再生成 OBS-¤1 类形；全角
+     *  断线/间距克隆符同口径归一单个 '-'、记号吸收不生成
+     *  双连字符/空格形（间距克隆符 NFKC 分解为空格+组合
+     *  符，须在 NFKC 前映射，同 ˘˙˚˛˜ 口径）；ªºµ²³¹ 与
+     *  ™№ 等 NFKC 分解为字母数字者为内容字符不纳入吸收，
+     *  记号贴其前仍生成单个 '-' 不互撞；真双符号保留不
+     *  折叠；自由文本保留原样。
+     *  深挖九十七轮 D-186-01：其余符号族（货币符 ₱₴₸₼₾、
+     *  数学符 ∀∃∅∈∏∫∂∇∝∠∧∨∩∪⊂⊃⊆⊇⊕⊗⊥⋯、箭头
+     *  ↖↗↘↙↩↪⇐⇑⇓⇔⤴⤵⬅⬆⬇、装饰符 ✂✉✏✒✖✚✜✝✠✡✢✣✤✥✦✧✩✪✈、
+     *  几何符 ■□▲△◆◇○●◎⬛⬜⭐⭕、杂项符 ☀☁☂☃☎☔☕☢☦☪☮☯☸☺
+     *  ♀♂♞♨♻♿⚓⚖⚙⚠⚡⚪⚫⚽⚾⛄⛅⛎⛏⛔⛩⛪⛲⛳⛵⛺⛽、技术符
+     *  ⌘⌀⌚⏰⏩⏪⏫⏬⏭⏮⏱⏲⏳⏸⏹⏺⏻⏼⏽⏾⏿、〰〽㊗㊙）单独作分隔符
+     *  保留原样，但组合记号贴其前后时吸收判定未覆盖、多
+     *  生成一个 '-'（OBS\u05B0₱1→OBS-₱1、OBS₱\u05B01→
+     *  OBS₱-1 类形）拆单；₹₽₩₿₺/∑√∞≈≠≤≥/☆✔✗♥♠♣♦♪/
+     *  ←↑↓↔⇒ 已吸收而同族其余未吸收，口径不一致。裁定：
+     *  符号族按 Unicode 通用类别 S 类通则（Sm/Sc/Sk/So）
+     *  纳入分隔符族吸收口径、本身保留真形，免逐族枚举；
+     *  〰 U+3030（Pd）/〽 U+303D（Po）非 S 类显式补入；
+     *  ㊗㊙ 经 NFKC 归一祝/秘、吸收判定同覆盖。NFKC 分解
+     *  含 ASCII 字母数字者（™№Ⓐⓐ℃㎡ªº 等）为内容字符
+     *  不纳入，记号贴其前仍生成单个 '-' 不互撞；不可见
+     *  符号 U+FFFD 维持移除口径不吸收；真双符号保留不
+     *  折叠；自由文本保留原样。
+     *  深挖九十八轮 D-187-01：CJK 括号 〈〉《》【】〔〕
+     *  〖〗〘〙〚〛、Po ⁎⁑⁂⁓、Pc ⁀⁔‿ 单独作分隔符
+     *  保留原样，但组合记号贴其前后时吸收判定未覆盖、多
+     *  生成一个 '-'（OBS\u05B0〈1→OBS-〈1、OBS〈\u05B01→
+     *  OBS〈-1 类形）拆单；「」『』 已吸收而其余 CJK 括号
+     *  未吸收，口径不一致。裁定：标点族按 Unicode 通用
+     *  类别 P 类通则（Pc/Pd/Ps/Pe/Pi/Pf/Po）纳入分隔符族
+     *  吸收口径、本身保留真形，免逐族枚举；NFKC 分解含
+     *  ASCII 字母数字者为内容字符不纳入、不可见符维持
+     *  移除口径不吸收，同 S 类通则例外；真双标点保留不
+     *  折叠；自由文本保留原样。
+     *  深挖九十九轮 D-188-01：不可见格式符（Cf U+200D 等、
+     *  Cc U+0001、Co U+E000、Cn U+0378、U+FFFD/U+115F/
+     *  U+2800）夹在组合记号串与分隔符之间时吸收判定不
+     *  透明、多生成一个 '-'（OBS\u05B5<不可见>〈1→OBS-〈1、
+     *  OBS〈<不可见>\u05B51→OBS〈-1、OBS\u05B5<不可见>-1→
+     *  OBS--1 类形）拆单；不可见记号 U+FE0F/U+034F/U+180B
+     *  已透明吸收，口径不一致。裁定：记号串相邻判定对全部
+     *  isInvisibleFormat 不可见符透明（isTransparentInvisible，
+     *  身份组合记号本身除外）——其本身维持移除口径、仅不
+     *  打断吸收相邻性；内容字符仍不纳入吸收（记号+不可见+
+     *  ™ 仍生成单个 '-'）、真双分隔符保留不折叠；自由文本
+     *  保留原样。
+     *  深挖一百轮 D-189-01：斜线/反斜线/竖线变体族
+     *  （⧶ U+29F6/⧷ U+29F7/╱ U+2571/⧺ U+29FA/
+     *  ⧻ U+29FB/⧹ U+29F9 与双竖线 ‖ U+2016/❘ U+2758/
+     *  ❙ U+2759/❚ U+275A/∣ U+2223/∥ U+2225/⎸ U+23B8/
+     *  ⎹ U+23B9）单独作分隔符保留原样，与同族 ⧸⧵╲⁄∕¦
+     *  已归一 '-' 口径不一致、变体写法拆单。裁定变体族补
+     *  映射归一 '-'（homoglyphToLatin，NFKC 均不分解）；
+     *  真斜线/反斜线/竖线保留原样、真双分隔符保留不
+     *  折叠；自由文本保留原样。
+     *  深挖一百零一轮 D-190-01：斜线/竖线同族残余变体
+     *  （⫽ U+2AFD/⫻ U+2AFB/∤ U+2224/∦ U+2226/
+     *  ⏐ U+23D0/⎮ U+23AE/ǀ U+01C0/ǁ U+01C1/
+     *  ǂ U+01C2/╳ U+2573）单独作分隔符保留原样，与
+     *  同族 ⧶⧷╱⧺⧻⧹‖❘❙❚∣∥⎸⎹ 及 ⧸⧵╲⁄∕¦ 已归一
+     *  '-' 口径不一致、变体写法拆单。裁定残余变体族
+     *  补映射归一 '-'（homoglyphToLatin，NFKC 均不
+     *  分解）；真斜线/反斜线/竖线保留原样、真双分隔符
+     *  保留不折叠；自由文本保留原样。
+     *  深挖一百零二轮 D-191-01：斜线/竖线同族残余变体
+     *  （ǃ U+01C3/⫼ U+2AFC/⫴ U+2AF4/⦀ U+2980/
+     *  ⫾ U+2AFE/⫿ U+2AFF/⎪ U+23AA/⦙ U+2999/
+     *  ⦚ U+299A/⟋ U+27CB/⟍ U+27CD）单独作分隔符
+     *  保留原样，与同族 ⫽⫻∤∦⏐⎮ǀǁǂ╳ 及
+     *  ⧶⧷╱⧺⧻⧹‖❘❙❚∣∥⎸⎹、⧸⧵╲⁄∕¦ 已归一 '-'
+     *  口径不一致、变体写法拆单。裁定残余变体族补映射
+     *  归一 '-'（homoglyphToLatin，NFKC 均不分解）；
+     *  真斜线/反斜线/竖线保留原样、真双分隔符保留不
+     *  折叠；自由文本保留原样。 */
     static String normalizeIdentity(String s) {
         if (s == null) {
             return null;
@@ -428,7 +852,119 @@ public class LingxingOmsClient {
         // NFKC 分解为普通字母 h/ɦ/j/r/ɹ/ɻ/ʁ/w/y/ɣ/l/s/x/ʕ
         // 后与真字母不可分，故 NFKC 前归一单个 '-'；真字母
         // 保留原样。
-        String preMapped = s.replace('Ϲ', 'C').replace('ϲ', 'c')
+        // 组合附加符号 U+0300–036F 同理（D-177-01）：NFKC
+        // 部分与前字组合（S+U+0301→Ś）拆单、部分留 Mn 类
+        // 被不可见格式口径移除（OBS+U+0300+1→OBS1）与真单
+        // 互撞，故 NFKC 前逐个归一单个 '-'；U+034F 组合
+        // 连接符为不可见填充（D-162-01），维持移除不映射。
+        // 双低线 ‗ NFKC 分解为空格+组合双低线，亦须 NFKC
+        // 前归一单个 '-'，不生成空格。
+        // 组合附加符号扩展块同理（D-178-01）：补充块
+        // U+1AB0–1AFF、扩展块 U+1DC0–1DFF、半组合符
+        // U+FE20–FE2F、符号组合符 U+20D0–20FF、西里尔
+        // 组合符 U+0483–0489 为 Mn/Me 类、块内未分配保留
+        // 码点为 Cn 类，均会被不可见格式口径移除与真单
+        // 互撞（OBS+U+1AB0+1→OBS1），故 NFKC/移除前全段
+        // 逐个归一单个 '-'；卢恩标点 ᛬᛭（U+16EC/16ED）与
+        // 修饰声调字母 ꜀–ꜟ（U+A700–A71F）同口径一并映射。
+        // 块外孤立未分配码点（如 U+0378）维持移除口径。
+        // 各文字系统组合记号同理（D-179-01）：希伯来重音
+        // U+0591–05BD、阿拉伯元音符 U+064B–065F/U+0670、
+        // 泰文记号 U+0E31–0E3A、乐谱组合符 U+1D165–1D172、
+        // 高棉固有元音 U+17B4–17B5、科普特/天城文扩展组合符
+        // U+2CEF–2CF1/U+A8E0–A8F1、古彼尔姆组合字母
+        // U+10376–1037A、U+FB1E 全段（含段内未分配保留码点，
+        // 同 D-178-01 块内口径）NFKC/移除前归一单个 '-'；
+        // 并立通则：其余 Mn/Me/Mc 组合记号作身份字段内部
+        // （非边缘）字符一律归一 '-'，不再逐文字系统枚举，
+        // 边缘组合记号维持 D-164-01 填充去除。不可见格式符
+        // 维持移除口径（裁定）：U+034F 组合连接符、变体选择符
+        // U+FE00–FE0F/U+E0100–E01EF、蒙古自由变体选择符
+        // U+180B–180D 为不可见填充非可见分隔符，标签符
+        // U+E0020–E007F、词连接符 U+2060–2064 为 Cf 类，
+        // 均不映射、由不可见格式口径移除。
+        // 枚举段组合记号边缘统一（D-180-01）：枚举段此前无条件
+        // 归一 '-'，首/尾记号生成 -OBS-1 / -USD，与通则边缘
+        // 填充去除不一致。改与通则同口径：仅内容字符之间
+        // （内部）归一 '-'，边缘按填充去除、纯记号视同缺失；
+        // 段内 Lo/So 类（泰文 U+0E32/0E33、乐谱 U+1D16A–16C）
+        // 非不可见格式，后段移除口径去不掉，须在此显式去除，
+        // 且不算内容字符。可见分隔符（卢恩标点 U+16EC/16ED、
+        // 修饰声调字母 U+A700–A71F、双低线 U+2017）非组合
+        // 记号，边缘仍归一 '-'，与弯引号等分隔符同口径。
+        int firstContent = -1;
+        int lastContent = -1;
+        for (int i = 0; i < s.length();) {
+            int cp = s.codePointAt(i);
+            if (!isUnicodeWhitespace(cp)
+                    && !isEnumeratedCombiningMark(cp)) {
+                if (firstContent < 0) {
+                    firstContent = i;
+                }
+                lastContent = i;
+            }
+            i += Character.charCount(cp);
+        }
+        // 记号串吸收（D-181-01）：内部组合记号串贴分隔符（真
+        // 分隔符/变体形/可见分隔符/空白）时整串吸收不另生成
+        // '-'（OBS-\u05B01、OBS\u05B0_1、OBS \u05B01 与单
+        // 分隔符写法同单），不贴分隔符的记号串只生成单个 '-'
+        // （双记号 OBS\u05B0\u06521→OBS-1）；真双分隔符
+        // OBS--1 为合法单号字符保留不折叠。不可见符（不可见
+        // 记号与全部 isInvisibleFormat 格式符，D-188-01）对
+        // 相邻判定透明、维持移除。
+        int[] cps = s.codePoints().toArray();
+        int[] offsets = new int[cps.length];
+        for (int k = 0, pos = 0; k < cps.length; k++) {
+            offsets[k] = pos;
+            pos += Character.charCount(cps[k]);
+        }
+        StringBuilder combiningMapped = null;
+        for (int k = 0; k < cps.length; k++) {
+            int cp = cps[k];
+            boolean internal = offsets[k] > firstContent
+                    && offsets[k] < lastContent;
+            if (isVisibleSeparator(cp)) {
+                if (combiningMapped == null) {
+                    combiningMapped = new StringBuilder(s.length())
+                            .append(s, 0, offsets[k]);
+                }
+                combiningMapped.append('-');
+            } else if (isIdentityCombiningMark(cp)) {
+                if (combiningMapped == null) {
+                    combiningMapped = new StringBuilder(s.length())
+                            .append(s, 0, offsets[k]);
+                }
+                int prev = k - 1;
+                while (prev >= 0 && isTransparentInvisible(cps[prev])) {
+                    prev--;
+                }
+                boolean runStart = prev < 0
+                        || !isIdentityCombiningMark(cps[prev]);
+                if (runStart && internal) {
+                    int next = k + 1;
+                    while (next < cps.length
+                            && (isIdentityCombiningMark(cps[next])
+                                    || isTransparentInvisible(cps[next]))) {
+                        next++;
+                    }
+                    boolean absorbed = (prev >= 0
+                            && isSeparatorLike(cps[prev]))
+                            || (next < cps.length
+                                    && isSeparatorLike(cps[next]));
+                    if (!absorbed) {
+                        combiningMapped.append('-');
+                    }
+                }
+                // 边缘记号（D-180-01）、贴分隔符记号串与串内
+                // 后续记号均吸收去除，不生成连字符
+            } else if (combiningMapped != null) {
+                combiningMapped.appendCodePoint(cp);
+            }
+        }
+        String s1 = combiningMapped == null ? s
+                : combiningMapped.toString();
+        String preMapped = s1.replace('Ϲ', 'C').replace('ϲ', 'c')
                 .replace('ʰ', '-').replace('ʱ', '-')
                 .replace('ʲ', '-').replace('ʳ', '-')
                 .replace('ʴ', '-').replace('ʵ', '-')
@@ -442,13 +978,26 @@ public class LingxingOmsClient {
                 .replace('˘', '-').replace('˙', '-')
                 .replace('˚', '-').replace('˛', '-')
                 .replace('˜', '-')
+                // 间距克隆符 ¨¯´¸￣ 同理（D-185-01）：NFKC
+                // 分解为空格+组合符，故 NFKC 前归一单个 '-'，
+                // 不生成空格形；记号贴其前后由 isSeparatorLike
+                // 吸收，不生成双连字符。
+                .replace('¨', '-').replace('¯', '-')
+                .replace('´', '-').replace('¸', '-')
+                .replace('￣', '-')
                 .replace('․', '-').replace('‥', '-')
                 .replace('…', '-').replace('﹒', '-')
                 .replace('﹍', '-').replace('﹏', '-')
                 .replace('＿', '-').replace('；', '-')
                 .replace('｜', '-').replace('～', '-')
                 .replace('／', '-').replace('＼', '-')
-                .replace('：', '-').replace('﹕', '-');
+                .replace('：', '-').replace('﹕', '-')
+                // 行/段分隔符与 Ogham 空格（D-180-01）：NFKC 无
+                // 分解、内部原样保留，与 NBSP 等空白族经 NFKC
+                // 归一普通空格不一致，故显式归一普通空格；
+                // 边缘由 stripUnicodeWhitespace 去除。
+                .replace('\u2028', ' ').replace('\u2029', ' ')
+                .replace('\u1680', ' ');
         String stripped = stripUnicodeWhitespace(
                 java.text.Normalizer.normalize(preMapped,
                         java.text.Normalizer.Form.NFKC));
@@ -478,7 +1027,7 @@ public class LingxingOmsClient {
      *  七十九轮 D-168-01、八十轮 D-169-01、八十一轮 D-170-01、
      *  八十二轮 D-171-01、八十三轮 D-172-01、八十四轮 D-173-01、
      *  八十五轮 D-174-01、八十六轮 D-175-01、八十七轮
-     *  D-176-01）：
+     *  D-176-01、八十八轮 D-177-01、八十九轮 D-178-01）：
      *  西里尔/希腊/亚美尼亚/
      *  科普特/切罗基/傈僳/加拿大原住民同形字母回拉丁字母、Nd
      *  十进制数字回 ASCII 数字、连字符与分隔符族归一 '-'；
@@ -625,6 +1174,45 @@ public class LingxingOmsClient {
             // operator；／＼：﹕ 的 NFKC 分解变体形在 NFKC 前
             // 已映射（见 normalizeIdentity），真 / \ : 保留原样。
             case 0x29F8, 0x29F5 -> '-';
+            // 斜线/反斜线/竖线变体族归一 '-'（深挖一百轮
+            // D-189-01）：⧶ solidus with overbar / ⧷ reverse
+            // solidus with horizontal stroke / ╱ box drawings
+            // diagonal / ⧺ double plus / ⧻ triple plus /
+            // ⧹ big reverse solidus 与双竖线 ‖ double vertical
+            // line / ❘❙❚ vertical bar / ∣ divides /
+            // ∥ parallel to / ⎸⎹ vertical box line；同族
+            // ⧸⧵╲⁄∕¦ 已归一（见上/下表），本族 NFKC 均不
+            // 分解、直接映射；真斜线/反斜线/竖线保留原样，
+            // 真双分隔符保留不折叠。
+            case 0x29F6, 0x29F7, 0x2571, 0x29FA, 0x29FB, 0x29F9,
+                    0x2016, 0x2758, 0x2759, 0x275A,
+                    0x2223, 0x2225, 0x23B8, 0x23B9 -> '-';
+            // 斜线/竖线同族残余变体归一 '-'（深挖一百零一轮
+            // D-190-01）：⫽ double solidus operator / ⫻ triple
+            // solidus binary relation / ∤ does not divide /
+            // ∦ not parallel to / ⏐ vertical line extension /
+            // ⎮ integral extension / ǀǁǂ click 字母（形似
+            // 竖线）/ ╳ box drawings light diagonal cross；
+            // 同族 ⧶⧷╱⧺⧻⧹‖❘❙❚∣∥⎸⎹ 与 ⧸⧵╲⁄∕¦ 已归一
+            // （见上/下表），本族 NFKC 均不分解、直接映射；
+            // 真斜线/反斜线/竖线保留原样，真双分隔符保留
+            // 不折叠。
+            case 0x2AFD, 0x2AFB, 0x2224, 0x2226, 0x23D0,
+                    0x23AE, 0x01C0, 0x01C1, 0x01C2, 0x2573 -> '-';
+            // 斜线/竖线同族残余变体归一 '-'（深挖一百零二轮
+            // D-191-01）：ǃ retroflex click（ǀǁǂ 同族）/
+            // ⫼ large triple vertical bar / ⫴ triple vertical
+            // bar relation / ⦀ triple vertical bar delimiter /
+            // ⫾ white vertical bar / ⫿ n-ary white vertical
+            // bar / ⎪ curly bracket extension（⎮ 同族）/
+            // ⦙ dotted fence / ⦚ vertical zigzag line /
+            // ⟋ rising diagonal / ⟍ falling diagonal；同族
+            // ⫽⫻∤∦⏐⎮ǀǁǂ╳ 与 ⧶⧷╱⧺⧻⧹‖❘❙❚∣∥⎸⎹ 及
+            // ⧸⧵╲⁄∕¦ 已归一（见上/下表），本族 NFKC 均不
+            // 分解、直接映射；真斜线/反斜线/竖线保留原样，
+            // 真双分隔符保留不折叠。
+            case 0x01C3, 0x2AFC, 0x2AF4, 0x2980, 0x2AFE, 0x2AFF,
+                    0x23AA, 0x2999, 0x299A, 0x27CB, 0x27CD -> '-';
             // 弯引号/撇号分隔符族归一 '-'（深挖八十四轮
             // D-173-01）：‘’‚‛“”„‟ 弯引号、ʼʹʻʽ 修饰撇号、
             // ′‵ prime、‹›«» 尖引号、「」『』 直角引号
@@ -675,6 +1263,16 @@ public class LingxingOmsClient {
                     0x02F5, 0x02F6, 0x02F7, 0x02F8, 0x02F9,
                     0x02FA, 0x02FB, 0x02FC, 0x02FD, 0x02FE,
                     0x02FF -> '-';
+            // IPA 喉塞类/卢恩单点分隔符族归一 '-'（深挖八十八轮
+            // D-177-01）：ʔ glottal stop / ʕ pharyngeal voiced
+            // fricative / ʠ q with hook / ʡ glottal stop with
+            // stroke / ʢ reversed glottal stop with stroke、
+            // ᛫ runic single punctuation；组合附加符号
+            // U+0300–036F 与双低线 ‗ 的 NFKC 组合/分解变体形
+            // 在 NFKC 前已映射（见 normalizeIdentity），真引号
+            // '/" 与反引号 ` 保留。
+            case 0x0294, 0x0295, 0x02A0, 0x02A1, 0x02A2,
+                    0x16EB -> '-';
             // 冒号/竖线/波浪分隔符变体归一 '-'（深挖八十二轮
             // D-171-01）：∶ ratio / ꞉ modifier letter colon /
             // ¦ broken bar / ∼ tilde operator；下划线/分号/竖线/

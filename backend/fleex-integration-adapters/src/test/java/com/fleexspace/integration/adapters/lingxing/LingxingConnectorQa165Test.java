@@ -24,7 +24,7 @@ class LingxingConnectorQa165Test {
             "\u0378", "\u2065", // Cn
             "\uE000", "\uF8FF", // Co
             "\uDB80\uDC00", // U+F0000 增补私用
-            "\uFFFD", "\u20DD", "\u093E"}; // 替换符/Me/Mc
+            "\uFFFD", "\uA670", "\u093E"}; // 替换符/Me/Mc（边缘填充去除；内部组合记号 D-179-01 通则归一 '-'）
 
     private static LingxingOmsClient.LingxingFee fee(String no, String amount,
                                                      String currency) {
@@ -57,7 +57,7 @@ class LingxingConnectorQa165Test {
     @Test
     void paddedAmountDiffSingleCleanException() {
         List<String> exceptions = new ArrayList<>();
-        var fees = List.of(fee("\uE000OBS-166\uFFFD", "10.00", "\u20DDUSD"));
+        var fees = List.of(fee("\uE000OBS-166\uFFFD", "10.00", "\uA670USD"));
         var result = new LingxingFeeReconciliationService(new BigDecimal("0.01"))
                 .reconcile(fees, no -> Optional.of(
                         new LocalFee(new BigDecimal("9.00"), "USD")),
@@ -78,7 +78,7 @@ class LingxingConnectorQa165Test {
             var result = new LingxingFeeReconciliationService(
                     new BigDecimal("0.01")).reconcile(fees, no -> Optional.of(
                     new LocalFee(new BigDecimal("10.00"),
-                            lingxingSide ? "USD" : "\u20DD\u093E")),
+                            lingxingSide ? "USD" : "\uA670\u093E")),
                     exceptions::add);
             assertEquals(1, result.mismatched(), "纯填充币种视同缺失");
             assertEquals(1, exceptions.size());
@@ -98,13 +98,14 @@ class LingxingConnectorQa165Test {
         assertEquals("OBS-168", cmd.externalOrderNo());
         assertEquals("LINGXING:OBS-168", cmd.businessIdentityKey());
         assertEquals("CUST", cmd.storeCode());
-        assertEquals("USD", cmd.declaredCurrency());
+        assertEquals("U-SD", cmd.declaredCurrency(),
+                "身份字段内部 Mc 记号归一 '-'（D-179-01 通则）");
         assertEquals("SKU", cmd.lines().get(0).externalSku());
         assertEquals("\u0915\u093E\u092E", cmd.recipientName(),
                 "自由文本 Mc 合法语义保留");
         assertEquals("A\u20DDB \uE000x", cmd.lines().get(0).declaredName());
         var pure = new ObjectMapper().readTree(
-                "{\"outboundOrderNo\":\"\\uE000\\uFFFD\\u20DD\",\"items\":[]}");
+                "{\"outboundOrderNo\":\"\\uE000\\uFFFD\\uA670\",\"items\":[]}");
         assertThrows(LingxingTransport.LingxingMappingException.class,
                 () -> LingxingOmsClient.mapOrder(pure), "纯填充单号明示拒绝");
     }

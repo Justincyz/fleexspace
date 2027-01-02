@@ -149,7 +149,7 @@ class BillingCloseoutTest extends AbstractWp09Test {
         qsPlan(c, fx, "QS-922");
         // 应付方案：操作费成本 0.4/件 + 自有物流费（(0,1] 段价 2）
         PricingPlan payable = approvedPlan(c, fx.warehouse(), "QS-922-COST", PricingPlan.Type.PAYABLE,
-                LocalDate.of(2026, 1, 1), LocalDate.of(2026, 12, 31));
+                LocalDate.now().minusYears(1), LocalDate.now().plusYears(5)); // 相对有效期（深挖九十轮跨年夹具修复）
         FeeItem costItem = feeItemService.createFeeItem(TENANT,
                 feeItem("出库操作费-成本", FeeItem.Category.OUTBOUND_OPERATION, FeeItem.CalcVariable.QTY),
                 List.of(rule(List.of(tier(null, null, "0.4")))), OPERATOR);

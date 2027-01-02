@@ -21,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * 深挖七十五轮：QA164 缺陷 D-164-01 修复。
  * 未分配 Cn（U+0378/U+2065）、私用 Co（U+E000/U+F8FF 图标字体复制
  * 常见、增补私用 U+F0000）、替换符 U+FFFD（编码损坏残留）、围合
- * 记号 Me（U+20DD）、间距记号 Mc（U+093E）须同口径归一：对照层
+ * 记号 Me（U+A670；原 U+20DD 已于深挖八十九轮 D-178-01 改归一分隔符）、间距记号 Mc（U+093E）须同口径归一：对照层
  * 单号/币种两侧、拉取层一致，同单不得拆单误报；纯填充视同缺失。
  * 裁定口径：Cn/Co/U+FFFD 进不可见填充族（边缘与身份内部均去除）；
  * Me/Mc 与 Mn 同口径——身份字段内部去除，自由文本内部保留合法
@@ -35,7 +35,7 @@ class LingxingDeep75Test {
             "\uE000", "\uF8FF", // Co 私用（图标字体）
             "\uDB80\uDC00", // U+F0000 增补私用 Co
             "\uFFFD", // 替换符
-            "\u20DD", // Me 围合记号
+            "\uA670", // Me 围合记号（边缘填充去除；内部见 D-179-01 通则归一 '-'）
             "\u093E"}; // Mc 间距记号
 
     private static LingxingOmsClient.LingxingFee fee(String no, String amount,
@@ -70,7 +70,7 @@ class LingxingDeep75Test {
         var result = new LingxingFeeReconciliationService(new BigDecimal("0.01"))
                 .reconcile(fees, no -> Optional.of(
                         new LocalFee(new BigDecimal("10.00"),
-                                "\u0378USD\u20DD")),
+                                "\u0378USD\uA670")),
                         exceptions::add);
         assertEquals(1, result.matched());
         assertTrue(exceptions.isEmpty());
@@ -95,7 +95,7 @@ class LingxingDeep75Test {
         var node = mapper.readTree("""
                 {"outboundOrderNo":"OBS\\uE000-4",
                  "customerCode":"CU\\uFFFDST",
-                 "currency":"U\\u20DDSD",
+                 "currency":"U\\uA670SD",
                  "receiver":{"name":"\\u0915\\u093E\\u092E"},
                  "items":[{"sku":"SK\\u0378U","qty":1,
                            "productName":"A\\u20DDB \\uE000x"}]}
@@ -105,8 +105,9 @@ class LingxingDeep75Test {
                 "身份字段内部 Co 私用字符去除");
         assertEquals("LINGXING:OBS-4", cmd.businessIdentityKey());
         assertEquals("CUST", cmd.storeCode(), "身份字段内部 U+FFFD 去除");
-        assertEquals("USD", cmd.declaredCurrency(),
-                "身份字段内部 Me 围合记号去除");
+        assertEquals("U-SD", cmd.declaredCurrency(),
+                "身份字段内部 Me 围合记号归一 '-'（D-179-01 通则，"
+                        + "原移除口径改分隔符口径）");
         assertEquals("SKU", cmd.lines().get(0).externalSku(),
                 "身份字段内部 Cn 未分配字符去除");
         assertEquals("\u0915\u093E\u092E", cmd.recipientName(),
@@ -119,7 +120,7 @@ class LingxingDeep75Test {
     void purePaddingOrderNoRejectedAtMapping() throws Exception {
         var mapper = new ObjectMapper();
         var node = mapper.readTree(
-                "{\"outboundOrderNo\":\"\\uE000\\uFFFD\\u20DD\","
+                "{\"outboundOrderNo\":\"\\uE000\\uFFFD\\uA670\","
                         + "\"items\":[]}");
         assertThrows(LingxingTransport.LingxingMappingException.class,
                 () -> LingxingOmsClient.mapOrder(node),

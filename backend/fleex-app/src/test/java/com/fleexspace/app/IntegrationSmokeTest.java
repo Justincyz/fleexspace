@@ -184,8 +184,9 @@ class IntegrationSmokeTest extends AbstractIntegrationTest {
         plan.setCustomerId(customerId);
         plan.setWarehouseId(warehouseId);
         plan.setCurrency("USD");
-        plan.setValidFrom(LocalDate.of(2026, 1, 1));
-        plan.setValidTo(LocalDate.of(2026, 12, 31));
+        // 相对日期有效期（深挖九十轮附带修复跨年夹具腐烂）
+        plan.setValidFrom(LocalDate.now().minusYears(1));
+        plan.setValidTo(LocalDate.now().plusYears(5));
         plan.setFuelPct(bd("10"));
         plan = planService.createPlan(tid, plan, OP);
         plan = planService.approvePlan(tid, plan.getId(), OP);

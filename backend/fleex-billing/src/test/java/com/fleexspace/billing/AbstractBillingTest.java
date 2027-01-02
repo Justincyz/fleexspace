@@ -214,10 +214,12 @@ public abstract class AbstractBillingTest {
         return new FeeItemService.RuleDraft(conditions, tiers);
     }
 
-    /** 建已审核应收方案（默认 2026 全年有效）。 */
+    /** 建已审核应收方案（默认相对日期有效期：装载日 -1 年 ~ +5 年，
+     *  深挖九十轮附带修复 D-176-02 同族跨年夹具腐烂——原写死
+     *  2026 全年，2027-01-01 起方案全到期、计费金额归零）。 */
     protected PricingPlan approvedPlan(Customer customer, Warehouse warehouse, String code) {
         return approvedPlan(customer, warehouse, code, PricingPlan.Type.RECEIVABLE,
-                LocalDate.of(2026, 1, 1), LocalDate.of(2026, 12, 31));
+                LocalDate.now().minusYears(1), LocalDate.now().plusYears(5));
     }
 
     protected PricingPlan approvedPlan(Customer customer, Warehouse warehouse, String code,

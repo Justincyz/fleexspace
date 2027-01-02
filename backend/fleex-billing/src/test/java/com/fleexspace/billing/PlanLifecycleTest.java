@@ -50,12 +50,15 @@ class PlanLifecycleTest extends AbstractBillingTest {
         approvedPlan(c, fx.warehouse(), "QS-701-A");
 
         // 创建期即拦截：同客户同仓时段重叠
+        // 相对日期窗口（深挖九十轮附带修复跨年夹具腐烂：默认方案改相对有效期后
+        // 写死 2027 窗口与默认方案重叠，断言不弱化）
         BizException ex = assertThrows(BizException.class, () -> draft(c, fx, "QS-701-B",
-                LocalDate.of(2026, 6, 1), LocalDate.of(2026, 6, 30)));
+                LocalDate.now(), LocalDate.now().plusDays(30)));
         assertEquals(ErrorCode.PLAN_OVERLAP, ex.errorCode());
 
         // 不重叠时段可建
-        PricingPlan ok = draft(c, fx, "QS-701-C", LocalDate.of(2027, 1, 1), LocalDate.of(2027, 12, 31));
+        PricingPlan ok = draft(c, fx, "QS-701-C",
+                LocalDate.now().plusYears(6), LocalDate.now().plusYears(7));
         planService.approvePlan(TENANT, ok.getId(), OPERATOR);
 
         // 不同客户同仓同时段不受影响
