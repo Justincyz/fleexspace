@@ -29,6 +29,18 @@ function daysFromNow(n: number): string {
 }
 const today = () => isoDate(new Date());
 
+/**
+ * 夹具相对日期解析（QA177，D-176-02 跨年教训）：feature 里写
+ * 「今日-365天」/「今日+1825天」表示相对运行日的日期，须今日
+ * 生效的方案/费率行一律用相对写法，禁止再写死日历日期——
+ * 写死 2026-12-31 的方案跨年即过期，试算金额断言整片红。
+ * 历史窗/回读断言场景仍可用字面日期（原样透传）。
+ */
+export function resolveFixtureDate(s: string): string {
+  const m = /^今日([+-]\d+)天$/.exec(s);
+  return m ? daysFromNow(Number(m[1])) : s;
+}
+
 export function mustOk(res: { status: number; body: unknown }, what: string) {
   assert.equal(res.status, 200, `${what} HTTP ${res.status}：${JSON.stringify(res.body)}`);
 }
@@ -96,8 +108,8 @@ async function createPlan(
     customerId,
     warehouseId,
     currency: 'USD',
-    validFrom,
-    validTo,
+    validFrom: resolveFixtureDate(validFrom),
+    validTo: resolveFixtureDate(validTo),
   });
   mustOk(res, `建方案 ${code}`);
   const id = res.body.data.id as number;
@@ -123,8 +135,8 @@ When(
       customerId: CID3,
       warehouseId: WH,
       currency: 'USD',
-      validFrom: from,
-      validTo: to,
+      validFrom: resolveFixtureDate(from),
+      validTo: resolveFixtureDate(to),
     });
   },
 );
@@ -185,7 +197,7 @@ Then('方案 {string} 状态为 {string}', async function (this: FleexWorld, cod
 Then('方案 {string} 有效期止日为 {string}', async function (this: FleexWorld, code: string, validTo: string) {
   const res = await this.client.getPricingPlan(this.wp07Plans[code]);
   mustOk(res, `读方案 ${code}`);
-  assert.equal(res.body.data.validTo, validTo, `方案 ${code} 止日实际 ${res.body.data.validTo}`);
+  assert.equal(res.body.data.validTo, resolveFixtureDate(validTo), `方案 ${code} 止日实际 ${res.body.data.validTo}`);
 });
 
 When('运营尝试不带二次确认废弃方案 {string}', async function (this: FleexWorld, code: string) {
@@ -216,14 +228,14 @@ Then('该操作被拒，HTTP 状态码为 {int}', function (this: FleexWorld, st
 When(
   '尝试把方案 {string} 的有效期改为 {string} 至 {string}',
   async function (this: FleexWorld, code: string, from: string, to: string) {
-    this.attemptResult = await this.client.updatePlanValidity(this.wp07Plans[code], from, to, false);
+    this.attemptResult = await this.client.updatePlanValidity(this.wp07Plans[code], resolveFixtureDate(from), resolveFixtureDate(to), false);
   },
 );
 
 When(
   '尝试把方案 {string} 有效期缩短为 {string} 至 {string}（未确认）',
   async function (this: FleexWorld, code: string, from: string, to: string) {
-    this.attemptResult = await this.client.updatePlanValidity(this.wp07Plans[code], from, to, false);
+    this.attemptResult = await this.client.updatePlanValidity(this.wp07Plans[code], resolveFixtureDate(from), resolveFixtureDate(to), false);
   },
 );
 
@@ -231,14 +243,14 @@ When(
   '带确认把方案 {string} 有效期缩短为 {string} 至 {string}',
   async function (this: FleexWorld, code: string, from: string, to: string) {
     mustOk(
-      await this.client.updatePlanValidity(this.wp07Plans[code], from, to, true),
+      await this.client.updatePlanValidity(this.wp07Plans[code], resolveFixtureDate(from), resolveFixtureDate(to), true),
       `改期方案 ${code}`,
     );
   },
 );
 
 When('查询种子仓 {string} 无生效方案客户', async function (this: FleexWorld, onDate: string) {
-  const res = await this.client.customersWithoutActivePlan(WH, onDate);
+  const res = await this.client.customersWithoutActivePlan(WH, resolveFixtureDate(onDate));
   mustOk(res, '无生效方案客户下拉');
   this.wp07Result = res;
 });

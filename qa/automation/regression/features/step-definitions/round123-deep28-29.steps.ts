@@ -101,8 +101,9 @@ Then('计费并发整表替换语义正确', { timeout: 180000 }, async function
     customerId: CID,
     warehouseId: (whRes.body.data as any).id,
     currency: 'USD',
-    validFrom: '2026-01-01',
-    validTo: '2027-12-31',
+    // 相对日期（QA177）：须今日生效，禁止写死日历日期跨年过期。
+    validFrom: new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10),
+    validTo: new Date(Date.now() + 1825 * 86400000).toISOString().slice(0, 10),
   });
   mustOk(plan, '建 R123 方案');
   const planId = (plan.body.data as any).id as number;

@@ -39,7 +39,13 @@ test.describe('第 62 轮 · OMP A14/A15/A17/A19/A20 页面腿', () => {
       .locator('tr', { hasText: code })
       .first();
     await expect(row).toBeVisible();
-    await expect(row).toContainText('2026-12-31');
+    // 种子方案有效期已改相对日期（深挖八十七 D-176-02：装载日
+    // -1 年~+5 年），止日不再写死断言；断言行内含未来日期
+    // （年份 ≥ 今年+4），证明种子方案今日生效且未过期。
+    const rowText = await row.innerText();
+    const years = [...rowText.matchAll(/(\d{4})-\d{2}-\d{2}/g)].map((m) => Number(m[1]));
+    expect(years.some((y) => y >= new Date().getFullYear() + 4),
+      `种子方案行应含未来止日，实际行文本：${rowText}`).toBe(true);
     await expect(page.getByTestId('omp-pricing-plan-create')).toBeEnabled();
     await expect(page.getByTestId(`omp-pricing-plan-row-edit-${code}`)).toBeEnabled();
     await expect(page.getByTestId(`omp-pricing-plan-row-discard-${code}`)).toBeEnabled();

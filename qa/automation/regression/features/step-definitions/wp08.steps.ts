@@ -2,7 +2,7 @@ import { When, Then, DataTable } from '@cucumber/cucumber';
 import { expect } from '@playwright/test';
 import { FleexWorld } from '../support/world';
 import { loadSeedEnv } from '../../../lib/seed-env';
-import { mustOk, feeDocOf } from './wp07.steps';
+import { mustOk, feeDocOf, resolveFixtureDate } from './wp07.steps';
 
 // WP-08 物流费引擎卷 step（B6 批次，TC-WP08-001~041 + 跨卷 TC-WP07-010）。
 // 口径与 FEATURE-MAP B6 注记一致：
@@ -593,8 +593,8 @@ When(
   '运营向费率表追加费率行 {string} 至 {string} 费率 {int}',
   async function (this: FleexWorld, periodFrom: string, periodTo: string, ratePct: number) {
     this.wp08Result = await this.client.appendFuelRateRow(this.wp08FuelTableId!, {
-      periodFrom,
-      periodTo,
+      periodFrom: resolveFixtureDate(periodFrom),
+      periodTo: resolveFixtureDate(periodTo),
       ratePct,
     });
   },
@@ -604,7 +604,7 @@ When(
   '运营向费率表追加费率行 {string} 起费率 {int}',
   async function (this: FleexWorld, periodFrom: string, ratePct: number) {
     this.wp08Result = await this.client.appendFuelRateRow(this.wp08FuelTableId!, {
-      periodFrom,
+      periodFrom: resolveFixtureDate(periodFrom),
       ratePct,
     });
   },

@@ -129,8 +129,9 @@ async function createGoldenPlan(
     customerId: CID,
     warehouseId: gs(world).warehouseId!,
     currency,
-    validFrom: '2026-01-01',
-    validTo: '2027-12-31',
+    // 相对日期（QA177）：须今日生效，禁止写死日历日期跨年过期。
+    validFrom: addDays(today(), -3650),
+    validTo: addDays(today(), 1825),
     ...(fuelPct !== undefined ? { fuelPct } : {}),
   });
   mustOk(res, `建黄金卷方案 ${code}`);

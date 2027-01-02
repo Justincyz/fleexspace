@@ -641,8 +641,9 @@ When(
       customerId: this.wp01Customers[alias],
       warehouseId: this.wp01EurWarehouseId!,
       currency: 'EUR',
-      validFrom: '2026-01-01',
-      validTo: '2027-12-31',
+      // 相对日期（QA177）：须今日生效，禁止写死日历日期跨年过期。
+      validFrom: new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10),
+      validTo: new Date(Date.now() + 1825 * 86400000).toISOString().slice(0, 10),
     });
     mustOk(created, '建 EUR 方案');
     const approved = await this.client.approvePricingPlan(
